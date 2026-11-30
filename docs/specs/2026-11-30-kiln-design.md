@@ -128,6 +128,9 @@ commands:                        # chuẩn hoá, mọi dự án cùng "giao di�
   verify: scripts/verify         # PHẢI trả exit code + ghi evidence/verify.json
   stop: make stop
 
+# Mọi lệnh trong `commands` (kể cả khi merge queue/evaluator chạy) đều do engine chạy trong
+# môi trường sạch credential giống agent (§7.2) — code của PR được thực thi qua test.
+
 workspace:
   ports: { app: 3000 }           # engine cấp offset theo slot: 3000+slot*10
   services: [postgres]           # engine tạo db riêng mỗi workspace
@@ -161,7 +164,7 @@ V5 non-func    perf/security/bundle — chỉ khi task khai báo
 ```
 V6 (independent evaluation) do engine chạy ở stage Evaluate, không nằm trong script.
 
-**Toàn vẹn của bộ chấm (P10):** engine đọc `.kiln/project.yaml`, `guardrail-paths`, `scripts/verify` và mọi config lint/arch/test **từ base branch** (`git show <base>:<path>`), overlay lên worktree trước khi chạy verify. Nếu task chạm guardrail path, engine chạy verify bằng **cả hai** phiên bản (base và branch) và ghi cả hai kết quả vào evidence; quyết định chỉ dựa trên bản base.
+**Toàn vẹn của bộ chấm (P10):** engine đọc `.kiln/project.yaml`, `guardrail-paths`, `scripts/verify` và mọi config lint/arch/test **từ base branch** (`git show <base>:<path>`), overlay lên worktree trước khi chạy verify. Nếu task chạm guardrail path, engine chạy verify bằng **cả hai** phiên bản (base và branch) và ghi cả hai kết quả vào evidence. **Cả hai phải pass** thì mới qua VERIFYING (và mới được merge, kể cả ở merge queue): bản base pass chứng minh code không qua mặt bộ chấm cũ; bản branch pass chứng minh sau khi merge, base mới không bị đỏ (vd. luật lint chặt hơn mà code hiện có vi phạm). Bản nào fail cũng tính là verify fail. Bộ chấm của branch chỉ được dùng để **chặn thêm**, không bao giờ để cho qua.
 
 ### 2.1 Cấu trúc repo sản phẩm (sau `kiln install`)
 ```
@@ -212,9 +215,11 @@ readiness: ready                 # ready | needs-clarification (do Intake chấm
 
 **Intake readiness gate (deterministic + 1 lần LLM):** thiếu AC kiểm chứng được, AC mâu thuẫn, hoặc ticket gắn label/keyword thuộc vùng rủi ro cao (auth, migration, payment…) mà không có label cho phép → `needs-clarification`, comment câu hỏi lên tracker, không chạy. (Chưa có diff nên không thể dùng `risk.high` glob ở bước này.) *Spec mờ là nguyên nhân số 1 làm agent sai — chặn ở cửa rẻ hơn sửa ở cuối.*
 
-**Phụ thuộc:** `depends_on` chỉ được coi là thoả khi task kia ở `MERGED`. v1 không cần DAG scheduler: task có phụ thuộc chưa MERGED thì bỏ qua ở tick này.
+**Phụ thuộc:** `depends_on` (tham chiếu `task_id`, gộp mọi version `@vN`) thoả khi **có ít nhất một merge SHA** của bất kỳ version nào mà **cả SHA đó lẫn mọi SHA trong `built_on` của nó đều chưa bị revert**. Event `merged` và `reverted` gắn với merge SHA cụ thể; event `merged` ghi thêm `built_on` = các merge SHA của version cũ hơn cùng `task_id` đang có hiệu lực (chưa bị revert) trên base lúc merge — vì merge của v2 khi đó chỉ chứa phần chênh so với v1. Ví dụ: v1 merge (a1) → v2 rebase rồi merge (a2, `built_on`=[a1]) → revert a1 ⇒ hết thoả. Ngược lại v1 merge rồi bị revert *trước* khi v2 merge ⇒ a1 không vào `built_on`, a2 chứa đủ tính năng, vẫn thoả. Event `merged` (kèm merge SHA) được ghi bởi merge queue, hoặc bởi Reconciler PR-sync khi PR của task được merge ngoài engine **ở bất kỳ state nào** (kể cả BLOCKED/RUNNING hay v1 đã bị CANCELLED do supersede). Không xét state hiện tại, nên prerequisite ở `MERGED`, `LEARNING` hay `DONE` đều thoả. v1 không cần DAG scheduler: task có phụ thuộc chưa thoả thì bỏ qua ở tick này.
 
-**Ticket bị sửa sau khi claim:** `task.yaml` vẫn bất biến. Reconciler phát hiện ticket đổi nội dung (hash) → hủy run hiện tại → `CANCELLED` → re-intake thành phiên bản mới (`task_id@v2`). **Quy tắc version:** v2 có branch và khoá idempotency riêng `kiln/<task_id>-v2`, tạo **từ** branch v1 (giữ code đã làm); dossier v1 được giữ và v2 tham chiếu làm lịch sử.
+**Prerequisite bị revert** (một event `reverted` mới làm `depends_on` chuyển từ thoả sang hết thoả theo quy tắc trên, bất kể state của task kia): dependent chưa được claim (`INTAKE`, `NEEDS_CLARIFICATION`, `QUEUED`) → giữ nguyên state, hết thoả, chờ tiếp (người sửa `depends_on` sang ticket làm lại); dependent đang chạy (PREPARING → MERGE_QUEUED, AWAIT_HUMAN) → `BLOCKED` (spec) kèm comment lên tracker; dependent đã merge → engine **không tự revert**, chỉ phát signal + comment để người quyết định.
+
+**Ticket bị sửa sau khi claim:** `task.yaml` vẫn bất biến. Reconciler phát hiện ticket đổi nội dung (hash) → hủy run hiện tại → `CANCELLED` → re-intake thành phiên bản mới (`task_id@v2`). **Quy tắc version:** v2 có branch và khoá idempotency riêng `kiln/<task_id>-v2`, tạo **từ** branch v1 (giữ code đã làm); dossier v1 được giữ và v2 tham chiếu làm lịch sử. **Khi huỷ v1 mà PR v1 còn mở** (ở bất kỳ state nào, kể cả BLOCKED hay đang chạy lại sau request-changes): engine rút v1 khỏi merge queue, **đóng PR v1** với comment trỏ sang v2, để người không merge nhầm bản cũ. Ngay trước mỗi lần engine merge, merge queue kiểm tra lại: task chưa CANCELLED, là version mới nhất, và hash ticket chưa đổi; sai thì bỏ merge và xử lý như ticket bị sửa. Nếu người mở lại và merge tay PR v1, Reconciler ghi event `merged` cho v1 (kèm cờ `superseded`; state v1 vẫn CANCELLED, nhưng event này làm thoả `depends_on`), comment lên ticket; v2 đi tiếp và tới merge queue thì rebase lên base mới (đã chứa v1) theo luồng bình thường — conflict thì theo dòng conflict §4.4.
 
 ---
 
@@ -225,8 +230,8 @@ readiness: ready                 # ready | needs-clarification (do Intake chấm
 |---|---|---|
 | Tracker Adapter | `list_ready`, `get`, `transition`, `comment`, `link_pr` — interface chung, mỗi tracker một adapter (**v1: chỉ 1 adapter** theo dự án thử nghiệm) | Có |
 | Intake | Normalize → Task Contract; readiness gate | Có + 1 LLM call chấm readiness |
-| Scheduler | bỏ qua task có `depends_on` chưa MERGED, priority, concurrency per project + global, atomic claim + lease | Có |
-| Workspace Manager | `git worktree` per task; **slot** (concurrency + port + DB) chỉ giữ khi task ở PREPARING/RUNNING/VERIFYING/EVALUATING/MERGE_QUEUED, nhả khi rời các state đó; worktree giữ đến terminal (mất thì tạo lại từ branch đã push) | Có |
+| Scheduler | bỏ qua task có `depends_on` chưa thoả (§3), priority, concurrency per project + global, atomic claim + lease | Có |
+| Workspace Manager | `git worktree` per task; **slot** (concurrency + port + DB) chỉ giữ khi task ở PREPARING/RUNNING/VERIFYING/EVALUATING, hoặc MERGE_QUEUED sau khi xin lại được slot (§4.6); nhả khi rời các state đó; worktree giữ đến terminal (mất thì tạo lại từ branch đã push) | Có |
 | Stage Runner | Dựng brief (§5.3), spawn agent CLI headless với sandbox/allowlist/budget, thu handoff | Có (spawn LLM) |
 | Result Processor | Parse handoff + verdict + `verify.json`, phân loại lỗi, quyết định stage kế | Có |
 | Risk Classifier | Tính tier từ diff paths + kích thước + type | Có |
@@ -259,45 +264,49 @@ Quy tắc:
 - `DONE` chỉ khi GitHub xác nhận merged (Reconciler), không tin agent.
 - Mọi transition ghi vào bảng `events` (audit, append-only).
 
-**Bảng transition đầy đủ** (counter: `attempts` = vòng logic, `runs` = số lần spawn agent, `infra` = retry hạ tầng):
+**Bảng transition đầy đủ** (counter: `attempts` = vòng logic, `runs` = số lần spawn agent, `infra` = retry hạ tầng). **`runs` được reserve trước mỗi lần spawn**: engine kiểm tra `runs + 1 ≤ max_runs`, ghi `runs+1` vào SQLite, rồi mới spawn — với mọi vai (planner, implementer, evaluator, rebase, `oops`) và mọi cách kết thúc (`done`, `partial`, `replan`, `reject`, crash). Vì vậy cột Counter dưới đây chỉ ghi `attempts`/`infra`:
 | Từ | Sự kiện | Đến | Counter |
 |---|---|---|---|
 | INTAKE | readiness ok | QUEUED | — |
 | INTAKE | readiness fail | NEEDS_CLARIFICATION (comment tracker) | — |
 | NEEDS_CLARIFICATION | ticket được cập nhật | INTAKE | — |
-| QUEUED | claim thành công (deps đã MERGED) | PREPARING | — |
+| QUEUED | claim thành công (deps thoả, §3) | PREPARING | — |
 | PREPARING | setup/healthcheck ok | RUNNING[`resume_stage`] nếu có, ngược lại RUNNING[plan] (hoặc [implement] nếu type bỏ Plan) | — |
 | PREPARING | setup fail | chạy `oops` 1 lần → PREPARING; fail lần 2 → BLOCKED | — |
-| RUNNING[plan] | evaluator đồng ý contract | RUNNING[implement] | runs+1 |
-| RUNNING[plan] | evaluator phản đối contract | RUNNING[plan] (planner sửa 1 lần); lần 2 vẫn phản đối → BLOCKED (spec) | runs+1 |
+| RUNNING[plan] | evaluator đồng ý contract | RUNNING[implement] | — |
+| RUNNING[plan] | evaluator phản đối contract | RUNNING[plan] (planner sửa 1 lần); lần 2 vẫn phản đối → BLOCKED (spec) | — |
 | RUNNING[implement] | handoff `replan` (bước trong contract không khả thi) | RUNNING[plan] (contract mới phải được evaluator duyệt lại) | attempts+1 |
-| RUNNING[implement] | handoff `partial` (hết K bước) | RUNNING[implement] (run mới) | runs+1 |
-| RUNNING[implement] | handoff `done` | VERIFYING | runs+1 |
-| RUNNING[*] | handoff `blocked` | BLOCKED | runs+1 |
-| RUNNING[*] | crash/stall/timeout | RUNNING[*] (crash handoff) | runs+1, infra+1 |
+| RUNNING[implement] | handoff `partial` (hết K bước) | RUNNING[implement] (run mới) | — |
+| RUNNING[implement] | handoff `done` | VERIFYING | — |
+| RUNNING[*] | handoff `blocked` | BLOCKED | — |
+| RUNNING[*] | crash/stall/timeout | RUNNING[*] (crash handoff) | infra+1 |
 | VERIFYING | pass | EVALUATING | — |
 | VERIFYING | fail | RUNNING[implement] | attempts+1 |
 | EVALUATING | accept | PR_OPEN | — |
 | EVALUATING | reject | RUNNING[implement] | attempts+1 |
 | EVALUATING | SHA/worktree bị evaluator thay đổi | BLOCKED (policy) | — |
-| bất kỳ đang chạy | attempts ≥ max_attempts · runs ≥ max_runs · infra ≥ max_infra_retries · budget hết | BLOCKED | — |
+| bất kỳ đang chạy | attempts ≥ max_attempts · reserve run mới sẽ vượt max_runs · infra ≥ max_infra_retries · budget hết | BLOCKED | — |
 | bất kỳ đang chạy | policy/security violation | BLOCKED (không retry) | — |
 | PR_OPEN | tier × mode cho phép auto | MERGE_QUEUED | — |
 | PR_OPEN | cần người | AWAIT_HUMAN | — |
 | AWAIT_HUMAN | người approve | MERGE_QUEUED | — |
-| AWAIT_HUMAN | người merge trực tiếp trên GitHub (Reconciler PR-sync phát hiện) | MERGED | — |
+| mọi state không-terminal có PR mở (AWAIT_HUMAN, PR_OPEN, BLOCKED, QUEUED/RUNNING sau request-changes…) | người merge trực tiếp trên GitHub (Reconciler PR-sync phát hiện) | MERGED (dừng run nếu đang chạy, nhả slot; ghi event `merged`) | — |
 | AWAIT_HUMAN | người "request changes"/comment yêu cầu sửa | QUEUED (`resume_stage=implement`, comment làm findings) → claim slot → PREPARING → RUNNING[implement] | **attempts reset về 0** (chu kỳ mới), runs vẫn cộng dồn |
-| AWAIT_HUMAN / PR_OPEN | PR bị đóng không merge | CANCELLED | — |
+| mọi state không-terminal có PR mở | người đóng PR không merge (PR do chính engine đóng khi huỷ thì bỏ qua) | CANCELLED (dừng run nếu đang chạy) | — |
 | MERGE_QUEUED | rebase sạch + verify pass | MERGED | — |
 | MERGE_QUEUED | rebase sạch + verify fail | RUNNING[implement] | attempts+1 |
 | MERGE_QUEUED | conflict | RUNNING[rebase] → sau đó **bắt buộc** VERIFYING → EVALUATING lại | attempts+1 |
 | MERGED | — | LEARNING → DONE | — |
-| DONE | phát hiện revert commit mang `Kiln-Task` (§8.1) | REVERTED (terminal; signal + hạ trust; nếu cần làm lại → ticket mới) | — |
+| MERGED / LEARNING / DONE | phát hiện revert của merge SHA của chính nó **hoặc** một SHA trong `built_on` của nó (§3, §8.1) | REVERTED (terminal; dừng reflect nếu đang chạy; ghi event `reverted`; signal + hạ trust; nếu cần làm lại → ticket mới) | — |
+| CANCELLED có event `merged` (v1 bị supersede nhưng được merge tay) | phát hiện revert như trên | giữ CANCELLED, chỉ ghi event `reverted` (để `depends_on` hết thoả) | — |
 | BLOCKED | người trả lời bằng comment + chọn "resume" | QUEUED (`resume_stage` = stage bị chặn) → claim slot → PREPARING → stage đó; **attempts/infra reset**, budget nạp lại 1 lần | `max_runs` được cộng thêm 50% (một lần mỗi resume) |
 | BLOCKED | người sửa nội dung ticket | CANCELLED (v1) → INTAKE `task_id@v2` (qua readiness gate; branch `kiln/<task_id>-v2` từ branch v1) → QUEUED → … → RUNNING[plan] | counters của v2 bắt đầu từ 0 |
 | BLOCKED | người chọn "abandon" | CANCELLED | — |
 | mọi state không-terminal **trừ BLOCKED** | ticket bị huỷ | CANCELLED (dừng run, giữ branch) | — |
-| mọi state không-terminal trừ BLOCKED | ticket bị sửa nội dung | CANCELLED rồi re-intake `task_id@v2` (§3) | — |
+| mọi state không-terminal trừ BLOCKED | ticket bị sửa nội dung | CANCELLED (rút khỏi merge queue, đóng PR v1 nếu có) rồi re-intake `task_id@v2` (§3) | — |
+| mọi state không-terminal trước MERGED | `depends_on` của task này chuyển từ thoả sang hết thoả theo quy tắc §3 (do có event `reverted` mới — bất kể state của prerequisite, kể cả CANCELLED v1 merge tay) | INTAKE/NEEDS_CLARIFICATION/QUEUED: giữ nguyên, hết thoả; BLOCKED: giữ nguyên; state khác: BLOCKED (spec, comment tracker) (§3) | — |
+
+**Quy tắc chung khi vào CANCELLED** (mọi dòng, kể cả từ BLOCKED do sửa ticket, "abandon", ticket bị huỷ): engine rút task khỏi merge queue và **đóng PR còn mở** (nếu có) với comment nêu lý do (và link v2 nếu supersede); branch được giữ.
 
 Terminal: `DONE`, `REVERTED`, `CANCELLED`. Worktree chỉ bị xoá ở trạng thái terminal. (Sơ đồ phía trên là bản rút gọn; bảng này là nguồn chuẩn — có thêm VERIFYING, MERGE_QUEUED, CANCELLED.)
 
@@ -332,7 +341,7 @@ Risk tier do **Risk Classifier** tính từ diff thực tế (globs đọc từ 
 | | manual | supervised | auto |
 |---|---|---|---|
 | low | người merge | người merge | **auto-merge** |
-| medium | người merge | người merge | auto-merge nếu verdict `accept` **và không có finding nào** (kể cả minor), ngược lại người |
+| medium | người merge | người merge | auto-merge nếu verdict `accept` **và không có finding nào** (kể cả minor) **và verify pass ở mọi phiên bản bộ chấm đã chạy** (§2), ngược lại người |
 | high | người merge | người merge | **luôn người merge** |
 
 Verdict chỉ có pass/fail theo từng tiêu chí + danh sách findings (định nghĩa trong `verdict.schema.json`); không có điểm tổng.
@@ -340,9 +349,11 @@ Verdict chỉ có pass/fail theo từng tiêu chí + danh sách findings (địn
 Trust mode khai báo theo **loại task** trong contract (§6.4 về điều kiện nâng/hạ).
 
 ### 4.6 Merge queue
-Tuần tự theo dự án: rebase lên base mới nhất → chạy lại `verify` (V1–V4, bộ chấm từ base) → merge (squash) → cập nhật tracker. Không bao giờ merge một PR mà verify chạy trên base cũ. Rebase có conflict do agent giải ⇒ bắt buộc evaluate lại trước khi merge.
+Tuần tự theo dự án: **chờ slot** (xem dưới) → rebase lên base mới nhất → chạy lại `verify` (V1–V4, bộ chấm từ base; nếu chạm guardrail path thì cả bản branch, cả hai phải pass — §2) → **kiểm tra lại task version** (dưới) → merge (squash) → cập nhật tracker. Không bao giờ merge một PR mà verify chạy trên base cũ. Rebase có conflict do agent giải ⇒ bắt buộc evaluate lại trước khi merge.
 
-**Squash commit message** luôn mang trailer `Kiln-Task: <task_id>` (và `Kiln-Tier`, `Kiln-Mode`) để phát hiện revert và truy vết về dossier sau merge.
+**Slot cho merge queue:** PR_OPEN/AWAIT_HUMAN đã nhả slot, nên khi vào MERGE_QUEUED task phải **xin lại slot** (port + DB) trước khi rebase/verify. Hết slot thì task nằm chờ trong queue (thời gian chờ không tính timeout, attempt hay run). Slot trống được cấp cho merge queue **trước** task QUEUED mới, để PR đã làm xong không bị đói. Slot được giữ khi MERGE_QUEUED chuyển thẳng sang RUNNING[implement]/RUNNING[rebase] → VERIFYING → EVALUATING (vẫn là state giữ slot); chỉ nhả khi task sang state không giữ slot (MERGED, PR_OPEN, AWAIT_HUMAN, BLOCKED, CANCELLED…).
+
+**Squash commit message** luôn mang trailer `Kiln-Task: <task_id>` (và `Kiln-Tier`, `Kiln-Mode`) để truy vết về dossier sau merge (và là kênh phụ phát hiện revert; kênh chính là merge SHA — §8.1).
 
 ### 4.7 Lưu trữ (SQLite, `node:sqlite` sẵn trong Node ≥22)
 Bảng: `projects`, `tasks`, `task_deps`, `runs` (mỗi lần spawn agent), `events` (append-only), `artifacts` (evidence, PR url), `handoffs`, `lessons`. Một task có nhiều run; không ghi đè lịch sử.
@@ -501,8 +512,8 @@ Task `type: test-only | docs | dep-patch` có thể bỏ Plan (contract tự sin
 | Rủi ro | Lớp 1 (chặn cứng) | Lớp 2 (phát hiện) | Hành động |
 |---|---|---|---|
 | Agent chạy lệnh nguy hiểm / ra ngoài workspace | Codex `exec -s workspace-write -C <worktree>` (Codex không có deny rule theo lệnh — lớp chặn là sandbox ghi-chỉ-trong-worktree + **mạng tắt** mặc định của sandbox; phải kiểm chứng ở tuần 1); Claude `-p --permission-mode dontAsk --allowedTools <allowlist> --settings <kiln-settings>` (deny rules cho path/lệnh). **Không dùng** `bypassPermissions` / `--dangerously-*` | Engine kiểm tra file thay đổi ngoài worktree sau run | policy → BLOCKED |
-| Agent dùng credential của chủ máy để push/gọi API | Agent chạy với **môi trường đã lọc**: env allowlist (không `*_TOKEN`, `*_KEY`, `SSH_AUTH_SOCK`, `GH_*`), `HOME` riêng không có `~/.ssh`, `~/.config/gh`, git credential helper (hoặc OS user riêng). Deny rules: `git push`, `gh`, `curl`, `wget`, `ssh` | Test bắt buộc (tuần 1): agent thử `git push` / `gh pr create` phải fail | security → dừng |
-| Push/merge trái phép | Chỉ engine giữ token (fine-grained, chỉ ghi `kiln/*` branch, tạo PR); token nằm trong process engine, không truyền xuống agent | Branch protection trên base: required checks, cấm force-push, CODEOWNERS cho guardrail paths | — |
+| Agent **hoặc code của PR** dùng credential của chủ máy/engine để push/gọi API | Agent **và mọi lệnh repo do engine chạy** (`setup`, `start`, `healthcheck`, `verify`, `stop` — ở **mọi** chỗ engine chạy chúng: PREPARING, verify nhanh sau checkpoint §5.5, Verify, Evaluate, merge queue; verify đọc từ base nhưng vẫn chạy test của PR) dùng **cùng một môi trường đã lọc**: env allowlist (không `*_TOKEN`, `*_KEY`, `SSH_AUTH_SOCK`, `GH_*`), `HOME` riêng không có `~/.ssh`, `~/.config/gh`, git credential helper (hoặc OS user riêng). Deny rules: `git push`, `gh`, `curl`, `wget`, `ssh` | Test bắt buộc (tuần 1): agent thử `git push` / `gh pr create` phải fail | security → dừng |
+| Push/merge trái phép | Chỉ engine giữ token (fine-grained, chỉ ghi `kiln/*` branch, tạo PR); token nằm trong process engine, chỉ được truyền cho subprocess `git push`/GitHub API của chính engine, **không bao giờ** cho agent hay lệnh repo. **Git của engine không tin repo:** **mọi** lệnh git engine chạy trên worktree hoặc repo dùng chung (checkpoint commit, rebase ở merge queue, `git worktree add` khi tạo lại, `status`/`diff`/`show` cho Risk Classifier, kiểm SHA của evaluator, overlay P10) chạy **không có token** trong env, với `-c core.hooksPath=/dev/null -c core.fsmonitor=false` (và `--no-verify` khi commit). Token chỉ tồn tại trong subprocess push/GitHub API. Push **không** chạy từ worktree: engine `fetch` branch từ worktree vào một bare repo do engine sở hữu (`$KILN_HOME/projects/<project>/push.git`, config do engine viết, không hook), rồi push từ đó với token — vì `setup` chạy code của PR có thể đã sửa `.git/config`/hook dùng chung (hook, `core.fsmonitor`, `url.*.insteadOf`, credential helper). Test bắt buộc (tuần 1–2): một test trong repo in env ra evidence → không được thấy token; một `setup` cài pre-push hook + `insteadOf` → push của engine không chạy hook và vẫn đi đúng remote | Branch protection trên base: required checks, cấm force-push, CODEOWNERS cho guardrail paths | — |
 | Agent sửa bộ chấm để tự pass | Verify, lint config, contract, risk globs **đọc từ base branch** (P10) | Risk tier `high` khi chạm guardrail path; evaluator relaxation check | §7.3 |
 | Merge code chưa verify | Merge queue luôn verify lại trên base mới | Required CI checks | — |
 | Agent tự hạ chuẩn (sửa test/lint/verify để pass) | Risk Classifier: chạm file guardrail ⇒ `high` ⇒ người merge | Diff check: test bị xoá/skip, `eslint-disable`, `@ts-ignore` mới ⇒ **luôn** tier `high` (người duyệt). Evaluator tự động reject, trừ khi một bước trong `contract.md` cho phép rõ (vd. xoá test của tính năng bị gỡ) — contract do LLM viết nên chỉ được bỏ auto-reject, **không bao giờ hạ tier** | §7.3 ratchet |
@@ -533,7 +544,7 @@ Cùng với các thay đổi chạm `risk.high`, đây là **cổng con người
 | Evaluator findings | verdict | signal |
 | Dead-ends | handoffs | signal |
 | Can thiệp của người (sửa PR, comment, reject) | GitHub/tracker | signal **trọng số cao** |
-| Revert | Reconciler quét base branch: commit `git revert` trỏ tới commit có trailer `Kiln-Task` | signal **trọng số cao nhất** |
+| Revert | Reconciler quét base branch tìm commit revert trỏ tới **merge SHA đã ghi trong event `merged`** (`This reverts commit <sha>`, hoặc PR "Revert" của GitHub trỏ tới PR của task) — áp dụng cả cho merge tay không có trailer; trailer `Kiln-Task` chỉ là kênh phụ. Mỗi revert ghi event `reverted` gắn với SHA đó | signal **trọng số cao nhất** |
 | Escaped defect (fix-forward) | Ticket mới gắn label `escaped-defect` + link task gốc (trong thực tế do người gắn; Intake chỉ nhắc khi ticket mới nhắc tới PR/task cũ) | signal **trọng số cao nhất** |
 | Kết quả lấy mẫu sau merge | Người review mẫu (xem §8.4) | signal + metric |
 | BLOCKED vì spec | Intake/Result Processor | signal về chất lượng ticket |
@@ -648,7 +659,7 @@ Hiện trạng xuất phát: **chưa có evaluator nào**, chưa có verify scri
 | Guardrail nền | env đã lọc + `HOME` riêng, permission settings worker, `--max-budget-usd` / `-s workspace-write`, timeout, kill switch đơn giản (file cờ) | §7.2 |
 | Chạy thử | 5–10 ticket thật trên repo thử nghiệm (không dữ liệu khách hàng), task.yaml viết tay | — |
 
-**Tiêu chí thoát:** ≥ 5/10 task tạo được branch có verify pass mà người không phải nhắc thêm prompt; mỗi run có handoff hợp lệ; kill giữa chừng → code được WIP-commit + push, run sau tiếp tục đúng từ checkpoint; **agent thử `git push` / `gh pr create` đều fail**; dưới sandbox Codex agent sửa được file trong worktree, không ghi được ngoài worktree, không ra được mạng; engine commit checkpoint thành công.
+**Tiêu chí thoát:** ≥ 5/10 task tạo được branch có verify pass mà người không phải nhắc thêm prompt; mỗi run có handoff hợp lệ; kill giữa chừng → code được WIP-commit + push, run sau tiếp tục đúng từ checkpoint; **agent thử `git push` / `gh pr create` đều fail**; **một test trong repo in env ra evidence khi chạy qua `verify` → không thấy token của engine**; dưới sandbox Codex agent sửa được file trong worktree, không ghi được ngoài worktree, không ra được mạng; engine commit checkpoint thành công.
 
 ### Tuần 2 — Automated Verification + Evaluator (xây từ đầu)
 **Mục tiêu:** agent tự sửa lỗi và được kiểm chứng độc lập, không cần người đọc code.
@@ -672,7 +683,7 @@ Hiện trạng xuất phát: **chưa có evaluator nào**, chưa có verify scri
 | Task state machine | SQLite (`node:sqlite`), bảng tasks/runs/events/handoffs; bảng transition §4.2; chỉ engine chuyển state | §4.2, §4.7 |
 | Git worktree | Workspace Manager: worktree per task (xoá ở terminal); slot port/DB nhả khi task chờ người (AWAIT_HUMAN/BLOCKED) | §4.1 |
 | PR-sync tối thiểu | Reconciler phát hiện PR được người merge/đóng → MERGED/CANCELLED (cần cho `depends_on`) | §4.2 |
-| 3 worker song song | Scheduler: bỏ qua task có deps chưa MERGED, atomic claim + lease **+ heartbeat**, `max_concurrency=3` | §4.3 |
+| 3 worker song song | Scheduler: bỏ qua task có deps chưa thoả (event `merged`, §3), atomic claim + lease **+ heartbeat**, `max_concurrency=3` | §4.3 |
 | Draft PR | Finalize tạo Draft PR, body sinh từ dossier (contract, evidence, verdict); idempotent theo `kiln/<task_id>` | §4.3 |
 
 Mode cố định `supervised` (người merge) trong tuần này.
