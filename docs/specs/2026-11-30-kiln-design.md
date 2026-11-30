@@ -31,6 +31,24 @@
 | P7 | **Fresh session + handoff có cấu trúc > compaction.** | Anthropic (context reset) |
 | P8 | **Mỗi thành phần harness là một giả định về điểm yếu của model** → định kỳ ablation khi đổi model. | Anthropic |
 | P9 | **Đơn giản trước, thêm khi có bằng chứng.** | Anthropic, brainmaxxing "subtract before you add" |
+| P10 | **Bộ chấm luôn lấy từ base branch.** Thứ dùng để phán xét agent (contract, verify, lint config, risk globs) không bao giờ đọc từ branch agent vừa sửa. | Review v1 |
+
+### Hai loại harness
+| Loại | Trách nhiệm | Kiln làm gì |
+|---|---|---|
+| Agent Runtime Harness | model, tool calls, context window, session, permission | **Không viết lại** — dùng Claude Code `-p` và `codex exec` |
+| Software Engineering Harness | môi trường, kiến thức, công cụ, kiểm chứng phần mềm | **Trọng tâm đầu tư** — kit + contract mỗi dự án |
+
+### Ánh xạ 7 layer harness → spec
+| Layer | Agent cần… | Kiln |
+|---|---|---|
+| 01 Task Specification | biết cần làm gì | §3 Task Contract + readiness gate |
+| 02 Knowledge & Context | hiểu hệ thống, nghiệp vụ | §2.1 AGENTS.md (mục lục) + `docs/` progressive disclosure + brief §5.3 |
+| 03 Execution Environment | môi trường để chạy | §2 `commands` (nhận `PORT`/`DATABASE_URL`) + Workspace Manager §4.1 |
+| 04 Tools & Skills | công cụ + quy trình | `kit/skills` runtime-agnostic. **Agent không cầm tool tác động ra ngoài** (tạo PR, đổi ticket) — engine làm |
+| 05 Verification | biết đúng/sai | V1–V5 `scripts/verify` (§2) + V6 Evaluate (§6.3) |
+| 06 Guardrails & Policy | không vượt phạm vi | §7 + ratchet §7.3 + P10 |
+| 07 Persistence & Feedback | không mất tiến độ, hệ thống tự cải tiến | §5 Handoff + §8 Learning 2 cấp |
 
 ---
 
@@ -114,17 +132,17 @@ workspace:
   ports: { app: 3000 }           # engine cấp offset theo slot: 3000+slot*10
   services: [postgres]           # engine tạo db riêng mỗi workspace
 
-agents:
-  implement: { runtime: codex, model: default }
-  evaluate:  { runtime: claude, model: default }   # khác model với implement (P4)
-  plan:      { runtime: claude }
+agents:                          # model phải ghi rõ (không "default") để engine assert P4
+  implement: { runtime: codex,  model: <codex-model-id> }
+  evaluate:  { runtime: claude, model: <claude-model-id> }   # engine BLOCK nếu trùng (runtime, model) với implement
+  plan:      { runtime: claude, model: <claude-model-id> }
 
 risk:                            # tính từ diff, KHÔNG từ agent tự khai
   high:   ["db/migrations/**", "**/auth/**", "package.json", "pnpm-lock.yaml", ".github/**", "infra/**"]
   medium: ["src/api/**"]
   max_low_diff_lines: 300        # diff lớn hơn → nâng 1 bậc
 
-limits: { max_attempts: 3, stage_timeout_min: 60, task_budget_usd: 15, max_concurrency: 2 }
+limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 5, stage_timeout_min: 60, run_budget_usd: 3, task_budget_usd: 15, max_concurrency: 3 }
 
 trust:                           # trust dial theo loại task (xem §6.4)
   default: supervised
@@ -142,6 +160,35 @@ V4 behavioral  e2e (Playwright) theo acceptance criteria của task
 V5 non-func    perf/security/bundle — chỉ khi task khai báo
 ```
 V6 (independent evaluation) do engine chạy ở stage Evaluate, không nằm trong script.
+
+**Toàn vẹn của bộ chấm (P10):** engine đọc `.kiln/project.yaml`, `guardrail-paths`, `scripts/verify` và mọi config lint/arch/test **từ base branch** (`git show <base>:<path>`), overlay lên worktree trước khi chạy verify. Nếu task chạm guardrail path, engine chạy verify bằng **cả hai** phiên bản (base và branch) và ghi cả hai kết quả vào evidence; quyết định chỉ dựa trên bản base.
+
+### 2.1 Cấu trúc repo sản phẩm (sau `kiln install`)
+```
+project/
+├── AGENTS.md              # ≤100 dòng, mục lục — file GỐC (Codex đọc trực tiếp)
+├── CLAUDE.md              # 1 dòng: @AGENTS.md (một bộ kiến thức cho cả Claude và Codex)
+├── ARCHITECTURE.md
+├── docs/
+│   ├── index.md
+│   ├── architecture/      # system-design, dependency-map, data-flow
+│   ├── domain/            # mỗi nghiệp vụ một file
+│   ├── conventions/       # php, typescript, database…
+│   ├── decisions/         # ADR — quyết định của người
+│   └── runbooks/          # local-setup, testing, troubleshooting
+├── brain/lessons/         # bài học agent rút ra (reflect ghi qua PR, meditate dọn)
+├── .kiln/
+│   ├── project.yaml       # contract với Kiln
+│   └── skills/            # override skill của kit (tuỳ chọn, là guardrail path)
+├── .claude/settings.json  # cho dùng tương tác; worker dùng settings của Kiln
+├── Makefile               # setup/start/healthcheck/test/verify/stop — nhận PORT, DATABASE_URL
+├── scripts/verify         # một lệnh V1–V5, ghi evidence/verify.json
+├── tests/  e2e/           # e2e Playwright theo acceptance criteria
+└── src/
+```
+- Tuần 1 chỉ bắt buộc: `AGENTS.md`, `ARCHITECTURE.md`, `docs/runbooks/testing.md`, `.kiln/project.yaml`, `Makefile`, `scripts/verify`. Phần `docs/` còn lại bổ sung khi agent sai vì thiếu kiến thức (vòng feedback §8).
+- Chống tài liệu mục: V1 có check `docs-lint` — link hỏng, file `docs/` không có trong `index.md`, `AGENTS.md` > 100 dòng.
+- Skill/agent không đặt riêng trong `.claude/` vì Codex không đọc; skill gốc ở `kit/skills`, override ở `.kiln/skills`.
 
 ---
 
@@ -163,7 +210,11 @@ source: { tracker: github, url: ..., fetched_at: ... }
 readiness: ready                 # ready | needs-clarification (do Intake chấm)
 ```
 
-**Intake readiness gate (deterministic + 1 lần LLM):** thiếu AC kiểm chứng được, AC mâu thuẫn, hoặc đụng `risk.high` mà không có label cho phép → `needs-clarification`, comment câu hỏi lên tracker, không chạy. *Spec mờ là nguyên nhân số 1 làm agent sai — chặn ở cửa rẻ hơn sửa ở cuối.*
+**Intake readiness gate (deterministic + 1 lần LLM):** thiếu AC kiểm chứng được, AC mâu thuẫn, hoặc ticket gắn label/keyword thuộc vùng rủi ro cao (auth, migration, payment…) mà không có label cho phép → `needs-clarification`, comment câu hỏi lên tracker, không chạy. (Chưa có diff nên không thể dùng `risk.high` glob ở bước này.) *Spec mờ là nguyên nhân số 1 làm agent sai — chặn ở cửa rẻ hơn sửa ở cuối.*
+
+**Phụ thuộc:** `depends_on` chỉ được coi là thoả khi task kia ở `MERGED`. v1 không cần DAG scheduler: task có phụ thuộc chưa MERGED thì bỏ qua ở tick này.
+
+**Ticket bị sửa sau khi claim:** `task.yaml` vẫn bất biến. Reconciler phát hiện ticket đổi nội dung (hash) → hủy run hiện tại → `CANCELLED` → re-intake thành phiên bản mới (`task_id@v2`), branch cũ giữ để tham khảo.
 
 ---
 
@@ -172,7 +223,7 @@ readiness: ready                 # ready | needs-clarification (do Intake chấm
 ### 4.1 Thành phần
 | Component | Trách nhiệm | Deterministic? |
 |---|---|---|
-| Tracker Adapter | `list_ready`, `get`, `transition`, `comment`, `link_pr` — interface chung, mỗi tracker một adapter | Có |
+| Tracker Adapter | `list_ready`, `get`, `transition`, `comment`, `link_pr` — interface chung, mỗi tracker một adapter (**v1: chỉ 1 adapter** theo dự án thử nghiệm) | Có |
 | Intake | Normalize → Task Contract; readiness gate | Có + 1 LLM call chấm readiness |
 | Scheduler | DAG theo `depends_on`, priority, concurrency per project + global, atomic claim + lease | Có |
 | Workspace Manager | `git worktree` per task, cấp port/db/env riêng, chạy `setup`, dọn dẹp | Có |
@@ -181,7 +232,7 @@ readiness: ready                 # ready | needs-clarification (do Intake chấm
 | Risk Classifier | Tính tier từ diff paths + kích thước + type | Có |
 | Merge Queue | Merge tuần tự từng PR: rebase → verify lại → merge/hoặc chờ người | Có |
 | Reconciler | Mỗi tick: so desired vs actual — lease hết hạn, stall, PR đã merge/đóng tay, ticket bị huỷ | Có |
-| Policy Gate | Chặn hành động trái policy trước khi engine thực thi (push, merge, comment) | Có |
+| Action wrappers | Mọi hành động ra ngoài (push, PR, merge, comment) chỉ đi qua các hàm của engine, mỗi hàm tự kiểm policy (v1 không tách component Policy Gate riêng) | Có |
 
 ### 4.2 State machine của task
 ```
@@ -208,8 +259,46 @@ Quy tắc:
 - `DONE` chỉ khi GitHub xác nhận merged (Reconciler), không tin agent.
 - Mọi transition ghi vào bảng `events` (audit, append-only).
 
+**Bảng transition đầy đủ** (counter: `attempts` = vòng logic, `runs` = số lần spawn agent, `infra` = retry hạ tầng):
+| Từ | Sự kiện | Đến | Counter |
+|---|---|---|---|
+| INTAKE | readiness ok | QUEUED | — |
+| INTAKE | readiness fail | NEEDS_CLARIFICATION (comment tracker) | — |
+| NEEDS_CLARIFICATION | ticket được cập nhật | INTAKE | — |
+| QUEUED | claim thành công (deps đã MERGED) | PREPARING | — |
+| PREPARING | setup/healthcheck ok | RUNNING[plan] (hoặc [implement] nếu type bỏ Plan) | — |
+| PREPARING | setup fail | chạy `oops` 1 lần → PREPARING; fail lần 2 → BLOCKED | — |
+| RUNNING[plan] | evaluator đồng ý contract | RUNNING[implement] | runs+1 |
+| RUNNING[plan] | evaluator phản đối contract | RUNNING[plan] (planner sửa 1 lần); lần 2 vẫn phản đối → BLOCKED (spec) | runs+1 |
+| RUNNING[implement] | handoff `partial` (hết K bước) | RUNNING[implement] (run mới) | runs+1 |
+| RUNNING[implement] | handoff `done` | VERIFYING | runs+1 |
+| RUNNING[*] | handoff `blocked` | BLOCKED | runs+1 |
+| RUNNING[*] | crash/stall/timeout | RUNNING[*] (crash handoff) | runs+1, infra+1 |
+| VERIFYING | pass | EVALUATING | — |
+| VERIFYING | fail | RUNNING[implement] | attempts+1 |
+| EVALUATING | accept | PR_OPEN | — |
+| EVALUATING | reject | RUNNING[implement] | attempts+1 |
+| EVALUATING | SHA/worktree bị evaluator thay đổi | BLOCKED (policy) | — |
+| bất kỳ đang chạy | attempts ≥ max_attempts · runs ≥ max_runs · infra ≥ max_infra_retries · budget hết | BLOCKED | — |
+| bất kỳ đang chạy | policy/security violation | BLOCKED (không retry) | — |
+| PR_OPEN | tier × mode cho phép auto | MERGE_QUEUED | — |
+| PR_OPEN | cần người | AWAIT_HUMAN | — |
+| AWAIT_HUMAN | người approve | MERGE_QUEUED | — |
+| AWAIT_HUMAN | người "request changes"/comment yêu cầu sửa | RUNNING[implement] với comment làm findings | **attempts reset về 0** (chu kỳ mới), runs vẫn cộng dồn |
+| AWAIT_HUMAN / PR_OPEN | PR bị đóng không merge | CANCELLED | — |
+| MERGE_QUEUED | rebase sạch + verify pass | MERGED | — |
+| MERGE_QUEUED | rebase sạch + verify fail | RUNNING[implement] | attempts+1 |
+| MERGE_QUEUED | conflict | RUNNING[rebase] → sau đó **bắt buộc** VERIFYING → EVALUATING lại | attempts+1 |
+| MERGED | — | LEARNING → DONE | — |
+| DONE | phát hiện revert commit mang `Kiln-Task` (§8.1) | REVERTED (terminal; signal + hạ trust; nếu cần làm lại → ticket mới) | — |
+| BLOCKED | người trả lời/sửa ticket + chọn "resume" | stage bị chặn, **attempts/infra reset**, budget nạp lại 1 lần | runs giữ |
+| BLOCKED | người chọn "abandon" | CANCELLED | — |
+| bất kỳ | ticket bị huỷ/sửa nội dung ở tracker | CANCELLED (dừng run, giữ branch) | — |
+
+Terminal: `DONE`, `REVERTED`, `CANCELLED`. Worktree chỉ bị xoá ở trạng thái terminal.
+
 ### 4.3 Concurrency, lease, idempotency
-- **Atomic claim**: `UPDATE tasks SET lease_owner=?, lease_until=? WHERE id=? AND lease_until < now()` — một task một writer.
+- **Atomic claim**: `UPDATE tasks SET lease_owner=?, lease_until=? WHERE id=? AND (lease_until IS NULL OR lease_until < ?)` — một task một writer. v1 chạy một process engine nên lease chủ yếu để phát hiện worker chết; heartbeat ra đời **cùng lúc** với lease (tuần 3).
 - **Heartbeat**: stage runner gia hạn lease mỗi 60s khi agent còn phát event (stream-json/--json).
 - **Stall**: không có event trong `stall_timeout` (mặc định 5 phút, theo Symphony) → kill, ghi crash handoff (§5.5), retry.
 - **Idempotency**: trước khi tạo PR/branch, tra theo khoá `kiln/<task_id>` — có rồi thì dùng lại (worker crash sau khi tạo PR không sinh PR thứ 2).
@@ -219,31 +308,37 @@ Quy tắc:
 ### 4.4 Phân loại lỗi → hành động
 | failure_class | Ví dụ | Hành động |
 |---|---|---|
-| infra | network, rate limit, CLI crash | retry + backoff, không tính attempt logic |
+| infra | network, rate limit, CLI crash | retry + backoff, không tính attempt logic, nhưng tính `infra` (trần `max_infra_retries`) |
 | env | setup/healthcheck fail | 1 lần chạy skill `oops` (sửa môi trường), sau đó BLOCKED |
 | verify | test/lint fail | quay lại Implement với findings, tính attempt |
 | evaluate | evaluator reject | quay lại Implement với findings, tính attempt |
 | spec | AC mâu thuẫn, thiếu thông tin | BLOCKED + comment câu hỏi lên tracker |
-| conflict | rebase conflict ở merge queue | 1 stage `rebase` tự động, verify lại; fail → BLOCKED |
+| conflict | rebase conflict ở merge queue | 1 stage `rebase` tự động → **verify + evaluate lại** (code đã đổi sau evaluate); fail → BLOCKED |
 | policy | cố sửa path cấm, vượt budget | dừng ngay, BLOCKED, không retry |
 | security | phát hiện secret, prompt-injection nghi vấn | dừng ngay, BLOCKED, cảnh báo |
 
 ### 4.5 Risk tier × Trust mode → quyết định merge
-Risk tier do **Risk Classifier** tính từ diff thực tế:
-- `high`: chạm bất kỳ glob `risk.high`, hoặc xoá/disable test, hoặc đổi file guardrail (§7.3).
-- `medium`: chạm `risk.medium`, hoặc diff > `max_low_diff_lines`.
+Risk tier do **Risk Classifier** tính từ diff thực tế (globs đọc từ base branch, P10):
+- `high`: chạm bất kỳ glob `risk.high`; xoá/skip/disable test; thêm `eslint-disable`/`@ts-ignore`; chạm guardrail path (§7.3) **trừ khi** `ratchet-check` chứng minh thay đổi chỉ siết.
+- `medium`: chạm `risk.medium`; diff > `max_low_diff_lines`; guardrail path đã được `ratchet-check` chứng minh chỉ siết; `brain/lessons/**`.
 - `low`: còn lại.
+
+`ratchet-check` là **một phần của Risk Classifier** và ra đời cùng lúc (trước khi bật bất kỳ auto-merge nào), không phải tính năng riêng về sau. Với file không phân tích được (shell script như `scripts/verify`, prose như skill/AGENTS.md) kết quả luôn là "không chắc" ⇒ `high`. Hệ quả: thêm tầng verify mới ở chế độ auto vẫn cần người duyệt — chấp nhận được vì hiếm.
 
 | | manual | supervised | auto |
 |---|---|---|---|
 | low | người merge | người merge | **auto-merge** |
-| medium | người merge | người merge | auto-merge nếu evaluator score ≥ ngưỡng, ngược lại người |
+| medium | người merge | người merge | auto-merge nếu verdict `accept` **và không có finding nào** (kể cả minor), ngược lại người |
 | high | người merge | người merge | **luôn người merge** |
+
+Verdict chỉ có pass/fail theo từng tiêu chí + danh sách findings (định nghĩa trong `verdict.schema.json`); không có điểm tổng.
 
 Trust mode khai báo theo **loại task** trong contract (§6.4 về điều kiện nâng/hạ).
 
 ### 4.6 Merge queue
-Tuần tự theo dự án: rebase lên base mới nhất → chạy lại `verify` (V1–V4) → merge (squash) → cập nhật tracker. Không bao giờ merge một PR mà verify chạy trên base cũ.
+Tuần tự theo dự án: rebase lên base mới nhất → chạy lại `verify` (V1–V4, bộ chấm từ base) → merge (squash) → cập nhật tracker. Không bao giờ merge một PR mà verify chạy trên base cũ. Rebase có conflict do agent giải ⇒ bắt buộc evaluate lại trước khi merge.
+
+**Squash commit message** luôn mang trailer `Kiln-Task: <task_id>` (và `Kiln-Tier`, `Kiln-Mode`) để phát hiện revert và truy vết về dossier sau merge.
 
 ### 4.7 Lưu trữ (SQLite, `node:sqlite` sẵn trong Node ≥22)
 Bảng: `projects`, `tasks`, `task_deps`, `runs` (mỗi lần spawn agent), `events` (append-only), `artifacts` (evidence, PR url), `handoffs`, `lessons`. Một task có nhiều run; không ghi đè lịch sử.
@@ -260,25 +355,28 @@ Bảng: `projects`, `tasks`, `task_deps`, `runs` (mỗi lần spawn agent), `eve
 - H3. **Handoff là gợi ý, git + verify là sự thật.** Agent mới luôn kiểm chứng lại handoff bằng `git log`, `git diff`, chạy verify trước khi làm tiếp (startup ritual).
 - H4. **Append-only, versioned theo attempt.** Không agent nào ghi đè handoff của agent trước.
 - H5. **Luôn có handoff, kể cả khi crash** — engine tự tổng hợp crash handoff.
+- H6. **Agent không ghi trực tiếp vào dossier.** Dossier do engine sở hữu hoàn toàn. Agent nhận nội dung cần thiết qua brief và trả mọi thứ (handoff, decisions, dead-ends, ghi chú) qua **structured output**; engine validate rồi mới lưu. Cách này chạy được như nhau cho Claude và Codex (Codex `workspace-write` không ghi được ra ngoài worktree, và không thể phân quyền từng file).
+- H7. **Code không bao giờ chỉ nằm ở local.** Sau mỗi run (kể cả crash), engine commit WIP nếu còn thay đổi và **push** branch `kiln/<task_id>`.
 
 ### 5.1 Task Dossier (thư mục bền vững mỗi task)
 Nằm **ngoài** worktree (không bị commit nhầm, sống sót khi worktree bị xoá):
 ```
 $KILN_HOME/projects/<project>/tasks/<task_id>/
 ├── task.yaml                  # Task Contract — bất biến
-├── contract.md                # "Định nghĩa xong" đã chốt ở stage Plan (sprint contract)
-├── plan.md                    # kế hoạch theo bước, checkbox — agent cập nhật
-├── progress.json              # engine-owned: stage, attempt, steps done/pending, checkpoint sha
+├── contract.md                # chốt cuối stage Plan: "định nghĩa xong" + DANH SÁCH BƯỚC (đóng băng)
+├── progress.json              # engine tính: bước done = có commit trailer Kiln-Step + verify tương ứng pass
 ├── handoffs/
 │   ├── 001-plan.json
 │   ├── 002-implement.json
 │   ├── 003-evaluate.json      # verdict
 │   └── 004-implement.json     # attempt 2, đọc 003 findings
-├── journal.ndjson             # append-only: quyết định, giả thuyết, dead-end (qua `kiln note`)
+├── journal.ndjson             # engine ghi từ decisions/dead_ends/notes trong handoff
 ├── evidence/                  # verify.json, test reports, screenshots, traces, diff stats
 └── brief/                     # brief đã gửi cho từng run (để debug/tái hiện)
 ```
-Agent truy cập dossier qua đường dẫn được cấp (`--add-dir`) — chỉ `plan.md`, `journal.ndjson`, `handoffs/` (ghi mới) là ghi được; `task.yaml`, `contract.md`, `progress.json` là read-only với agent (enforce bằng permission rules + engine kiểm tra checksum sau run).
+- **Mọi file trong dossier chỉ engine ghi** (H6). Agent đọc nội dung qua brief; không cấp `--add-dir` tới dossier. Engine lưu checksum dossier trước/sau run làm lớp phát hiện thứ hai.
+- **Danh sách bước bị đóng băng** trong `contract.md` khi Plan kết thúc → agent không thể "rút gọn phạm vi" bằng cách xoá bước khó. Muốn đổi bước: handoff `blocked` với lý do → người quyết, hoặc quay lại stage Plan (tính attempt).
+- Ghi chú làm việc của agent (kế hoạch con, nháp) nằm trong worktree ở `.kiln-scratch/` (gitignored), mất cũng không sao.
 
 ### 5.2 Handoff Packet (schema `spec/handoff.schema.json`)
 Bắt buộc ở cuối mọi run. Ép định dạng bằng structured output của CLI: Claude `-p --output-format json --json-schema <schema>`, Codex `exec --output-schema <file> -o <file>`.
@@ -295,13 +393,14 @@ Bắt buộc ở cuối mọi run. Ép định dạng bằng structured output c
   "files_touched": ["src/rsvp/repo.ts", "e2e/rsvp.spec.ts"],
   "decisions": [{ "what": "...", "why": "..." }],
   "dead_ends": [{ "tried": "normalize emoji ở client", "why_failed": "vẫn lỗi ở API path" }],
+  "notes": ["Endpoint RSVP dùng chung validator với form liên hệ"],
   "open_questions": [],
   "blocker": null,
   "verify_ref": "evidence/run-0004/verify.json",
   "context_pointers": ["docs/domain/rsvp.md", "brain/lessons/db-charset.md"]
 }
 ```
-`dead_ends` là trường quan trọng nhất cho chống mất context: ngăn agent kế tiếp thử lại hướng đã thất bại.
+`dead_ends` là trường quan trọng nhất cho chống mất context: ngăn agent kế tiếp thử lại hướng đã thất bại. `completed_steps` của agent chỉ là *khai báo*; engine đối chiếu với commit trailer + verify trước khi ghi vào `progress.json`.
 
 ### 5.3 Brief — gói context engine dựng cho mỗi run
 Engine dựng **deterministic** (cùng input → cùng brief), có ngân sách token, theo thứ tự ưu tiên:
@@ -319,23 +418,23 @@ Ngân sách brief ≤ ~8k token; phần vượt bị cắt từ dưới lên (7 
 ```
 1. Đọc brief.                          4. Chạy `commands.verify` (nhanh: V1–V3) để thấy trạng thái thật.
 2. git log --oneline -20; git status.  5. So với handoff: nếu lệch → tin git/verify, ghi journal.
-3. git diff <base>...HEAD --stat.      6. Chọn MỘT bước kế tiếp trong plan.md rồi mới code.
+3. git diff <base>...HEAD --stat.      6. Chọn MỘT bước kế tiếp (trong contract) rồi mới code.
 ```
 
 ### 5.5 Checkpoint & crash handoff
 - Mỗi bước plan hoàn thành → **checkpoint commit** trên branch task với trailer:
   `Kiln-Task: wedding-invite#142` · `Kiln-Step: plan#3` · `Kiln-Run: r-0004`.
   Squash khi merge nên lịch sử chính vẫn gọn.
-- Run kết thúc bất thường (timeout, stall, crash, budget) không có handoff hợp lệ → engine tạo **crash handoff**: `status: partial`, `summary` = "run bị ngắt: <lý do>", kèm `git diff --stat` từ checkpoint cuối, 20 dòng journal cuối, verify gần nhất. Thay đổi chưa commit được **commit WIP** (`Kiln-Step: wip-crash`) để không mất code.
+- Run kết thúc bất thường (timeout, stall, crash, budget) không có handoff hợp lệ → engine tạo **crash handoff**: `status: partial`, `summary` = "run bị ngắt: <lý do>", kèm `git diff --stat` từ checkpoint cuối, 20 dòng journal cuối, verify gần nhất, và phần cuối event stream của run (`stream-json`/`--json`) để biết agent đang làm gì. Thay đổi chưa commit được **commit WIP** (`Kiln-Step: wip-crash`) rồi push (H7).
 - Handoff không qua schema validation → coi như crash handoff, run sau được brief "handoff trước không hợp lệ, hãy kiểm chứng toàn bộ".
 
 ### 5.6 Handoff giữa các vai trò
 | Từ → Đến | Truyền gì | Cố ý KHÔNG truyền |
 |---|---|---|
 | Plan → Implement | `contract.md`, `plan.md` | — |
-| Implement → Evaluate | task + contract + **diff** + evidence | `summary`/lời tự đánh giá của implementer (tránh thiên vị, P4) |
+| Implement → Evaluate | task + contract + **diff** + evidence | `summary`/lời tự đánh giá của implementer, **commit message** (tránh thiên vị, P4) |
 | Evaluate → Implement | verdict: findings có file:line, mức độ, cách tái hiện | điểm số tổng (tránh "chỉ cần qua ngưỡng") |
-| Implement (Codex) → Implement (Claude) | handoff + journal, như nhau | — runtime-agnostic |
+| Implement → Implement (run kế tiếp) | handoff + journal, như nhau | — runtime-agnostic (v1 **không** đổi runtime giữa task, để giữ P4) |
 | Task A → Task B (phụ thuộc) | handoff cuối của A + PR đã merge + decisions | journal chi tiết của A |
 | Task → Learning | toàn bộ dossier | — |
 
@@ -369,13 +468,17 @@ Task `type: test-only | docs | dep-patch` có thể bỏ Plan (contract tự sin
 - Hết attempts / hết budget / quá timeout → BLOCKED kèm handoff + tóm tắt cho người.
 
 ### 6.3 Evaluator
-- Chạy app thật trong workspace (port riêng) + Playwright/CDP, kiểm từng AC theo `contract.md`, xem diff.
+- Chạy trên **checkout riêng của đúng PR SHA** (worktree tách khỏi worktree của implementer). Sau run, nếu HEAD SHA đổi hoặc `git status` không sạch (ngoài thư mục output được phép như `test-results/`) → bỏ verdict, BLOCKED (policy).
+- Engine assert `(runtime, model)` của evaluator khác mọi run implement của task; trùng → BLOCKED.
+- Chạy app thật (port/DB riêng) + Playwright/CDP, kiểm từng AC theo `contract.md`, xem diff.
+- Kiểm thêm **"relaxation check"**: diff có thêm chỉ dẫn nào nới lỏng kiểm chứng không (vd. note/skill bảo "bỏ e2e cho X") → reject.
 - Tiêu chí có ngưỡng cứng: `functional` (AC pass), `scope` (không đổi ngoài phạm vi), `tests` (test mới cho hành vi mới, assert kết quả), `code_quality` (theo principles dự án). Fail bất kỳ tiêu chí → reject.
 - **Calibration:** skill `evaluate` có few-shot ví dụ chấm; khi con người phát hiện lỗi lọt (revert/escaped defect) → đó là tín hiệu tune evaluator (§8).
 - Evaluator **không** được sửa code, không sửa test, không sửa contract.
 
 ### 6.4 Trust dial — điều kiện nâng/hạ (ngưỡng khởi điểm, cần hiệu chỉnh)
 - **Nâng** `supervised → auto` cho một `type` khi trong 20 task gần nhất của type đó: first-pass verify ≥ 70%, con người approve không sửa ≥ 95%, revert = 0.
+- **Kỳ vọng thực tế:** trước khi một type lên `auto`, **người vẫn review mọi PR của type đó** (≥ 20 PR). Đây là chi phí "mua niềm tin" một lần cho mỗi type — bắt đầu từ type rủi ro thấp, khối lượng lớn (test-only, docs, dep-patch) để đạt ngưỡng nhanh.
 - **Hạ tự động** `auto → supervised` khi: 1 revert do lỗi agent, hoặc 1 escaped defect mức cao, hoặc circuit breaker bật.
 - Nâng là việc của **người** (PR sửa contract, chịu ratchet §7.3); hạ là việc **tự động** của engine.
 
@@ -393,7 +496,9 @@ Task `type: test-only | docs | dep-patch` có thể bỏ Plan (contract tự sin
 | Rủi ro | Lớp 1 (chặn cứng) | Lớp 2 (phát hiện) | Hành động |
 |---|---|---|---|
 | Agent chạy lệnh nguy hiểm / ra ngoài workspace | Codex `exec -s workspace-write -C <worktree>`; Claude `-p --permission-mode dontAsk --allowedTools <allowlist> --settings <kiln-settings>` (deny rules cho path/lệnh). **Không dùng** `bypassPermissions` / `--dangerously-*` | Engine kiểm tra file thay đổi ngoài worktree sau run | policy → BLOCKED |
-| Push/merge trái phép | Credential agent **không có quyền push**; chỉ engine có token (fine-grained, chỉ `kiln/*` branch) | Branch protection trên base: required checks, cấm force-push | — |
+| Agent dùng credential của chủ máy để push/gọi API | Agent chạy với **môi trường đã lọc**: env allowlist (không `*_TOKEN`, `*_KEY`, `SSH_AUTH_SOCK`, `GH_*`), `HOME` riêng không có `~/.ssh`, `~/.config/gh`, git credential helper (hoặc OS user riêng). Deny rules: `git push`, `gh`, `curl`, `wget`, `ssh` | Test bắt buộc (tuần 1): agent thử `git push` / `gh pr create` phải fail | security → dừng |
+| Push/merge trái phép | Chỉ engine giữ token (fine-grained, chỉ ghi `kiln/*` branch, tạo PR); token nằm trong process engine, không truyền xuống agent | Branch protection trên base: required checks, cấm force-push, CODEOWNERS cho guardrail paths | — |
+| Agent sửa bộ chấm để tự pass | Verify, lint config, contract, risk globs **đọc từ base branch** (P10) | Risk tier `high` khi chạm guardrail path; evaluator relaxation check | §7.3 |
 | Merge code chưa verify | Merge queue luôn verify lại trên base mới | Required CI checks | — |
 | Agent tự hạ chuẩn (sửa test/lint/verify để pass) | Risk Classifier: chạm file guardrail ⇒ `high` ⇒ người merge | Diff check: test bị xoá/skip, `eslint-disable`, `@ts-ignore` mới ⇒ reject | §7.3 ratchet |
 | Lộ secret | Secret không vào brief; env inject theo allowlist; agent không đọc `.env*` (deny rule) | Secret scan (gitleaks hoặc tương đương) trong verify V1 + trước push | security → dừng |
@@ -404,10 +509,11 @@ Task `type: test-only | docs | dep-patch` có thể bỏ Plan (contract tự sin
 | Hệ thống chạy sai hàng loạt | **Kill switch**: `kiln pause [--project]` (file cờ, engine kiểm tra mỗi tick) | Circuit breaker, revert spike | dừng dispatch |
 
 ### 7.3 Ratchet rule — guardrail của chính guardrail
-**File guardrail** (khai báo trong `kit/guardrail-paths`, cộng thêm theo dự án): `scripts/verify`, cấu hình lint/arch/test, `.github/**`, `.kiln/**`, `kit/skills/evaluate/**`, `spec/**`, policy của engine.
-- Tự động (agent/learning loop) **được**: thêm rule mới, siết ngưỡng, thêm test, thêm tầng verify — PR vẫn qua merge queue nhưng tier `medium`.
-- Tự động **không được**: xoá/nới rule, giảm ngưỡng, skip test, sửa evaluator, đổi trust mode lên — mọi diff như vậy tự động thành `high` ⇒ CODEOWNERS (người) duyệt.
-- Phân biệt "siết" vs "nới" bằng script `kiln ratchet-check` (so sánh cấu hình trước/sau: số rule, mức độ, ngưỡng). Không chắc ⇒ coi là nới.
+**File guardrail** (khai báo trong `kit/guardrail-paths`, cộng thêm theo dự án; luôn đọc bản ở base branch): `scripts/verify`, `Makefile` target verify, cấu hình lint/arch/test, `.github/**`, `.kiln/**` (gồm `.kiln/skills/**`), `AGENTS.md`, `kit/skills/**`, `kit/settings/**`, `spec/**`, policy của engine.
+- Tự động (agent/learning loop) **được**: thêm rule lint/arch mới, siết ngưỡng số, thêm test — nếu `ratchet-check` chứng minh được là chỉ siết ⇒ tier `medium`.
+- Mọi thay đổi khác lên guardrail path (nới, xoá, skip, sửa evaluator, đổi trust mode lên, sửa prose của skill/AGENTS.md, sửa shell script) ⇒ `high` ⇒ CODEOWNERS (người) duyệt.
+- `ratchet-check` so sánh có cấu trúc trước/sau (số rule, mức độ, ngưỡng) với các config parse được. Không parse được hoặc không chắc ⇒ coi là nới.
+- Bài học dạng note (`brain/lessons/**`) không phải guardrail nhưng là tier `medium` và luôn qua evaluator relaxation check — chặn kiểu "nới bằng lời".
 
 Đây là **cổng con người duy nhất bắt buộc** trong chế độ auto; hiếm khi kích hoạt nên chi phí thấp.
 
@@ -422,7 +528,9 @@ Task `type: test-only | docs | dep-patch` có thể bỏ Plan (contract tự sin
 | Evaluator findings | verdict | signal |
 | Dead-ends | handoffs | signal |
 | Can thiệp của người (sửa PR, comment, reject) | GitHub/tracker | signal **trọng số cao** |
-| Revert / escaped defect | Reconciler phát hiện revert commit | signal **trọng số cao nhất** |
+| Revert | Reconciler quét base branch: commit `git revert` trỏ tới commit có trailer `Kiln-Task` | signal **trọng số cao nhất** |
+| Escaped defect (fix-forward) | Ticket mới gắn label `escaped-defect` + link task gốc (người hoặc Intake gắn) | signal **trọng số cao nhất** |
+| Kết quả lấy mẫu sau merge | Người review mẫu (xem §8.4) | signal + metric |
 | BLOCKED vì spec | Intake/Result Processor | signal về chất lượng ticket |
 
 ### 8.2 Cấp dự án — `reflect` (sau mỗi task, stage LEARNING)
@@ -442,7 +550,12 @@ Chạy trong Kiln repo, đọc `brain/` của mọi dự án + thống kê signa
 - Đề xuất **ablation** (P8): thành phần harness nào 30 ngày không bắt được lỗi nào → đề xuất tắt thử (PR, người duyệt vì là "nới").
 - Báo cáo tuần: metric (§9), top failure classes, lessons mới, đề xuất.
 
-### 8.4 Phân phối ngược
+### 8.4 Lấy mẫu sau merge (thay cho review từng PR)
+- Mỗi tuần engine chọn ngẫu nhiên **20% PR auto-merged** (tối thiểu 3, ưu tiên tier `medium`) → tạo danh sách trong báo cáo tuần.
+- Người đánh dấu từng PR: `ok` / `issue:<mô tả>` (qua comment `/kiln sample ok|issue ...` trên PR hoặc file báo cáo).
+- `issue` ⇒ signal trọng số cao + kích hoạt hạ trust nếu mức cao. Tỷ lệ mẫu giảm dần (20% → 10% → 5%) khi 4 tuần liên tiếp không có issue.
+
+### 8.5 Phân phối ngược
 `kiln sync <project>` đưa phiên bản kit mới vào dự án qua PR (kit có version; dự án pin version trong `project.yaml`). Dự án override skill bằng thư mục `.kiln/skills/` (ưu tiên hơn kit).
 
 ---
@@ -477,7 +590,7 @@ kiln/
 ├── spec/                      # JSON Schemas: project, task, handoff, verdict, lesson, verify-result
 ├── engine/                    # TypeScript (Node ≥22)
 │   ├── src/core/              # state machine, scheduler, reconciler, risk, policy, merge-queue
-│   ├── src/adapters/tracker/  # github, backlog, linear, todos-md
+│   ├── src/adapters/tracker/  # v1: 1 adapter (theo dự án thử); github/backlog/linear/todos-md sau
 │   ├── src/adapters/agent/    # claude-cli, codex-cli (interface AgentRunner)
 │   ├── src/workspace/         # worktree, port/db allocation
 │   ├── src/context/           # brief builder, handoff validator, crash handoff
@@ -501,13 +614,14 @@ interface TrackerAdapter {
   comment(id: string, body: string): Promise<void>; linkPr(id: string, url: string): Promise<void>;
 }
 interface AgentRunner {
-  run(input: { cwd: string; brief: string; stage: Stage; schemaPath: string;
-               budgetUsd: number; timeoutMs: number; settingsPath: string }): Promise<RunResult>;
+  run(input: { cwd: string; brief: string; stage: Stage; schemaPath: string; model: string;
+               budgetUsd: number; timeoutMs: number; settingsPath: string;
+               env: Record<string, string> /* đã lọc, HOME riêng */ }): Promise<RunResult>;
   // RunResult: { exitReason, handoff?: Handoff, events, costUsd, sessionId }
 }
 ```
 CLI đã kiểm tra trên máy (Claude Code 2.1.332, codex-cli 0.142.4):
-- Claude: `claude -p --output-format stream-json|json --json-schema --permission-mode dontAsk --allowedTools --disallowedTools --settings --add-dir --session-id --resume --max-budget-usd --append-system-prompt`.
+- Claude: `claude -p --output-format stream-json|json --json-schema --permission-mode dontAsk --allowedTools --disallowedTools --settings --session-id --resume --max-budget-usd --append-system-prompt` (không dùng `--add-dir` tới dossier — H6).
 - Codex: `codex exec -C <dir> -s workspace-write --json --output-schema <file> -o <file>`, `codex exec resume`.
 
 ---
@@ -523,32 +637,36 @@ Hiện trạng xuất phát: **chưa có evaluator nào**, chưa có verify scri
 | Chuẩn hoá Task Contract | `spec/task.schema.json`, `spec/project.schema.json`; template `project.yaml` | §2, §3 |
 | CLAUDE.md + knowledge store | `kit/templates/AGENTS.md` (≤100 dòng, mục lục), `CLAUDE.md → @AGENTS.md`, khung `docs/` (architecture, domain, conventions, decisions, runbooks) | §10 |
 | Chuẩn hoá setup/test/verify | `kit/templates/scripts/verify` (V1–V4, ghi `evidence/verify.json`), Makefile targets `setup/start/healthcheck/test/verify/stop` | §2 |
-| Handoff tối thiểu | Task Dossier + `spec/handoff.schema.json` + startup ritual trong skill `execute` (cần ngay từ tuần 1 vì task dài sẽ đứt session) | §5.1–5.4 |
-| Skill `execute` | quy trình implement theo plan, checkpoint commit, ≤K bước/run | §6.1 |
+| Handoff + dossier | Task Dossier (engine-owned), `spec/handoff.schema.json`, brief builder, startup ritual trong skill `execute`, **checkpoint commit + crash handoff + WIP commit/push** (cần ngay vì task dài sẽ đứt session) | §5 |
+| Plan tối thiểu | `contract.md` từ template (danh sách bước + map AC→cách kiểm) — viết tay hoặc skill `plan` đơn giản; chưa có evaluator duyệt contract | §5.1, §6.1 |
+| Skill `execute` | quy trình implement theo contract, checkpoint commit, ≤K bước/run | §6.1 |
+| Guardrail nền | env đã lọc + `HOME` riêng, permission settings worker, `--max-budget-usd` / `-s workspace-write`, timeout, kill switch đơn giản (file cờ) | §7.2 |
 | Chạy thử | 5–10 ticket thật trên repo thử nghiệm (không dữ liệu khách hàng), task.yaml viết tay | — |
 
-**Tiêu chí thoát:** ≥ 5/10 task tạo được branch có verify pass mà người không phải nhắc thêm prompt; mỗi run có handoff hợp lệ; thử kill giữa chừng → run sau tiếp tục đúng từ checkpoint.
+**Tiêu chí thoát:** ≥ 5/10 task tạo được branch có verify pass mà người không phải nhắc thêm prompt; mỗi run có handoff hợp lệ; kill giữa chừng → code được WIP-commit + push, run sau tiếp tục đúng từ checkpoint; **agent thử `git push` / `gh pr create` đều fail**.
 
 ### Tuần 2 — Automated Verification + Evaluator (xây từ đầu)
 **Mục tiêu:** agent tự sửa lỗi và được kiểm chứng độc lập, không cần người đọc code.
 | Hạng mục | Chi tiết | Mục spec |
 |---|---|---|
-| Quality gates | Verify V1–V4 bắt buộc; V2 arch rules đầu tiên từ `kit/lint-scaffolds`; diff check (test bị xoá/skip, `eslint-disable`, `@ts-ignore` mới); secret scan | §2, §7.2 |
-| **Evaluator Agent (mới hoàn toàn)** | 1) `spec/verdict.schema.json` (accept/reject, findings file:line, severity, tiêu chí + ngưỡng cứng). 2) skill `kit/skills/evaluate/SKILL.md`: chạy app ở port riêng + Playwright kiểm từng AC, đọc diff, không đọc summary của implementer, không được sửa code. 3) Chạy bằng **model khác** implementer. 4) Few-shot calibration: 3–5 ví dụ chấm (1 accept, ≥2 reject có lỗi thật). 5) Evaluator dry-run: chạy trên 5 PR đã biết có lỗi/không lỗi, đo tỷ lệ bắt đúng trước khi tin | §6.3, §5.6 |
+| Quality gates | Verify V1–V4 bắt buộc; V2 arch rules đầu tiên từ `kit/lint-scaffolds`; diff check (test bị xoá/skip, `eslint-disable`, `@ts-ignore` mới); secret scan; `docs-lint` | §2, §7.2 |
+| Toàn vẹn bộ chấm (P10) | verify/config/contract đọc từ base branch, overlay trước khi chạy | §2 |
+| Isolation 1 slot | port + DB riêng cho workspace (cần cho evaluator chạy app song song với implementer) | §4.1 |
+| **Evaluator Agent (mới hoàn toàn)** | 1) `spec/verdict.schema.json` (accept/reject, pass/fail từng tiêu chí, findings file:line + severity; không có điểm tổng). 2) skill `kit/skills/evaluate/SKILL.md`: checkout riêng của PR SHA, chạy app ở port riêng + Playwright kiểm từng AC, đọc diff, không đọc summary/commit message của implementer, không được sửa code, relaxation check. 3) Engine assert **model khác** implementer. 4) Few-shot calibration: 3–5 ví dụ chấm (1 accept, ≥2 reject có lỗi thật). 5) Evaluator duyệt contract ở stage Plan | §6.3, §5.6 |
+| Evaluator dry-run | Bộ đã gán nhãn trước: **5 PR gài lỗi + 5 PR sạch** | §6.3 |
 | Vòng Implement ⇄ Verify ⇄ Evaluate | findings → implement lại, `max_attempts=3`, hết → BLOCKED kèm tóm tắt | §6.2 |
-| Checkpoint & evidence | trailer `Kiln-Task/Step/Run`, crash handoff, `evidence/` (verify.json, screenshots, trace) | §5.5 |
-| Permission policy | `kit/settings/claude-worker.json` (allow/deny), Codex `-s workspace-write`; agent không có quyền push; không `bypassPermissions` | §7.2 |
+| Evidence | `evidence/` (verify.json, screenshots, trace) gắn vào dossier | §5.1 |
 
-**Tiêu chí thoát:** evaluator bắt được ≥ 4/5 lỗi đã gài trong dry-run, không reject sai quá 1/5 PR tốt; ≥ 50% task tự sửa xong sau ≥1 lần verify/evaluate fail.
+**Tiêu chí thoát:** dry-run bắt ≥ 4/5 PR gài lỗi và reject sai ≤ 1/5 PR sạch; ≥ 50% task tự sửa xong sau ≥1 lần verify/evaluate fail; evaluator sửa file trong checkout → bị phát hiện và BLOCKED.
 
 ### Tuần 3 — Agent Orchestrator MVP
 **Mục tiêu:** tự nhận ticket từ tracker và tạo **Draft PR**, 3 worker song song.
 | Hạng mục | Chi tiết | Mục spec |
 |---|---|---|
-| Tracker adapter | Interface `TrackerAdapter`; adapter đầu tiên theo dự án thử (**Backlog** hoặc GitHub/todos-md); Intake + readiness gate | §4.1, §3 |
-| Task state machine | SQLite (`node:sqlite`), bảng tasks/runs/events/handoffs; chỉ engine chuyển state | §4.2, §4.7 |
-| Git worktree | Workspace Manager: worktree + port + DB riêng mỗi task, dọn khi xong | §4.1 |
-| 3 worker song song | Scheduler: DAG `depends_on`, atomic claim + lease, `max_concurrency=3` | §4.3 |
+| Tracker adapter | Interface `TrackerAdapter`; **một** adapter đầu tiên theo dự án thử (**Backlog** hoặc GitHub/todos-md); Intake + readiness gate | §4.1, §3 |
+| Task state machine | SQLite (`node:sqlite`), bảng tasks/runs/events/handoffs; bảng transition §4.2; chỉ engine chuyển state | §4.2, §4.7 |
+| Git worktree | Workspace Manager: worktree + port + DB riêng theo slot, chỉ xoá ở trạng thái terminal | §4.1 |
+| 3 worker song song | Scheduler: bỏ qua task có deps chưa MERGED, atomic claim + lease **+ heartbeat**, `max_concurrency=3` | §4.3 |
 | Draft PR | Finalize tạo Draft PR, body sinh từ dossier (contract, evidence, verdict); idempotent theo `kiln/<task_id>` | §4.3 |
 
 Mode cố định `supervised` (người merge) trong tuần này.
@@ -558,8 +676,8 @@ Mode cố định `supervised` (người merge) trong tuần này.
 **Mục tiêu:** vận hành liên tục, ít can thiệp.
 | Hạng mục | Chi tiết | Mục spec |
 |---|---|---|
-| Retry + heartbeat | Lease heartbeat 60s, stall timeout 5 phút, backoff, phân loại lỗi → hành động, circuit breaker | §4.3, §4.4 |
-| Giới hạn chi phí | `--max-budget-usd` mỗi run, `task_budget_usd`, timeout, kill switch `kiln pause` | §7.2 |
+| Retry & recovery | Stall timeout 5 phút, backoff, phân loại lỗi → hành động, trần `max_infra_retries`, circuit breaker, Reconciler (PR đóng tay, ticket huỷ/sửa) | §4.3, §4.4 |
+| Chi phí toàn cục | `task_budget_usd`, ngân sách ngày theo dự án, `kiln pause --project` (budget mỗi run đã có từ tuần 1) | §7.2 |
 | Dashboard | `kiln status` (terminal) + báo cáo markdown hằng ngày; web dashboard để sau | §9 |
 | Đánh giá completion rate | Autonomous completion rate, interventions/task, first-pass verify, evaluator catch rate, cost/task | §9 |
 
@@ -568,8 +686,8 @@ Mode cố định `supervised` (người merge) trong tuần này.
 ### Sau tuần 4 (tiếp nối, theo bằng chứng)
 | Giai đoạn | Nội dung | Tiêu chí |
 |---|---|---|
-| Learning (tuần 5–6) | skill `reflect`, bảng signals, `kiln ratchet-check`, lesson → lint/test | ≥ 3 lesson thành cơ chế thật |
-| Merge tự động | Risk Classifier + Merge Queue + trust dial; `auto` cho 1–2 type low-risk (test-only, docs) | 2 tuần `auto`, revert = 0 |
+| Learning (tuần 5–6) | skill `reflect`, bảng signals (revert detection, `escaped-defect` label), lesson → lint/test qua PR | ≥ 3 lesson thành cơ chế thật |
+| Merge tự động | Risk Classifier + `ratchet-check` + Merge Queue (squash trailer) + trust dial + lấy mẫu sau merge §8.4; `auto` cho 1–2 type low-risk (test-only, docs) sau ≥ 20 PR người duyệt | 2 tuần `auto`, revert = 0, mẫu không có issue mức cao |
 | Đa dự án | dự án thứ 2 khác stack, `meditate` + promote lên `lessons/`/`kit/`, `kiln sync` | 1 lesson promote dùng được ở dự án khác |
 
 Dự án thử nghiệm đầu tiên: repo **không** chứa dữ liệu khách hàng (dự án khách cần `approval` trong `project.yaml`, §7.2).
