@@ -48,6 +48,12 @@ Run every lens and report each one, even if it is clean.
    - Each P1 guarantee needs a concrete acceptance test in the roadmap.
    - Name any missing test.
 
+## Convergence and stopping
+- Tag each finding as **introduced** (caused by the latest diff, see `git diff` or the last commit) or **pre-existing**.
+- Mechanisms listed under a "Spike — phải chứng minh" heading are hypotheses to be proven. They are not findings unless the spec relies on them normatively elsewhere, or the official docs or a repro show they cannot work.
+- A P2 already listed under "Giới hạn đã biết" or deferred to a named week counts as accounted for. Do not report it again.
+- The spec passes when there are no P1 findings and every P2 is either fixed or accounted for. In that case, end with `ZERO FINDINGS`.
+
 ## Rules
 - Only report defects that would cause wrong behavior when implemented. Do not report style, wording or translation.
 - Each finding must include:
