@@ -1,0 +1,37 @@
+{
+  "title": "Kiln plan (task contract draft)",
+  "description": "Structured output of the plan stage (spec 6.1). The engine renders contract.md from it. Strict subset: passed to claude --json-schema and codex exec --output-schema. Step ids look like plan#1 and are what handoff completed_steps refer to.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id", "definition_of_done", "steps", "ac_map"],
+  "properties": {
+    "task_id": { "type": "string" },
+    "definition_of_done": { "type": "string" },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "description"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "ac_map": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["criterion", "verification", "step_ids"],
+        "properties": {
+          "criterion": { "type": "string" },
+          "verification": { "type": "string" },
+          "step_ids": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

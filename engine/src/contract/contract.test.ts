@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { ContractError, loadHandoff, loadPlan, loadProject, loadTask, loadVerifyResult } from "./index.ts";
+import type { Handoff, Plan } from "./index.ts";
+
+const spec = readFileSync(new URL("../../../docs/specs/2026-11-30-kiln-design.md", import.meta.url), "utf8");
+
+/** First fenced block of `lang` after the heading that starts with `heading`. */
+function specBlock(heading: string, lang: string): string {
+  const at = spec.indexOf(`\n${heading}`);
+  assert.ok(at >= 0, `heading ${heading} not found in spec`);
+  const open = spec.indexOf("```" + lang + "\n", at);
+  assert.ok(open >= 0, `no ${lang} block after ${heading}`);
+  const start = open + lang.length + 4;
+  return spec.slice(start, spec.indexOf("\n```", start));
+}
+
+function throwsContract(fn: () => unknown, code: string, pathPart?: string): ContractError {
+  try {
+    fn();
+  } catch (err) {
+    assert.ok(err instanceof ContractError, `expected ContractError, got ${String(err)}`);
+    assert.equal(err.code, code, err.message);
+    assert.ok(err.issues.length > 0);
+    for (const i of err.issues) assert.equal(typeof i.path, "string");
+    if (pathPart !== undefined) assert.ok(err.issues.some((i) => i.path.includes(pathPart)), JSON.stringify(err.issues));
+    return err;
+  }
+  assert.fail("expected a ContractError");
+}
+
+const projectYaml = specBlock("## 2. Project Contract", "yaml");
+const withProject = (edit: (y: string) => string) => edit(projectYaml);
+
+test("spec 2 project.yaml example validates", () => {
+  const p = loadProject(projectYaml);
+  assert.equal(p.id, "wedding-invite");
+  assert.equal(p.commands.setup_install, "make setup-install");
+  assert.equal(p.commands.setup_generate, "make setup-generate");
+  assert.equal(p.agents.evaluate?.runtime, "claude");
+});
+
+test("spec 3 task.yaml example validates", () => {
+  const t = loadTask(specBlock("## 3. Task Contract", "yaml"));
+  assert.equal(t.task_id, "wedding-invite#142");
+  assert.deepEqual(t.verification.required, ["V1", "V2", "V3", "V4"]);
+});
+
+test("spec 5.2 handoff example validates once its placeholders are filled in", () => {
+  const raw = specBlock("### 5.2 Handoff Packet", "json").replace('"done | partial | blocked | replan"', '"done"');
+  const h = loadHandoff(raw);
+  assert.equal(h.blocker, null);
+  assert.equal(h.stage, "implement");
+});
+
+test("project.yaml: setup_install and setup_generate are required", () => {
+  throwsContract(() => loadProject(withProject((y) => y.replace(/^ {2}setup_install:.*\n/m, ""))), "schema_invalid", "/commands/setup_install");
+  throwsContract(() => loadProject(withProject((y) => y.replace(/^ {2}setup_generate:.*\n/m, ""))), "schema_invalid", "/commands/setup_generate");
+});
+
+test("project.yaml: model default or missing is rejected", () => {
+  throwsContract(() => loadProject(withProject((y) => y.replace("model: <codex-model-id> }\n  evaluate", "model: default }\n  evaluate"))), "model_default", "/agents/implement/model");
+  throwsContract(() => loadProject(withProject((y) => y.replace("model: <claude-model-id>", "model: Default"))), "model_default", "/agents/evaluate/model");
+  throwsContract(() => loadProject(withProject((y) => y.replace("{ runtime: claude, model: <claude-model-id> }", "{ runtime: claude }"))), "schema_invalid", "/agents/evaluate/model");
+  throwsContract(() => loadProject(withProject((y) => y.replace("model: <claude-model-id>", 'model: ""'))), "schema_invalid", "/agents/evaluate/model");
+});
+
+test("project.yaml: evaluator with the same (runtime, model) as the implementer is rejected", () => {
+  const same = withProject((y) => y.replace("{ runtime: claude, model: <claude-model-id> }", "{ runtime: codex, model: <codex-model-id> }"));
+  throwsContract(() => loadProject(same), "evaluator_same_as_implementer", "/agents/evaluate");
+  // same model name under another runtime is a different pair
+  const other = withProject((y) => y.replace("{ runtime: claude, model: <claude-model-id> }", "{ runtime: claude, model: <codex-model-id> }"));
+  loadProject(other);
+});
+
+test("project.yaml: planner may not equal evaluator (spec 6.1)", () => {
+  const same = withProject((y) => y.replace("{ runtime: codex,  model: <codex-model-id> }    # planner", "{ runtime: claude, model: <claude-model-id> }    # planner"));
+  throwsContract(() => loadProject(same), "planner_same_as_evaluator", "/agents/plan");
+});
+
+test("unknown field, wrong type and bad enum give typed errors with paths", () => {
+  throwsContract(() => loadProject(`${projectYaml}\nsurprise: 1\n`), "schema_invalid", "/surprise");
+  throwsContract(() => loadProject(withProject((y) => y.replace("max_attempts: 3", "max_attempts: three"))), "schema_invalid", "/limits/max_attempts");
+  throwsContract(() => loadProject(withProject((y) => y.replace("kiln: 1", "kiln: 2"))), "schema_invalid", "/kiln");
+  const task = specBlock("## 3. Task Contract", "yaml");
+  throwsContract(() => loadTask(task.replace("type: bugfix", "type: magic")), "schema_invalid", "/type");
+  throwsContract(() => loadTask(`${task}\nextra: x\n`), "schema_invalid", "/extra");
+  throwsContract(() => loadTask(task.replace(/^acceptance_criteria:.*\n {2}- .*\n/m, "acceptance_criteria: []\n")), "schema_invalid", "/acceptance_criteria");
+});
+
+test("oversized input is rejected before parsing, for text and bytes", () => {
+  throwsContract(() => loadProject("a".repeat(300_000)), "too_large");
+  throwsContract(() => loadHandoff(new Uint8Array(300_000)), "too_large");
+  throwsContract(() => loadTask(projectYaml, { maxBytes: 100 }), "too_large");
+});
+
+test("raw parser errors never escape", () => {
+  throwsContract(() => loadProject("a: [unclosed"), "parse_error");
+  throwsContract(() => loadProject("a: b: c"), "parse_error");
+  throwsContract(() => loadProject(new Uint8Array([0xff, 0xfe, 0x00])), "invalid_encoding");
+  throwsContract(() => loadHandoff("not json"), "not_json");
+  throwsContract(() => loadHandoff('{"a": '), "parse_error");
+  throwsContract(() => loadProject("- just\n- a list\n"), "schema_invalid");
+  throwsContract(() => loadProject(""), "schema_invalid");
+});
+
+const handoff: Handoff = {
+  task_id: "wedding-invite#142", run_id: "r-0004", stage: "implement", attempt: 1,
+  agent: { runtime: "codex", model: "m" }, status: "partial", summary: "did a thing",
+  completed_steps: ["plan#1"], next_steps: [], files_touched: [], decisions: [], dead_ends: [],
+  notes: [], open_questions: [], blocker: null, verify_ref: null, context_pointers: [],
+};
+
+test("handoff: nullable fields, strict keys and cross-field rules", () => {
+  assert.deepEqual(loadHandoff(JSON.stringify(handoff)), handoff);
+  loadHandoff(JSON.stringify({ ...handoff, status: "blocked", blocker: "no creds" }));
+  throwsContract(() => loadHandoff(JSON.stringify({ ...handoff, status: "blocked" })), "handoff_invalid", "/blocker");
+  throwsContract(() => loadHandoff(JSON.stringify({ ...handoff, attempt: 0 })), "handoff_invalid", "/attempt");
+  throwsContract(() => loadHandoff(JSON.stringify({ ...handoff, extra: 1 })), "schema_invalid", "/extra");
+  const { blocker: _omitted, ...missing } = handoff;
+  throwsContract(() => loadHandoff(JSON.stringify(missing)), "schema_invalid", "/blocker");
+  throwsContract(() => loadHandoff(JSON.stringify({ ...handoff, status: "done | partial" })), "schema_invalid", "/status");
+});
+
+const plan: Plan = {
+  task_id: "wedding-invite#142",
+  definition_of_done: "emoji RSVP saved",
+  steps: [
+    { id: "plan#1", title: "repro", description: "write failing test" },
+    { id: "plan#2", title: "fix", description: "utf8mb4" },
+  ],
+  ac_map: [{ criterion: "emoji saved", verification: "e2e rsvp.spec.ts", step_ids: ["plan#1", "plan#2"] }],
+};
+
+test("plan: valid plan loads; duplicate ids and dangling references are rejected", () => {
+  assert.deepEqual(loadPlan(JSON.stringify(plan)), plan);
+  const dup = { ...plan, steps: [plan.steps[0], plan.steps[0]] };
+  throwsContract(() => loadPlan(JSON.stringify(dup)), "plan_invalid", "/steps/1/id");
+  const dangling = { ...plan, ac_map: [{ ...plan.ac_map[0], step_ids: ["plan#9"] }] };
+  throwsContract(() => loadPlan(JSON.stringify(dangling)), "plan_invalid", "/ac_map/0/step_ids/0");
+  throwsContract(() => loadPlan(JSON.stringify({ ...plan, steps: [] })), "plan_invalid", "/steps");
+});
+
+test("verify-result: loads, rejects a passed flag that contradicts a failed tier", () => {
+  const ok = { passed: true, tiers: [{ tier: "V1", status: "pass", duration_ms: 12 }, { tier: "V2", status: "skipped" }] };
+  assert.equal(loadVerifyResult(JSON.stringify(ok)).tiers.length, 2);
+  throwsContract(() => loadVerifyResult(JSON.stringify({ passed: true, tiers: [{ tier: "V1", status: "fail" }] })), "verify_inconsistent", "/passed");
+  throwsContract(() => loadVerifyResult(JSON.stringify({ passed: false, tiers: [{ tier: "V9", status: "fail" }] })), "schema_invalid", "/tiers/0/tier");
+  throwsContract(() => loadVerifyResult(JSON.stringify({ passed: false, tiers: [], head_sha: "../../etc/passwd" })), "schema_invalid", "/head_sha");
+});

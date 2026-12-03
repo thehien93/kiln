@@ -1,0 +1,26 @@
+{
+  "title": "Kiln verify result",
+  "description": "$KILN_EVIDENCE_DIR/verify.json written by scripts/verify (spec 2). Untrusted container output.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["passed", "tiers"],
+  "properties": {
+    "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "passed": { "type": "boolean" },
+    "tiers": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tier", "status"],
+        "properties": {
+          "tier": { "type": "string", "enum": ["V1", "V2", "V3", "V4", "V5"] },
+          "status": { "type": "string", "enum": ["pass", "fail", "skipped"] },
+          "summary": { "type": "string", "maxLength": 4000 },
+          "duration_ms": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}
