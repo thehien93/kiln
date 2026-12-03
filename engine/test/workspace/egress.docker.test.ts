@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import net from "node:net";
+import os from "node:os";
 import { after, before, describe, test } from "node:test";
 import { createContainer, createSlot, destroySlot, execInContainer, startContainer } from "../../src/workspace/index.ts";
 import type { Slot } from "../../src/workspace/index.ts";
@@ -97,6 +98,19 @@ describe("egress allowlist (spec 7.4, I1)", () => {
       const gw = async (network: string): Promise<string[]> =>
         (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network])).split(" ").filter((a) => net.isIP(a) !== 0);
       const targets = [...(await gw(slot.network)), ...(await gw("bridge")), ...(await gw(slot.egressNetwork)), "host.docker.internal"];
+      // Where the bridge address would be if Docker assigned one (first address of the subnet), and the
+      // check that no interface of this machine holds an address in the slot network.
+      const subnet = (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", slot.network])).split(" ").find((x) => x.includes("/")) ?? "";
+      if (subnet) {
+        const first = subnet.split("/")[0]!.replace(/\.0$/, ".1");
+        targets.push(first);
+        const [base, bits] = subnet.split("/") as [string, string];
+        const inSlot = new net.BlockList();
+        inSlot.addSubnet(base, Number(bits), "ipv4");
+        const mine = Object.values(os.networkInterfaces()).flat().map((i) => i?.address ?? "");
+        // Linux only: OrbStack on macOS puts its own routing address in the subnet; the connects below cover it.
+        if (process.platform === "linux") assert.deepEqual(mine.filter((a) => net.isIPv4(a) && inSlot.check(a, "ipv4")), [], "the host holds no address inside the slot network");
+      }
       assert.ok(targets.length >= 2, `gateways: ${targets}`);
       const results: string[] = [];
       for (const host of targets) results.push(`${host} -> ${await node(DIRECT, host, port)}`);
