@@ -90,7 +90,7 @@ describe("egress allowlist (spec 7.4, I1)", () => {
   });
 
   test("the host machine is not reachable from the runner: the engine's own listener on 0.0.0.0, via the gateway addresses", async () => {
-    const server = net.createServer((s) => s.end("hi"));
+    const server = net.createServer((s) => { s.on("error", () => {}); s.end("hi"); });
     await new Promise<void>((r) => server.listen(0, "0.0.0.0", r));
     const port = String((server.address() as net.AddressInfo).port);
     try {
@@ -98,7 +98,10 @@ describe("egress allowlist (spec 7.4, I1)", () => {
         (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network])).split(" ").filter(Boolean);
       const targets = [...(await gw(slot.network)), ...(await gw("bridge")), ...(await gw(slot.egressNetwork)), "host.docker.internal"];
       assert.ok(targets.length >= 3);
-      for (const host of targets) assert.doesNotMatch(await node(DIRECT, host, port), /connected/, `runner must not reach the host at ${host}`);
+      const results: string[] = [];
+      for (const host of targets) results.push(`${host} -> ${await node(DIRECT, host, port)}`);
+      console.log(`runner to host listener: ${results.join("; ")}`);
+      assert.deepEqual(results.filter((r) => r.endsWith("connected")), [], "the runner must not reach the host");
       const control = await docker(["run", "--rm", "--label", `kiln.test=${t.id}`, "--network", "bridge", "--entrypoint", "node", t.image, "-e", DIRECT, (await gw("bridge"))[0] ?? "", port]).catch((e: Error) => e.message);
       console.log(`control (plain bridge container -> host listener at the bridge gateway): ${control}`);
     } finally { server.close(); }
