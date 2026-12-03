@@ -2,13 +2,19 @@ import { ContractError } from "./errors.ts";
 import type { ContractIssue } from "./errors.ts";
 
 /**
- * "Does a writable path overlap a guardrail glob?"
+ * "Does a writable path overlap a guardrail glob?" (registration check, spec 7.4 step 5)
  *
- * A writable path P is a file or a directory (we cannot know which, so it is treated as a possible
- * directory: everything under it is writable). P overlaps glob G when any of these holds:
- *  - G matches P itself,
- *  - G matches an ancestor directory of P (P lives inside a guarded directory),
- *  - G matches some path under P (a guarded file inside the writable directory).
+ * A writable path P may be a directory, so it is treated as one. P conflicts with glob G when:
+ *  1. G matches P itself or an ancestor of P (P is a guarded path or lives inside a guarded
+ *     directory). `X/**` counts as matching X, so `.claude/**` guards a directory named `.claude`.
+ *  2. G's literal prefix (the leading segments before the first wildcard segment) lies inside P or
+ *     equals P: `packages/` vs `packages/eslint-config/**`, `scripts/` vs `scripts/verify`.
+ *     A glob that starts with a wildcard segment (`**` + `/AGENTS*.md`) has an empty prefix and
+ *     can only conflict through rule 1.
+ *  3. P is the repo root: always.
+ * A guardrail file that merely appears inside a writable directory (`test-results/AGENTS.md` for
+ * `**` + `/AGENTS*.md`) is deliberately not a conflict: spec 7.4 steps (3), (4) and (6) compare every
+ * matching file, also inside writable_paths, and empty those directories before verify.
  * Globs are repo-root-relative, `/`-separated and anchored (no implicit `**` prefix):
  * `**` matches any number of segments, `*` and `?` stay inside one segment, `[a-z]` is a class
  * and `{a,b}` an alternation.
@@ -90,7 +96,18 @@ function closure(states: Set<number>, g: Compiled): Set<number> {
   return states;
 }
 
+function literalPrefix(g: Compiled): string[] {
+  const out: string[] = [];
+  for (const seg of g.segments) {
+    if (seg === "**" || /[*?[]/.test(seg)) break;
+    out.push(seg);
+  }
+  return out;
+}
+
 function overlaps(path: readonly string[], g: Compiled): boolean {
+  const prefix = literalPrefix(g);
+  if (path.length <= prefix.length && path.every((seg, i) => seg === prefix[i])) return true;
   let states = closure(new Set([0]), g);
   for (const seg of path) {
     const next = new Set<number>();
@@ -103,8 +120,7 @@ function overlaps(path: readonly string[], g: Compiled): boolean {
     states = closure(next, g);
     if (states.has(g.matchers.length)) return true; // G matches P or an ancestor of P
   }
-  // Any live state can still be completed by naming a file under P.
-  return states.size > 0;
+  return false;
 }
 
 export function normalizeWritablePath(p: string): string[] {
