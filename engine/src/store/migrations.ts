@@ -1,0 +1,140 @@
+import type { DatabaseSync } from "node:sqlite";
+import { StoreError } from "./errors.ts";
+
+export interface Migration {
+  readonly version: number;
+  readonly sql: string;
+}
+
+// Append only. Never edit a released migration: add the next version.
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    sql: `
+CREATE TABLE tasks (
+  id         TEXT PRIMARY KEY,
+  project    TEXT NOT NULL,
+  status     TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  infra      INTEGER NOT NULL DEFAULT 0 CHECK (infra >= 0),
+  max_runs   INTEGER NOT NULL CHECK (max_runs >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE runs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  seq         INTEGER NOT NULL CHECK (seq >= 1),
+  role        TEXT NOT NULL,
+  reserved_at TEXT NOT NULL,
+  ended_at    TEXT,
+  outcome     TEXT,
+  UNIQUE (task_id, seq),
+  UNIQUE (id, task_id)
+) STRICT;
+
+CREATE TABLE events (
+  seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  run_id  INTEGER REFERENCES runs(id),
+  type    TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  at      TEXT NOT NULL
+) STRICT;
+CREATE INDEX events_task ON events(task_id, seq);
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+  BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
+CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+  BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
+
+CREATE TABLE handoffs (
+  task_id  TEXT NOT NULL REFERENCES tasks(id),
+  number   INTEGER NOT NULL CHECK (number >= 1),
+  run_id   INTEGER NOT NULL,
+  path     TEXT NOT NULL,
+  checksum TEXT NOT NULL,
+  at       TEXT NOT NULL,
+  PRIMARY KEY (task_id, number),
+  FOREIGN KEY (run_id, task_id) REFERENCES runs(id, task_id)
+) STRICT;
+CREATE TRIGGER handoffs_no_update BEFORE UPDATE ON handoffs
+  BEGIN SELECT RAISE(ABORT, 'handoffs is append-only'); END;
+CREATE TRIGGER handoffs_no_delete BEFORE DELETE ON handoffs
+  BEGIN SELECT RAISE(ABORT, 'handoffs is append-only'); END;
+
+CREATE TABLE push_state (
+  project          TEXT NOT NULL,
+  ref              TEXT NOT NULL,
+  pending_push_sha TEXT,
+  last_pushed_sha  TEXT,
+  updated_at       TEXT NOT NULL,
+  PRIMARY KEY (project, ref)
+) STRICT;
+
+CREATE TABLE locks (
+  task_id    TEXT PRIMARY KEY,
+  token      INTEGER NOT NULL,
+  owner      TEXT,
+  host       TEXT,
+  pid        INTEGER,
+  expires_at TEXT
+) STRICT;
+`,
+  },
+];
+
+export function latestVersion(migrations: readonly Migration[]): number {
+  return migrations.reduce((max, m) => Math.max(max, m.version), 0);
+}
+
+function currentVersion(db: DatabaseSync): number {
+  const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  return row.user_version;
+}
+
+function tooNew(found: number, supported: number): StoreError {
+  return new StoreError(
+    "SCHEMA_TOO_NEW",
+    `database schema version ${found} is newer than this build supports (${supported}); upgrade kiln`,
+    { found, supported },
+  );
+}
+
+/**
+ * Bring the database to the latest version. Each step runs in one IMMEDIATE
+ * transaction that re-reads the version, so two processes opening a fresh file
+ * together apply every step exactly once.
+ */
+export function migrate(db: DatabaseSync, migrations: readonly Migration[]): void {
+  const latest = latestVersion(migrations);
+  const found = currentVersion(db);
+  if (found > latest) throw tooNew(found, latest);
+  const sorted = [...migrations].sort((a, b) => a.version - b.version);
+  sorted.forEach((m, i) => {
+    if (m.version !== i + 1) {
+      throw new StoreError("MIGRATION_FAILED", `migration versions must run 1..n without gaps, got ${m.version} at index ${i}`);
+    }
+  });
+  for (const m of sorted) {
+    if (m.version <= currentVersion(db)) continue;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const now = currentVersion(db);
+      if (now > latest) throw tooNew(now, latest);
+      if (m.version > now) {
+        db.exec(m.sql);
+        db.exec(`PRAGMA user_version = ${m.version}`);
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // the failed statement already ended the transaction
+      }
+      if (err instanceof StoreError) throw err;
+      throw new StoreError("MIGRATION_FAILED", `migration ${m.version} failed: ${(err as Error).message}`, { version: m.version }, { cause: err });
+    }
+  }
+}
