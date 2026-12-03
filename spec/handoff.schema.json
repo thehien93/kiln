@@ -1,0 +1,54 @@
+{
+  "title": "Kiln handoff packet",
+  "description": "Written by an agent at the end of every run (spec 5.2). Strict subset: passed to claude --json-schema and codex exec --output-schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id", "run_id", "stage", "attempt", "agent", "status", "summary",
+    "completed_steps", "next_steps", "files_touched", "decisions", "dead_ends",
+    "notes", "open_questions", "blocker", "verify_ref", "context_pointers"
+  ],
+  "properties": {
+    "task_id": { "type": "string" },
+    "run_id": { "type": "string" },
+    "stage": { "type": "string", "enum": ["plan", "implement", "evaluate", "rebase"] },
+    "attempt": { "type": "integer" },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "model"],
+      "properties": {
+        "runtime": { "type": "string", "enum": ["claude", "codex"] },
+        "model": { "type": "string" }
+      }
+    },
+    "status": { "type": "string", "enum": ["done", "partial", "blocked", "replan"] },
+    "summary": { "type": "string" },
+    "completed_steps": { "type": "array", "items": { "type": "string" } },
+    "next_steps": { "type": "array", "items": { "type": "string" } },
+    "files_touched": { "type": "array", "items": { "type": "string" } },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what", "why"],
+        "properties": { "what": { "type": "string" }, "why": { "type": "string" } }
+      }
+    },
+    "dead_ends": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tried", "why_failed"],
+        "properties": { "tried": { "type": "string" }, "why_failed": { "type": "string" } }
+      }
+    },
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "open_questions": { "type": "array", "items": { "type": "string" } },
+    "blocker": { "type": ["string", "null"] },
+    "verify_ref": { "type": ["string", "null"] },
+    "context_pointers": { "type": "array", "items": { "type": "string" } }
+  }
+}
