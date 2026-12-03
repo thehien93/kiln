@@ -1,0 +1,33 @@
+== slot create/destroy (network + volume + runner container), 5 runs
+run 1: create=258ms first-exec=65ms destroy=240ms
+run 2: create=212ms first-exec=66ms destroy=238ms
+run 3: create=201ms first-exec=63ms destroy=236ms
+run 4: create=213ms first-exec=62ms destroy=262ms
+run 5: create=224ms first-exec=64ms destroy=283ms
+== full slot incl. a Postgres service container (postgres:17-alpine, official image), 3 runs: create -> pg_isready -> destroy
+run 1: create=979ms db-ready-after=1236ms destroy=322ms
+run 2: create=390ms db-ready-after=1197ms destroy=312ms
+run 3: create=380ms db-ready-after=1371ms destroy=328ms
+== dependency install, frozen lockfile (typescript, yaml, ajv, @types/node, eslint, vitest, prettier), 3 reps each, interleaved
+pnpm-lock.yaml
+rep 1 volume cold (empty store+modules): 2931ms  rc=0 3063 
+rep 1 volume warm (store hot, modules empty): 792ms
+rep 1 bind cold (empty store+modules): 3285ms  rc=0 3063 
+rep 1 bind warm (store hot, modules empty): 1180ms
+rep 2 volume cold (empty store+modules): 3198ms  rc=0 3063 
+rep 2 volume warm (store hot, modules empty): 807ms
+rep 2 bind cold (empty store+modules): 2732ms  rc=0 3063 
+rep 2 bind warm (store hot, modules empty): 1121ms
+rep 3 volume cold (empty store+modules): 3669ms  rc=0 3063 
+rep 3 volume warm (store hot, modules empty): 805ms
+rep 3 bind cold (empty store+modules): 3226ms  rc=0 3063 
+rep 3 bind warm (store hot, modules empty): 1129ms
+== tsc --version smoke (node_modules usable on volume)
+Version 5.9.3
+== cleanup
+--- docker ps -a --filter label=kiln.test=spike-b22e79ab
+--- docker volume ls --filter label=kiln.test=spike-b22e79ab
+--- docker network ls --filter label=kiln.test=spike-b22e79ab
+--- docker image ls --filter label=kiln.test=spike-b22e79ab
+kiln-spike:host-spike-b22e79ab
+kiln-spike:pinned-spike-b22e79ab

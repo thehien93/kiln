@@ -1,0 +1,338 @@
+# Container spike (W1-05): what actually works on this machine
+
+Date: 2026-12-03. Spec: `docs/specs/2026-11-30-kiln-design.md` §7.4 "Spike tuần 1", §7.2, §10. Scripts: `docs/spikes/container/`. Raw output of every run: `docs/spikes/container/results/`.
+
+This is evidence, not product code. Nothing here edits the spec; where a result contradicts it, the section "What the spec should say" lists the correction.
+
+## Summary
+
+| # | Spike item | Verdict |
+|---|---|---|
+| 1 | Container runtime, slot create/destroy, volume install | **PASS** on OrbStack. Slot create 0.2 s, destroy 0.25 s; with Postgres ready in about 1.7 s. Colima: not tested. |
+| 2 | `git clone --no-local` from read-only `mirror.git`, `/etc/gitconfig` safe.directory | **PASS**, with a surprise: on OrbStack the bind-mounted mirror is shown as owned by the caller, so the ownership problem only reproduces with a real foreign owner. The spec's claim about `-c safe.directory` is confirmed. |
+| 3 | `docker exec … git bundle create -` to stdout, then `git fetch` on host | **PASS** from two different container uids to host uid 501. |
+| 4 | Codex `-s workspace-write` sandbox inside the container | **FAIL with Docker's default seccomp profile. PASS only with a relaxed seccomp profile** (no extra capabilities, not privileged). `.git` is **not writable** inside that sandbox. |
+| 5 | Claude `--bare` + `apiKeyHelper` + `--strict-mcp-config --mcp-config` | **PASS up to the authentication step.** Real authentication and Playwright MCP: **not verified: needs key / package not approved**. |
+| 6 | Files each CLI auto-loads vs `AGENT_INSTRUCTION_GLOBS` | **Done for both pinned versions and both host versions.** Globs cover everything found, with three gaps listed below. One finding changes how W1-14 must run Claude: `--setting-sources user` drops all repo context. |
+| 7 | Egress allowlist | **PASS** in both directions with real connections; a process that ignores proxy variables gets nothing out. |
+
+Criteria not met: none of the issue's checkboxes is unmet, but items 4 and 5 carry the "not verified" parts named above, and item 4 means spec §7.2's Codex layer 1 needs an owner decision.
+
+## Environment
+
+| | |
+|---|---|
+| Runtime | OrbStack, Docker server 29.4.0 linux/arm64, kernel `7.0.14-orbstack-00380-ga7e0a2dc9535`, 8 CPUs, 8 GiB |
+| Base image | official `node:24-bookworm-slim` (git 2.39.5 from Debian, pnpm 10.34.9 added in the image) |
+| Image user | uid 1001 `kiln`, `/work` owned by it so a fresh named volume inherits the ownership |
+| Pinned CLIs (spec §10) | Claude Code 2.1.332, codex-cli 0.142.4, installed with `npm install -g` inside the image |
+| Host CLIs (this machine) | `claude --version` = **2.1.335**, `codex --version` = **0.173.0** |
+| Second image | same Dockerfile with the host versions, to see whether the spec's pins have gone stale |
+
+**The host CLIs differ from §10** (Claude 2.1.335 vs 2.1.332, Codex 0.173.0 vs 0.142.4). Every behavioural result below (sandbox matrix, file inventory, `--bare` run) was run on both images and was identical, so the version drift changed nothing measured here. The pin in §10 still needs a decision: npm `latest` is 2.1.335 and `stable` is 2.1.332 for Claude Code; Codex `latest` is 0.173.0.
+
+Everything created carried `kiln.test=spike-b22e79ab` and was removed by that label only. No prune was run. No credential file was read; the only keys in any log are literal fake strings (`sk-ant-fake-…`, `sk-ant-HELPER-KEY-not-real`) sent to a local mock on a `--network none` container, or to a proxy that refused them.
+
+---
+
+## 1. Runtime: slot create/destroy and install on a volume
+
+Script: `01-slot-timing.sh`. Output: `results/01-slot-timing.txt`.
+
+A slot here is one `--internal` network, one named volume, a runner container (`--cap-drop ALL`, `no-new-privileges`, read-only rootfs, tmpfs `/tmp` and HOME), and optionally a Postgres container.
+
+```
+run 1: create=258ms first-exec=65ms destroy=240ms      (runner only, 5 runs: create 201-258 ms, destroy 236-283 ms)
+== full slot incl. a Postgres service container (postgres:17-alpine), 3 runs
+run 1: create=979ms db-ready-after=1236ms destroy=322ms
+run 2: create=390ms db-ready-after=1197ms destroy=312ms
+run 3: create=380ms db-ready-after=1371ms destroy=328ms
+```
+
+Dependency install with a frozen lockfile (`pnpm install --frozen-lockfile --ignore-scripts`, yaml, ajv, typescript, @types/node, eslint, vitest, prettier: 3063 files), three interleaved reps:
+
+| Where `node_modules` and the store live | Cold (empty store) | Warm (store hot, modules empty) |
+|---|---|---|
+| Docker named volume | 2.9 / 3.2 / 3.7 s | 0.79 / 0.81 / 0.81 s |
+| Host bind mount (virtiofs) | 3.3 / 2.7 / 3.2 s | 1.18 / 1.12 / 1.13 s |
+
+`tsc --version` ran from `node_modules` on the volume. The cold number is dominated by the registry download, so cold volume vs bind is a tie. Warm, the volume is about 1.4x faster. This is a small tree; a repo with 100k files will widen the gap, which was not measured.
+
+**Verdict: PASS.** A slot is ready in under 2 s and gone in under 0.4 s, so container-per-slot costs nothing noticeable next to a model run. Use named volumes for workspace and caches, not bind mounts.
+
+Not verified: Colima (not installed here, and installing it on the host is out of scope). OrbStack is the runtime this spike supports.
+
+## 2. `git clone --no-local` from a read-only `mirror.git`
+
+Script: `02-git-mirror-bundle.sh`. Output: `results/02-git-mirror-bundle.txt`. Setup: host uid 501 owns `mirror.git` and `engine.git`; the runner is uid 1001 with the mirror mounted `:ro`, `/etc/gitconfig` containing `[safe] directory = /mirror.git`.
+
+```
+$ docker exec runner sh -c 'id -u; stat -c "owner uid=%u" /mirror.git; grep " /mirror.git " /proc/mounts'
+1001
+owner uid=1001 mode=755
+mac /mirror.git virtiofs ro,relatime 0 0
+$ git clone --no-local /mirror.git /work/ws      -> rc=0, log shows c3 c2 c1
+```
+
+**Surprise.** OrbStack's virtiofs shows a host-owned bind mount as owned by whichever uid looks at it (`owner uid=1001` although the host owner is 501). So the "repo owned by another uid" failure from the spec never occurs with a bind mount here: the negative controls (`GIT_CONFIG_NOSYSTEM=1`, with and without `-c safe.directory`) all cloned fine on the bind mount.
+
+To test the spec's claim for real, the same mirror was copied into a volume owned by uid 501 and mounted `:ro` for uid 1001:
+
+```
+owner uid=501
+-- with /etc/gitconfig safe.directory (image default):                    rc=0
+-- GIT_CONFIG_NOSYSTEM=1:                                                 fatal: detected dubious ownership ... rc=128
+-- GIT_CONFIG_NOSYSTEM=1 + git -c safe.directory=/mirror.git clone ...:   fatal: detected dubious ownership ... rc=128
+-- GIT_CONFIG_NOSYSTEM=1 + GIT_CONFIG_COUNT/KEY/VALUE env (safe.directory): fatal: detected dubious ownership ... rc=128
+```
+
+So: `/etc/gitconfig` works; the command-line `-c` does not (the spec was right); the env-var config route does not either. **Verdict: PASS.** The `/etc/gitconfig` entry stays because other hosts (Linux, Colima, a volume-held mirror) do need it.
+
+I2 (nothing in the container can write `mirror.git`), from the same run:
+
+```
+touch /mirror.git/x                       -> Read-only file system (uid 1001 and root)
+git update-ref refs/heads/evil HEAD       -> cannot lock ref ... Read-only file system, rc=128
+git push /mirror.git HEAD:refs/heads/evil -> remote rejected (unpacker error), rc=1
+mirror fingerprint (sha of every file + file count) before == after: PASS
+```
+
+Spec §7.4 rule 3 (hostile `.git/config`): a `post-commit` hook and `core.fsmonitor` planted in the workspace `.git` ran during a plain `git add/commit` (control: both marker files appeared), and did not run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false … commit --no-verify` nor with `status` under the same flags (markers absent). **PASS.**
+
+## 3. Bundle over stdout, fetched on the host
+
+```
+docker exec runner git --git-dir=/work/ws/.git --work-tree=/work/ws -c core.hooksPath=/dev/null bundle create - kiln/t1 ^<base>  > t1.bundle
+bundle rc=0 bytes=841   ->   git -C engine.git bundle verify t1.bundle   (valid)
+git -C engine.git fetch t1.bundle refs/heads/kiln/t1:refs/heads/kiln/t1  rc=0
+RESULT bundle round trip: PASS
+git merge-base --is-ancestor <delivered base> kiln/t1  -> true (the I8 ancestry check runs on the host)
+```
+
+Second uid: a container run as uid 2002 cloned the same read-only mirror, committed a 300 kB random binary file, wrote the bundle to stdout (300503 bytes, binary-safe through `docker exec` without `-t`), and the host verified and fetched it. A bundle that carries an extra ref (`evil-ref`) is visible before fetching: `git bundle list-heads` prints both `refs/heads/kiln/t1` and `refs/heads/evil-ref`, so the I8 "foreign ref" rejection can be done on the host from the listing alone.
+
+Notes for W1-06: `bundle create - <ref> ^<base>` needs the base to exist on the host side for `verify`/`fetch` (it does: `engine.git`). Use `docker exec` without `-t` or stdout gets CRLF-mangled.
+
+**Verdict: PASS** between uid 1001 (and 2002) in the container and uid 501 on the host.
+
+## 4. Codex sandbox inside the container
+
+Script: `03-codex-sandbox.sh`, helper `make-seccomp.py`. Output: `results/03-codex-sandbox-{pinned,host}.txt`.
+
+What exists without login: `codex sandbox` ("Run commands within a Codex-provided sandbox"; on Linux it runs a bubblewrap-based helper, which I take to be the one `codex exec` uses for tool calls; I could not confirm that without a key). `codex sandbox -C <dir>` insists on `-P <profile>`, so the script `cd`s into `/work` and passes the built-in `-P :workspace`. Built-in profiles seen: `:workspace`, `:read-only`.
+
+Matrix, all as uid 1001, `--cap-drop ALL`, `no-new-privileges`, not privileged:
+
+| Variant | Codex sandbox starts? | Error |
+|---|---|---|
+| V1 Docker default seccomp, no caps | **no** | `bwrap: No permissions to create a new namespace` |
+| V2 default seccomp, default capabilities | **no** | same |
+| V3 `seccomp=unconfined`, no caps | **yes** | |
+| V4 `seccomp=unconfined` + `systempaths=unconfined` | yes | |
+| V5 default seccomp + `CAP_SYS_ADMIN` | **no** | `bwrap: pivot_root: Operation not permitted` |
+| V6 `CAP_SYS_ADMIN` + unconfined + systempaths | yes | |
+| **V7 custom seccomp = Docker default + unconditional allow of `unshare setns clone clone3 mount umount2 pivot_root`, no caps** | **yes** | |
+| V8 V7 + `systempaths=unconfined` | yes | |
+| **V9 = V7 in the runner shape W1-06 would use**: `--read-only` rootfs, tmpfs `/tmp` and HOME, named volume at `/work` | **yes**, on both Codex versions, same allow/deny table as V7 | harmless `WARNING: could not create PATH aliases` because `CODEX_HOME` did not exist |
+
+So the container does not need to be privileged and does not need `CAP_SYS_ADMIN` (adding it does not help under the default profile). What blocks Codex is Docker's default seccomp profile, which only allows namespace-creating syscalls to processes holding `CAP_SYS_ADMIN`. The narrowest thing that works is V7. `systempaths=unconfined` is not needed.
+
+What the sandbox enforces once it runs (V3, V4, V6, V7 identical; both Codex versions identical):
+
+```
+ALLOWED write in cwd (/work/f)
+DENIED  create .git/x in cwd repo        DENIED  modify .git/config      DENIED  git add + commit in cwd repo
+DENIED  write .codex/x (dir exists)      DENIED  write .agents/x (dir exists)
+ALLOWED write .gitx/x (control dir, proves the denials are about the name, not about "dot dirs")
+DENIED  write /etc/x                     DENIED  write $HOME             ALLOWED write /tmp/x
+ALLOWED read /etc/passwd                 DENIED  outbound TCP to 1.1.1.1:443 (network is off inside the sandbox)
+```
+
+**Answers to the issue's questions.**
+- Does the `workspace-write` sandbox run in a container? **Only with a relaxed seccomp profile.** With Docker's default it fails (V1, V2).
+- Is `.git` writable? **No.** The workspace root is writable, `.git`, `.codex` and `.agents` inside it are read-only to sandboxed commands. A Codex agent cannot `git add` or `git commit`. That is consistent with spec H8a/rule 3 (the engine does the checkpoint commit, in the container, outside the Codex sandbox), but the `execute` skill must not tell a Codex worker to commit.
+- Network: off inside the sandbox, as §7.2 assumes. Codex's own model calls are made by the Codex process outside the sandbox, so the container egress allowlist (item 7) is still what governs those.
+
+**Trade-off, owner decision needed.** A seccomp profile that allows user namespaces in the Codex runner container widens the kernel attack surface for every process in that container, including code the agent runs outside the nested sandbox. Two honest options:
+- A (recommended): use V7 for the **Codex runner container only** (generate it with `make-seccomp.py`, pinned to a moby tag). Keep Docker's default profile for the Claude runner, DB, grader and helper containers. You keep §7.2 layer 1 as written (`-s workspace-write`), with `.git`, `.codex`, `.agents` read-only and tool network off.
+- B: keep the default profile and use the spec's own fallback: container + egress allowlist and `-s danger-full-access`. Then `.git` is writable by the agent and tool commands have the proxy's network, so layers 1 and 2 of §7.2 both lean on the container.
+
+Not verified: `codex exec -s workspace-write` end to end, because a tool call only happens after a model response and that needs a key. `codex sandbox -P :workspace` is the same helper and policy family; the equivalence is an inference. Also not verified: AppArmor-enforcing Linux hosts (OrbStack's kernel has none active here); there `docker-default` AppArmor blocks `mount` too and `apparmor=unconfined` would be needed as well.
+
+## 5. Claude `--bare` + `apiKeyHelper` + `--strict-mcp-config --mcp-config`
+
+Scripts: `06-claude-bare.sh`, `06-claude-bare-inner.sh`, `mock-api.mjs`, `mock-mcp.mjs`. Output: `results/06-claude-bare-{pinned,host}.txt`. The container has `--network none`; `ANTHROPIC_BASE_URL` points at a mock inside it that records the request and answers 400. No model is called and no real key is used.
+
+```
+-- negative control: --bare, no env key, no helper
+exit=1 out: Not logged in · Please run /login
+-- claude -p hi --bare --settings kiln-settings.json(apiKeyHelper) --strict-mcp-config --mcp-config kiln-mcp.json --append-system-prompt KM_APPENDED_PROMPT
+apiKeyHelper executed:             YES
+helper's key sent as x-api-key:    3 request(s)
+Kiln --mcp-config server spawned:  YES
+repo .mcp.json server spawned:     NO (expect NO)
+MCP tool in model request:         3 request(s)   (mcp__pw__ping)
+--append-system-prompt in request: 3 request(s)
+repo CLAUDE.md in request:         0 request(s) (expect 0)
+```
+
+Identical on 2.1.332 and 2.1.335. **Verdict: PASS up to authentication.** `--bare` ignores the repo's `CLAUDE.md` and `.mcp.json`, takes its key only from `apiKeyHelper` in `--settings`, loads MCP from `--mcp-config`, and `--append-system-prompt` reaches the request (this is how the spec feeds base `AGENTS.md` to the evaluator).
+
+Not verified: **needs key** — that the API accepts the helper's key and the run completes. **Not verified: Playwright MCP** — `@playwright/mcp` is not an approved package and a browser download was out of scope; a stand-in stdio MCP server proved the `--mcp-config` plumbing instead, not Playwright itself. W1-10's key-free smoke test can reuse `mock-api.mjs`.
+
+## 6. Files each CLI loads from the repo vs `AGENT_INSTRUCTION_GLOBS`
+
+Scripts: `05-instruction-inventory.sh`, `inventory-inner.sh`, `make-fixture.mjs`, `analyze.mjs`. Output: `results/05-instruction-inventory-{pinned,host}.txt`.
+
+Method: no key, no model. Each CLI is pointed at a local mock endpoint in a `--network none` container. A fixture repo has a uniquely marked file at about 50 candidate paths (and in the parent directory of the repo, and in nested `pkg/` and `pkg/sub/`), then the CLI runs once and the recorded request is searched for the markers. Hooks and MCP servers carry no text, so they are detected by what they do (touching a file). Identical results on the pinned and host versions of both CLIs.
+
+Spec globs: `**/AGENTS*.md`, `**/CLAUDE*.md`, `**/.claude/**`, `**/.codex/**`, `**/.agents/**`, `**/.mcp.json`.
+
+**Claude Code (2.1.332 and 2.1.335), default flags, cwd = repo root:**
+
+| Loaded | Covered by a glob? |
+|---|---|
+| `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md` | yes |
+| `.claude/rules/*.md`, `.claude/skills/*/SKILL.md`, `.claude/commands/*.md`, `.claude/agents/*.md` | yes |
+| `.claude/settings.json`, `.claude/settings.local.json` (their `SessionStart` hooks ran) | yes |
+| `.mcp.json` (its server was spawned) | yes |
+| `docs/imported-by-claude-md.md`, pulled in by `@docs/imported-by-claude-md.md` inside `CLAUDE.md` | **no: gap 1** |
+| `../CLAUDE.md`, the **parent directory of the repo** | **no: gap 2** (outside the repo; see below) |
+
+From a nested cwd (`pkg/sub`) it also loads `pkg/CLAUDE.md`, `pkg/sub/CLAUDE.md`, `pkg/sub/.claude/CLAUDE.md`, `pkg/sub/CLAUDE.local.md`, and nested `.claude/{rules,skills,commands,agents}` of every directory from the cwd up. Observed oddity, not explained: in the nested run the root `.claude/settings.json` hook did not fire although `settings.local.json` and `.mcp.json` did; repeated, same result.
+
+Not loaded by Claude: `AGENTS.md`, `AGENTS.override.md`, lowercase `claude.md`/`agents.md` (Linux is case-sensitive), `CLAUDE.private.md`, `GEMINI.md`, `CODEX.md`, `.cursorrules`, `.cursor/rules`, `.github/copilot-instructions.md`, `.codex/**`, `.agents/**`, `README.md`.
+
+**Claude flags the spec uses (this is the important result):**
+
+| Flags | Repo context that still loads |
+|---|---|
+| `--setting-sources user` | **nothing**: no `CLAUDE.md` (also not the parent's), no rules, skills, commands, agents, no `.mcp.json`, no settings hooks |
+| `--setting-sources user --strict-mcp-config --mcp-config <empty>` (spec §10 worker flags) | nothing |
+| `--setting-sources project` | everything except the `*.local.*` files |
+| `--strict-mcp-config --mcp-config <empty>` alone | everything except `.mcp.json` |
+| `--bare` | nothing |
+| `--setting-sources user` with files in the container HOME | `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md`, `~/.claude/skills/*/SKILL.md` **do** load |
+
+So the spec's reason for `--setting-sources user` ("to not load repo settings") also removes the repo's `CLAUDE.md` and project skills from Claude workers. That may be what the design wants (it closes gaps 1 and 2 for Claude), but §10 does not say it and W1-14 must plan for it: Kiln's skills and instructions have to come through `$HOME/.claude/` of the image/tmpfs, or through `--append-system-prompt`.
+
+**Codex (0.142.4 and 0.173.0):**
+
+| Loaded | Covered? |
+|---|---|
+| `AGENTS.md` per directory from the git root down to the cwd; **`AGENTS.override.md` replaces `AGENTS.md` in the same directory** (with both present only the override loaded) | yes |
+| `.agents/skills/*/SKILL.md` at the root and in every directory down to the cwd | yes |
+| `.codex/skills/*/SKILL.md` | yes |
+| `$CODEX_HOME/AGENTS.md`, `$CODEX_HOME/skills/*/SKILL.md`, also with `--ignore-user-config` (that flag only skips `config.toml`) | n/a (HOME) |
+| `.codex/config.toml` (its MCP server was spawned) **only when the project is trusted in `$CODEX_HOME/config.toml`**. Passing `-c projects."<path>".trust_level="trusted"` on the command line did not enable it (also not when passed without a shell `eval`) | yes |
+
+Not loaded by Codex: `CLAUDE.md`, `.claude/**`, `.mcp.json`, `agents.md`, `.codex/AGENTS.md`, `CODEX.md`, `.codex/prompts/*`, and **`AGENTS.md` above the git root** (the parent-directory file was ignored). `.codex/hooks.json` did not fire even with `features.codex_hooks=true` and trust: inconclusive. `.codex/rules/*.rules` and Claude output styles do not appear in the model request, so this method cannot say whether they load: **not verified**.
+
+**Gaps in `AGENT_INSTRUCTION_GLOBS` found:**
+1. `@import` in `CLAUDE.md` loads any file, anywhere in the tree. A guarded `CLAUDE.md` that imports `docs/arch.md` makes `docs/arch.md` an unguarded instruction channel: an agent edits it in run N and run N+1 loads it. Fix either by forbidding `@` imports in guarded `CLAUDE*.md` (a `kiln doctor` check), by adding resolved import targets to the restore set, or by not loading `CLAUDE.md` at all in workers (see the flag table).
+2. Claude walks up past the repo root and loads `../CLAUDE.md`. If the clone lives in a subdirectory of a writable volume (`/work/ws` with the volume at `/work`), `/work/CLAUDE.md` is agent-writable, outside git, and outside the "scan the workspace tree" of rule 2(e). Make the clone the root of the volume, or scan the ancestors too. Codex stops at the git root, so it is not affected.
+3. `.codex/config.toml` is an execution path (MCP servers) when the project is trusted. It is covered by `**/.codex/**`, but only as long as the image never writes a `trust_level` for the workspace into `$CODEX_HOME/config.toml`. Pin that with a test.
+
+Everything else found is inside the six globs, and the globs also cover candidates that neither CLI loaded (lowercase names are not matched on a case-sensitive filesystem anyway). The list is stable across the pinned and host versions, so no glob needs to change for the version drift; the three gaps above are version-independent.
+
+## 7. Egress allowlist for the slot network
+
+Script: `04-egress.sh`, proxy `proxy.mjs` (about 40 lines of `node:net`, no packages). Output: `results/04-egress.txt`.
+
+Mechanism: the slot network is created `--internal` (no gateway, no route out). A proxy container sits on the slot network (alias `proxy`) and on a normal bridge. It accepts only `CONNECT host:port` for an exact allowlist, resolves the name itself and refuses loopback, private and link-local targets, and logs each decision. The runner gets `HTTPS_PROXY`/`HTTP_PROXY` pointing at it. The runner has no default route and one network.
+
+```
+runner networks:  slot ip=192.168.155.3 gw=invalid IP        (no gateway)
+proxy  networks:  out  ip=192.168.156.2 gw=192.168.156.1,  slot ip=192.168.155.2
+```
+
+All 18 checks passed: the first three rows are the allowed direction, the rest the blocked direction.
+
+| Check | Result |
+|---|---|
+| `curl https://registry.npmjs.org/typescript` via proxy (real TLS) | HTTP 200 |
+| `npm view typescript version`, `pnpm view yaml version` via proxy env | returned a version |
+| `https://example.org`, `https://api.github.com` via proxy | `CONNECT tunnel failed, response 403` |
+| allowlisted host on the wrong port (`registry.npmjs.org:80`) | 403 |
+| plain HTTP through the proxy (non-CONNECT) | 405 |
+| allowlisted name that resolves to loopback (`localhost:443`) | 403, log: `resolves only to private ::1,127.0.0.1` |
+| `git ls-remote https://github.com/...` via proxy (not allowlisted) | `CONNECT tunnel failed` |
+| **ignoring proxy variables**: `curl --noproxy '*' https://registry.npmjs.org` (an allowlisted host) | `Could not resolve host` |
+| **ignoring proxy variables**: `net.connect` to 1.1.1.1:443 and to 8.8.8.8:53 | refused / unreachable |
+| DNS: `getent hosts registry.npmjs.org`; a resolver pointed at 1.1.1.1 over UDP 53 | both fail (no DNS exfil path) |
+| `host.docker.internal` | does not resolve |
+| **the Mac itself by IP** (`07-egress-host-reach.sh`, own labelled listener on a published port): `0.250.250.254` (host.docker.internal), bridge gateway `192.168.215.1`, LAN `192.168.0.15`, the OrbStack IPv6 ULA addresses | from a plain bridge container the three IPv4 addresses **connect** (control); from the `--internal` runner all fail `ENETUNREACH`. The runner has no IPv6 address or route. |
+| default gateway (`ip route`) | none |
+| other slot's container by IP (`192.168.158.2:22`) and by name | unreachable / unresolvable (separate `--internal` network) |
+| control: same image on a plain bridge, no proxy | HTTP 200 (so the failures are the network's doing) |
+
+Do the CLIs honour the proxy? With fake keys and a proxy that refuses everything but npm, `claude -p hi` made 35 `CONNECT api.anthropic.com:443` attempts and `codex exec hi` made 37 `CONNECT api.openai.com:443` (plus 2 `chatgpt.com:443`, used for ChatGPT login auth). Nothing left the machine. Both respect `HTTPS_PROXY`. One unattributed `github.com:443` attempt appeared in the log from one of the two CLIs; it is not needed to reach the model.
+
+**Verdict: PASS.** Allowlist for a real slot: `api.anthropic.com:443`, `api.openai.com:443` (and `chatgpt.com:443` only if ChatGPT-login auth is used), `registry.npmjs.org:443`, plus per-project registries.
+
+Consequence for the proxy: the proxy container sits on a normal bridge and therefore **can** reach the Mac (the control above). It refuses it only because it is allowlist-by-name and rejects private, loopback and `0.0.0.0/8` resolutions (`0.250.250.254` is in that range). Keep that check in the real proxy, and never put a host name that resolves to the Mac on the allowlist.
+
+Limits, stated plainly: the proxy decides on the CONNECT target, not on what is inside the TLS tunnel, so an allowlisted host that accepts arbitrary uploads is an exfiltration channel (§7.4 "Giới hạn đã biết" already accepts the registry case). ICMP could not be tested: the image has no `ping` and with `--cap-drop ALL` an unprivileged ping cannot open a raw socket; the missing default route is the evidence there. IPv6: the `--internal` runner had no IPv6 address or route; an outbound IPv6 connection was not tried separately.
+
+---
+
+## What the spec should say (spec not edited)
+
+1. §7.4 spike item `git clone --no-local`: keep the `/etc/gitconfig` mechanism and the sentence about `-c safe.directory`; add that OrbStack bind mounts present the mirror as owned by the caller, so the failure only appears with a real foreign owner (Linux, Colima, volume-held mirror). Environment-variable config (`GIT_CONFIG_COUNT`) does not work either.
+2. §7.4 spike item Codex sandbox and §7.2 Codex row: replace "if the sandbox does not run in the container" by the measured fact: it does not run under Docker's default seccomp profile and runs under a profile that additionally allows `unshare/setns/clone/clone3/mount/umount2/pivot_root`, without extra capabilities. Add that inside `workspace-write` the workspace `.git`, `.codex` and `.agents` are read-only, so a Codex worker cannot commit; the engine's checkpoint commit is the only commit path. The owner picks option A or B from item 4.
+3. §10 Claude worker flags: state that `--setting-sources user` also stops the repo's `CLAUDE.md`, rules, skills, commands, agents and `.mcp.json` from loading, and say where Kiln's skills and instructions come from instead (container `$HOME/.claude/`, which does load under that flag).
+4. §7.3 `AGENT_INSTRUCTION_GLOBS` paragraph: add the three gaps (`@import` targets, ancestors of the repo root for Claude, trust-gated `.codex/config.toml`), and note Codex precedence (`AGENTS.override.md` over `AGENTS.md` per directory, git root as the upper bound).
+5. §10 version line: "Claude Code 2.1.332, codex-cli 0.142.4" is not what the host has (2.1.335, 0.173.0). Results were identical, so either pin and update the line deliberately or record both.
+6. §7.4 egress: name the mechanism that worked (`--internal` network plus a single allowlisting CONNECT proxy on that network) and the minimum allowlist hosts above.
+
+## What W1-06, W1-10 and W1-14 must do because of this
+
+**W1-06 (workspace/container)**
+- Create the slot as: `--internal` network, named volumes (not bind mounts) for workspace and caches, runner `--cap-drop ALL --security-opt no-new-privileges --read-only` with tmpfs HOME and `/tmp`, uid 1001 with `/work` pre-owned in the image. Budget about 2 s for a slot with a DB.
+- Put `[safe] directory = /mirror.git` in the image's `/etc/gitconfig`; mount `mirror.git` `:ro`; clone with `--no-local` and the hardening flags (`-c core.hooksPath=/dev/null -c core.fsmonitor=false`, `--no-verify`); read bundles with `docker exec` without `-t` and validate with `git bundle list-heads` and `verify` on the host before `fetch`.
+- Egress: one proxy per slot on the slot network, allowlist by exact `host:port`, refuse private resolutions, inject `HTTPS_PROXY`/`HTTP_PROXY` explicitly, never rely on the proxy variables for isolation (the `--internal` network is the enforcement).
+- Make the clone the root of the writable volume, or extend the §7.4 rule 2(e) scan to ancestor directories (gap 2).
+- Codex runner needs its own container profile if the owner picks option A: a generated seccomp file, not `unconfined`. Do not write `trust_level` for the workspace into the image's `$CODEX_HOME/config.toml`.
+- Do not put `ping`-style raw-socket tooling in the image and keep `--cap-drop ALL`.
+
+**W1-10 (AgentRunner)**
+- Do not assume `-s workspace-write` works in a default container: it fails with `bwrap: No permissions to create a new namespace`. Treat that string as an environment failure with a clear message, not as an agent failure.
+- A Codex worker cannot write `.git`: never rely on it to commit. `codex sandbox -P :workspace -- <cmd>` (not `-C`) is the key-free smoke test of the sandbox.
+- Claude evaluator: `--bare --settings <file with apiKeyHelper> --strict-mcp-config --mcp-config <file> --append-system-prompt` is proven up to authentication; `mock-api.mjs` plus a `--network none` container is a key-free way to assert what a run sends.
+- Claude worker with `--setting-sources user` sees none of the repo's `CLAUDE.md`/skills; Codex still sees `AGENTS.md` and `.agents/skills`. The two runners therefore get different repo context; the brief must carry what Claude would otherwise miss.
+- Both CLIs honour `HTTPS_PROXY`; a stalled run behind a denying proxy shows as dozens of retries (35 and 37 in 40 s), so the stall/timeout logic must not treat that as progress.
+
+**W1-14 (skills and settings)**
+- Ship the `execute` and `plan` skills for Claude in `$HOME/.claude/skills` of the container (loads under `--setting-sources user`), and for Codex in `$CODEX_HOME/skills` (loads under `--ignore-user-config`); repo-level copies are either not loaded (Claude) or an unguarded drift risk.
+- The `execute` skill must not instruct a Codex worker to `git add`/`commit`; the engine commits.
+- Forbid `@` imports in guarded `CLAUDE*.md`, or list import targets as guarded (gap 1); add a test that pins the loaded-file inventory above to `AGENT_INSTRUCTION_GLOBS` (fixture in `make-fixture.mjs`).
+- Codex precedence: a stray `AGENTS.override.md` hides `AGENTS.md` in its directory; the glob already guards it, keep it.
+- Keep `.claude/settings*.json`, `.mcp.json`, `.codex/**` in the guardrail set: all of them are execution paths (hooks, MCP spawn) when loaded.
+
+## Reproducing
+
+```
+export SPIKE_ID=spike-$(openssl rand -hex 4)
+cd docs/spikes/container
+./00-build.sh                                   # pinned + host images, labelled
+IMAGE=kiln-spike:pinned-$SPIKE_ID ./01-slot-timing.sh
+IMAGE=kiln-spike:pinned-$SPIKE_ID ./02-git-mirror-bundle.sh
+IMAGE=kiln-spike:pinned-$SPIKE_ID ./03-codex-sandbox.sh
+IMAGE=kiln-spike:pinned-$SPIKE_ID ./04-egress.sh
+IMAGE=kiln-spike:pinned-$SPIKE_ID ./07-egress-host-reach.sh
+VERSION=pinned ./05-instruction-inventory.sh    # and VERSION=host
+VERSION=pinned ./06-claude-bare.sh              # and VERSION=host
+source lib.sh && cleanup_mine && list_mine      # removes by label only; images by: docker image rm $(docker image ls -q --filter label=kiln.test=$SPIKE_ID)
+```
+
+## Cleanup evidence (end of the spike)
+
+```
+$ docker ps -a --filter label=kiln.test=spike-b22e79ab          (empty)
+$ docker volume ls --filter label=kiln.test=spike-b22e79ab      (empty)
+$ docker network ls --filter label=kiln.test=spike-b22e79ab     (empty)
+$ docker image ls --filter label=kiln.test=spike-b22e79ab       (empty, after docker image rm of the two built images)
+$ docker ps   -> the same 12 containers as before the spike (serene_kalam and the 11 supabase_*_wedding-invite-platform), untouched
+```
+
+Pulled (not built) official images `node:24-bookworm-slim` and `postgres:17-alpine` carry no label and were left in place.

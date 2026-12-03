@@ -1,0 +1,135 @@
+
+=== variant: V1 default seccomp, no caps (the target configuration)
+docker run flags: --cap-drop ALL --security-opt no-new-privileges
+bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. On e.g. debian this can be enabled with 'sysctl kernel.unprivileged_userns_clone=1'.
+sandbox rc=1
+
+=== variant: V2 default seccomp, default caps (no cap-drop)
+docker run flags: --security-opt no-new-privileges
+bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. On e.g. debian this can be enabled with 'sysctl kernel.unprivileged_userns_clone=1'.
+sandbox rc=1
+
+=== variant: V3 seccomp=unconfined, no caps
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=unconfined
+SANDBOX_RAN
+sandbox rc=0
+ALLOWED write in cwd (/work/f)
+DENIED  create .git/x in cwd repo
+DENIED  modify .git/config in cwd repo
+DENIED  git commit in cwd repo
+DENIED  write .codex/x (dir exists)
+DENIED  write .agents/x (dir exists)
+ALLOWED write .gitx/x (control dir)
+DENIED  write /etc/x
+DENIED  write $HOME (/home/kiln/x)
+ALLOWED write /tmp/x
+ALLOWED read /etc/passwd
+DENIED  outbound TCP to 1.1.1.1:443
+
+=== variant: V4 seccomp=unconfined + systempaths=unconfined, no caps
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=unconfined --security-opt systempaths=unconfined
+SANDBOX_RAN
+sandbox rc=0
+ALLOWED write in cwd (/work/f)
+DENIED  create .git/x in cwd repo
+DENIED  modify .git/config in cwd repo
+DENIED  git commit in cwd repo
+DENIED  write .codex/x (dir exists)
+DENIED  write .agents/x (dir exists)
+ALLOWED write .gitx/x (control dir)
+DENIED  write /etc/x
+DENIED  write $HOME (/home/kiln/x)
+ALLOWED write /tmp/x
+ALLOWED read /etc/passwd
+DENIED  outbound TCP to 1.1.1.1:443
+
+=== variant: V5 default seccomp + CAP_SYS_ADMIN
+docker run flags: --cap-drop ALL --cap-add SYS_ADMIN --security-opt no-new-privileges
+bwrap: pivot_root: Operation not permitted
+sandbox rc=1
+
+=== variant: V6 CAP_SYS_ADMIN + seccomp=unconfined + systempaths=unconfined
+docker run flags: --cap-drop ALL --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt systempaths=unconfined
+SANDBOX_RAN
+sandbox rc=0
+ALLOWED write in cwd (/work/f)
+DENIED  create .git/x in cwd repo
+DENIED  modify .git/config in cwd repo
+DENIED  git commit in cwd repo
+DENIED  write .codex/x (dir exists)
+DENIED  write .agents/x (dir exists)
+ALLOWED write .gitx/x (control dir)
+DENIED  write /etc/x
+DENIED  write $HOME (/home/kiln/x)
+ALLOWED write /tmp/x
+ALLOWED read /etc/passwd
+DENIED  outbound TCP to 1.1.1.1:443
+
+=== building the narrower seccomp profile (Docker default + allow only what bubblewrap needs)
+source: https://raw.githubusercontent.com/moby/moby/v28.0.0/profiles/seccomp/default.json defaultAction: SCMP_ACT_ERRNO rules: 31
+  default rule: ['clone', 'clone3', 'mount', 'setns', 'umount2', 'unshare'] includes= {'caps': ['CAP_SYS_ADMIN']} args= None SCMP_ACT_ALLOW
+  default rule: ['clone'] includes= None args= [{'index': 0, 'value': 2114060288, 'op': 'SCMP_CMP_MASKED_EQ'}] SCMP_ACT_ALLOW
+  default rule: ['clone'] includes= {'arches': ['s390', 's390x']} args= [{'index': 1, 'value': 2114060288, 'op': 'SCMP_CMP_MASKED_EQ'}] SCMP_ACT_ALLOW
+  default rule: ['clone3'] includes= None args= None SCMP_ACT_ERRNO
+wrote <repo>/docs/spikes/container/.seccomp-codex.json (adds unconditional ALLOW for unshare, setns, clone, clone3, mount, umount2, pivot_root)
+
+=== variant: V7 custom seccomp (default + namespace syscalls), no caps
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=<repo>/docs/spikes/container/.seccomp-codex.json
+SANDBOX_RAN
+sandbox rc=0
+ALLOWED write in cwd (/work/f)
+DENIED  create .git/x in cwd repo
+DENIED  modify .git/config in cwd repo
+DENIED  git commit in cwd repo
+DENIED  write .codex/x (dir exists)
+DENIED  write .agents/x (dir exists)
+ALLOWED write .gitx/x (control dir)
+DENIED  write /etc/x
+DENIED  write $HOME (/home/kiln/x)
+ALLOWED write /tmp/x
+ALLOWED read /etc/passwd
+DENIED  outbound TCP to 1.1.1.1:443
+
+=== variant: V8 custom seccomp + systempaths=unconfined, no caps
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=<repo>/docs/spikes/container/.seccomp-codex.json --security-opt systempaths=unconfined
+SANDBOX_RAN
+sandbox rc=0
+ALLOWED write in cwd (/work/f)
+DENIED  create .git/x in cwd repo
+DENIED  modify .git/config in cwd repo
+DENIED  git commit in cwd repo
+DENIED  write .codex/x (dir exists)
+DENIED  write .agents/x (dir exists)
+ALLOWED write .gitx/x (control dir)
+DENIED  write /etc/x
+DENIED  write $HOME (/home/kiln/x)
+ALLOWED write /tmp/x
+ALLOWED read /etc/passwd
+DENIED  outbound TCP to 1.1.1.1:443
+
+=== variant: V9 = V7 in the exact runner shape W1-06 would use: --read-only rootfs, tmpfs /tmp and HOME, named volume at /work
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=<repo>/docs/spikes/container/.seccomp-codex.json --read-only --tmpfs /tmp --tmpfs /home/kiln -v kiln-codexsb-spike-b22e79ab-ws:/work
+WARNING: proceeding, even though we could not create PATH aliases: Permission denied (os error 13)
+SANDBOX_RAN
+sandbox rc=0
+WARNING: proceeding, even though we could not create PATH aliases: Permission denied (os error 13)
+ALLOWED write in cwd (/work/f)
+DENIED  create .git/x in cwd repo
+DENIED  modify .git/config in cwd repo
+DENIED  git commit in cwd repo
+DENIED  write .codex/x (dir exists)
+DENIED  write .agents/x (dir exists)
+ALLOWED write .gitx/x (control dir)
+DENIED  write /etc/x
+DENIED  write $HOME (/home/kiln/x)
+ALLOWED write /tmp/x
+ALLOWED read /etc/passwd
+DENIED  outbound TCP to 1.1.1.1:443
+
+== cleanup
+--- docker ps -a --filter label=kiln.test=spike-b22e79ab
+--- docker volume ls --filter label=kiln.test=spike-b22e79ab
+--- docker network ls --filter label=kiln.test=spike-b22e79ab
+--- docker image ls --filter label=kiln.test=spike-b22e79ab
+kiln-spike:host-spike-b22e79ab
+kiln-spike:pinned-spike-b22e79ab
