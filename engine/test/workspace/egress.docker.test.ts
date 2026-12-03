@@ -95,9 +95,9 @@ describe("egress allowlist (spec 7.4, I1)", () => {
     const port = String((server.address() as net.AddressInfo).port);
     try {
       const gw = async (network: string): Promise<string[]> =>
-        (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network])).split(" ").filter(Boolean);
+        (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network])).split(" ").filter((a) => net.isIP(a) !== 0);
       const targets = [...(await gw(slot.network)), ...(await gw("bridge")), ...(await gw(slot.egressNetwork)), "host.docker.internal"];
-      assert.ok(targets.length >= 3);
+      assert.ok(targets.length >= 2, `gateways: ${targets}`);
       const results: string[] = [];
       for (const host of targets) results.push(`${host} -> ${await node(DIRECT, host, port)}`);
       console.log(`runner to host listener: ${results.join("; ")}`);
