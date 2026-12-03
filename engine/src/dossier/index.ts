@@ -1,0 +1,20 @@
+export { DossierError } from "./errors.ts";
+export type { DossierErrorCode } from "./errors.ts";
+export { encodeSegment, runDirName, taskDirName } from "./names.ts";
+export { dossierPath, freezeContract, initDossier, openDossier, readPlan, readTask } from "./dossier.ts";
+export type { Dossier } from "./dossier.ts";
+export {
+  MAX_HANDOFF_BYTES, MAX_INVALID_RAW_BYTES, healJournal, listHandoffNumbers, readAllHandoffs, readHandoff, storeHandoff,
+} from "./handoffs.ts";
+export type { InvalidHandoff, StoreHandoffOptions, StoredHandoff } from "./handoffs.ts";
+export { readJournal } from "./journal.ts";
+export type { Journal, JournalEntry } from "./journal.ts";
+export {
+  MAX_BRIEF_BYTES, MAX_EVIDENCE_FILES_PER_RUN, MAX_EVIDENCE_FILE_BYTES, storeBrief, storeEvidence, storeVerifyResult,
+} from "./evidence.ts";
+export type { StoredFile } from "./evidence.ts";
+export { QUICK_TIERS, computeProgress, newlyDone, writeProgress } from "./progress.ts";
+export type { CheckpointFacts, Progress, ProgressInput, StepProgress } from "./progress.ts";
+export { diffSnapshots, snapshotDossier, verifyDossier } from "./checksum.ts";
+export type { DossierDiff, DossierSnapshot, Manifest } from "./checksum.ts";
+export { sweepTempFiles } from "./sweep.ts";
