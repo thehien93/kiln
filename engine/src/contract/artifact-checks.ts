@@ -42,7 +42,7 @@ export function checkHandoff(h: Handoff, expected: ExpectedHandoff): void {
     const m = repoPathProblem(h.verify_ref, { allowGlobChars: true });
     if (m !== undefined) issues.push({ path: "/verify_ref", message: m });
   }
-  if (h.status === "blocked" && (h.blocker === null || h.blocker.trim() === "")) {
+  if (h.status === "blocked" && h.blocker === null) {
     issues.push({ path: "/blocker", message: "a blocked handoff must say what blocks it" });
   }
   if (h.status === "done" && h.blocker !== null) issues.push({ path: "/blocker", message: "a done handoff must have blocker: null" });
@@ -96,7 +96,7 @@ export function checkVerifyResult(r: VerifyResult): void {
   if (r.passed && (fails > 0 || passes === 0)) {
     issues.push({ path: "/passed", message: fails > 0 ? "passed is true but a tier failed" : "passed is true but no tier passed" });
   }
-  if (!r.passed && fails === 0) issues.push({ path: "/passed", message: "passed is false but no tier failed" });
+  // passed: false is always acceptable, even with no tiers: the script may crash before the first tier.
   if (new Set(r.tiers.map((t) => t.tier)).size !== r.tiers.length) issues.push({ path: "/tiers", message: "a tier appears twice" });
   if (issues.length > 0) throw new ContractError("verify_inconsistent", issues);
 }

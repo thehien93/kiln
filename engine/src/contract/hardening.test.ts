@@ -62,7 +62,8 @@ const handoff: Handoff = {
   completed_steps: ["plan#1", "plan#2"], next_steps: [], files_touched: ["src/a.ts", "app/[id]/page.tsx"], decisions: [], dead_ends: [],
   notes: [], open_questions: [], blocker: null, verify_ref: "evidence/run-0004/verify.json", context_pointers: ["docs/a.md"],
 };
-const load = (patch: Partial<Handoff> | Record<string, unknown>, opts = {}) => loadHandoff(JSON.stringify({ ...handoff, ...patch }), opts);
+const loadFull = (patch: Partial<Handoff> | Record<string, unknown>, opts = {}) => loadHandoff(JSON.stringify({ ...handoff, ...patch }), opts);
+const load = (patch: Partial<Handoff> | Record<string, unknown>, opts = {}) => loadFull(patch, opts).handoff;
 
 test("handoff: completed_steps shape and uniqueness", () => {
   load({});
@@ -83,13 +84,39 @@ test("handoff: task_id and run_id shapes, and expected ids", () => {
   expect(() => load({}, { expectedRunId: "r-0005" }), "handoff_invalid", "/run_id");
 });
 
-test("handoff: paths are relative without ..", () => {
+test("handoff: unusable informational paths are dropped and reported, not fatal", () => {
   for (const field of ["files_touched", "context_pointers"] as const) {
-    for (const bad of ["../x", "/etc/passwd", "a/../../b", "a\\b", ""]) {
-      expect(() => load({ [field]: [bad] }), "handoff_invalid", `/${field}/0`);
-    }
+    const bad = ["../x", "/etc/passwd", "a/../../b", "a\\b", "", "bad\nname"];
+    const r = loadFull({ [field]: ["keep/me.ts", ...bad] });
+    assert.deepEqual(r.handoff[field], ["keep/me.ts"]);
+    assert.deepEqual(r.dropped.map((d) => d.field), bad.map(() => field));
+    assert.equal(r.dropped[0]?.value, "../x");
   }
-  for (const bad of ["../verify.json", "/abs/verify.json"]) expect(() => load({ verify_ref: bad }), "handoff_invalid", "/verify_ref");
+  const r = loadFull({ verify_ref: "../verify.json" });
+  assert.equal(r.handoff.verify_ref, null);
+  assert.deepEqual(r.dropped.map((d) => [d.field, d.value]), [["verify_ref", "../verify.json"]]);
+  assert.equal(loadFull({ verify_ref: "/abs/verify.json" }).handoff.verify_ref, null);
+});
+
+test("handoff: absolute paths under workspaceDir become relative", () => {
+  const r = loadFull(
+    { files_touched: ["/work/ws/src/a.ts", "/work/ws/../etc/x", "/work/wsx/b.ts", "/work/ws"], context_pointers: ["/work/ws/docs/a.md"], verify_ref: "/work/ws/evidence/v.json" },
+    { workspaceDir: "/work/ws/" },
+  );
+  assert.deepEqual(r.handoff.files_touched, ["src/a.ts"]);
+  assert.deepEqual(r.handoff.context_pointers, ["docs/a.md"]);
+  assert.equal(r.handoff.verify_ref, "evidence/v.json");
+  assert.deepEqual(r.dropped.map((d) => d.value), ["/work/ws/../etc/x".slice(0), "/work/wsx/b.ts", "/work/ws"].map((v) => v));
+});
+
+test("handoff: the input is not mutated and a new object is returned", () => {
+  const input = { ...handoff, summary: "a\r\nb", files_touched: ["/x"] };
+  const text = JSON.stringify(input);
+  const r = loadHandoff(text);
+  assert.notEqual(r.handoff.files_touched, input.files_touched);
+  assert.equal(input.summary, "a\r\nb");
+  assert.deepEqual(input.files_touched, ["/x"]);
+  assert.equal(r.handoff.summary, "a\nb");
 });
 
 test("handoff: attempt is a sane positive integer", () => {
@@ -101,21 +128,46 @@ test("handoff: attempt is a sane positive integer", () => {
 test("handoff: blocked needs a blocker, done needs blocker null", () => {
   expect(() => load({ status: "blocked", blocker: null }), "handoff_invalid", "/blocker");
   expect(() => load({ status: "blocked", blocker: "  " }), "handoff_invalid", "/blocker");
+  expect(() => load({ status: "blocked", blocker: "" }), "handoff_invalid", "/blocker");
+  expect(() => load({ status: "blocked", blocker: "\u001b[0m \n" }), "handoff_invalid", "/blocker");
   expect(() => load({ status: "done", blocker: "still stuck" }), "handoff_invalid", "/blocker");
+  assert.equal(load({ status: "done", blocker: "" }).blocker, null); // empty counts as null before the rules run
+  assert.equal(load({ status: "done", blocker: " \t\n" }).blocker, null);
+  assert.equal(load({ status: "partial", blocker: "  " }).blocker, null);
   load({ status: "blocked", blocker: "needs a human" });
   load({ status: "done", blocker: null });
 });
 
-test("handoff: control characters are rejected where they can reach a trailer", () => {
+test("handoff: control characters stay fatal where they can reach a trailer", () => {
   for (const bad of ["a\nb", "a\rb", "a\u0000b", "a\u001bb", "a\u2028b", "a\u0085b"]) {
     expect(() => load({ run_id: bad }), "handoff_invalid", "/run_id");
+    expect(() => load({ task_id: `x#1${bad}` }), "handoff_invalid", "/task_id");
     expect(() => load({ completed_steps: [bad] }), "handoff_invalid", "/completed_steps/0");
-    expect(() => load({ files_touched: [bad] }), "handoff_invalid", "/files_touched/0");
     expect(() => load({ agent: { runtime: "codex", model: bad } }), "handoff_invalid", "/agent/model");
   }
-  expect(() => load({ summary: "a\u0000b" }), "handoff_invalid", "/summary");
-  expect(() => load({ notes: ["a\u001bb"] }), "handoff_invalid", "/notes/0");
-  load({ summary: "line1\nline2\tx", notes: ["multi\nline"] }); // free text may hold newline and tab
+});
+
+test("handoff: free text is normalized, not rejected", () => {
+  const h = load({
+    summary: "line1\r\nline2\rline3\tx\u001b[31mred\u001b[0m\u0000\u0007 \u001b]0;title\u0007end",
+    notes: ["multi\nline", "bell\u0007"],
+    open_questions: ["q\u001b[1mbold\u001b[0m"],
+    decisions: [{ what: "w\r\nx", why: "y\u0000" }],
+    dead_ends: [{ tried: "t\u0085", why_failed: "f\r" }],
+    blocker: "stuck\r\non x",
+    status: "blocked",
+  });
+  assert.equal(h.summary, "line1\nline2\nline3\txred end");
+  assert.deepEqual(h.notes, ["multi\nline", "bell"]);
+  assert.deepEqual(h.open_questions, ["qboldq".slice(0, 1) + "bold"]);
+  assert.deepEqual(h.decisions, [{ what: "w\nx", why: "y" }]);
+  assert.deepEqual(h.dead_ends, [{ tried: "t", why_failed: "f\n" }]);
+  assert.equal(h.blocker, "stuck\non x");
+});
+
+test("handoff: next_steps lines are joined with a space", () => {
+  const h = load({ next_steps: ["plan#4: add test\n  for 255 chars\r\nname", "x\u001b[0m\ty", "\n"] });
+  assert.deepEqual(h.next_steps, ["plan#4: add test for 255 chars name", "x y", ""]);
 });
 
 // 3. verify result -----------------------------------------------------------------------------
@@ -126,8 +178,10 @@ test("verify-result: passed must agree with the tiers; tiers are unique", () => 
   expect(() => v(true, [{ tier: "V1", status: "pass" }, { tier: "V2", status: "fail" }]), "verify_inconsistent", "/passed");
   expect(() => v(true, []), "verify_inconsistent", "/passed");
   expect(() => v(true, [{ tier: "V1", status: "skipped" }]), "verify_inconsistent", "/passed");
-  expect(() => v(false, [{ tier: "V1", status: "pass" }]), "verify_inconsistent", "/passed");
-  expect(() => v(false, []), "verify_inconsistent", "/passed");
+  // passed: false is always accepted, even with no tiers (the script may crash before the first one)
+  v(false, []);
+  v(false, [{ tier: "V1", status: "pass" }]);
+  v(false, [{ tier: "V1", status: "skipped" }]);
   expect(() => v(false, [{ tier: "V1", status: "fail" }, { tier: "V1", status: "fail" }]), "verify_inconsistent", "/tiers");
   expect(() => loadVerifyResult('{"passed":true,"tiers":[{"tier":"V1","status":"pass"}],"head_sha":"abc"}'), "schema_invalid", "/head_sha");
 });
@@ -267,4 +321,30 @@ test("agent JSON must be strict JSON", () => {
   expect(() => loadVerifyResult("{passed: true, tiers: []}"), "parse_error");
   // YAML input keeps its YAML syntax
   assert.deepEqual(parseUntrusted("a: 1 # c\nb: 'x'\n", "yaml"), { a: 1, b: "x" });
+});
+
+// review round 3 ------------------------------------------------------------------------------
+test("secret_ref: ordinary variable names pass, real-shaped tokens are rejected", () => {
+  const withRef = (v: string) => projectYaml.replace("secret_ref: env:GH_TOKEN_KILN", `secret_ref: env:${v}`);
+  for (const ok of ["NPM_TOKEN", "GITHUB_PAT_KILN", "SK_API_KEY", "GLPAT_TOKEN", "GH_TOKEN_KILN", "AWS_ACCESS_KEY_ID", "npm_token", "ghp_token", "sk_live_key", "XOXB_TOKEN", "AKIA_KEY"]) {
+    assert.equal(loadProject(withRef(ok)).tracker?.secret_ref, `env:${ok}`, ok);
+  }
+  const fakes = ["ghp_" + "A1b2".repeat(9), "gho_" + "a".repeat(40), "github_pat_" + "Ab_1".repeat(10), "sk_live_" + "c".repeat(24), "xoxb" + "d".repeat(24),
+    "glpat_" + "e".repeat(20), "AKIA" + "ABCDEFGHIJKLMNOP", "npm_" + "f".repeat(36)];
+  for (const f of fakes) {
+    const err = expect(() => loadProject(withRef(f)), "secret_ref_invalid", "/tracker/secret_ref");
+    assert.ok(!JSON.stringify(err.issues).includes(f) && !err.message.includes(f), "secret echoed");
+  }
+});
+
+test("loadPlan without a task throws a ContractError, not a TypeError", () => {
+  const text = JSON.stringify(plan);
+  for (const opts of [undefined, {}, { task: undefined }, { task: null }] as unknown[]) {
+    expect(() => loadPlan(text, opts as { task: Task }), "plan_invalid", "/task");
+  }
+});
+
+test("handoff: CR-only line endings and ANSI colour codes are normalized", () => {
+  assert.equal(load({ summary: "a\rb\r\nc\n" }).summary, "a\nb\nc\n");
+  assert.equal(load({ summary: "\u001b[1;31mred\u001b[0m" }).summary, "red");
 });

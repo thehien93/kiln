@@ -49,7 +49,7 @@ test("spec 3 task.yaml example validates", () => {
 
 test("spec 5.2 handoff example validates once its placeholders are filled in", () => {
   const raw = specBlock("### 5.2 Handoff Packet", "json").replace('"done | partial | blocked | replan"', '"done"');
-  const h = loadHandoff(raw);
+  const { handoff: h } = loadHandoff(raw);
   assert.equal(h.blocker, null);
   assert.equal(h.stage, "implement");
 });
@@ -113,7 +113,7 @@ const handoff: Handoff = {
 };
 
 test("handoff: nullable fields, strict keys and cross-field rules", () => {
-  assert.deepEqual(loadHandoff(JSON.stringify(handoff)), handoff);
+  assert.deepEqual(loadHandoff(JSON.stringify(handoff)), { handoff, dropped: [] });
   loadHandoff(JSON.stringify({ ...handoff, status: "blocked", blocker: "no creds" }));
   throwsContract(() => loadHandoff(JSON.stringify({ ...handoff, status: "blocked" })), "handoff_invalid", "/blocker");
   throwsContract(() => loadHandoff(JSON.stringify({ ...handoff, attempt: 0 })), "handoff_invalid", "/attempt");

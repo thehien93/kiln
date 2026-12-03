@@ -9,7 +9,8 @@ export {
   loadTask,
   loadVerifyResult,
 } from "./load.ts";
-export type { LoadHandoffOptions, LoadOptions, LoadPlanOptions, LoadProjectOptions } from "./load.ts";
+export type { DroppedPath } from "./handoff-normalize.ts";
+export type { LoadHandoffOptions, LoadedHandoff, LoadOptions, LoadPlanOptions, LoadProjectOptions } from "./load.ts";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
 export type { ResolvedLimits } from "./limits.ts";
 export { MAX_ATTEMPT, MAX_PLAN_STEPS, requiredTiersPassed } from "./artifact-checks.ts";

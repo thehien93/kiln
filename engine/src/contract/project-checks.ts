@@ -33,15 +33,27 @@ function checkAgents(project: Project): void {
   }
 }
 
-// Env variable names that are really credentials pasted into the wrong field.
-const TOKEN_LIKE = /^(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-|sk_|xox[abprs]|glpat|AKIA|ASIA|AIza|npm_|pypi-)/i;
+// Real credential shapes: case-sensitive prefix plus a token-like length. Ordinary variable names
+// such as NPM_TOKEN, GITHUB_PAT_KILN, SK_API_KEY or GLPAT_TOKEN must pass.
+const TOKEN_LIKE = [
+  /^gh[pousr]_[A-Za-z0-9]{36,}$/,
+  /^github_pat_[A-Za-z0-9_]{22,}$/,
+  /^sk[-_][A-Za-z0-9_-]{20,}$/,
+  /^sk_(?:live|test)_[A-Za-z0-9]{16,}$/,
+  /^xox[abprs][A-Za-z0-9-]{20,}$/,
+  /^glpat[-_][A-Za-z0-9_-]{20,}$/,
+  /^(?:AKIA|ASIA)[A-Z0-9]{16}$/,
+  /^AIza[A-Za-z0-9_-]{35}$/,
+  /^npm_[A-Za-z0-9]{36}$/,
+  /^pypi-[A-Za-z0-9_-]{20,}$/,
+];
 
 function checkSecretRef(project: Project): void {
   const ref = project.tracker?.secret_ref;
   if (ref === undefined) return;
   const name = ref.slice("env:".length);
   // The value is never echoed: it may be the secret itself.
-  if (TOKEN_LIKE.test(name) || name.length > 64) {
+  if (TOKEN_LIKE.some((re) => re.test(name))) {
     throw new ContractError("secret_ref_invalid", [
       { path: "/tracker/secret_ref", message: "must be env:<NAME OF AN ENVIRONMENT VARIABLE>, this looks like a secret value" },
     ]);
