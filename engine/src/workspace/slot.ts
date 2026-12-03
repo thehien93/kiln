@@ -118,7 +118,7 @@ export async function createSlot(opts: SlotOptions): Promise<Slot> {
   const labelArgs = (role: string): string[] => Object.entries(lab(role)).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
   const o = { bin: opts.bin };
   try {
-    await docker(["network", "create", "--internal", ...labelArgs("net"), slot.network], o);
+    await docker(["network", "create", "--internal", "-o", "com.docker.network.bridge.inhibit_ipv4=true", ...labelArgs("net"), slot.network], o);
     await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], o);
     await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], o);
     await createContainer({
