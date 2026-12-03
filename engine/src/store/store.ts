@@ -299,10 +299,15 @@ export class Store {
   }
 
   /**
-   * H7 recovery, given the remote head of the ref (null if absent):
-   * remote == pending -> promote; remote == last_pushed (or both absent) with a
-   * pending value -> the push never landed, clear pending; otherwise "foreign"
-   * (someone else pushed) and state is left untouched; no pending -> "clean".
+   * H7 recovery, given the remote head of the ref (null if absent). Only
+   * "promoted" and "cleared" change state; "foreign" and "missing" leave
+   * pending untouched until the caller decides and calls adoptRemote.
+   * - remote == pending: promote.
+   * - remote null while last_pushed is set: "missing" (e.g. the head branch
+   *   was deleted after a merge), with or without a pending value.
+   * - remote == last_pushed (or both absent) with a pending value: the push
+   *   never landed, clear pending. Without pending: "clean".
+   * - anything else: "foreign" (someone else pushed).
    */
   reconcilePush(project: string, ref: string, remoteHead: string | null): { outcome: ReconcileOutcome; state: PushState } {
     return this.#tx(() => {
@@ -311,10 +316,27 @@ export class Store {
         this.#upsertPush(project, ref, null, cur.pendingPushSha);
         return { outcome: "promoted", state: this.getPushState(project, ref) };
       }
+      if (remoteHead === null && cur.lastPushedSha !== null) return { outcome: "missing", state: cur };
       if (remoteHead !== cur.lastPushedSha) return { outcome: "foreign", state: cur };
       if (cur.pendingPushSha === null) return { outcome: "clean", state: cur };
       this.#upsertPush(project, ref, null, cur.lastPushedSha);
       return { outcome: "cleared", state: this.getPushState(project, ref) };
+    });
+  }
+
+  /**
+   * Explicit decision, never automatic: accept the remote head the caller saw
+   * as last_pushed_sha and clear pending, in one transaction. Use it for
+   * "resume" after a person's push (spec 4.2) and after "missing" (pass null:
+   * the next push then uses the empty lease).
+   */
+  adoptRemote(project: string, ref: string, remoteHead: string | null): PushState {
+    requireText("project", project);
+    requireText("ref", ref);
+    if (remoteHead !== null) requireText("remoteHead", remoteHead);
+    return this.#tx(() => {
+      this.#upsertPush(project, ref, null, remoteHead);
+      return this.getPushState(project, ref);
     });
   }
 
@@ -346,14 +368,28 @@ export class Store {
     return this.#call(() => releaseLock(this.#db, lock));
   }
 
-  /** Run fn holding the lock; verifies the lock is still ours before returning fn's result. */
-  async withTaskLock<T>(taskId: string, fn: (lock: TaskLock) => Promise<T> | T): Promise<T> {
-    const lock = this.acquireTaskLock(taskId);
+  /**
+   * Run fn holding the lock. The lease is renewed every ttl/3 while fn runs. If
+   * a renew finds the lock taken over, `signal` aborts (reason is the
+   * LOCK_LOST StoreError) so fn can stop; the call then rejects with LOCK_LOST.
+   */
+  async withTaskLock<T>(taskId: string, fn: (lock: TaskLock, signal: AbortSignal) => Promise<T> | T): Promise<T> {
+    let lock = this.acquireTaskLock(taskId);
+    const ctl = new AbortController();
+    const timer = setInterval(() => {
+      try {
+        lock = this.renewTaskLock(lock);
+      } catch (err) {
+        // Transient BUSY: try again next tick. Only a lost lock aborts.
+        if (err instanceof StoreError && err.code === "LOCK_LOST") ctl.abort(err);
+      }
+    }, Math.max(10, Math.floor(this.#lockTtlMs / 3)));
     try {
-      const out = await fn(lock);
+      const out = await fn(lock, ctl.signal);
       this.#call(() => assertLockHeld(this.#db, lock));
       return out;
     } finally {
+      clearInterval(timer);
       this.releaseTaskLock(lock);
     }
   }

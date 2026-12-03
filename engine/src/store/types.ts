@@ -61,7 +61,7 @@ export interface PushState {
   lastPushedSha: string | null;
 }
 
-export type ReconcileOutcome = "clean" | "promoted" | "cleared" | "foreign";
+export type ReconcileOutcome = "clean" | "promoted" | "cleared" | "foreign" | "missing";
 
 export type Row = Record<string, unknown>;
 

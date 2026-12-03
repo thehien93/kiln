@@ -47,6 +47,12 @@ CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
+-- INSERT OR REPLACE deletes the old row without firing DELETE triggers (unless
+-- recursive_triggers is on), and ON CONFLICT DO UPDATE rewrites it. A BEFORE
+-- INSERT trigger runs before conflict resolution, so it blocks both.
+CREATE TRIGGER events_no_overwrite BEFORE INSERT ON events
+  WHEN EXISTS (SELECT 1 FROM events WHERE seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 
 CREATE TABLE handoffs (
   task_id  TEXT NOT NULL REFERENCES tasks(id),
@@ -61,6 +67,10 @@ CREATE TABLE handoffs (
 CREATE TRIGGER handoffs_no_update BEFORE UPDATE ON handoffs
   BEGIN SELECT RAISE(ABORT, 'handoffs is append-only'); END;
 CREATE TRIGGER handoffs_no_delete BEFORE DELETE ON handoffs
+  BEGIN SELECT RAISE(ABORT, 'handoffs is append-only'); END;
+-- Unique keys of handoffs: (task_id, number) and the implicit rowid.
+CREATE TRIGGER handoffs_no_overwrite BEFORE INSERT ON handoffs
+  WHEN EXISTS (SELECT 1 FROM handoffs WHERE (task_id = NEW.task_id AND number = NEW.number) OR rowid = NEW.rowid)
   BEGIN SELECT RAISE(ABORT, 'handoffs is append-only'); END;
 
 CREATE TABLE push_state (

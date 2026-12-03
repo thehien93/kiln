@@ -27,19 +27,28 @@ function start(args: string[]): { child: ChildProcess; lines: Promise<string[]>;
   });
   children.add(child);
   let out = "";
-  child.stdout!.on("data", (d: Buffer) => (out += d.toString()));
+  child.stdout!.on("data", (d: Buffer) => {
+    out += d.toString();
+    outputs.set(child, out);
+  });
   const exited = new Promise<number | null>((res) => child.on("exit", (code) => res(code)));
   const lines = exited.then(() => out.split("\n").filter(Boolean));
   return { child, lines, exited };
 }
 
+const outputs = new WeakMap<ChildProcess, string>();
+
 function waitFor(child: ChildProcess, line: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    let out = "";
-    child.stdout!.on("data", (d: Buffer) => {
-      out += d.toString();
-      if (out.includes(line)) resolve();
-    });
+    const seen = () => (outputs.get(child) ?? "").split("\n").includes(line);
+    if (seen()) return resolve();
+    const onData = () => {
+      if (seen()) {
+        child.stdout!.off("data", onData);
+        resolve();
+      }
+    };
+    child.stdout!.on("data", onData);
     child.on("exit", (code) => reject(new Error(`worker exited (${code}) before printing ${line}`)));
   });
 }
@@ -55,15 +64,18 @@ test("AC2: separate processes cannot reserve more than max_runs, and every run i
   const seed = Store.open(p, { clock });
   seed.createTask({ id: "T1", project: "p", maxRuns: 200 });
   seed.close();
-  const go = join(dir, "go-reserve");
-  const procs = Array.from({ length: 5 }, () => start(["reserve", p, "T1", go]));
+  const go1 = join(dir, "go1-reserve");
+  const go2 = join(dir, "go2-reserve");
+  const procs = Array.from({ length: 5 }, () => start(["reserve", p, "T1", go1, go2]));
   await Promise.all(procs.map((pr) => waitFor(pr.child, "ready")));
-  writeFileSync(go, "");
+  writeFileSync(go1, "");
+  await Promise.all(procs.map((pr) => waitFor(pr.child, "first")));
+  writeFileSync(go2, "");
   const results = await Promise.all(procs.map(async (pr) => JSON.parse((await pr.lines).at(-1) ?? "null") as number[]));
   const all = results.flat();
   assert.equal(all.length, 200);
   assert.equal(new Set(all).size, 200);
-  assert.ok(results.filter((r) => r.length > 0).length >= 2, "more than one process must have won runs, else this proves nothing");
+  assert.ok(results.every((r) => r.length >= 1), "every worker reserved its guaranteed first run before the race");
   const check = Store.open(p, { clock });
   assert.equal(check.getTask("T1")?.runs, 200);
   assert.deepEqual(check.listRuns("T1").map((r) => r.seq), Array.from({ length: 200 }, (_, i) => i + 1));

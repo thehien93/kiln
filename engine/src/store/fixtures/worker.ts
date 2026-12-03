@@ -19,9 +19,16 @@ switch (mode) {
     // Reserve until the store refuses; report the ids this process got.
     const store = openStore();
     const ids: number[] = [];
-    // Start barrier: all workers begin together once the parent creates the go file.
+    // Barrier 1 (go file b): start together. Barrier 2 (go file c): every worker
+    // already holds one run, so no worker can win them all.
     say("ready");
-    while (!existsSync(b!)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+    const waitForFile = (f: string) => {
+      while (!existsSync(f)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+    };
+    waitForFile(b!);
+    ids.push(store.reserveRun(a!, "implementer").id);
+    say("first");
+    waitForFile(c!);
     for (let i = 0; i < 400; i++) {
       try {
         ids.push(store.reserveRun(a!, "implementer").id);

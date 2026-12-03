@@ -2,6 +2,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { hostname } from "node:os";
 import { StoreError } from "./errors.ts";
 
+/*
+ * Limits. The lock keeps one engine from running a task twice; it does not
+ * fence writes. A holder that stalls past its lease can still write until it
+ * notices (see withTaskLock's signal). Fencing every write with `token` is
+ * issue #32 (week 3). Liveness by pid assumes one engine host (v1); other
+ * hosts rely on lease expiry alone.
+ */
 export interface TaskLock {
   readonly taskId: string;
   /** Fencing token: strictly increases each time the lock changes hands. */
