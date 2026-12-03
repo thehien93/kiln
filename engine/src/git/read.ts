@@ -24,35 +24,51 @@ export async function changedPaths(gitDir: string, from: string, to: string): Pr
   assertSha(from, "from sha");
   assertSha(to, "to sha");
   const r = await runGit(
-    ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", from, to, "--"],
+    [...DIFF_PINS, ATTR_SOURCE, "diff", "--name-only", "-z", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", from, to, "--"],
     { gitDir },
   );
   return r.stdout.toString("utf8").split("\0").filter((p) => p !== "");
 }
 
+// The empty tree: attributes are read from it instead of from HEAD, because a
+// bare repo reads `.gitattributes` from the HEAD tree, which is PR-controlled
+// (`-diff`, `binary` or a diff driver there would change what gets compared).
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const ATTR_SOURCE = `--attr-source=${EMPTY_TREE}`;
+
+// Config that changes diff text or its default format, pinned to git's defaults
+// so the output is the same under any config and any git version we support.
+const DIFF_PINS: readonly string[] = [
+  "diff.noprefix=false", "diff.mnemonicPrefix=false", "diff.srcPrefix=a/", "diff.dstPrefix=b/",
+  "diff.suppressBlankEmpty=false", "diff.renames=true", "diff.context=3", "diff.interHunkContext=0",
+  "diff.algorithm=myers", "diff.indentHeuristic=true", "diff.ignoreSubmodules=none",
+  "diff.submodule=short", "diff.relative=false", "core.quotePath=true",
+  "color.ui=false", "color.diff=false",
+].flatMap((kv) => ["-c", kv]);
+
 const PATCH_ID_RE = /^([0-9a-f]{40}) /;
 
 /**
  * Spec 4.6 step 5: `git diff --binary --full-index --no-ext-diff --no-textconv
- * <base> <head> | git patch-id --verbatim`, run in the engine repo. Returns
- * null for an empty diff, where git prints no id.
+ * <base> <head> | git patch-id --verbatim`, run in the engine repo, plus only
+ * what makes it config- and HEAD-independent: `--no-color`, pinned diff
+ * defaults and attributes read from the empty tree. Returns null for an empty
+ * diff, where git prints no id.
  */
 export async function patchId(gitDir: string, base: string, head: string): Promise<string | null> {
   assertSha(base, "base sha");
   assertSha(head, "head sha");
   const diff = await runGit(
     [
-      // Pin diff defaults so no config can change what gets hashed.
-      "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.renames=true",
-      "-c", "diff.context=3", "-c", "diff.interHunkContext=0", "-c", "diff.algorithm=myers",
-      "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", base, head, "--",
+      ...DIFF_PINS, ATTR_SOURCE,
+      "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", base, head, "--",
     ],
     { gitDir, maxOutputBytes: 256 * 1024 * 1024 },
   );
   if (diff.stdout.length === 0) return null;
   let id;
   try {
-    id = await runGit(["patch-id", "--verbatim"], { gitDir, input: diff.stdout });
+    id = await runGit([ATTR_SOURCE, "patch-id", "--verbatim"], { gitDir, input: diff.stdout });
   } catch (e) {
     if (e instanceof GitError && e.code === "GIT_FAILED" && /verbatim/.test(e.stderr)) {
       throw new GitError("GIT_UNSUPPORTED", "this git does not support patch-id --verbatim", { stderr: e.stderr });

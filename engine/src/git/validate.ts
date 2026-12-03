@@ -49,6 +49,13 @@ export function assertBranchName(value: unknown, what = "branch"): string {
   return name;
 }
 
+/** A base branch. `kiln/` and `kiln-grade/` are engine-owned namespaces and may not hold a base. */
+export function assertBaseBranch(value: unknown): string {
+  const name = assertBranchName(value, "base branch");
+  if (/^(kiln|kiln-grade)(\/|$)/.test(name)) throw bad("base branch", "inside an engine-owned namespace");
+  return name;
+}
+
 /**
  * A remote git can fetch from: absolute local path, `file://`, `https://` or
  * `ssh://`. Credentials in the URL are refused because they would show up in
@@ -63,12 +70,13 @@ export function assertRemoteUrl(value: unknown): string {
   if (!m) throw bad("remote url", "scheme not allowed");
   const authority = m[2] ?? "";
   const at = authority.lastIndexOf("@");
-  if (at !== -1) {
-    const userinfo = authority.slice(0, at);
-    if (userinfo.includes(":") || m[1] !== "ssh") {
-      throw bad("remote url", "embedded credentials");
-    }
+  const userinfo = at === -1 ? "" : authority.slice(0, at);
+  const host = authority.slice(at + 1);
+  if (userinfo !== "" && (userinfo.includes(":") || m[1] !== "ssh")) {
+    throw bad("remote url", "embedded credentials");
   }
+  if (userinfo.startsWith("-") || host.startsWith("-")) throw bad("remote url", "user or host starts with a dash");
+  if (m[1] !== "file" && (host === "" || /[%\s]/.test(authority))) throw bad("remote url", "bad host");
   return value;
 }
 

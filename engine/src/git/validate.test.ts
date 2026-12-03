@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GitError } from "./errors.ts";
 import { runGit } from "./run.ts";
-import { assertBranchName, assertRefName, assertRemoteUrl, assertSha, assertTreePath } from "./validate.ts";
+import { assertBaseBranch, assertBranchName, assertRefName, assertRemoteUrl, assertSha, assertTreePath } from "./validate.ts";
 
 const rejects = (fn: () => unknown): void =>
   assert.throws(fn, (e: unknown) => e instanceof GitError && e.code === "INVALID_ARGUMENT");
@@ -45,7 +45,8 @@ test("shas: only full lowercase 40-hex", () => {
 });
 
 test("remote urls: credentials, ext transport and dashes are rejected", () => {
-  for (const u of ["", "-oProxyCommand=x", "ext::sh -c id", "http://h/x", "git://h/x", "https://u:p@h/x", "https://u@h/x", "git@h:x/y", "rel/path", "/a\nb"]) {
+  for (const u of ["", "-oProxyCommand=x", "ext::sh -c id", "http://h/x", "git://h/x", "https://u:p@h/x", "https://u@h/x", "git@h:x/y", "rel/path", "/a\nb",
+    "ssh://-oProxyCommand=evil/x", "ssh://-u@host/x", "ssh://git@-host/x", "ssh://-host/x", "https://-h/x", "https:///x", "ssh://ho%2dst/x"]) {
     rejects(() => assertRemoteUrl(u));
   }
   for (const u of ["/tmp/repo.git", "file:///tmp/r", "https://github.com/o/r.git", "ssh://git@github.com/o/r.git"]) {
@@ -56,4 +57,9 @@ test("remote urls: credentials, ext transport and dashes are rejected", () => {
 test("tree paths: no traversal, absolute or NUL", () => {
   for (const p of ["", "/a", "a/", "../a", "a/../b", "./a", "a//b", "a\0b"]) rejects(() => assertTreePath(p));
   for (const p of ["a", "dir/file.txt", "-dash", "with space/new\nline"]) assert.equal(assertTreePath(p), p);
+});
+
+test("base branch may not live in an engine-owned namespace", () => {
+  for (const n of ["kiln", "kiln/x", "kiln-grade", "kiln-grade/T-1", "-x", "a..b"]) rejects(() => assertBaseBranch(n));
+  for (const n of ["main", "kilns", "release/kiln"]) assert.equal(assertBaseBranch(n), n);
 });

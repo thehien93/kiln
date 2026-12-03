@@ -4,7 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGit } from "./run.ts";
 
-export type Files = { [name: string]: string | Buffer | Files };
+const ENTRY = Symbol("entry");
+export interface Entry {
+  [ENTRY]: true;
+  mode: string;
+  content: string | Buffer;
+}
+export type Files = { [name: string]: string | Buffer | Entry | Files };
+
+/** A tree entry with an explicit mode: "100755" exec, "120000" symlink (content is the target), "160000" gitlink (content is a commit sha). */
+export function entry(mode: string, content: string | Buffer): Entry {
+  return { [ENTRY]: true, mode, content };
+}
 
 export async function tmp(): Promise<string> {
   return await mkdtemp(join(tmpdir(), "kiln-git-test-"));
@@ -23,15 +34,22 @@ export async function initBare(dir: string): Promise<string> {
 async function writeTree(gitDir: string, files: Files): Promise<string> {
   const lines: Buffer[] = [];
   for (const [name, value] of Object.entries(files)) {
-    if (typeof value === "object" && !Buffer.isBuffer(value)) {
-      const sha = await writeTree(gitDir, value);
+    if (typeof value === "object" && ENTRY in value) {
+      if (value.mode === "160000") {
+        lines.push(Buffer.from(`160000 commit ${value.content.toString()}\t${name}\0`));
+      } else {
+        const blob = await runGit(["hash-object", "-w", "--stdin"], { gitDir, input: value.content });
+        lines.push(Buffer.from(`${value.mode} blob ${blob.stdout.toString().trim()}\t${name}\0`));
+      }
+    } else if (typeof value === "object" && !Buffer.isBuffer(value)) {
+      const sha = await writeTree(gitDir, value as Files);
       lines.push(Buffer.from(`040000 tree ${sha}\t${name}\0`));
     } else {
       const blob = await runGit(["hash-object", "-w", "--stdin"], { gitDir, input: value as string | Buffer });
       lines.push(Buffer.from(`100644 blob ${blob.stdout.toString().trim()}\t${name}\0`));
     }
   }
-  const t = await runGit(["mktree", "-z"], { gitDir, input: Buffer.concat(lines) });
+  const t = await runGit(["mktree", "-z", "--missing"], { gitDir, input: Buffer.concat(lines) });
   return t.stdout.toString().trim();
 }
 

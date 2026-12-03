@@ -5,10 +5,10 @@ export type { RunGitOptions, RunGitResult } from "./run.ts";
 export { withLock } from "./lock.ts";
 export type { LockOptions } from "./lock.ts";
 export {
-  assertAbsoluteDir, assertBranchName, assertRefName, assertRemoteUrl, assertSha, assertTreePath,
+  assertAbsoluteDir, assertBaseBranch, assertBranchName, assertRefName, assertRemoteUrl, assertSha, assertTreePath,
 } from "./validate.ts";
 export {
-  createProjectRepos, ensureInMirror, fetchBase, hasCommit, openProjectRepos, publish,
+  createProjectRepos, ensureInMirror, fetchBase, hasCommit, isReachable, openProjectRepos, publish,
   resolveCommit, verifyRepo,
 } from "./project.ts";
 export type { FetchBaseOptions, ProjectGit } from "./project.ts";

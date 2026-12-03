@@ -111,3 +111,72 @@ test("the lock is released when the callback throws", async () => {
     await cleanup(dir);
   }
 });
+
+function within<T>(p: Promise<T>, ms = 4000): Promise<T> {
+  return Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error("deadlock")), ms).unref())]);
+}
+
+test("sibling nested calls run one at a time", async () => {
+  const dir = await tmp();
+  const lock = join(dir, "l.sqlite");
+  try {
+    let inside = 0;
+    let max = 0;
+    const job = async (): Promise<void> => {
+      inside++;
+      max = Math.max(max, inside);
+      await sleep(30);
+      inside--;
+    };
+    await within(withLock(lock, async () => {
+      await Promise.all([withLock(lock, job), withLock(lock, job), withLock(lock, job)]);
+    }));
+    assert.equal(max, 1);
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("deep nesting, with siblings at every level, does not deadlock and stays serial", async () => {
+  const dir = await tmp();
+  const lock = join(dir, "l.sqlite");
+  try {
+    let inside = 0;
+    let max = 0;
+    const leaf = async (): Promise<string> => {
+      inside++;
+      max = Math.max(max, inside);
+      await sleep(15);
+      inside--;
+      return "leaf";
+    };
+    const level = (depth: number): Promise<string> => withLock(lock, async () => {
+      if (depth === 0) return await leaf();
+      const out = await Promise.all([level(depth - 1), level(depth - 1)]);
+      return out.join("+");
+    });
+    const result = await within(withLock(lock, async () => await level(3)));
+    assert.equal(result.split("+").length, 8);
+    assert.equal(max, 1, "leaves of sibling subtrees must not overlap");
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("a sibling that throws does not stop the next sibling", async () => {
+  const dir = await tmp();
+  const lock = join(dir, "l.sqlite");
+  try {
+    const order: string[] = [];
+    const results = await within(withLock(lock, async () => await Promise.allSettled([
+      withLock(lock, async () => { order.push("a"); await sleep(20); throw new Error("a failed"); }),
+      withLock(lock, async () => { order.push("b"); return "b ok"; }),
+      withLock(lock, async () => { order.push("c"); return "c ok"; }),
+    ])));
+    assert.deepEqual(order, ["a", "b", "c"]);
+    assert.deepEqual(results.map((r) => r.status), ["rejected", "fulfilled", "fulfilled"]);
+    assert.equal(await withLock(lock, async () => "free", { timeoutMs: 500 }), "free");
+  } finally {
+    await cleanup(dir);
+  }
+});

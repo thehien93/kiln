@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { GitError } from "./errors.ts";
@@ -98,17 +99,48 @@ test("an empty diff returns null, and bad input is rejected before git runs", as
   }
 });
 
-test("a .gitattributes in the base tree (diff, -diff, filter) does not change the id", async () => {
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+async function rawId(git: string, a: string, b: string): Promise<string> {
+  // The same command as patchId, but attributes come from HEAD as git does by default.
+  const d = await runGit(["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", a, b], { gitDir: git });
+  return (await runGit(["patch-id", "--verbatim"], { gitDir: git, input: d.stdout })).stdout.toString().split(" ")[0]!;
+}
+
+test("the empty tree object is usable in a fresh bare repo", async () => {
   const { dir, git } = await repo();
   try {
-    const plainBase = await commitFiles(git, { "f.txt": "one\n" });
-    const plainHead = await commitFiles(git, { "f.txt": "two\n" }, { parent: plainBase });
-    const hostile = (v: string) => ({ ".gitattributes": "* -diff filter=evil\n*.txt diff=evil\n", "f.txt": v });
-    const hBase = await commitFiles(git, hostile("one\n"));
-    const hHead = await commitFiles(git, hostile("two\n"), { parent: hBase });
-    await runGit(["update-ref", "HEAD", hHead], { gitDir: git });
-    assert.equal(await patchId(git, hBase, hHead), await patchId(git, plainBase, plainHead));
+    const t = await runGit(["cat-file", "-t", EMPTY_TREE], { gitDir: git });
+    assert.equal(t.stdout.toString().trim(), "tree");
   } finally {
     await cleanup(dir);
   }
 });
+
+const HOSTILE: Array<{ name: string; attrs: string; config?: string }> = [
+  { name: "* -diff", attrs: "* -diff\n" },
+  { name: "* binary", attrs: "* binary\n" },
+  { name: "custom driver", attrs: "*.txt diff=evil\n", config: '[diff "evil"]\n\tbinary = true\n' },
+];
+
+for (const h of HOSTILE) {
+  test(`.gitattributes in the HEAD tree (${h.name}) does not change the id (control: without --attr-source it does)`, async () => {
+    const body = (n: string) => Array.from({ length: 12 }, (_, i) => `row ${i} ${i === 6 ? n : ""}`).join("\n") + "\n";
+    const plain = await repo();
+    const hostile = await repo();
+    try {
+      const pb = await commitFiles(plain.git, { "f.txt": body("one") });
+      const ph = await commitFiles(plain.git, { "f.txt": body("two") }, { parent: pb });
+      const files = (v: string) => ({ ".gitattributes": h.attrs, "f.txt": v });
+      const hb = await commitFiles(hostile.git, files(body("one")));
+      const hh = await commitFiles(hostile.git, files(body("two")), { parent: hb, branch: "main" });
+      if (h.config) await appendFile(join(hostile.git, "config"), h.config);
+      const expected = await patchId(plain.git, pb, ph);
+      assert.ok(expected);
+      assert.notEqual(await rawId(hostile.git, hb, hh), expected, "control: HEAD attributes must change the id without the pin");
+      assert.equal(await patchId(hostile.git, hb, hh), expected);
+    } finally {
+      await cleanup(plain.dir, hostile.dir);
+    }
+  });
+}

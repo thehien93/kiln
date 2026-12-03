@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitError } from "./errors.ts";
+import { checkExtraEnv, makeRedactor, subcommandOf } from "./env.ts";
 import { assertAbsoluteDir } from "./validate.ts";
 
 export interface RunGitOptions {
@@ -28,16 +29,6 @@ export const DEFAULT_TIMEOUT_MS = 120_000;
 export const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const ERROR_STDERR_CHARS = 4000;
-const MIN_SECRET_LENGTH = 6;
-
-// A caller may not override anything that isolates git from the machine.
-const PROTECTED_ENV = new Set([
-  "PATH", "HOME", "GIT_DIR", "GIT_WORK_TREE", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_PARAMETERS",
-  "GIT_TERMINAL_PROMPT", "GIT_ALLOW_PROTOCOL", "GIT_NO_REPLACE_OBJECTS",
-  "GIT_TEMPLATE_DIR", "XDG_CONFIG_HOME", "GIT_ATTR_NOSYSTEM", "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
-]);
 
 // Applied with -c, which outranks the repo's own config file.
 const FIXED_CONFIG: readonly string[] = [
@@ -89,32 +80,6 @@ function baseEnv(): Record<string, string> {
   };
 }
 
-function checkExtraEnv(extra: Readonly<Record<string, string>> | undefined): void {
-  for (const [key, value] of Object.entries(extra ?? {})) {
-    // Only the key is ever named in a message, never the value.
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      throw new GitError("INVALID_ARGUMENT", "invalid env key");
-    }
-    if (PROTECTED_ENV.has(key)) {
-      throw new GitError("INVALID_ARGUMENT", `env key ${key} may not be overridden`);
-    }
-    if (typeof value !== "string" || value.includes("\0")) {
-      throw new GitError("INVALID_ARGUMENT", `invalid env value for ${key}`);
-    }
-  }
-}
-
-function makeRedactor(extra: Readonly<Record<string, string>> | undefined): (s: string) => string {
-  const secrets = Object.values(extra ?? {})
-    .filter((v) => v.length >= MIN_SECRET_LENGTH)
-    .sort((a, b) => b.length - a.length);
-  return (text) => {
-    let out = text.replace(/(\w+:\/\/)[^/@\s]*@/g, "$1***@");
-    for (const s of secrets) out = out.split(s).join("***");
-    return out;
-  };
-}
-
 interface Collected {
   chunks: Buffer[];
   size: number;
@@ -144,7 +109,8 @@ export async function runGit(args: readonly string[], opts: RunGitOptions = {}):
   const env = { ...baseEnv(), ...(opts.env ?? {}) };
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxOut = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-  const label = redact(`git ${args.slice(0, 3).join(" ")}`.slice(0, 200));
+  // Only the subcommand name goes into messages: argument values may carry secrets.
+  const label = `git ${subcommandOf(args)}`;
 
   return await new Promise<RunGitResult>((resolve, reject) => {
     const child = spawn("git", full, { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true });

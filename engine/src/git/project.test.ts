@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { GitError } from "./errors.ts";
 import {
-  createProjectRepos, ensureInMirror, fetchBase, hasCommit, openProjectRepos, publish, resolveCommit,
+  createProjectRepos, ensureInMirror, fetchBase, hasCommit, isReachable, openProjectRepos, publish, resolveCommit,
 } from "./project.ts";
 import { changedPaths, patchId, readFileAt } from "./read.ts";
 import { runGit } from "./run.ts";
-import { cleanup, commitFiles, initBare, plainGit, tmp, writeExec } from "./test-helpers.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { withLock } from "./lock.ts";
+import { cleanup, commitFiles, entry, initBare, plainGit, tmp, writeExec } from "./test-helpers.ts";
 
 const CHILD = new URL("./test-child.ts", import.meta.url).pathname;
 const code = (c: string) => (e: unknown) => e instanceof GitError && e.code === c;
@@ -205,13 +207,11 @@ test("concurrent publishes from several processes and this one all succeed", asy
       const p = spawn(process.execPath, [CHILD, "publish", dir, remote], { stdio: ["ignore", "inherit", "inherit"] });
       p.on("close", res);
     }));
-    const local = Array.from({ length: 3 }, () => publish(project, { base: "main" }).catch((e: unknown) => e));
+    await fetchBase(project, { url: remote, base: "main" });
+    const local = Array.from({ length: 3 }, () => publish(project, { base: "main" }));
     const codes = await Promise.all(kids);
     assert.deepEqual(codes, [0, 0, 0, 0, 0]);
-    // A publish before the first fetch may legitimately find no base yet; none may fail on a lock.
-    for (const r of await Promise.all(local)) {
-      if (r instanceof Error) assert.ok(!/cannot lock ref|index\.lock|\.lock/.test(String(r)), String(r));
-    }
+    await Promise.all(local); // any error from a concurrent publish fails the test
     await publish(project, { base: "main" });
     assert.equal(await resolveCommit(project.mirrorGit, "refs/heads/main"), sha);
   } finally {
@@ -225,6 +225,147 @@ test("files in the project dir are only the two repos and the lock", async () =>
     await createProjectRepos(join(root, "p"));
     const names = (await readdir(join(root, "p"))).filter((n) => !n.startsWith("git-lock.sqlite"));
     assert.deepEqual(names.sort(), ["engine.git", "mirror.git"]);
+  } finally {
+    await cleanup(root);
+  }
+});
+
+async function refNames(gitDir: string): Promise<string[]> {
+  const r = await runGit(["for-each-ref", "--format=%(refname)"], { gitDir });
+  return r.stdout.toString().trim().split("\n").filter((x) => x !== "").sort();
+}
+
+async function whileLockHeld<T>(lockPath: string, start: () => Promise<T>, observe: () => Promise<void>): Promise<T> {
+  let release!: () => void;
+  let held!: () => void;
+  const heldP = new Promise<void>((r) => { held = r; });
+  const gate = new Promise<void>((r) => { release = r; });
+  const holder = withLock(lockPath, async () => { held(); await gate; });
+  await heldP;
+  // Started outside the holder's callback, so it cannot inherit the hold.
+  const op = start();
+  let settled = false;
+  op.then(() => { settled = true; }, () => { settled = true; });
+  await sleep(400);
+  assert.equal(settled, false, "operation finished while another holder had the lock");
+  await observe();
+  release();
+  await holder;
+  return await op;
+}
+
+test("publish and fetchBase wait for the project lock and only then change a repo", async () => {
+  const { root, remote, project } = await setup();
+  try {
+    await whileLockHeld(
+      project.lockPath,
+      () => fetchBase(project, { url: remote, base: "main" }),
+      async () => assert.deepEqual(await refNames(project.engineGit), [], "engine.git changed under the lock"),
+    );
+    assert.deepEqual(await refNames(project.engineGit), ["refs/heads/main"]);
+    await commitFiles(project.engineGit, { k: "1" }, { branch: "kiln/T-9" });
+    await whileLockHeld(
+      project.lockPath,
+      () => publish(project, { base: "main" }),
+      async () => assert.deepEqual(await refNames(project.mirrorGit), [], "mirror.git changed under the lock"),
+    );
+    assert.deepEqual(await refNames(project.mirrorGit), ["refs/heads/kiln/T-9", "refs/heads/main"]);
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("publish prunes deleted kiln/* and kiln-grade/* refs and nothing else", async () => {
+  const { root, remote, project } = await setup();
+  try {
+    await fetchBase(project, { url: remote, base: "main" });
+    await commitFiles(project.engineGit, { a: "1" }, { branch: "kiln/a" });
+    await commitFiles(project.engineGit, { b: "1" }, { branch: "kiln/b" });
+    await commitFiles(project.engineGit, { g: "1" }, { branch: "kiln-grade/g" });
+    await publish(project, { base: "main" });
+    await commitFiles(project.mirrorGit, { m: "1" }, { branch: "mirror-only" });
+    await runGit(["update-ref", "-d", "refs/heads/kiln/a"], { gitDir: project.engineGit });
+    await runGit(["update-ref", "-d", "refs/heads/kiln-grade/g"], { gitDir: project.engineGit });
+    await publish(project, { base: "main" });
+    assert.deepEqual(await refNames(project.mirrorGit), ["refs/heads/kiln/b", "refs/heads/main", "refs/heads/mirror-only"]);
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("ensureInMirror needs a branch that reaches the commit, not just the object", async () => {
+  const { root, remote, project } = await setup();
+  try {
+    await fetchBase(project, { url: remote, base: "main" });
+    await publish(project, { base: "main" });
+    // An object in the mirror with no ref: present, but not fetchable.
+    const dangling = await commitFiles(project.mirrorGit, { d: "1" });
+    assert.equal(await hasCommit(project.mirrorGit, dangling), true);
+    assert.equal(await isReachable(project.mirrorGit, dangling), false);
+    await assert.rejects(ensureInMirror(project, dangling, { base: "main" }), code("SHA_MISSING"));
+    // The same commit made reachable in engine.git gets published, and then passes.
+    assert.equal(await commitFiles(project.engineGit, { d: "1" }, { branch: "kiln/T-5" }), dangling);
+    await ensureInMirror(project, dangling, { base: "main" });
+    assert.ok((await refNames(project.mirrorGit)).includes("refs/heads/kiln/T-5"));
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("engine-owned namespaces cannot be a base branch; resolveCommit validates its ref", async () => {
+  const { root, remote, sha, project } = await setup();
+  try {
+    for (const base of ["kiln/x", "kiln-grade/y", "kiln"]) {
+      await assert.rejects(fetchBase(project, { url: remote, base }), code("INVALID_ARGUMENT"));
+      await assert.rejects(publish(project, { base }), code("INVALID_ARGUMENT"));
+    }
+    await assert.rejects(fetchBase(project, { url: "ssh://-oProxyCommand=x/r", base: "main" }), code("INVALID_ARGUMENT"));
+    for (const ref of ["--all", "-x", "HEAD", "main", "refs/heads/a..b", "refs/heads/x y", ""]) {
+      await assert.rejects(resolveCommit(project.engineGit, ref), code("INVALID_ARGUMENT"));
+    }
+    await fetchBase(project, { url: remote, base: "main" });
+    assert.equal(await resolveCommit(project.engineGit, "refs/heads/main"), sha);
+    assert.equal(await resolveCommit(project.engineGit, sha), sha);
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("changedPaths reports both the old and the new path for every kind of change", async () => {
+  const { root, project } = await setup();
+  try {
+    const g = project.engineGit;
+    const same = "line one\nline two\nline three\nline four\nline five\n";
+    const wf = "name: deploy\non: push\njobs:\n  a:\n    runs-on: ubuntu-24.04\n";
+    const a = await commitFiles(g, {
+      ".github": { workflows: { "ci.yml": same } },
+      src: { "deploy.yml": wf },
+      "readme.md": "readme body\nsecond line\nthird line\n",
+      "run.sh": "#!/bin/sh\necho hi\n",
+      link: entry("120000", "target-a"),
+      sub: entry("160000", "a".repeat(40)),
+      copyme: same + "extra\n",
+      typechg: "plain file\n",
+    });
+    const b = await commitFiles(g, {
+      ".github": { workflows: { "deploy.yml": wf } }, // moved into workflows
+      src: { "ci.yml": same }, // moved out of workflows
+      "README.md": "readme body\nsecond line\nthird line\n", // case-only rename
+      "run.sh": entry("100755", "#!/bin/sh\necho hi\n"), // mode only
+      link: entry("120000", "target-b"), // symlink retargeted
+      newlink: entry("120000", "target-a"),
+      sub: entry("160000", "b".repeat(40)), // gitlink moved
+      sub2: entry("160000", "c".repeat(40)),
+      copyme: same + "extra\n",
+      copyme2: same + "extra\n", // copy
+      typechg: entry("120000", "somewhere"), // file became a symlink
+    }, { parent: a });
+    const got = await changedPaths(g, a, b);
+    const want = [
+      ".github/workflows/ci.yml", "src/ci.yml", "src/deploy.yml", ".github/workflows/deploy.yml",
+      "readme.md", "README.md", "run.sh", "link", "newlink", "sub", "sub2", "copyme2", "typechg",
+    ];
+    assert.deepEqual([...got].sort(), [...want].sort());
   } finally {
     await cleanup(root);
   }

@@ -4,7 +4,7 @@ import { GitError } from "./errors.ts";
 import { withLock } from "./lock.ts";
 import { runGit } from "./run.ts";
 import {
-  assertAbsoluteDir, assertBranchName, assertRemoteUrl, assertSha,
+  assertAbsoluteDir, assertBaseBranch, assertRefName, assertRemoteUrl, assertSha,
 } from "./validate.ts";
 
 export interface ProjectGit {
@@ -94,7 +94,7 @@ export interface FetchBaseOptions {
 /** Fetch the base branch from a remote into `engine.git` and return its SHA. */
 export async function fetchBase(project: ProjectGit, opts: FetchBaseOptions): Promise<string> {
   const url = assertRemoteUrl(opts.url);
-  const base = assertBranchName(opts.base, "base branch");
+  const base = assertBaseBranch(opts.base);
   return await withLock(project.lockPath, async () => {
     const ref = `refs/heads/${base}`;
     await runGit(
@@ -110,11 +110,13 @@ export async function fetchBase(project: ProjectGit, opts: FetchBaseOptions): Pr
  * run from the mirror side so nothing in the engine repo needs to push.
  */
 export async function publish(project: ProjectGit, opts: { base: string }): Promise<void> {
-  const base = assertBranchName(opts.base, "base branch");
+  const base = assertBaseBranch(opts.base);
   await withLock(project.lockPath, async () => {
     await runGit(
       [
-        "fetch", "--quiet", "--force", "--no-tags", "--no-recurse-submodules", "--",
+        // --prune drops kiln/* and kiln-grade/* refs deleted in engine.git; the base
+        // refspec is exact, so nothing else in the mirror can be pruned.
+        "fetch", "--quiet", "--force", "--prune", "--no-tags", "--no-recurse-submodules", "--",
         project.engineGit,
         "+refs/heads/kiln/*:refs/heads/kiln/*",
         "+refs/heads/kiln-grade/*:refs/heads/kiln-grade/*",
@@ -133,20 +135,34 @@ export async function hasCommit(gitDir: string, sha: string): Promise<boolean> {
   return r.exitCode === 0;
 }
 
+/** True when some branch in the repo contains `sha`. */
+export async function isReachable(gitDir: string, sha: string): Promise<boolean> {
+  assertSha(sha);
+  if (!(await hasCommit(gitDir, sha))) return false;
+  const r = await runGit(["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/heads/"], { gitDir });
+  return r.stdout.length > 0;
+}
+
 /**
  * Before a workspace or evaluator checkout uses `sha`, make sure the mirror
- * has it; publish again if not; fail if it is still missing.
+ * can serve it: the commit exists and a branch there reaches it (an
+ * unreachable object is not fetchable). Publish again if not; fail if still not.
  */
 export async function ensureInMirror(project: ProjectGit, sha: string, opts: { base: string }): Promise<void> {
   assertSha(sha);
-  if (await hasCommit(project.mirrorGit, sha)) return;
+  if (await isReachable(project.mirrorGit, sha)) return;
   await publish(project, opts);
-  if (!(await hasCommit(project.mirrorGit, sha))) {
-    throw new GitError("SHA_MISSING", `commit ${sha} is not in the mirror after publishing`);
+  if (!(await isReachable(project.mirrorGit, sha))) {
+    throw new GitError("SHA_MISSING", `commit ${sha} is not reachable from a branch in the mirror after publishing`);
   }
 }
 
+/** Resolve a full SHA or a full ref name (`refs/...`) to a commit SHA. */
 export async function resolveCommit(gitDir: string, ref: string): Promise<string> {
+  if (!/^[0-9a-f]{40}$/.test(ref)) {
+    assertRefName(ref);
+    if (!ref.startsWith("refs/")) throw new GitError("INVALID_ARGUMENT", "invalid ref: expected a full ref name");
+  }
   const out = await runGit(["rev-parse", "--verify", `${ref}^{commit}`], { gitDir });
   return assertSha(out.stdout.toString().trim());
 }

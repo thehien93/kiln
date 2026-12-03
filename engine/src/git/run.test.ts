@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { inspect } from "node:util";
 import { test } from "node:test";
 import { GitError } from "./errors.ts";
+import { makeRedactor, subcommandOf } from "./env.ts";
 import { runGit } from "./run.ts";
 import { cleanup, commitFiles, initBare, plainGit, tmp } from "./test-helpers.ts";
 
@@ -125,12 +126,78 @@ test("per-call env never appears in an error", async () => {
   }
 });
 
-test("callers cannot override isolation env", async () => {
-  for (const key of ["HOME", "GIT_CONFIG_GLOBAL", "GIT_DIR", "PATH", "GIT_CONFIG_PARAMETERS"]) {
-    await expectGitError(runGit(["--version"], { cwd: process.cwd(), env: { [key]: "x" } }), "INVALID_ARGUMENT");
+test("per-call env is an allowlist of names", async () => {
+  const cwd = process.cwd();
+  for (const key of ["HOME", "GIT_CONFIG_GLOBAL", "GIT_DIR", "PATH", "GIT_CONFIG_PARAMETERS", "GIT_EXEC_PATH", "GIT_PAGER", "FOO", "KILN"]) {
+    await expectGitError(runGit(["--version"], { cwd, env: { [key]: "x" } }), "INVALID_ARGUMENT");
   }
-  await expectGitError(runGit(["--version"], { cwd: process.cwd(), env: { "BAD KEY": "x" } }), "INVALID_ARGUMENT");
-  await expectGitError(runGit(["--version\0"], { cwd: process.cwd() }), "INVALID_ARGUMENT");
+  await expectGitError(runGit(["--version"], { cwd, env: { "BAD KEY": "x" } }), "INVALID_ARGUMENT");
+  await expectGitError(runGit(["--version\0"], { cwd }), "INVALID_ARGUMENT");
+  // Config injection: only an http extraHeader, with a matching count.
+  const cfg = (key: string, count = "1") => ({ GIT_CONFIG_COUNT: count, GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "v" });
+  await expectGitError(runGit(["--version"], { cwd, env: cfg("core.hooksPath") }), "INVALID_ARGUMENT");
+  await expectGitError(runGit(["--version"], { cwd, env: cfg("url.x.insteadOf") }), "INVALID_ARGUMENT");
+  await expectGitError(runGit(["--version"], { cwd, env: cfg("http.extraHeader", "2") }), "INVALID_ARGUMENT");
+  await expectGitError(runGit(["--version"], { cwd, env: { GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: "v" } }), "INVALID_ARGUMENT");
+  // What the token push needs is accepted.
+  await runGit(["--version"], {
+    cwd,
+    env: {
+      ...cfg("http.https://github.com/.extraHeader"), GIT_ASKPASS: "/usr/bin/true", KILN_PUSH_TOKEN: "abcdefgh",
+      GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+    },
+  });
+});
+
+test("derived forms of per-call env values are redacted (base64 at every alignment, url-safe, percent-encoded)", async () => {
+  const secret = "s3cr3t/with+chars=value-12345";
+  const redact = makeRedactor({ KILN_TOKEN: secret });
+  const forms = ["", "a", "ab"].flatMap((pre) => {
+    const b64 = Buffer.from(pre + secret).toString("base64");
+    return [b64, b64.replaceAll("+", "-").replaceAll("/", "_")];
+  });
+  forms.push(encodeURIComponent(secret), encodeURIComponent(secret).toLowerCase(), secret);
+  for (const f of forms) {
+    const out = redact(`error: header ${f} failed`);
+    const core = f.slice(4, f.length - 4);
+    assert.ok(!out.includes(core), `form leaked: ${f}`);
+  }
+  assert.equal(redact("Authorization: Basic eC1hY2Nlc3M6c29tZXRoaW5n"), "Authorization: Basic ***");
+});
+
+test("a base64 form of the token echoed by git does not reach the error", async () => {
+  const dir = await tmp();
+  const repo = await initBare(join(dir, "r.git"));
+  const secret = "s3cr3t/with+chars=value-12345";
+  const b64 = Buffer.from(`x-access-token:${secret}`).toString("base64");
+  try {
+    const e = await expectGitError(
+      runGit(["fetch", "--", "ssh://git@127.0.0.1/x.git"], { gitDir: repo, env: { GIT_SSH_COMMAND: b64, KILN_TOKEN: secret } }),
+      "GIT_FAILED",
+    );
+    assert.match(e.stderr, /\*\*\*/);
+    for (const text of [e.message, e.stderr, inspect(e)]) {
+      assert.ok(!text.includes(b64.slice(4, -4)), "base64 form leaked");
+      assert.ok(!text.includes(secret));
+    }
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("error messages name the subcommand only, never argument values", async () => {
+  assert.equal(subcommandOf(["-c", "a=SECRET", "fetch", "--", "https://x"]), "fetch");
+  const dir = await tmp();
+  const repo = await initBare(join(dir, "r.git"));
+  try {
+    const e = await expectGitError(
+      runGit(["-c", "alias.slow=!sleep 5 # ARGSECRET", "slow", "ARGSECRET2"], { gitDir: repo, timeoutMs: 200 }),
+      "TIMEOUT",
+    );
+    assert.equal(e.message, "git slow timed out after 200 ms");
+  } finally {
+    await cleanup(dir);
+  }
 });
 
 test("timeout and output limit stop git", async () => {
