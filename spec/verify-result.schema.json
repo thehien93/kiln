@@ -1,11 +1,10 @@
 {
   "title": "Kiln verify result",
-  "description": "$KILN_EVIDENCE_DIR/verify.json written by scripts/verify (spec 2). Untrusted container output.",
+  "description": "$KILN_EVIDENCE_DIR/verify.json written by scripts/verify (spec 2). Untrusted container output. Has no SHA: the script runs without .git and the engine binds a result to the SHA it verified.",
   "type": "object",
   "additionalProperties": false,
   "required": ["passed", "tiers"],
   "properties": {
-    "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "passed": { "type": "boolean" },
     "tiers": {
       "type": "array",

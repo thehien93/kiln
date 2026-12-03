@@ -1,4 +1,4 @@
-import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from "yaml";
+import { isAlias, isCollection, isMap, isScalar, isSeq, parseDocument, visit } from "yaml";
 import type { Node } from "yaml";
 import { ContractError } from "./errors.ts";
 
@@ -31,7 +31,6 @@ function pointer(path: readonly unknown[]): string {
 }
 
 function lintTree(doc: ReturnType<typeof parseDocument>): void {
-  let depth = 0;
   let found: ContractError | undefined;
   const fail = (e: ContractError) => {
     found = e;
@@ -46,8 +45,9 @@ function lintTree(doc: ReturnType<typeof parseDocument>): void {
       if (node.tag !== undefined && !node.tag.startsWith("tag:yaml.org,2002:")) {
         return fail(new ContractError("yaml_unsafe", [{ path: pointer(path), message: `custom tag ${node.tag} is not allowed` }]));
       }
-      depth = path.length;
-      if (depth > MAX_DEPTH * 2) {
+      // Depth = maps and sequences on the way down, this node included (the top-level map is depth 1).
+      const depth = path.filter(isCollection).length + (isCollection(node) ? 1 : 0);
+      if (depth > MAX_DEPTH) {
         return fail(new ContractError("yaml_too_deep", [{ path: "", message: `nesting deeper than ${MAX_DEPTH}` }]));
       }
       return undefined;
@@ -90,6 +90,8 @@ export function parseUntrusted(input: Input, format: Format, maxBytes = MAX_INPU
     throw new ContractError("not_json", [{ path: "", message: "expected a JSON object" }]);
   }
   try {
+    // YAML 1.2 accepts comments, single quotes, bare keys and trailing commas; agent output must be real JSON.
+    if (format === "json") JSON.parse(text);
     const doc = parseDocument(text, { version: "1.2", uniqueKeys: true, merge: false, prettyErrors: false });
     const bad = mapDocErrors(doc);
     if (bad !== undefined) throw bad;

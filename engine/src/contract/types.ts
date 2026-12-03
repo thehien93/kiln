@@ -67,7 +67,7 @@ export type Plan = {
   task_id: string;
   definition_of_done: string;
   steps: PlanStep[];
-  ac_map: { criterion: string; verification: string; step_ids: string[] }[];
+  ac_map: { ac_index: number; verification: string; step_ids: string[] }[];
 };
 
 export type Handoff = {
@@ -91,7 +91,6 @@ export type Handoff = {
 };
 
 export type VerifyResult = {
-  head_sha?: string;
   passed: boolean;
   tiers: { tier: VerifyTier; status: "pass" | "fail" | "skipped"; summary?: string; duration_ms?: number }[];
 };

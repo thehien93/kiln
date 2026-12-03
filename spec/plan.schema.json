@@ -1,6 +1,6 @@
 {
   "title": "Kiln plan (task contract draft)",
-  "description": "Structured output of the plan stage (spec 6.1). The engine renders contract.md from it. Strict subset: passed to claude --json-schema and codex exec --output-schema. Step ids look like plan#1 and are what handoff completed_steps refer to.",
+  "description": "Structured output of the plan stage (spec 6.1). The engine renders contract.md from it. Strict subset: passed to claude --json-schema and codex exec --output-schema. Step ids are plan#1, plan#2, ... in order and are what handoff completed_steps refer to. ac_index is the 1-based index into task.acceptance_criteria.",
   "type": "object",
   "additionalProperties": false,
   "required": ["task_id", "definition_of_done", "steps", "ac_map"],
@@ -25,9 +25,9 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["criterion", "verification", "step_ids"],
+        "required": ["ac_index", "verification", "step_ids"],
         "properties": {
-          "criterion": { "type": "string" },
+          "ac_index": { "type": "integer" },
           "verification": { "type": "string" },
           "step_ids": { "type": "array", "items": { "type": "string" } }
         }

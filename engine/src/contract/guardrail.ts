@@ -15,7 +15,7 @@ import type { ContractIssue } from "./errors.ts";
  * A guardrail file that merely appears inside a writable directory (`test-results/AGENTS.md` for
  * `**` + `/AGENTS*.md`) is deliberately not a conflict: spec 7.4 steps (3), (4) and (6) compare every
  * matching file, also inside writable_paths, and empty those directories before verify.
- * Globs are repo-root-relative, `/`-separated and anchored (no implicit `**` prefix):
+ * Comparison is case-insensitive (macOS and Windows checkouts). Globs are repo-root-relative, `/`-separated and anchored (no implicit `**` prefix):
  * `**` matches any number of segments, `*` and `?` stay inside one segment, `[a-z]` is a class
  * and `{a,b}` an alternation.
  */
@@ -75,7 +75,7 @@ function segmentRegex(seg: string): RegExp {
       }
     } else re += c.replace(/[.+^${}()|\\\]]/g, "\\$&");
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, "i");
 }
 
 type Compiled = { segments: string[]; matchers: (RegExp | null)[] }; // null = `**`
@@ -107,7 +107,7 @@ function literalPrefix(g: Compiled): string[] {
 
 function overlaps(path: readonly string[], g: Compiled): boolean {
   const prefix = literalPrefix(g);
-  if (path.length <= prefix.length && path.every((seg, i) => seg === prefix[i])) return true;
+  if (path.length <= prefix.length && path.every((seg, i) => seg.toLowerCase() === prefix[i]?.toLowerCase())) return true;
   let states = closure(new Set([0]), g);
   for (const seg of path) {
     const next = new Set<number>();

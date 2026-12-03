@@ -18,7 +18,9 @@ export type ContractErrorCode =
   | "invalid_glob"
   | "plan_invalid"
   | "handoff_invalid"
-  | "verify_inconsistent";
+  | "verify_inconsistent"
+  | "secret_ref_invalid"
+  | "limits_invalid";
 
 /** The only error this module throws for bad input. Never carries an ajv, YAML or JSON error. */
 export class ContractError extends Error {

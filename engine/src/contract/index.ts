@@ -9,7 +9,10 @@ export {
   loadTask,
   loadVerifyResult,
 } from "./load.ts";
-export type { LoadOptions, LoadProjectOptions } from "./load.ts";
+export type { LoadHandoffOptions, LoadOptions, LoadPlanOptions, LoadProjectOptions } from "./load.ts";
+export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
+export type { ResolvedLimits } from "./limits.ts";
+export { MAX_ATTEMPT, MAX_PLAN_STEPS, requiredTiersPassed } from "./artifact-checks.ts";
 export { MAX_DEPTH, MAX_INPUT_BYTES } from "./parse.ts";
 export type {
   AgentSpec,

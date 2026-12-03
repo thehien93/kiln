@@ -39,7 +39,7 @@
         "kind": { "type": "string", "minLength": 1 },
         "query": { "type": "object" },
         "states": { "type": "object", "additionalProperties": { "type": "string" } },
-        "secret_ref": { "type": "string", "pattern": "^[a-z]+:[A-Za-z0-9_./-]+$" }
+        "secret_ref": { "type": "string", "pattern": "^env:[A-Za-z_][A-Za-z0-9_]{0,127}$" }
       }
     },
     "commands": {
@@ -83,22 +83,22 @@
       "properties": {
         "high": { "$ref": "#/$defs/strings" },
         "medium": { "$ref": "#/$defs/strings" },
-        "max_low_diff_lines": { "type": "integer", "minimum": 1 }
+        "max_low_diff_lines": { "type": "integer", "minimum": 1, "maximum": 1000000 }
       }
     },
     "limits": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "max_attempts": { "type": "integer", "minimum": 1 },
-        "max_runs": { "type": "integer", "minimum": 1 },
-        "max_infra_retries": { "type": "integer", "minimum": 0 },
-        "stage_timeout_min": { "type": "number", "exclusiveMinimum": 0 },
-        "run_budget_usd": { "type": "number", "exclusiveMinimum": 0 },
-        "task_budget_usd": { "type": "number", "exclusiveMinimum": 0 },
-        "max_concurrency": { "type": "integer", "minimum": 1 },
-        "max_merge_laps": { "type": "integer", "minimum": 1 },
-        "setup_infra_retries": { "type": "integer", "minimum": 0 }
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "max_runs": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "max_infra_retries": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "stage_timeout_min": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440 },
+        "run_budget_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+        "task_budget_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "max_merge_laps": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "setup_infra_retries": { "type": "integer", "minimum": 0, "maximum": 50 }
       }
     },
     "trust": {

@@ -123,6 +123,7 @@ test("handoff: nullable fields, strict keys and cross-field rules", () => {
   throwsContract(() => loadHandoff(JSON.stringify({ ...handoff, status: "done | partial" })), "schema_invalid", "/status");
 });
 
+const task = loadTask(specBlock("## 3. Task Contract", "yaml"));
 const plan: Plan = {
   task_id: "wedding-invite#142",
   definition_of_done: "emoji RSVP saved",
@@ -130,22 +131,16 @@ const plan: Plan = {
     { id: "plan#1", title: "repro", description: "write failing test" },
     { id: "plan#2", title: "fix", description: "utf8mb4" },
   ],
-  ac_map: [{ criterion: "emoji saved", verification: "e2e rsvp.spec.ts", step_ids: ["plan#1", "plan#2"] }],
+  ac_map: [{ ac_index: 1, verification: "e2e rsvp.spec.ts", step_ids: ["plan#1", "plan#2"] }],
 };
 
-test("plan: valid plan loads; duplicate ids and dangling references are rejected", () => {
-  assert.deepEqual(loadPlan(JSON.stringify(plan)), plan);
-  const dup = { ...plan, steps: [plan.steps[0], plan.steps[0]] };
-  throwsContract(() => loadPlan(JSON.stringify(dup)), "plan_invalid", "/steps/1/id");
-  const dangling = { ...plan, ac_map: [{ ...plan.ac_map[0], step_ids: ["plan#9"] }] };
-  throwsContract(() => loadPlan(JSON.stringify(dangling)), "plan_invalid", "/ac_map/0/step_ids/0");
-  throwsContract(() => loadPlan(JSON.stringify({ ...plan, steps: [] })), "plan_invalid", "/steps");
+test("plan: a valid plan loads against its task", () => {
+  assert.deepEqual(loadPlan(JSON.stringify(plan), { task }), plan);
 });
 
-test("verify-result: loads, rejects a passed flag that contradicts a failed tier", () => {
+test("verify-result: loads; head_sha is not part of the schema", () => {
   const ok = { passed: true, tiers: [{ tier: "V1", status: "pass", duration_ms: 12 }, { tier: "V2", status: "skipped" }] };
   assert.equal(loadVerifyResult(JSON.stringify(ok)).tiers.length, 2);
-  throwsContract(() => loadVerifyResult(JSON.stringify({ passed: true, tiers: [{ tier: "V1", status: "fail" }] })), "verify_inconsistent", "/passed");
   throwsContract(() => loadVerifyResult(JSON.stringify({ passed: false, tiers: [{ tier: "V9", status: "fail" }] })), "schema_invalid", "/tiers/0/tier");
-  throwsContract(() => loadVerifyResult(JSON.stringify({ passed: false, tiers: [], head_sha: "../../etc/passwd" })), "schema_invalid", "/head_sha");
+  throwsContract(() => loadVerifyResult(JSON.stringify({ ...ok, head_sha: "a".repeat(40) })), "schema_invalid", "/head_sha");
 });
