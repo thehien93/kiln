@@ -54,9 +54,3 @@ test("package.json declares only the approved packages", async () => {
   ].sort();
   assert.deepEqual(names, ["@types/node", "ajv", "typescript", "yaml"]);
 });
-
-test("test scripts split fast tests from docker tests", async () => {
-  const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
-  assert.match(pkg.scripts.test, /!\(\*\.docker\)\.test\.ts/);
-  assert.match(pkg.scripts["test:docker"], /\*\.docker\.test\.ts/);
-});

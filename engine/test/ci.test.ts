@@ -25,7 +25,12 @@ test("workflow has read-only contents permission and jobs test and docker", asyn
   assert.deepEqual(wf.permissions, { contents: "read" });
   assert.deepEqual(Object.keys(wf.jobs).sort(), ["docker", "test"]);
   const runs = (job: string) => wf.jobs[job]!.steps.map((s) => s.run).filter(Boolean);
-  assert.deepEqual(runs("test"), ["pnpm install --frozen-lockfile", "pnpm typecheck", "pnpm test"]);
+  assert.deepEqual(runs("test"), [
+    "pnpm install --frozen-lockfile",
+    "pnpm typecheck",
+    "pnpm test",
+    "node --test engine/test/test-split.test.ts",
+  ]);
   assert.ok(runs("docker").includes("pnpm test:docker"));
 });
 
