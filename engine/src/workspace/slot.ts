@@ -102,6 +102,33 @@ async function mirrorDir(path: string): Promise<string> {
   return real;
 }
 
+async function startProxy(slot: Slot, image: string, allow: string[], labels: Record<string, string>, bin?: string): Promise<void> {
+  await createContainer({
+    name: slot.proxy.name, image, labels, network: slot.network, networkAlias: "proxy", bin,
+    env: { ALLOW: allow.join(","), PORT: String(PROXY_PORT) }, user: String(RUNNER_UID),
+    limits: { memory: "256m", pids: 128, cpus: 0.5 }, entrypoint: "node", command: ["/opt/kiln/egress-proxy.ts"],
+  });
+  await connectNetwork(slot.proxy, slot.egressNetwork);
+  await startContainer(slot.proxy);
+  await waitProxy(slot);
+}
+
+async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>): Promise<void> {
+  const proxyUrl = `http://proxy:${PROXY_PORT}`;
+  const noProxy = "localhost,127.0.0.1";
+  await createContainer({
+    name: slot.runner.name, image, labels, network: slot.network, bin: opts.bin,
+    env: { ...opts.env, HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, https_proxy: proxyUrl, http_proxy: proxyUrl, NO_PROXY: noProxy, no_proxy: noProxy },
+    user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/work", limits: opts.limits, command: ["sleep", "infinity"],
+    mounts: [
+      { type: "volume", source: slot.workVolume, target: "/work" },
+      { type: "bind", source: mirror, target: "/mirror.git", readonly: true },
+    ],
+    tmpfs: [{ target: "/home/kiln", sizeMb: 256, uid: RUNNER_UID }, { target: "/tmp", sizeMb: 512, uid: RUNNER_UID }],
+  });
+  await startContainer(slot.runner);
+}
+
 /**
  * Create the slot: an --internal network, an egress network, a work volume, the egress proxy
  * (own container, on both networks) and the runner (internal network only, mirror.git read-only).
@@ -121,26 +148,8 @@ export async function createSlot(opts: SlotOptions): Promise<Slot> {
     await docker(["network", "create", "--internal", "-o", "com.docker.network.bridge.inhibit_ipv4=true", ...labelArgs("net"), slot.network], o);
     await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], o);
     await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], o);
-    await createContainer({
-      name: slot.proxy.name, image, labels: lab("proxy"), network: slot.network, networkAlias: "proxy", bin: opts.bin,
-      env: { ALLOW: allow.join(","), PORT: String(PROXY_PORT) }, user: String(RUNNER_UID),
-      limits: { memory: "256m", pids: 128, cpus: 0.5 }, entrypoint: "node", command: ["/opt/kiln/egress-proxy.ts"],
-    });
-    await connectNetwork(slot.proxy, slot.egressNetwork);
-    await startContainer(slot.proxy);
-    await waitProxy(slot);
-    const proxyUrl = `http://proxy:${PROXY_PORT}`;
-    await createContainer({
-      name: slot.runner.name, image, labels: lab("runner"), network: slot.network, bin: opts.bin,
-      env: { ...opts.env, HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, https_proxy: proxyUrl, http_proxy: proxyUrl, NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1" },
-      user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/work", limits: opts.limits, command: ["sleep", "infinity"],
-      mounts: [
-        { type: "volume", source: slot.workVolume, target: "/work" },
-        { type: "bind", source: mirror, target: "/mirror.git", readonly: true },
-      ],
-      tmpfs: [{ target: "/home/kiln", sizeMb: 256, uid: RUNNER_UID }, { target: "/tmp", sizeMb: 512, uid: RUNNER_UID }],
-    });
-    await startContainer(slot.runner);
+    await startProxy(slot, image, allow, lab("proxy"), opts.bin);
+    await startRunner(slot, image, mirror, opts, lab("runner"));
   } catch (e) {
     let cleanupFailed = false;
     await destroySlot(opts.projectId, opts.slotId, { bin: opts.bin }).catch(() => { cleanupFailed = true; });
