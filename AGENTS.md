@@ -30,5 +30,7 @@ The owner runs other projects' containers here. Create only resources labelled `
 
 ## Git
 - One issue, one branch `week-1/<issue>-<slug>`, one PR whose body has `Closes #<issue>` and the test output.
+- Merge gate: CI green on the exact head commit, and an accept from an agent that did not write the PR. GitHub cannot enforce this on the current plan (rulesets return 403), so whoever merges checks both and uses `gh pr merge --squash --match-head-commit <sha>`.
+- Only the issue that owns CI may change `.github/`.
 - Conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 - Tests that need git create their own repo in a temp directory, with identity set by `-c user.name=... -c user.email=...`. Never change global git config.
