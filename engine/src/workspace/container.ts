@@ -1,0 +1,128 @@
+import { isAbsolute } from "node:path";
+import { docker } from "./docker-cli.ts";
+import { secretsOf, validateEnv, withEnvFile } from "./env.ts";
+import { InvalidSpecError } from "./errors.ts";
+
+export const RUNNER_UID = 10001;
+
+export interface Mount {
+  type: "volume" | "bind";
+  /** Volume name, or absolute host path for a bind mount. */
+  source: string;
+  target: string;
+  readonly?: boolean;
+}
+export interface TmpfsMount {
+  target: string;
+  sizeMb: number;
+  /** Owner of the mount point; a fresh tmpfs is root-owned otherwise. */
+  uid?: number;
+}
+export interface Limits {
+  /** docker size such as "4g". Swap is set to the same value, so there is no swap. */
+  memory: string;
+  pids: number;
+  cpus: number;
+}
+export const DEFAULT_LIMITS: Readonly<Limits> = { memory: "4g", pids: 512, cpus: 2 };
+
+/**
+ * One container. Hardening is not part of the spec and cannot be overridden: no capabilities,
+ * no-new-privileges, read-only root filesystem, init process, no restart, default seccomp.
+ */
+export interface ContainerSpec {
+  name: string;
+  image: string;
+  labels: Readonly<Record<string, string>>;
+  network: string;
+  networkAlias?: string;
+  mounts?: readonly Mount[];
+  tmpfs?: readonly TmpfsMount[];
+  /** Goes into the container config (visible to `docker inspect` on the host), never into process arguments. */
+  env?: Readonly<Record<string, string>>;
+  user?: string;
+  workdir?: string;
+  limits?: Partial<Limits>;
+  entrypoint?: string;
+  command?: readonly string[];
+  /** docker binary; tests point this at a fake. */
+  bin?: string;
+}
+
+/** What exec, kill and remove need to talk to a container. */
+export interface ContainerHandle {
+  name: string;
+  bin?: string;
+  /** Env values to scrub from error text. */
+  secrets: readonly string[];
+}
+
+const BAD_PATH = /[,"\n\r\0]/;
+
+function checkMount(m: Mount): void {
+  if (!isAbsolute(m.target) || BAD_PATH.test(m.target)) throw new InvalidSpecError(`mount target is not valid: ${JSON.stringify(m.target)}`);
+  if (m.type === "bind") {
+    if (!isAbsolute(m.source) || BAD_PATH.test(m.source)) throw new InvalidSpecError(`bind source must be an absolute path without comma or quote: ${JSON.stringify(m.source)}`);
+    if (/docker\.sock$/.test(m.source)) throw new InvalidSpecError("the docker socket cannot be mounted");
+  } else if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(m.source)) {
+    throw new InvalidSpecError(`volume name is not valid: ${JSON.stringify(m.source)}`);
+  }
+}
+
+export function createArgs(spec: ContainerSpec, envFile: string | undefined): string[] {
+  const limits = { ...DEFAULT_LIMITS, ...spec.limits };
+  for (const m of spec.mounts ?? []) checkMount(m);
+  const args = ["create", "--name", spec.name, "--init", "--restart", "no", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    "--read-only", "--memory", limits.memory, "--memory-swap", limits.memory, "--pids-limit", String(limits.pids), "--cpus", String(limits.cpus),
+    "--network", spec.network];
+  if (spec.networkAlias) args.push("--network-alias", spec.networkAlias);
+  for (const [k, v] of Object.entries(spec.labels)) args.push("--label", `${k}=${v}`);
+  for (const m of spec.mounts ?? []) {
+    args.push("--mount", `type=${m.type},source=${m.source},target=${m.target}${m.readonly ? ",readonly" : ""}`);
+  }
+  for (const t of spec.tmpfs ?? []) {
+    const own = t.uid === undefined ? "" : `,uid=${t.uid},gid=${t.uid},mode=0700`;
+    args.push("--tmpfs", `${t.target}:rw,exec,nosuid,nodev,size=${t.sizeMb}m${own}`);
+  }
+  if (spec.user) args.push("--user", spec.user);
+  if (spec.workdir) args.push("--workdir", spec.workdir);
+  if (envFile) args.push("--env-file", envFile);
+  if (spec.entrypoint) args.push("--entrypoint", spec.entrypoint);
+  args.push(spec.image, ...(spec.command ?? []));
+  return args;
+}
+
+/** Create (not start) a container. Returns its handle. */
+export async function createContainer(spec: ContainerSpec): Promise<ContainerHandle> {
+  const env = spec.env ?? {};
+  validateEnv(env);
+  const secrets = secretsOf(env);
+  await withEnvFile(env, (file) => docker(createArgs(spec, file), { bin: spec.bin, secrets }));
+  return { name: spec.name, bin: spec.bin, secrets };
+}
+
+export async function startContainer(c: ContainerHandle): Promise<void> {
+  await docker(["start", c.name], { bin: c.bin, secrets: c.secrets });
+}
+
+export async function connectNetwork(c: ContainerHandle, network: string): Promise<void> {
+  await docker(["network", "connect", network, c.name], { bin: c.bin, secrets: c.secrets });
+}
+
+export interface KillOptions {
+  /** Start the container again after the kill (default true). New process tree, same volumes, empty tmpfs. */
+  restart?: boolean;
+}
+
+/**
+ * Kill every process in the container, detached ones included, and keep the container and its volumes.
+ * SIGKILL goes to the init process (PID 1) from outside; when PID 1 of a PID namespace dies the kernel
+ * kills the rest of it, so `setsid` and double forks do not escape. Killing a `docker exec` client would not.
+ * tmpfs mounts are emptied by the restart (spec 7.4 rule 2d).
+ */
+export async function killContainerProcesses(c: ContainerHandle, opts: KillOptions = {}): Promise<void> {
+  const o = { bin: c.bin, secrets: c.secrets };
+  const state = await docker(["inspect", "--format", "{{.State.Running}}", c.name], o);
+  if (state === "true") await docker(["kill", "--signal", "KILL", c.name], o);
+  if (opts.restart ?? true) await docker(["start", c.name], o);
+}
