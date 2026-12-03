@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import net from "node:net";
+import { after, before, describe, test } from "node:test";
+import { createContainer, createSlot, destroySlot, execInContainer, startContainer } from "../../src/workspace/index.ts";
+import type { Slot } from "../../src/workspace/index.ts";
+import { docker } from "../../src/workspace/docker-cli.ts";
+import { leftovers, setupTestEnv } from "./docker-helpers.ts";
+import type { TestEnv } from "./docker-helpers.ts";
+
+// Client run inside the runner: CONNECT through $HTTPS_PROXY to argv[1], print the status line, then
+// (if asked) a TLS handshake plus HTTP status through the tunnel.
+const CONNECT = `
+const net = require("node:net"), tls = require("node:tls");
+const [target, tlsHost] = process.argv.slice(1);
+const p = new URL(process.env.HTTPS_PROXY);
+const s = net.connect(Number(p.port), p.hostname);
+s.setTimeout(15000, () => { console.log("TIMEOUT"); process.exit(0); });
+s.on("error", (e) => { console.log("ERR " + e.code); process.exit(0); });
+s.write("CONNECT " + target + " HTTP/1.1\\r\\nHost: " + target + "\\r\\n\\r\\n");
+s.once("data", (d) => {
+  const line = d.toString().split("\\r\\n")[0]; console.log(line);
+  if (!tlsHost || !line.includes(" 200")) return process.exit(0);
+  const t = tls.connect({ socket: s, servername: tlsHost });
+  t.on("secureConnect", () => t.write("GET / HTTP/1.1\\r\\nHost: " + tlsHost + "\\r\\nConnection: close\\r\\n\\r\\n"));
+  t.once("data", (x) => { console.log("TLS " + x.toString().split("\\r\\n")[0]); process.exit(0); });
+  t.on("error", (e) => { console.log("TLSERR " + e.code); process.exit(0); });
+});`;
+
+const DIRECT = `
+const net = require("node:net");
+const [host, port] = process.argv.slice(1);
+const s = net.connect({ host, port: Number(port), timeout: 4000 });
+s.on("connect", () => { console.log("connected"); process.exit(0); });
+s.on("timeout", () => { console.log("timeout"); process.exit(0); });
+s.on("error", (e) => { console.log("error " + e.code); process.exit(0); });`;
+
+let t: TestEnv;
+let project: string;
+let slot: Slot;
+
+before(async () => {
+  t = await setupTestEnv();
+  project = `t${t.id}`;
+  slot = await createSlot({
+    projectId: project, slotId: t.newSlotId(), mirrorPath: t.mirror, env: {}, image: t.image, labels: t.labels,
+    allowlist: ["registry.npmjs.org:443", "localhost:8080", "169.254.169.254:80", "192.168.1.1:80", "10.255.255.1:443"],
+  });
+}, { timeout: 25 * 60_000 });
+after(async () => {
+  await destroySlot(project, slot.slotId).catch(() => {});
+  await t.cleanup();
+});
+
+const node = async (script: string, ...args: string[]): Promise<string> =>
+  (await execInContainer(slot.runner, { args: ["node", "-e", script, ...args], timeoutMs: 30_000 })).stdout.toString().trim();
+
+describe("egress allowlist (spec 7.4, I1)", () => {
+  test("allowed: CONNECT to an allowlisted host:port opens a tunnel (real TLS to registry.npmjs.org; needs network)", async () => {
+    const out = await node(CONNECT, "registry.npmjs.org:443", "registry.npmjs.org");
+    assert.match(out, /^HTTP\/1\.1 200 Connection Established\nTLS HTTP\/1\.1 \d{3}/);
+  });
+
+  test("denied: other hosts, the right host on the wrong port, other methods", async () => {
+    assert.match(await node(CONNECT, "example.org:443"), /^HTTP\/1\.1 403/);
+    assert.match(await node(CONNECT, "registry.npmjs.org:80"), /^HTTP\/1\.1 403/);
+    assert.match(await node(CONNECT, "api.github.com:443"), /^HTTP\/1\.1 403/);
+    assert.match(await node(CONNECT, "1.1.1.1:443"), /^HTTP\/1\.1 403/);
+  });
+
+  test("allowlisted names or literals that are private, loopback, link-local or metadata addresses are refused after resolution", async () => {
+    for (const target of ["localhost:8080", "169.254.169.254:80", "192.168.1.1:80", "10.255.255.1:443"]) {
+      assert.match(await node(CONNECT, target), /^HTTP\/1\.1 403/, target);
+    }
+    const log = await docker(["logs", slot.proxy.name]);
+    assert.match(log, /DENY localhost:8080 resolves to non-public/);
+    assert.match(log, /DENY 169\.254\.169\.254:80 resolves to non-public/);
+    assert.ok(!/ALLOW (localhost|169\.254|192\.168|10\.)/.test(log));
+  });
+
+  test("ignoring the proxy variables gets nothing out: direct connects, DNS and other networks all fail", async () => {
+    for (const [h, p] of [["1.1.1.1", "443"], ["8.8.8.8", "53"], ["104.16.0.1", "443"]] as const) {
+      assert.doesNotMatch(await node(DIRECT, h, p), /connected/, `${h}:${p}`);
+    }
+    const dns = await node(`require("node:dns").lookup("registry.npmjs.org", (e, a) => console.log(e ? "dnsfail " + e.code : "resolved " + a))`);
+    assert.match(dns, /dnsfail/);
+    const routes = (await execInContainer(slot.runner, { args: ["sh", "-c", "cat /proc/net/route"] })).stdout.toString().trim().split("\n").slice(1);
+    assert.ok(routes.every((l) => l.split("\t")[1] !== "00000000"), "no default route");
+    const nets = JSON.parse(await docker(["inspect", "--format", "{{json .NetworkSettings.Networks}}", slot.runner.name])) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(nets), [slot.network], "the runner has exactly one network, the internal one");
+  });
+
+  test("the host machine is not reachable from the runner: the engine's own listener on 0.0.0.0, via the gateway addresses", async () => {
+    const server = net.createServer((s) => s.end("hi"));
+    await new Promise<void>((r) => server.listen(0, "0.0.0.0", r));
+    const port = String((server.address() as net.AddressInfo).port);
+    try {
+      const gw = async (network: string): Promise<string[]> =>
+        (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network])).split(" ").filter(Boolean);
+      const targets = [...(await gw(slot.network)), ...(await gw("bridge")), ...(await gw(slot.egressNetwork)), "host.docker.internal"];
+      assert.ok(targets.length >= 3);
+      for (const host of targets) assert.doesNotMatch(await node(DIRECT, host, port), /connected/, `runner must not reach the host at ${host}`);
+      const control = await docker(["run", "--rm", "--label", `kiln.test=${t.id}`, "--network", "bridge", "--entrypoint", "node", t.image, "-e", DIRECT, (await gw("bridge"))[0] ?? "", port]).catch((e: Error) => e.message);
+      console.log(`control (plain bridge container -> host listener at the bridge gateway): ${control}`);
+    } finally { server.close(); }
+  });
+
+  test("a second kind of container can join the slot network with other mounts and is removed with the slot", async () => {
+    const other = await createContainer({
+      name: `${slot.key}.eval`.replace(/^/, "kiln."), image: t.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,
+      mounts: [{ type: "volume", source: `${slot.workVolume}`, target: "/other" }], command: ["sleep", "infinity"], user: "10001",
+    });
+    await startContainer(other);
+    assert.equal((await execInContainer(other, { args: ["sh", "-c", "ls /mirror.git 2>&1; ls /other"] })).stdout.toString().includes("No such file"), true);
+    await destroySlot(project, slot.slotId);
+    assert.deepEqual(await leftovers(t.id), []);
+  });
+});
