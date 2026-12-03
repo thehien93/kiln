@@ -2,6 +2,7 @@
 # This file is a guardrail path: the engine reads it from the base branch. Set each command below to
 # the project's own command; a command left empty fails with a message instead of passing.
 # PORT and DATABASE_URL, when the workspace manager sets them, reach the commands through the environment.
+# Make expands $(...) and $x in a command: write $$PORT to give the shell $PORT.
 
 INSTALL_CMD     :=
 GENERATE_CMD    :=
