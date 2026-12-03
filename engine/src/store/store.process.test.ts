@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -53,17 +53,20 @@ async function killHard(child: ChildProcess): Promise<void> {
 test("AC2: separate processes cannot reserve more than max_runs, and every run id is unique", async () => {
   const p = dbPath("reserve");
   const seed = Store.open(p, { clock });
-  seed.createTask({ id: "T1", project: "p", maxRuns: 25 });
+  seed.createTask({ id: "T1", project: "p", maxRuns: 200 });
   seed.close();
-  const procs = Array.from({ length: 5 }, () => start(["reserve", p, "T1"]));
-  const results = await Promise.all(procs.map(async (pr) => JSON.parse((await pr.lines)[0] ?? "null") as number[]));
+  const go = join(dir, "go-reserve");
+  const procs = Array.from({ length: 5 }, () => start(["reserve", p, "T1", go]));
+  await Promise.all(procs.map((pr) => waitFor(pr.child, "ready")));
+  writeFileSync(go, "");
+  const results = await Promise.all(procs.map(async (pr) => JSON.parse((await pr.lines).at(-1) ?? "null") as number[]));
   const all = results.flat();
-  assert.equal(all.length, 25);
-  assert.equal(new Set(all).size, 25);
+  assert.equal(all.length, 200);
+  assert.equal(new Set(all).size, 200);
   assert.ok(results.filter((r) => r.length > 0).length >= 2, "more than one process must have won runs, else this proves nothing");
   const check = Store.open(p, { clock });
-  assert.equal(check.getTask("T1")?.runs, 25);
-  assert.deepEqual(check.listRuns("T1").map((r) => r.seq), Array.from({ length: 25 }, (_, i) => i + 1));
+  assert.equal(check.getTask("T1")?.runs, 200);
+  assert.deepEqual(check.listRuns("T1").map((r) => r.seq), Array.from({ length: 200 }, (_, i) => i + 1));
   check.close();
 });
 

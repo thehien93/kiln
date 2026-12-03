@@ -1,4 +1,5 @@
 // Child process used by the store tests. Not a test file itself.
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Store, StoreError } from "../index.ts";
 
@@ -18,7 +19,10 @@ switch (mode) {
     // Reserve until the store refuses; report the ids this process got.
     const store = openStore();
     const ids: number[] = [];
-    for (let i = 0; i < 60; i++) {
+    // Start barrier: all workers begin together once the parent creates the go file.
+    say("ready");
+    while (!existsSync(b!)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+    for (let i = 0; i < 400; i++) {
       try {
         ids.push(store.reserveRun(a!, "implementer").id);
       } catch (err) {
