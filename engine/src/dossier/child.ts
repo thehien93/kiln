@@ -7,10 +7,10 @@ import { writeFileAtomic } from "./safe-fs.ts";
 const [mode, ...args] = process.argv.slice(2);
 
 if (mode === "append") {
-  const [home, count, tag] = args as [string, string, string];
+  const [home, count, tag, stage] = args as [string, string, string, "plan" | "implement"];
   const d = openDossier(home, "wedding-invite", "wedding-invite#142");
   for (let i = 0; i < Number(count); i++) {
-    const r = storeHandoff(d, JSON.stringify(handoff(`${tag}-${i}`)), { runId: `${tag}-${i}` });
+    const r = storeHandoff(d, JSON.stringify(handoff(`${tag}-${i}`, { stage })), { runId: `${tag}-${i}` });
     if (!r.valid) throw new Error("unexpected invalid handoff");
   }
 } else if (mode === "killwrite") {

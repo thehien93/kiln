@@ -3,7 +3,6 @@ import { closeSync, constants, lstatSync, openSync, readSync, readdirSync, readl
 import { join } from "node:path";
 import type { Dossier } from "./dossier.ts";
 import { DossierError } from "./errors.ts";
-import { TEMP_SUFFIX } from "./names.ts";
 import { assertRealDirectory } from "./safe-fs.ts";
 
 /** path (relative, `/`-separated) -> `file:<sha256>`, `dir`, `symlink:<target>` or `other`. */
@@ -29,7 +28,6 @@ function hashFile(path: string): string {
 
 function walk(dir: string, prefix: string, out: Record<string, string>): void {
   for (const name of readdirSync(dir).sort()) {
-    if (name.endsWith(TEMP_SUFFIX)) continue; // in-flight or leftover temp file of an atomic write
     const full = join(dir, name);
     const rel = prefix === "" ? name : `${prefix}/${name}`;
     const st = lstatSync(full);
@@ -44,7 +42,8 @@ function walk(dir: string, prefix: string, out: Record<string, string>): void {
 
 /**
  * Checksum of the whole dossier: sha256 over every path with its kind and content hash, sorted by path.
- * Symlinks are listed by their target text and never followed; temp files of the atomic writer are skipped.
+ * Symlinks are listed by their target text and never followed. Every file counts, temp files too: take the
+ * snapshot while no write is in flight (the engine snapshots before and after a run), or sweep first.
  * Keep the returned `files` to learn afterwards what changed.
  */
 export function snapshotDossier(d: Dossier): DossierSnapshot {

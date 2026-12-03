@@ -13,6 +13,7 @@ export const MAX_INVALID_RAW_BYTES = 64 * 1024;
 const MAX_INVALID_ISSUES = 20;
 const MAX_ATTEMPTS = 1000;
 const NAME = /^([0-9]{3,})-(plan|implement|evaluate|rebase)\.json$/;
+const CLAIM = /^([0-9]{3,})\.claim$/;
 
 export type StoredHandoff = {
   valid: true;
@@ -53,6 +54,16 @@ export function listHandoffNumbers(d: Dossier): { number: number; name: string; 
   return out.sort((a, b) => a.number - b.number);
 }
 
+/** Highest number in use, counting claim files too: a crash between claim and write leaves a gap, never a reuse. */
+function highestNumber(d: Dossier): number {
+  let max = 0;
+  for (const e of listDir(d.root, ["handoffs"])) {
+    const m = NAME.exec(e.name) ?? CLAIM.exec(e.name);
+    if (m !== null && e.isFile()) max = Math.max(max, Number(m[1]));
+  }
+  return max;
+}
+
 /**
  * Validate agent (or engine, for a crash handoff) output and store it as the next numbered handoff. A new
  * number is claimed by an exclusive create, so two writers, in one process or two, never share a number and
@@ -75,10 +86,11 @@ export function storeHandoff(d: Dossier, input: string | Uint8Array, options: St
   }
   const bytes = new TextEncoder().encode(`${JSON.stringify(loaded.handoff, null, 2)}\n`);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const last = listHandoffNumbers(d).at(-1);
-    const number = (last?.number ?? 0) + 1;
+    const number = highestNumber(d) + 1;
     const path = `handoffs/${pad(number)}-${loaded.handoff.stage}.json`;
     try {
+      // The claim has no stage in its name, so two writers of different stages cannot both win a number.
+      writeFileAtomic(d.root, ["handoffs", `${pad(number)}.claim`], new Uint8Array(), { mode: "create" });
       writeFileAtomic(d.root, ["handoffs", `${pad(number)}-${loaded.handoff.stage}.json`], bytes, {
         mode: "create",
         ...(options.onStage !== undefined ? { onStage: options.onStage } : {}),

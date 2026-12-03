@@ -73,13 +73,14 @@ test("a write killed with SIGKILL in the middle leaves the old file intact", asy
     assert.equal(readFileSync(join(d.root, "progress.json"), "utf8"), "OLD-CONTENT", stage);
     const leftovers = readdirSync(d.root).filter((n) => n.endsWith(".kiln-tmp"));
     assert.equal(leftovers.length, 1, `temp leftover at stage ${stage}`);
-    // the leftover is invisible to the checksum, and a later write succeeds and the sweep clears it
+    // the leftover is part of the checksum (nothing in the dossier is invisible); a later write succeeds and the sweep clears it
     const snap = snapshotDossier(d);
-    assert.ok(!Object.keys(snap.files).some((p) => p.endsWith(".kiln-tmp")));
+    assert.ok(Object.keys(snap.files).some((p) => p.endsWith(".kiln-tmp")));
     writeFileAtomic(d.root, ["progress.json"], new TextEncoder().encode("NEW"), { mode: "replace" });
     assert.equal(readFileSync(join(d.root, "progress.json"), "utf8"), "NEW");
     assert.deepEqual(sweepTempFiles(d, 0).length, 1);
     assert.equal(readdirSync(d.root).filter((n) => n.endsWith(".kiln-tmp")).length, 0);
+    assert.deepEqual(diffSnapshots(snap, snapshotDossier(d)).removed.length, 1);
   }
 });
 
@@ -172,4 +173,19 @@ test("the checksum covers the whole dossier and names what changed, was added an
   const same = snapshotDossier(d);
   writeFileSync(join(d.root, "extra.txt"), "NEW");
   assert.deepEqual(verifyDossier(d, same).changed, ["extra.txt"]);
+});
+
+test("a file planted with the temp suffix shows up in the checksum report", () => {
+  const { dossier: d } = makeDossier();
+  const before = snapshotDossier(d);
+  writeFileSync(join(d.root, ".x.kiln-tmp"), "planted");
+  assert.deepEqual(verifyDossier(d, before).added, [".x.kiln-tmp"]);
+});
+
+test("the module runs no process: no non-test source imports child_process", () => {
+  const dir = fileURLToPath(new URL(".", import.meta.url));
+  const skip = new Set(["child.ts", "fixtures.ts"]);
+  const sources = readdirSync(dir).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && !skip.has(n));
+  assert.ok(sources.length >= 10);
+  for (const n of sources) assert.doesNotMatch(readFileSync(join(dir, n), "utf8"), /child_process|docker|spawn\(|execFile/i, n);
 });

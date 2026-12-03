@@ -35,9 +35,9 @@ test("handoffs get consecutive numbers and are never overwritten", () => {
   assert.equal(readFileSync(join(d.root, a.path), "utf8"), before);
 });
 
-test("two real processes racing for numbers never collide", async () => {
+test("two real processes writing different stages never share a number", async () => {
   const { home, dossier: d } = makeDossier();
-  const codes = await Promise.all([runChild(["append", home, "12", "pa"]), runChild(["append", home, "12", "pb"])]);
+  const codes = await Promise.all([runChild(["append", home, "12", "pa", "plan"]), runChild(["append", home, "12", "pb", "implement"])]);
   assert.deepEqual(codes, [0, 0]);
   const numbers = listHandoffNumbers(d).map((h) => h.number);
   assert.deepEqual(numbers, Array.from({ length: 24 }, (_, i) => i + 1));
