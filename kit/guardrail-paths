@@ -1,0 +1,45 @@
+# Guardrail paths (spec 7.3). One glob per line; `#` starts a comment. Always read from the base branch.
+# Globs are anchored at the repo root, case-insensitive. `**/` matches any depth, including none.
+# The engine adds the project's own list. Do not remove a line: only a person may loosen this file.
+
+# Grader scripts and make. GNU make reads GNUmakefile, then makefile, before Makefile.
+scripts/verify
+scripts/setup*
+Makefile
+GNUmakefile
+makefile
+
+# CI, Kiln config, and git attributes (export-ignore / export-subst can hide tests).
+.github/**
+.kiln/**
+**/.gitattributes
+
+# Package-manager config and hooks (a pnpmfile runs JS even with --ignore-scripts).
+**/.npmrc
+**/.pnpmfile.*
+pnpm-workspace.yaml
+**/.yarnrc*
+**/.yarn/**
+
+# Agent instruction and config files at every depth. Must contain every AGENT_INSTRUCTION_GLOBS entry.
+**/AGENTS*.md
+**/CLAUDE*.md
+**/.claude/**
+**/.codex/**
+**/.agents/**
+**/.mcp.json
+
+# Kiln's own kit, manifest merge rules and schemas.
+kit/skills/**
+kit/settings/**
+kit/guardrail-paths
+kit/manifest-fields
+spec/**
+
+# Lint, type, test and architecture config that the grader reads.
+**/jest.config.*
+**/.eslintrc*
+**/eslint.config.*
+**/tsconfig*.json
+**/playwright.config.*
+packages/eslint-config/**
