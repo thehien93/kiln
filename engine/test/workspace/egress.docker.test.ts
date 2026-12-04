@@ -61,6 +61,7 @@ before(async () => {
   project = `t${t.id}`;
   slot = await createSlot({
     projectId: project, slotId: t.newSlotId(), mirrorPath: t.mirror, env: {}, image: t.image, labels: t.labels,
+    noProxy: ["app"],
     allowlist: ["registry.npmjs.org:443", "localhost:8080", "169.254.169.254:80", "192.168.1.1:80", "10.255.255.1:443"],
   });
 }, { timeout: 25 * 60_000 });
@@ -142,6 +143,29 @@ describe("egress allowlist (spec 7.4, I1)", () => {
       console.log(`runner to host listener: ${results.join("; ")}`);
       assert.deepEqual(results.filter((r) => r.endsWith("connected")), [], "the runner must not reach the host, also not at the addresses the control reached");
     } finally { server.close(); }
+  });
+
+  test("NO_PROXY: a client that follows the proxy variables reaches a sibling container by alias directly, and still cannot reach a host outside the allowlist", async () => {
+    const env = (await execInContainer(slot.runner, { args: ["env"] })).stdout.toString();
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) assert.match(env, new RegExp(`^${name}=http://proxy:3128$`, "m"));
+    for (const name of ["NO_PROXY", "no_proxy"]) assert.match(env, new RegExp(`^${name}=localhost,127\\.0\\.0\\.1,app$`, "m"));
+    const app = await createContainer({
+      name: `kiln.${slot.key}.app`, image: t.image, labels: { ...slot.labels, "kiln.role": "app" }, network: slot.network, networkAlias: "app",
+      command: ["node", "-e", "require('node:http').createServer((q, r) => r.end('app-says-hi')).listen(8080)"], user: "10001",
+    });
+    await startContainer(app);
+    // Node 24 follows the proxy variables only with NODE_USE_ENV_PROXY=1 (what Claude Code and Codex style clients do).
+    const get = `fetch(process.argv[1]).then(async (r) => console.log(r.status + " " + (await r.text()).slice(0, 40)), (e) => console.log("ERR " + (e.cause?.code ?? e.message)))`;
+    let ok = "";
+    for (let i = 0; i < 20 && !ok.includes("app-says-hi"); i++) {
+      ok = (await execInContainer(slot.runner, { args: ["node", "-e", get, "http://app:8080/"], env: { NODE_USE_ENV_PROXY: "1" } })).stdout.toString();
+      if (!ok.includes("app-says-hi")) await new Promise((r) => setTimeout(r, 300));
+    }
+    assert.match(ok, /^200 app-says-hi/, "the sibling is reached by its alias, not through the proxy");
+    const out = (await execInContainer(slot.runner, { args: ["node", "-e", get, "http://example.org/"], env: { NODE_USE_ENV_PROXY: "1" } })).stdout.toString();
+    assert.doesNotMatch(out, /^200 /, `a host outside the allowlist is not reachable: ${out}`);
+    const log = await docker(["logs", slot.proxy.name]);
+    assert.ok(!log.includes("app:8080"), "the request for the app never went to the proxy");
   });
 
   test("a second kind of container can join the slot network with other mounts and is removed with the slot", async () => {

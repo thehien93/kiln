@@ -21,6 +21,12 @@ export interface SlotOptions {
   /** Exact "host:port" entries the proxy lets through, e.g. "api.anthropic.com:443". */
   allowlist: readonly string[];
   limits?: Partial<Limits>;
+  /**
+   * Network aliases of other containers on the slot network (the app, the DB). They go into NO_PROXY
+   * after "localhost,127.0.0.1", so a client that follows the proxy variables reaches them directly
+   * instead of asking the proxy, which refuses them.
+   */
+  noProxy?: readonly string[];
   /** Image tag; default is ensureRunnerImage(). */
   image?: string;
   /** Extra labels on every resource of the slot (tests use kiln.test=<id>). Cannot override kiln.* slot labels. */
@@ -114,7 +120,7 @@ async function startProxy(slot: Slot, image: string, allow: string[], labels: Re
 
 async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>, made: Made): Promise<void> {
   const proxyUrl = `http://proxy:${PROXY_PORT}`;
-  const noProxy = "localhost,127.0.0.1";
+  const noProxy = ["localhost", "127.0.0.1", ...(opts.noProxy ?? [])].join(",");
   const runner = await createContainer({
     name: slot.runner.name, image, labels, network: slot.network, bin: opts.bin,
     env: { ...opts.env, HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, https_proxy: proxyUrl, http_proxy: proxyUrl, NO_PROXY: noProxy, no_proxy: noProxy },
@@ -179,6 +185,9 @@ export function createSlot(opts: SlotOptions): Promise<Slot> {
 
 async function createLocked(opts: SlotOptions): Promise<Slot> {
   validateEnv(opts.env);
+  for (const n of opts.noProxy ?? []) {
+    if (!/^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(n)) throw new InvalidSpecError(`noProxy entry must be a host name: ${JSON.stringify(n)}`);
+  }
   const allow = normalizeAllowlist(opts.allowlist);
   const mirror = await bareRepoDir(opts.mirrorPath);
   const slot = openSlot(opts.projectId, opts.slotId, { bin: opts.bin, env: opts.env, labels: opts.labels });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { after, before, describe, test } from "node:test";
 import { promisify } from "node:util";
-import { createSlot, destroySlot, execInContainer, findSlot, killContainerProcesses, listSlots } from "../../src/workspace/index.ts";
+import { createSlot, destroySlot, execInContainer, findSlot, killContainerProcesses, listSlots, openSlot } from "../../src/workspace/index.ts";
 import type { Slot } from "../../src/workspace/index.ts";
 import { docker } from "../../src/workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "./docker-helpers.ts";
@@ -219,6 +219,78 @@ describe("kill, lifecycle", () => {
         return true;
       },
     );
+    assert.deepEqual(await leftovers(t.id), []);
+  });
+});
+
+describe("claim and serialization of one slot", () => {
+  const optsFor = (slotId: string) => ({ projectId: project, slotId, mirrorPath: t.mirror, env: {}, allowlist: [] as string[], image: t.image, labels: t.labels });
+  const containerIds = async (slotId: string): Promise<string[]> =>
+    (await docker(["ps", "-aq", "--filter", `label=kiln.slot=${project}.${slotId}`])).split("\n").filter(Boolean).sort();
+
+  test("a second create for a live slot throws SLOT_EXISTS and leaves the live slot, its volume and its containers intact", async () => {
+    const slot = await open();
+    try {
+      await sh(slot, "echo precious > /work/keep.txt");
+      const before = await containerIds(slot.slotId);
+      await assert.rejects(createSlot(optsFor(slot.slotId)), (e: { code?: string }) => e.code === "SLOT_EXISTS");
+      assert.deepEqual(await containerIds(slot.slotId), before);
+      assert.equal(text((await sh(slot, "cat /work/keep.txt")).stdout).trim(), "precious");
+      assert.equal((await findSlot(project, slot.slotId))?.containers.every((c) => c.running), true);
+    } finally { await destroySlot(project, slot.slotId); }
+  });
+
+  test("two concurrent creates of one slot: exactly one wins and the winner is complete", async () => {
+    const slotId = t.newSlotId();
+    const results = await Promise.allSettled([createSlot(optsFor(slotId)), createSlot(optsFor(slotId))]);
+    try {
+      const won = results.filter((r) => r.status === "fulfilled");
+      const lost = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+      assert.equal(won.length, 1);
+      assert.equal(lost.length, 1);
+      assert.equal((lost[0]!.reason as { code: string }).code, "SLOT_EXISTS");
+      const slot = (won[0] as PromiseFulfilledResult<Slot>).value;
+      assert.equal((await sh(slot, "true")).exitCode, 0);
+      const info = await findSlot(project, slotId);
+      assert.deepEqual(info?.containers.map((c) => c.role).sort(), ["proxy", "runner"]);
+      assert.equal(info?.networks.length, 2);
+      assert.equal(info?.volumes.length, 1);
+    } finally { await destroySlot(project, slotId); }
+  });
+
+  test("destroy that overlaps a create waits for it: afterwards nothing is left, and create did not return a broken slot", async () => {
+    const slotId = t.newSlotId();
+    const created = createSlot(optsFor(slotId));
+    const destroyed = destroySlot(project, slotId);
+    const [c] = await Promise.allSettled([created, destroyed]);
+    assert.equal(c.status, "fulfilled", "create finished complete before the destroy ran");
+    assert.equal(await findSlot(project, slotId), undefined);
+    assert.deepEqual((await leftovers(t.id)).filter((l) => l.includes(slotId)), []);
+  });
+
+  test("things that only share the slot's name are never reused or removed: volume, network, egress network, container", async () => {
+    type Names = ReturnType<typeof openSlot>;
+    const label = ["--label", `kiln.test=${t.id}`];
+    const cases: Array<{ what: string; make: (n: Names) => Promise<string>; remove: (n: Names) => Promise<string>; exists: (n: Names) => Promise<string> }> = [
+      { what: "volume", make: (n) => docker(["volume", "create", ...label, n.workVolume]), remove: (n) => docker(["volume", "rm", n.workVolume]), exists: (n) => docker(["volume", "inspect", n.workVolume]) },
+      { what: "network", make: (n) => docker(["network", "create", ...label, n.network]), remove: (n) => docker(["network", "rm", n.network]), exists: (n) => docker(["network", "inspect", n.network]) },
+      { what: "egress network", make: (n) => docker(["network", "create", ...label, n.egressNetwork]), remove: (n) => docker(["network", "rm", n.egressNetwork]), exists: (n) => docker(["network", "inspect", n.egressNetwork]) },
+      { what: "container", make: (n) => docker(["create", "--name", n.runner.name, ...label, t.image]), remove: (n) => docker(["rm", "-f", n.runner.name]), exists: (n) => docker(["inspect", n.runner.name]) },
+    ];
+    for (const c of cases) {
+      const slotId = t.newSlotId();
+      const names = openSlot(project, slotId);
+      await c.make(names);
+      try {
+        await assert.rejects(createSlot(optsFor(slotId)), (e: { code?: string }) => e.code === "SLOT_NAME_CONFLICT", c.what);
+        await c.exists(names);
+        await destroySlot(project, slotId);
+        await c.exists(names);
+        assert.equal(await findSlot(project, slotId), undefined, `${c.what}: nothing of the slot is left besides the foreign one`);
+      } finally {
+        await c.remove(names);
+      }
+    }
     assert.deepEqual(await leftovers(t.id), []);
   });
 });
