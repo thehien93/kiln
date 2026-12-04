@@ -4,7 +4,7 @@ import type { ContractIssue, DroppedPath, Handoff } from "../contract/index.ts";
 import type { Dossier } from "./dossier.ts";
 import { DossierError } from "./errors.ts";
 import { appendJournal } from "./journal.ts";
-import { runDirName } from "./names.ts";
+import { INVALID_HANDOFF_PREFIX, runDirName } from "./names.ts";
 import { listDir, readFileSafe, writeFileAtomic } from "./safe-fs.ts";
 
 export const MAX_HANDOFF_BYTES = 256 * 1024;
@@ -12,6 +12,8 @@ export const MAX_HANDOFF_BYTES = 256 * 1024;
 export const MAX_INVALID_RAW_BYTES = 64 * 1024;
 const MAX_INVALID_ISSUES = 20;
 const MAX_ATTEMPTS = 1000;
+/** Invalid-handoff records kept per run. Later ones are reported but not stored. */
+export const MAX_INVALID_PER_RUN = 10;
 const NAME = /^([0-9]{3,})-(plan|implement|evaluate|rebase)\.json$/;
 const CLAIM = /^([0-9]{3,})\.claim$/;
 
@@ -28,8 +30,9 @@ export type StoredHandoff = {
 export type InvalidHandoff = {
   valid: false;
   runId: string;
-  /** Evidence file holding the raw (truncated) text, relative to the dossier. Never under handoffs/. */
-  evidencePath: string;
+  /** Evidence file holding the raw (truncated) text, relative to the dossier. Never under handoffs/.
+   *  null when the run already has MAX_INVALID_PER_RUN records: the issues are still returned. */
+  evidencePath: string | null;
   checksum: string;
   issues: readonly ContractIssue[];
 };
@@ -44,24 +47,31 @@ export type StoreHandoffOptions = {
 const sha256 = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
 const pad = (n: number): string => String(n).padStart(3, "0");
 
-export function listHandoffNumbers(d: Dossier): { number: number; name: string; stage: string }[] {
-  const out: { number: number; name: string; stage: string }[] = [];
+type Scan = { handoffs: { number: number; name: string; stage: string }[]; highest: number };
+
+/**
+ * Everything in handoffs/ must be a stored handoff or a number claim. A foreign file, a directory or a
+ * symlink there means someone else wrote into the dossier: that is `corrupt`, not something to skip.
+ */
+function scanHandoffs(d: Dossier): Scan {
+  const handoffs: Scan["handoffs"] = [];
+  let highest = 0;
   for (const e of listDir(d.root, ["handoffs"])) {
-    const m = NAME.exec(e.name);
-    if (m === null || !e.isFile()) continue;
-    out.push({ number: Number(m[1]), name: e.name, stage: m[2]! });
+    const h = NAME.exec(e.name);
+    const c = CLAIM.exec(e.name);
+    const m = h ?? c;
+    if (m === null || !e.isFile()) {
+      const kind = e.isSymbolicLink() ? "symlink" : e.isDirectory() ? "directory" : "entry";
+      throw new DossierError("corrupt", `handoffs/ holds an unexpected ${kind}: ${JSON.stringify(e.name.slice(0, 80))}`);
+    }
+    highest = Math.max(highest, Number(m[1]));
+    if (h !== null) handoffs.push({ number: Number(h[1]), name: e.name, stage: h[2]! });
   }
-  return out.sort((a, b) => a.number - b.number);
+  return { handoffs: handoffs.sort((a, b) => a.number - b.number), highest };
 }
 
-/** Highest number in use, counting claim files too: a crash between claim and write leaves a gap, never a reuse. */
-function highestNumber(d: Dossier): number {
-  let max = 0;
-  for (const e of listDir(d.root, ["handoffs"])) {
-    const m = NAME.exec(e.name) ?? CLAIM.exec(e.name);
-    if (m !== null && e.isFile()) max = Math.max(max, Number(m[1]));
-  }
-  return max;
+export function listHandoffNumbers(d: Dossier): Scan["handoffs"] {
+  return scanHandoffs(d).handoffs;
 }
 
 /**
@@ -86,7 +96,7 @@ export function storeHandoff(d: Dossier, input: string | Uint8Array, options: St
   }
   const bytes = new TextEncoder().encode(`${JSON.stringify(loaded.handoff, null, 2)}\n`);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const number = highestNumber(d) + 1;
+    const number = scanHandoffs(d).highest + 1;
     const path = `handoffs/${pad(number)}-${loaded.handoff.stage}.json`;
     try {
       // The claim has no stage in its name, so two writers of different stages cannot both win a number.
@@ -125,8 +135,10 @@ function storeInvalid(d: Dossier, input: string | Uint8Array, runId: string, run
       2,
     )}\n`,
   );
-  for (let n = 1; n <= MAX_ATTEMPTS; n++) {
-    const name = `invalid-handoff-${pad(n)}.json`;
+  const stored = listDir(d.root, ["evidence", runDir]).filter((e) => e.name.startsWith(INVALID_HANDOFF_PREFIX)).length;
+  if (stored >= MAX_INVALID_PER_RUN) return { valid: false, runId, evidencePath: null, checksum: sha256(bytes), issues };
+  for (let n = 1; n <= MAX_INVALID_PER_RUN; n++) {
+    const name = `${INVALID_HANDOFF_PREFIX}${pad(n)}.json`;
     try {
       writeFileAtomic(d.root, ["evidence", runDir, name], bytes, { mode: "create" });
     } catch (e) {
@@ -135,7 +147,7 @@ function storeInvalid(d: Dossier, input: string | Uint8Array, runId: string, run
     }
     return { valid: false, runId, evidencePath: `evidence/${runDir}/${name}`, checksum: sha256(bytes), issues };
   }
-  throw new DossierError("io", "too many invalid handoffs for one run");
+  return { valid: false, runId, evidencePath: null, checksum: sha256(bytes), issues };
 }
 
 /** Read a stored handoff again, validating it: a file edited into an invalid shape is `corrupt`. */
