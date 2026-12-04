@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { join, sep } from "node:path";
 import { GitError, hasCommit, readFileAt } from "../git/index.ts";
 import { ContextError } from "./errors.ts";
 import { safePointer } from "./sections.ts";
@@ -29,14 +32,58 @@ export async function gitBaseReader(gitDir: string, baseSha: string, maxBytes = 
 
 const SKILL_NAME = /^[a-z][a-z0-9-]*$/;
 
-/** Project override first (`.kiln/skills/`), then the kit default (`kit/skills/`), both at base. */
-export async function loadSkill(read: BaseReader, name: string): Promise<{ path: string; text: string }> {
+export type LoadedSkill = {
+  /** Display path: `.kiln/skills/<name>/SKILL.md` (product repo at base) or `kit/skills/<name>/SKILL.md` (Kiln's own kit). */
+  path: string;
+  text: string;
+  source: "override" | "kit";
+  /** SHA-256 of the UTF-8 text, for the run loop to record. */
+  sha256: string;
+};
+
+/**
+ * A reader over a directory outside any product repo (Kiln's own `kit/skills/`). Same size limit as the base
+ * reader (over it throws `invalid_input`). A path that resolves outside the directory, by `..` or by a symlink,
+ * is an error; a missing file is `undefined`.
+ */
+export function dirReader(root: string, maxBytes = MAX_BASE_FILE_BYTES): BaseReader {
+  return async (path) => {
+    if (!safePointer(path)) throw new ContextError("invalid_input", `not a plain path: ${JSON.stringify(path)}`);
+    const realRoot = await realpath(root);
+    let real: string;
+    try {
+      real = await realpath(join(realRoot, path));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw e;
+    }
+    if (real !== realRoot && !real.startsWith(realRoot + sep)) throw new ContextError("invalid_input", `${path} resolves outside ${root}`);
+    const st = await stat(real);
+    if (!st.isFile()) return undefined;
+    if (st.size > maxBytes) throw new ContextError("invalid_input", `${path} is over ${maxBytes} bytes`);
+    return new TextDecoder("utf-8", { fatal: false }).decode(await readFile(real));
+  };
+}
+
+/**
+ * The stage skill. The project override `.kiln/skills/<name>/SKILL.md` is read from the product repo at the base
+ * SHA (`base`). The default `<name>/SKILL.md` comes from Kiln's own kit through `kit` (spec 10): a
+ * `kit/skills/...` file inside a product repo is never looked at. A missing override falls back to the kit; an
+ * override that exists but cannot be read or is too large makes `base` throw, and that error propagates instead
+ * of silently using the default.
+ */
+export async function loadSkill(base: BaseReader, kit: BaseReader, name: string): Promise<LoadedSkill> {
   if (!SKILL_NAME.test(name)) throw new ContextError("invalid_input", `bad skill name ${JSON.stringify(name)}`);
-  for (const path of [`.kiln/skills/${name}/SKILL.md`, `kit/skills/${name}/SKILL.md`]) {
-    const text = await read(path);
-    if (text !== undefined) return { path, text };
-  }
-  throw new ContextError("skill_missing", `skill ${name} exists neither in .kiln/skills nor in kit/skills at base`);
+  const overridePath = `.kiln/skills/${name}/SKILL.md`;
+  const fromBase = await base(overridePath);
+  if (fromBase !== undefined) return skill(overridePath, fromBase, "override");
+  const fromKit = await kit(`${name}/SKILL.md`);
+  if (fromKit !== undefined) return skill(`kit/skills/${name}/SKILL.md`, fromKit, "kit");
+  throw new ContextError("skill_missing", `skill ${name} exists neither as a project override at base nor in the kit`);
+}
+
+function skill(path: string, text: string, source: LoadedSkill["source"]): LoadedSkill {
+  return { path, text, source, sha256: createHash("sha256").update(text, "utf8").digest("hex") };
 }
 
 /** Lessons at `paths`, missing ones skipped, sorted by path so the order never depends on the caller. */
