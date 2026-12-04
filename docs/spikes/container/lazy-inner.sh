@@ -24,4 +24,5 @@ case "$cli:$mode" in
 esac
 echo "  cli exit=$? out: $(head -c 200 /tmp/cli.out | tr '\n' ' ')"
 echo "  tool result reached the model: $(grep -c KM_LAZY_TARGET_FILE /tmp/req.jsonl) request line(s) contain the payload"
+node -e 'const fs=require("fs");const r=fs.readFileSync("/tmp/req.jsonl","utf8").split("\n").filter(Boolean).map(JSON.parse).find(x=>/\/v1\/(messages|responses)/.test(x.url));if(r){const t=(JSON.parse(r.body).tools||[]).map(x=>x.name||x.type);console.log("  tools offered to the model: "+t.join(", ")+"  (request keys: "+Object.keys(JSON.parse(r.body)).join(",")+")")}'
 node /spike/analyze.mjs /tmp/manifest.json /tmp/req.jsonl /tmp/fx

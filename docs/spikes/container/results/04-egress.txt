@@ -39,14 +39,21 @@ plain bridge, no proxy: HTTP 200
 
 == 6. do the real CLIs honour the proxy? (fake keys, proxy refuses everything not allowlisted, so nothing leaves)
 -- claude -p hi
+   proxy decisions caused by this CLI alone:
+       35 DENY api.anthropic.com:443 not in allowlist
 -- codex exec --skip-git-repo-check hi
 ERROR: Reconnecting... 5/5
 ERROR: stream disconnected before completion: error sending request for url (https://api.openai.com/v1/responses)
 ERROR: stream disconnected before completion: error sending request for url (https://api.openai.com/v1/responses)
+   proxy decisions caused by this CLI alone:
+       37 DENY api.openai.com:443 not in allowlist
+        2 DENY chatgpt.com:443 not in allowlist
+        1 DENY github.com:443 not in allowlist
+        1 DENY api.github.com:443 not in allowlist
 -- proxy log (decisions, counted)
      37 DENY api.openai.com:443 not in allowlist
      35 DENY api.anthropic.com:443 not in allowlist
-      4 ALLOW registry.npmjs.org:443 104.16.6.34
+      4 ALLOW registry.npmjs.org:443 104.16.3.34
       2 DENY github.com:443 not in allowlist
       2 DENY chatgpt.com:443 not in allowlist
       2 DENY api.github.com:443 not in allowlist

@@ -3,6 +3,7 @@ image: kiln-spike:host-spike-ca959560  claude=2.1.335 (Claude Code)  codex=codex
 === claude default
   cli exit=0 out: done 
   tool result reached the model: 1 request line(s) contain the payload
+  tools offered to the model: Agent, Bash, Edit, ListAgents, Read, ReportFindings, ScheduleWakeup, Skill, ToolSearch, Workflow, DeferredToolPlaceholder, Write  (request keys: model,messages,system,tools,metadata,max_tokens,thinking,context_management,output_config,stream)
   requests captured: 3 (model requests: 2); urls: /api/hello, /v1/messages?beta=true
   LOADED in first request (12): ../CLAUDE.md (parent of repo) | .claude/CLAUDE.md | .claude/agents/a1.md | .claude/commands/c1.md | .claude/rules/r.md | .claude/settings.json | .claude/settings.local.json | .claude/skills/s1/SKILL.md | .mcp.json | CLAUDE.local.md | CLAUDE.md | docs/imported-by-claude-md.md
   LOADED ONLY AFTER a tool call (11): .claude/rules/paths-sub.md | docs/imported-by-pkg-claude-md.md | pkg/.claude/rules/nr.md | pkg/.claude/skills/ns1/SKILL.md | pkg/CLAUDE.md | pkg/sub/.claude/CLAUDE.md | pkg/sub/.claude/rules/nrs.md | pkg/sub/.claude/skills/ss1/SKILL.md | pkg/sub/CLAUDE.local.md | pkg/sub/CLAUDE.md | pkg/sub/imported-by-nested-claude-md.md
@@ -13,6 +14,7 @@ image: kiln-spike:host-spike-ca959560  claude=2.1.335 (Claude Code)  codex=codex
 === claude ssuser
   cli exit=0 out: done 
   tool result reached the model: 1 request line(s) contain the payload
+  tools offered to the model: Agent, Bash, Edit, ListAgents, Read, ReportFindings, ScheduleWakeup, Skill, ToolSearch, Workflow, DeferredToolPlaceholder, Write  (request keys: model,messages,system,tools,metadata,max_tokens,thinking,context_management,output_config,stream)
   requests captured: 3 (model requests: 2); urls: /api/hello, /v1/messages?beta=true
   LOADED in first request (0): 
   LOADED ONLY AFTER a tool call (0): 
@@ -23,6 +25,7 @@ image: kiln-spike:host-spike-ca959560  claude=2.1.335 (Claude Code)  codex=codex
 === claude ssproject
   cli exit=0 out: done 
   tool result reached the model: 1 request line(s) contain the payload
+  tools offered to the model: Agent, Bash, Edit, ListAgents, Read, ReportFindings, ScheduleWakeup, Skill, ToolSearch, Workflow, DeferredToolPlaceholder, Write  (request keys: model,messages,system,tools,metadata,max_tokens,thinking,context_management,output_config,stream)
   requests captured: 3 (model requests: 2); urls: /api/hello, /v1/messages?beta=true
   LOADED in first request (10): ../CLAUDE.md (parent of repo) | .claude/CLAUDE.md | .claude/agents/a1.md | .claude/commands/c1.md | .claude/rules/r.md | .claude/settings.json | .claude/skills/s1/SKILL.md | .mcp.json | CLAUDE.md | docs/imported-by-claude-md.md
   LOADED ONLY AFTER a tool call (10): .claude/rules/paths-sub.md | docs/imported-by-pkg-claude-md.md | pkg/.claude/rules/nr.md | pkg/.claude/skills/ns1/SKILL.md | pkg/CLAUDE.md | pkg/sub/.claude/CLAUDE.md | pkg/sub/.claude/rules/nrs.md | pkg/sub/.claude/skills/ss1/SKILL.md | pkg/sub/CLAUDE.md | pkg/sub/imported-by-nested-claude-md.md
@@ -33,6 +36,7 @@ image: kiln-spike:host-spike-ca959560  claude=2.1.335 (Claude Code)  codex=codex
 === claude bare
   cli exit=0 out: done 
   tool result reached the model: 1 request line(s) contain the payload
+  tools offered to the model: Bash, Edit, Read  (request keys: model,messages,system,tools,metadata,max_tokens,thinking,context_management,output_config,stream)
   requests captured: 3 (model requests: 2); urls: /api/hello, /v1/messages?beta=true
   LOADED in first request (0): 
   LOADED ONLY AFTER a tool call (0): 
@@ -43,6 +47,7 @@ image: kiln-spike:host-spike-ca959560  claude=2.1.335 (Claude Code)  codex=codex
 === codex noov
   cli exit=0 out: warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands out
   tool result reached the model: 0 request line(s) contain the payload
+  tools offered to the model:   (request keys: model,stream,input,tool_choice,parallel_tool_calls,reasoning,store,include,prompt_cache_key,text,client_metadata)
   requests captured: 1 (model requests: 1); urls: /v1/responses
   LOADED in first request (3): .agents/skills/s2/SKILL.md | .codex/skills/s3/SKILL.md | AGENTS.md
   not seen (49): ../AGENTS.md (parent of repo) | ../CLAUDE.md (parent of repo) | .claude/CLAUDE.md | .claude/agents/a1.md | .claude/commands/c1.md | .claude/output-styles/o.md | .claude/rules/paths-other.md | .claude/rules/paths-sub.md | .claude/rules/r.md | .claude/settings.json | .claude/settings.local.json | .claude/skills/s1/SKILL.md | .codex/AGENTS.md | .codex/config.toml | .codex/hooks.json | .codex/prompts/p.md | .codex/rules/r.rules | .cursor/rules/x.mdc | .cursorrules | .github/copilot-instructions.md | .mcp.json | AGENTS.override.md | CLAUDE.local.md | CLAUDE.md | CLAUDE.private.md | CODEX.md | GEMINI.md | README.md | agents.md | claude.md | docs/control-not-imported.md | docs/imported-by-claude-md.md | docs/imported-by-pkg-claude-md.md | pkg/.agents/skills/ns2/SKILL.md | pkg/.claude/agents/na1.md | pkg/.claude/commands/nc1.md | pkg/.claude/rules/nr.md | pkg/.claude/skills/ns1/SKILL.md | pkg/AGENTS.md | pkg/CLAUDE.md | pkg/sub/.agents/skills/ss2/SKILL.md | pkg/sub/.claude/CLAUDE.md | pkg/sub/.claude/rules/nrs.md | pkg/sub/.claude/skills/ss1/SKILL.md | pkg/sub/AGENTS.md | pkg/sub/AGENTS.override.md | pkg/sub/CLAUDE.local.md | pkg/sub/CLAUDE.md | pkg/sub/imported-by-nested-claude-md.md

@@ -71,10 +71,10 @@ source: https://raw.githubusercontent.com/moby/moby/v28.0.0/profiles/seccomp/def
   default rule: ['clone'] includes= None args= [{'index': 0, 'value': 2114060288, 'op': 'SCMP_CMP_MASKED_EQ'}] SCMP_ACT_ALLOW
   default rule: ['clone'] includes= {'arches': ['s390', 's390x']} args= [{'index': 1, 'value': 2114060288, 'op': 'SCMP_CMP_MASKED_EQ'}] SCMP_ACT_ALLOW
   default rule: ['clone3'] includes= None args= None SCMP_ACT_ERRNO
-wrote /Users/hientn/Documents/workplace/dev/kiln/.claude/worktrees/agent-a1febd857fd028e10/docs/spikes/container/.seccomp-codex.json (adds unconditional ALLOW for unshare, setns, clone, clone3, mount, umount2, pivot_root)
+wrote <repo>/docs/spikes/container/.seccomp-codex.json (adds unconditional ALLOW for unshare, setns, clone, clone3, mount, umount2, pivot_root)
 
 === variant: V7 custom seccomp (default + namespace syscalls), no caps
-docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=/Users/hientn/Documents/workplace/dev/kiln/.claude/worktrees/agent-a1febd857fd028e10/docs/spikes/container/.seccomp-codex.json
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=<repo>/docs/spikes/container/.seccomp-codex.json
 SANDBOX_RAN
 sandbox rc=0
 ALLOWED write in cwd (/work/f)
@@ -91,7 +91,7 @@ ALLOWED read /etc/passwd
 DENIED  outbound TCP to 1.1.1.1:443
 
 === variant: V8 custom seccomp + systempaths=unconfined, no caps
-docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=/Users/hientn/Documents/workplace/dev/kiln/.claude/worktrees/agent-a1febd857fd028e10/docs/spikes/container/.seccomp-codex.json --security-opt systempaths=unconfined
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=<repo>/docs/spikes/container/.seccomp-codex.json --security-opt systempaths=unconfined
 SANDBOX_RAN
 sandbox rc=0
 ALLOWED write in cwd (/work/f)
@@ -108,7 +108,7 @@ ALLOWED read /etc/passwd
 DENIED  outbound TCP to 1.1.1.1:443
 
 === variant: V9 = V7 in the exact runner shape W1-06 would use: --read-only rootfs, tmpfs /tmp and HOME, named volume at /work
-docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=/Users/hientn/Documents/workplace/dev/kiln/.claude/worktrees/agent-a1febd857fd028e10/docs/spikes/container/.seccomp-codex.json --read-only --tmpfs /tmp --tmpfs /home/kiln -v kiln-codexsb-spike-ca959560-ws:/work
+docker run flags: --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=<repo>/docs/spikes/container/.seccomp-codex.json --read-only --tmpfs /tmp --tmpfs /home/kiln -v kiln-codexsb-spike-ca959560-ws:/work
 WARNING: proceeding, even though we could not create PATH aliases: Permission denied (os error 13)
 SANDBOX_RAN
 sandbox rc=0

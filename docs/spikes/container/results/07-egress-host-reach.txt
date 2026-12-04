@@ -1,4 +1,4 @@
-listener published on 127.0.0.1:32770 and 192.168.0.15:32770 only, never on 0.0.0.0 (container port 47213)
+listener published on 127.0.0.1:32768 and 192.168.0.15:32768 only, never on 0.0.0.0 (container port 47213)
 candidates: 0.250.250.254 fd07:b51a:cc66:f0::fe fd07:b51a:cc66:f0::1 192.168.215.1 192.168.0.15 127.0.0.1
 
 == control: plain bridge container (default network)
@@ -6,7 +6,7 @@ candidates: 0.250.250.254 fd07:b51a:cc66:f0::fe fd07:b51a:cc66:f0::1 192.168.215
 fd07:b51a:cc66:f0::fe              failed ENETUNREACH
 fd07:b51a:cc66:f0::1               failed ENETUNREACH
 192.168.215.1                      failed ECONNREFUSED
-192.168.0.15                       failed timeout
+192.168.0.15                       CONNECTED hello-from-host-side-listener
 127.0.0.1                          failed ECONNREFUSED
 
 == runner on the --internal slot network

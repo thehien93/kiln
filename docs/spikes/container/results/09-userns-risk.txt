@@ -1,4 +1,4 @@
-wrote /Users/hientn/Documents/workplace/dev/kiln/.claude/worktrees/agent-a1febd857fd028e10/docs/spikes/container/.seccomp-codex.json (adds unconditional ALLOW for unshare, setns, clone, clone3, mount, umount2, pivot_root)
+wrote <repo>/docs/spikes/container/.seccomp-codex.json (adds unconditional ALLOW for unshare, setns, clone, clone3, mount, umount2, pivot_root)
 
 === control: Docker default seccomp (unshare must be refused)
 uid=1001 caps before: CapEff:	0000000000000000
