@@ -28,7 +28,9 @@ export function findMakefileShadows(root) {
   return problems;
 }
 
-const PLACEHOLDER = /REPLACE-[A-Za-z0-9]/;
+// REPLACE-... marks a value to fill in. `replace-me` is the lowercase form for values that must match a
+// lowercase pattern, such as the project id.
+const PLACEHOLDER = /REPLACE-[A-Za-z0-9]|(?<![a-z0-9-])replace-me(?![a-z0-9-])/;
 
 function placeholderFiles(root) {
   const files = [".kiln/project.yaml", "AGENTS.md", "ARCHITECTURE.md"];

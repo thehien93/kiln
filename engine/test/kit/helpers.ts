@@ -9,25 +9,28 @@ export const TEMPLATES = new URL("../../../kit/templates/", import.meta.url).pat
 
 /** Fake secrets for every rule, built at run time so no scanner or push protection sees a literal. */
 export function fakeSecrets(): Record<string, string> {
-  const a = (n: number): string => "A".repeat(n);
+  // Varied characters: a body of one repeated character is a placeholder, not a finding.
+  const mixed = "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zC";
+  const v = (n: number): string => mixed.repeat(Math.ceil(n / mixed.length)).slice(0, n);
+  const u = (n: number): string => v(n + 40).toUpperCase().slice(0, n);
   return {
     "private-key": `-----BEGIN ${"RSA "}PRIVATE KEY-----\n${"MIIE".repeat(8)}\n`,
-    "aws-access-key-id": `${"AK"}IA${a(16)}`,
-    "github-token": `${"gh"}p_${a(36)}`,
-    "github-fine-grained-token": `${"github"}_pat_${a(60)}`,
-    "slack-token": `${"xox"}b-${a(24)}`,
-    "anthropic-api-key": `${"sk"}-ant-${a(30)}`,
-    "openai-api-key": `${"sk"}-${a(48)}`,
-    "google-api-key": `${"AI"}za${a(35)}`,
-    "stripe-key": `${"sk"}_test_${a(28)}`,
-    "stripe-webhook-secret": `${"whsec"}_${a(30)}`,
-    "slack-app-token": `${"xapp"}-1-${a(40)}`,
-    "slack-webhook-url": `https://hooks.${"slack"}.com/services/T${a(10)}/B${a(10)}/${a(24)}`,
-    "sendgrid-api-key": `${"SG"}.${a(22)}.${a(43)}`,
-    jwt: `${"eyJ"}${a(12)}.${"eyJ"}${a(12)}.${a(12)}`,
+    "aws-access-key-id": `${"AK"}IA${u(16)}`,
+    "github-token": `${"gh"}p_${v(36)}`,
+    "github-fine-grained-token": `${"github"}_pat_${v(60)}`,
+    "slack-token": `${"xox"}b-${v(24)}`,
+    "anthropic-api-key": `${"sk"}-ant-${v(30)}`,
+    "openai-api-key": `${"sk"}-${v(48)}`,
+    "google-api-key": `${"AI"}za${v(35)}`,
+    "stripe-key": `${"sk"}_test_${v(28)}`,
+    "stripe-webhook-secret": `${"whsec"}_${v(30)}`,
+    "slack-app-token": `${"xapp"}-1-${v(40)}`,
+    "slack-webhook-url": `https://hooks.${"slack"}.com/services/T${v(10)}/B${v(10)}/${v(24)}`,
+    "sendgrid-api-key": `${"SG"}.${v(22)}.${v(43)}`,
+    jwt: `${"eyJ"}${v(12)}.${"eyJ"}${v(12)}.${v(12)}`,
     "url-password": `postgres://app:${"Zq9xK2mP7w"}@db.internal:5432`,
-    "npm-token": `${"npm"}_${a(36)}`,
-    "gitlab-token": `${"glpat"}-${a(24)}`,
+    "npm-token": `${"npm"}_${v(36)}`,
+    "gitlab-token": `${"glpat"}-${v(24)}`,
   };
 }
 
@@ -62,7 +65,7 @@ export function installKit(): Project {
 export function configure(p: Project, checks: Checks = passingChecks()): void {
   for (const f of [".kiln/project.yaml", "AGENTS.md", "ARCHITECTURE.md", "docs/runbooks/testing.md"]) {
     const file = join(p.root, f);
-    writeFileSync(file, readFileSync(file, "utf8").replace(/REPLACE-[A-Za-z0-9-]*/g, "filled-in"));
+    writeFileSync(file, readFileSync(file, "utf8").replace(/REPLACE-[A-Za-z0-9-]*|replace-me/g, "filled-in"));
   }
   writeFileSync(join(p.root, ".kiln", "checks.json"), JSON.stringify(checks));
   const makefile = join(p.root, "Makefile");

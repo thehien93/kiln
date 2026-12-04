@@ -1,5 +1,7 @@
 # Verification
 
+The engine is Kiln, the program that runs coding agents on tickets in this repo; it starts `scripts/verify` and reads its exit code and `verify.json`.
+
 `scripts/verify` runs `make -f Makefile setup-generate`, then the tiers in order and stops at the first one that fails:
 
 | Tier | What | Where it is configured |
@@ -24,7 +26,7 @@ Edit `.kiln/checks.json`. This file, `scripts/verify`, `Makefile` and `.kiln/` j
 - `env_passthrough` lists extra environment variable names the commands may see. The commands get an explicit small environment, not a copy of yours.
 
 ## Makefile
-Always use `make -f Makefile ...`. Each of `INSTALL_CMD`, `GENERATE_CMD`, `START_CMD`, `HEALTHCHECK_CMD`, `STOP_CMD` and `TEST_CMD` starts empty, and the matching target fails with a message until you set it. A project with nothing to generate sets `GENERATE_CMD = true`.
+Always use `make -f Makefile ...`. Do not `include` a file from outside the guardrail paths in the Makefile: the Makefile is trusted because the engine reads it from the base branch, and an included file would not be. Each of `INSTALL_CMD`, `GENERATE_CMD`, `START_CMD`, `HEALTHCHECK_CMD`, `STOP_CMD` and `TEST_CMD` starts empty, and the matching target fails with a message until you set it. A project with nothing to generate sets `GENERATE_CMD = true`.
 
 ## docs-lint
 Fails on a relative link whose file does not exist, a file under `docs/` that [index.md](../index.md) does not link, and an `AGENTS.md` over 100 lines. Anchors (`#section`) are not checked.
@@ -34,4 +36,4 @@ Fails on a relative link whose file does not exist, a file under `docs/` that [i
 
 To allow a known fake, add `{"rule", "path", "fingerprint", "reason"}` to `.kiln/secret-allow.json`. It pins one fingerprint at one path pattern. There is no inline allow comment.
 
-Compared with gitleaks it has no entropy detection, no history scan, no decoding (base64, archives, strings split over two literals), about a dozen rules instead of 150 or more, and has no baseline, and does not flag an AWS secret access key on its own. Keep GitHub push protection or gitleaks in CI as well.
+Compared with gitleaks it has no entropy detection, no history scan, no decoding (base64, archives, strings split over two literals), 17 rules instead of 150 or more, no baseline, and it does not flag an AWS secret access key on its own. Keep GitHub push protection or gitleaks in CI as well.

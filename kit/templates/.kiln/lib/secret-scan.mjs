@@ -20,14 +20,17 @@
 // is reported as rule "file-too-large" (fingerprint = hash of its content) so it fails unless allowed.
 //
 // Limits compared with gitleaks (https://github.com/gitleaks/gitleaks):
-//   - about twenty high-confidence token shapes instead of 150+ rules; a secret of another shape passes;
+//   - 17 high-confidence rules instead of 150+; a secret of another shape passes;
 //   - no entropy detection, so a random password, a generic `api_key = "..."` and an AWS secret access
 //     key (40 random characters, no prefix) pass unless they sit in a URL with a password;
 //   - no history scan: it sees the files (or the text) it is given, not earlier commits;
 //   - no decoding: base64, URL-encoded, archives, UTF-16 without a BOM and a token split over two
 //     string literals pass; symlinks are not followed;
 //   - no baseline file, no per-rule configuration, no commit-based allow;
-//   - a URL password is only flagged when it is not an obvious placeholder (password, changeme, ...).
+//   - a URL password is only flagged when it is not an obvious placeholder (password, changeme, ...), and a
+//     token whose body is one repeated character (sk_test_xxxx...) is treated as a placeholder;
+//   - every rule is linear in the input (no nested quantifiers; the private key is read by a small scanner,
+//     not a regex), because the engine scans hostile diffs in-process.
 // It is a tripwire for the common accidents, not a replacement for gitleaks or GitHub push protection.
 
 import { createHash } from "node:crypto";
@@ -41,11 +44,46 @@ export const FILE_RULE = "file-too-large";
 
 const L = "(?<![A-Za-z0-9])"; // a token may follow `_` or `-`, not a letter or digit
 const R = "(?![A-Za-z0-9])";
-const PEM_SEP = "(?:\\s|\\\\[nrt]|[#*;>]|//|[A-Za-z-]+:[ \\t][^\\n\\\\]{0,100})*"; // blank, \n, comment marks, Proc-Type lines
+
+const PEM_HEADER = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g;
+const BASE64 = /[A-Za-z0-9+/]/;
+
+/** Index after the blanks, escaped newlines, comment marks and `Name: value` lines that may follow a PEM header. */
+function skipPemSeparators(text, from) {
+  let i = from;
+  for (;;) {
+    const c = text[i];
+    if (c === " " || c === "\n" || c === "\r" || c === "\t" || c === "#" || c === "*" || c === ";" || c === ">") i += 1;
+    else if (c === "/" && text[i + 1] === "/") i += 2;
+    else if (c === "\\" && (text[i + 1] === "n" || text[i + 1] === "r" || text[i + 1] === "t")) i += 2;
+    else {
+      let j = i;
+      while (j < text.length && /[A-Za-z-]/.test(text[j])) j += 1;
+      if (j === i || text[j] !== ":" || (text[j + 1] !== " " && text[j + 1] !== "\t")) return i;
+      let k = j + 2;
+      while (k < j + 102 && k < text.length && text[k] !== "\n" && text[k] !== "\\") k += 1;
+      i = k;
+    }
+  }
+}
+
+/**
+ * A private key is a PEM header followed, past blanks, escaped newlines (\n in JSON), comment marks and
+ * legacy `Proc-Type: ...` lines, by at least 16 base64 characters. Read with a scanner, not a regex: every
+ * step advances, so no input can make it backtrack.
+ */
+function* findPrivateKeys(text) {
+  for (const h of text.matchAll(PEM_HEADER)) {
+    const start = skipPemSeparators(text, h.index + h[0].length);
+    let end = start;
+    while (end < text.length && end - start < 200 && BASE64.test(text[end])) end += 1;
+    if (end - start >= 16) yield { index: h.index, text: text.slice(h.index, end), groups: [] };
+  }
+}
 
 const PLACEHOLDER_PASSWORDS = new Set([
   "password", "passwd", "secret", "changeme", "change-me", "example", "test", "testing", "postgres", "mysql", "admin",
-  "redacted", "placeholder", "password123", "yourpassword", "mypassword",
+  "redacted", "placeholder", "password123", "yourpassword", "mypassword", "x-oauth-basic",
 ]);
 
 function urlPasswordAccepted(m) {
@@ -56,26 +94,45 @@ function urlPasswordAccepted(m) {
   return !/^(your|my|example|replace|redacted|placeholder|changeme)/.test(lower);
 }
 
-/** prefix: the rule needs a distinctive prefix, so it is also applied to binary files read as latin1. */
+/** Token whose variable part is one repeated character (sk_test_xxxx, ghp_0000): a placeholder, not a secret. */
+function tokenAccepted(m) {
+  const body = m.slice(1).join("").replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+  return new Set(body).size > 1;
+}
+
+/**
+ * prefix: the rule needs a distinctive prefix, so it is also applied to binary files read as latin1.
+ * Token rules capture their variable part in group 1 (and 2) for tokenAccepted. All quantifiers are
+ * single and unnested (or bounded), so matching is linear.
+ */
 const PATTERNS = [
-  { rule: "private-key", prefix: true, re: new RegExp(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----${PEM_SEP}[A-Za-z0-9+/]{16,200}`, "g") },
-  { rule: "aws-access-key-id", prefix: true, re: new RegExp(`${L}(?:AKIA|ASIA)[0-9A-Z]{16}${R}`, "g") },
-  { rule: "github-token", prefix: true, re: new RegExp(`${L}gh[pousr]_[A-Za-z0-9]{36,}`, "g") },
-  { rule: "github-fine-grained-token", prefix: true, re: new RegExp(`${L}github_pat_[A-Za-z0-9_]{50,}`, "g") },
-  { rule: "slack-token", prefix: true, re: new RegExp(`${L}xox[abeoprs]-[A-Za-z0-9-]{20,}`, "g") },
-  { rule: "slack-app-token", prefix: true, re: new RegExp(`${L}xapp-[0-9]-[A-Za-z0-9-]{30,}`, "g") },
+  { rule: "private-key", prefix: true, find: findPrivateKeys },
+  { rule: "aws-access-key-id", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}(?:AKIA|ASIA)([0-9A-Z]{16})${R}`, "g") },
+  { rule: "github-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}gh[pousr]_([A-Za-z0-9]{36,})`, "g") },
+  { rule: "github-fine-grained-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}github_pat_([A-Za-z0-9_]{50,})`, "g") },
+  { rule: "slack-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}xox[abeoprs]-([A-Za-z0-9-]{20,})`, "g") },
+  { rule: "slack-app-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}xapp-[0-9]-([A-Za-z0-9-]{30,})`, "g") },
   { rule: "slack-webhook-url", prefix: true, re: /https:\/\/hooks\.slack\.com\/(?:services|workflows)\/[A-Za-z0-9\/]{20,}/g },
-  { rule: "anthropic-api-key", prefix: true, re: new RegExp(`${L}sk-ant-[A-Za-z0-9_-]{20,}`, "g") },
-  { rule: "openai-api-key", prefix: true, re: new RegExp(`${L}sk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{40,}`, "g") },
-  { rule: "google-api-key", prefix: true, re: new RegExp(`${L}AIza[A-Za-z0-9_-]{35}${R}`, "g") },
-  { rule: "stripe-key", prefix: true, re: new RegExp(`${L}[sr]k_(?:live|test)_[A-Za-z0-9]{24,}`, "g") },
-  { rule: "stripe-webhook-secret", prefix: true, re: new RegExp(`${L}whsec_[A-Za-z0-9]{24,}`, "g") },
-  { rule: "sendgrid-api-key", prefix: true, re: new RegExp(`${L}SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}`, "g") },
-  { rule: "npm-token", prefix: true, re: new RegExp(`${L}npm_[A-Za-z0-9]{36}${R}`, "g") },
-  { rule: "gitlab-token", prefix: true, re: new RegExp(`${L}glpat-[A-Za-z0-9_-]{20,}`, "g") },
+  { rule: "anthropic-api-key", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}sk-ant-([A-Za-z0-9_-]{20,})`, "g") },
+  { rule: "openai-api-key", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}sk-(?!ant-)(?:proj-|svcacct-|admin-)?([A-Za-z0-9_-]{40,})`, "g") },
+  { rule: "google-api-key", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}AIza([A-Za-z0-9_-]{35})${R}`, "g") },
+  { rule: "stripe-key", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}[sr]k_(?:live|test)_([A-Za-z0-9]{24,})`, "g") },
+  { rule: "stripe-webhook-secret", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}whsec_([A-Za-z0-9]{24,})`, "g") },
+  { rule: "sendgrid-api-key", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}SG\\.([A-Za-z0-9_-]{22})\\.([A-Za-z0-9_-]{43})`, "g") },
+  { rule: "npm-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}npm_([A-Za-z0-9]{36})${R}`, "g") },
+  { rule: "gitlab-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}glpat-([A-Za-z0-9_-]{20,})`, "g") },
   { rule: "jwt", prefix: true, re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g },
   { rule: "url-password", prefix: false, accept: urlPasswordAccepted, re: /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{1,20}:\/\/([^\s:\/@'"<>]{1,64}):([^\s\/@'"<>]{6,128})@[^\s\/'"<>@]{1,100}/g },
 ];
+
+/** Accepted matches of one rule as { index, text }. */
+function* matchesOf({ re, find, accept }, text) {
+  if (find !== undefined) {
+    yield* find(text);
+    return;
+  }
+  for (const m of text.matchAll(re)) if (accept === undefined || accept(m)) yield { index: m.index, text: m[0] };
+}
 
 export const RULES = PATTERNS.map((p) => p.rule);
 
@@ -134,14 +191,19 @@ function isAllowed(rule, fp, path, allow) {
 
 /** Replace every part of `path` that matches a rule with [redacted:<rule>]. */
 export function redactPath(path) {
-  let out = path;
-  for (const { rule, re, accept } of PATTERNS) {
-    out = out.replace(re, (...args) => {
-      const groups = args.slice(0, args.findIndex((a) => typeof a === "number"));
-      return accept === undefined || accept(groups) ? `[redacted:${rule}]` : groups[0];
-    });
+  const spans = [];
+  for (const pattern of PATTERNS) {
+    for (const m of matchesOf(pattern, path)) spans.push({ start: m.index, end: m.index + m.text.length, rule: pattern.rule });
   }
-  return out;
+  spans.sort((x, y) => x.start - y.start);
+  let out = "";
+  let at = 0;
+  for (const span of spans) {
+    if (span.start < at) continue;
+    out += `${path.slice(at, span.start)}[redacted:${span.rule}]`;
+    at = span.end;
+  }
+  return out + path.slice(at);
 }
 
 function lineStarts(text) {
@@ -165,11 +227,11 @@ function scan(text, path, allow, prefixOnly) {
   const findings = [];
   let starts;
   const label = redactPath(path);
-  for (const { rule, re, prefix, accept } of PATTERNS) {
-    if (prefixOnly && !prefix) continue;
-    for (const m of text.matchAll(re)) {
-      if (accept !== undefined && !accept(m)) continue;
-      const fp = fingerprint(m[0]);
+  for (const pattern of PATTERNS) {
+    if (prefixOnly && !pattern.prefix) continue;
+    const { rule } = pattern;
+    for (const m of matchesOf(pattern, text)) {
+      const fp = fingerprint(m.text);
       if (isAllowed(rule, fp, path, allow)) continue;
       starts ??= lineStarts(text);
       findings.push({ rule, path: label, line: lineOf(starts, m.index), fingerprint: fp });

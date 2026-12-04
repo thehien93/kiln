@@ -14,13 +14,14 @@
 // - One run per evidence folder: the engine gives every run a fresh folder, so there is no waiting and no
 //   stale-lock recovery. A second run, or a lock left by a killed run, stops with an error.
 
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lintDocs } from "./docs-lint.mjs";
 import { findMakefileShadows, findPlaceholders } from "./project-checks.mjs";
 import { createBudget, runCommand } from "./run-command.mjs";
+import { writeVerified } from "./write-result.mjs";
 import { ALLOW_FILE, formatFinding, parseAllow, redactPath, scanTree } from "./secret-scan.mjs";
 
 const TIERS = ["V1", "V2", "V3", "V4"];
@@ -55,11 +56,7 @@ function writeResult() {
   const fails = state.done.filter((t) => t.status === "fail").length;
   const passes = state.done.filter((t) => t.status === "pass").length;
   const passed = fails === 0 && passes > 0;
-  const tmp = join(evidenceDir, `verify.json.tmp-${process.pid}`);
-  writeFileSync(tmp, `${JSON.stringify({ passed, tiers: state.done }, null, 2)}\n`);
-  renameSync(tmp, resultPath);
-  const back = JSON.parse(readFileSync(resultPath, "utf8"));
-  if (back.passed !== passed || back.tiers.length !== state.done.length) throw new Error("verify.json read back differently");
+  writeVerified(evidenceDir, { passed, tiers: state.done });
   return passed;
 }
 

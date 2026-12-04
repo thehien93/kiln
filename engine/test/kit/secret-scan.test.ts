@@ -36,7 +36,7 @@ test("clean text and near misses give no finding", () => {
 
 test("an allow entry pins one fingerprint at one path and nothing else", () => {
   const secret = secrets["github-token"] as string;
-  const other = `ghp_${"b".repeat(36)}`;
+  const other = `ghp_${"Zy8xW7vU6tS5rQ4pN3mK2jH1gF0dCbAe9x7z".slice(0, 36)}`;
   const allow = parseAllow(
     JSON.stringify({
       allow: [{ rule: "github-token", path: "tests/fixtures/**", fingerprint: fingerprint(secret), reason: "fake token in a fixture" }],

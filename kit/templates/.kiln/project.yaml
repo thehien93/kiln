@@ -1,6 +1,6 @@
 kiln: 1
-id: my-project
-repo: { path: ~/code/my-project, remote: github.com/owner/my-project, base_branch: main }
+id: replace-me
+repo: { path: ~/code/REPLACE-PROJECT, remote: github.com/REPLACE-OWNER/REPLACE-PROJECT, base_branch: main }
 
 commands:
   setup: make -f Makefile setup
