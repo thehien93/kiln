@@ -60,13 +60,15 @@ export function readJournal(d: Dossier): Journal {
 }
 
 /**
- * Append one handoff's entries in a single write, unless its marker is already there. Returns whether it wrote. A crash between
- * storing a handoff and its journal lines is healed by calling this again (storeHandoff and healJournal do).
+ * Append the journal entries of one handoff that are not in the journal yet, in a single write. A kill can
+ * leave only the marker line, or a torn block, so each entry is checked by its key, not just the marker.
+ * Returns whether it wrote. storeHandoff and healJournal both use it, so a retry or a heal is idempotent.
  */
 export function appendJournal(d: Dossier, h: Handoff, number: number): boolean {
-  const have = readJournal(d).entries.some((e) => e.kind === "handoff" && e.handoff === number);
-  if (have) return false;
-  const text = journalEntries(h, number).map((e) => `${JSON.stringify(e)}\n`).join("");
+  const have = new Set(readJournal(d).entries.map(key));
+  const missing = journalEntries(h, number).filter((e) => !have.has(key(e)));
+  if (missing.length === 0) return false;
+  const text = missing.map((e) => `${JSON.stringify(e)}\n`).join("");
   // A torn last line from an earlier kill has no newline: start on a fresh line.
   const buf = readFileSafe(d.root, [JOURNAL_FILE], MAX_JOURNAL_BYTES);
   const lead = buf !== undefined && buf.length > 0 && buf[buf.length - 1] !== 0x0a ? "\n" : "";

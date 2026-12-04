@@ -68,15 +68,35 @@ function base64Chunks(secret: string): string[] {
   return out;
 }
 
-/** Replaces each per-call env value, and its base64 and percent-encoded forms, with `***`. */
+const HEADER_VALUE_RE = /^[^:\s]+:\s*(Basic|Bearer|token)\s+(\S+)\s*$/i;
+
+/** The secrets inside one env value. A whole auth header also yields its credential and, for Basic, the decoded token. */
+function secretsIn(value: string): string[] {
+  const out = [value];
+  const header = HEADER_VALUE_RE.exec(value);
+  if (!header) return out;
+  const credential = header[2]!;
+  out.push(credential);
+  if (header[1]!.toLowerCase() === "basic") {
+    const decoded = Buffer.from(credential, "base64").toString("utf8");
+    out.push(decoded);
+    const colon = decoded.indexOf(":");
+    if (colon >= 0) out.push(decoded.slice(colon + 1));
+  }
+  return out;
+}
+
+/** Replaces each per-call env value, and its base64 and percent-encoded forms, with `***`. A header value also hides its bare token. */
 export function makeRedactor(extra: Env): (s: string) => string {
   const forms = new Set<string>();
   for (const v of Object.values(extra ?? {})) {
-    if (v.length < MIN_SECRET_LENGTH) continue;
-    forms.add(v);
-    forms.add(encodeURIComponent(v));
-    forms.add(encodeURIComponent(v).toLowerCase());
-    for (const c of base64Chunks(v)) forms.add(c);
+    for (const secret of secretsIn(v)) {
+      if (secret.length < MIN_SECRET_LENGTH) continue;
+      forms.add(secret);
+      forms.add(encodeURIComponent(secret));
+      forms.add(encodeURIComponent(secret).toLowerCase());
+      for (const c of base64Chunks(secret)) forms.add(c);
+    }
   }
   const ordered = [...forms].filter((f) => f.length > 0).sort((a, b) => b.length - a.length);
   return (text) => {

@@ -3,6 +3,7 @@ import { closeSync, constants, lstatSync, openSync, readSync, readdirSync, readl
 import { join } from "node:path";
 import type { Dossier } from "./dossier.ts";
 import { DossierError } from "./errors.ts";
+import { isOsNoiseName } from "./names.ts";
 import { assertRealDirectory } from "./safe-fs.ts";
 
 /** path (relative, `/`-separated) -> `file:<sha256>`, `dir`, `symlink:<target>` or `other`. */
@@ -35,7 +36,10 @@ function walk(dir: string, prefix: string, out: Record<string, string>): void {
     else if (st.isDirectory()) {
       out[rel] = "dir";
       walk(full, rel, out);
-    } else if (st.isFile()) out[rel] = hashFile(full);
+    } else if (st.isFile()) {
+      if (isOsNoiseName(name)) continue; // Finder litter is not tampering
+      out[rel] = hashFile(full);
+    }
     else out[rel] = "other";
   }
 }

@@ -54,12 +54,12 @@ test("a handoff that fails the schema is stored as invalid evidence, not as a ha
   assert.deepEqual(listHandoffNumbers(d), []);
   assert.equal(readJournal(d).entries.length, 0);
   assert.ok(!r.valid);
-  const rec = JSON.parse(readFileSync(join(d.root, r.evidencePath), "utf8"));
+  const rec = JSON.parse(readFileSync(join(d.root, r.evidencePath!), "utf8"));
   assert.equal(rec.kiln_invalid_handoff, true);
   assert.equal(rec.raw_text, bad);
   assert.equal(r.evidencePath, "evidence/run-r-1/invalid-handoff-001.json");
   const again = storeHandoff(d, "not json at all", { runId: "r-1" });
-  assert.ok(!again.valid && again.evidencePath.endsWith("invalid-handoff-002.json"));
+  assert.ok(!again.valid && again.evidencePath?.endsWith("invalid-handoff-002.json") === true);
 });
 
 test("handoffs for another task or another run are invalid", () => {
@@ -74,7 +74,7 @@ test("raw text of an invalid handoff is size-limited and still identifiable", ()
   const huge = `{"x":"${"a".repeat(MAX_INVALID_RAW_BYTES * 4)}"}`;
   const r = storeHandoff(d, huge, { runId: "r-1" });
   assert.ok(!r.valid);
-  const rec = JSON.parse(readFileSync(join(d.root, r.evidencePath), "utf8"));
+  const rec = JSON.parse(readFileSync(join(d.root, r.evidencePath!), "utf8"));
   assert.equal(rec.truncated, true);
   assert.equal(rec.raw_bytes, huge.length);
   assert.ok(rec.raw_text.length <= MAX_INVALID_RAW_BYTES);
