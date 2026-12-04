@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,4 +41,20 @@ export function makeInput(cwd: string, env: Record<string, string>, over: Partia
 
 export function readRecord(path: string): { argv: string[]; stdin: string; envNames: string[] } {
   return JSON.parse(readFileSync(path, "utf8")) as { argv: string[]; stdin: string; envNames: string[] };
+}
+
+let derivedDir: string | undefined;
+let derivedCount = 0;
+
+/** A fixture made from a capture by changing its lines (for example without the final line). Cleaned up at exit. */
+export function derive(name: string, change: (lines: string[]) => string[]): string {
+  if (derivedDir === undefined) {
+    derivedDir = mkdtempSync(join(tmpdir(), "kiln-agent-derived-"));
+    const dir = derivedDir;
+    process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  }
+  const lines = readFileSync(fixture(name), "utf8").split("\n").filter((l) => l !== "");
+  const out = join(derivedDir, `derived-${derivedCount++}-${name}`);
+  writeFileSync(out, change(lines).join("\n") + "\n");
+  return out;
 }

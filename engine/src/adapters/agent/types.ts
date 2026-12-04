@@ -48,6 +48,8 @@ export type ExitReason =
   | "rate_limited" // infra
   | "api_error" // infra: API errors, retries exhausted, CLI crash after it had started
   | "cli_start_failed" // env: not installed, cannot authenticate, sandbox cannot start
+  | "config_error" // env: unknown model or no access to it. An infra retry cannot cure it: stop
+  | "context_exceeded" // the prompt or conversation does not fit the model: start a fresh run from a crash handoff and count an attempt
   | "output_invalid" // no usable final event or handoff
   | "aborted"; // the engine asked for the stop
 
@@ -78,11 +80,16 @@ export type BudgetEnforcement =
 
 export type RunResult = {
   exitReason: ExitReason;
-  /** Why, in words. Never contains an env value. */
+  /** Why, in words. At most 500 characters, no env value. */
   detail?: string;
   /** Present when exitReason is finished, and also when a valid handoff arrived before a budget stop. */
   handoff?: Handoff;
-  /** The unparsed handoff text when it was missing or invalid. Redacted, at most 16 KiB. */
+  /**
+   * The unparsed handoff text when it was missing or invalid. Secrets masked, at most 16 KiB.
+   * The brief is not a secret (the engine stores it) but a CLI may echo it: every free-text field of the result is
+   * capped (detail 500 characters, event text 500, 200 events, stderrTail 4 KiB, rawHandoff 16 KiB) so ticket text
+   * cannot flood logs.
+   */
   rawHandoff?: string;
   /** Tail of the normalized stream (at most 200 events) for the crash handoff (spec 5.5). */
   events: AgentEvent[];

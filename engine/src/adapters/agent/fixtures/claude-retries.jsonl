@@ -1,2 +1,0 @@
-{"type":"system","subtype":"init","session_id":"6f1c2a9e-3b7d-4c55-9a1e-0d2f4b8a7c11","model":"claude-test","tools":["Read"]}
-{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":500,"error_status":null,"error":"connection"}

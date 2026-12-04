@@ -1,4 +1,0 @@
-{"type":"thread.started","thread_id":"thread_0192"}
-{"type":"turn.started"}
-{"type":"error","message":"stream error: 429 Too Many Requests; retrying"}
-{"type":"turn.failed","error":{"message":"exceeded retry limit, last status: 429 Too Many Requests"}}

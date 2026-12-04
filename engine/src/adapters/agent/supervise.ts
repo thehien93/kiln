@@ -5,7 +5,9 @@ import type { EventParser, Final, ParsedEvent } from "./parsed.ts";
 import type { AgentEvent, Clock, ExecExit, ExecFn, ExecHandle, ExecRequest, InvalidLines, Tokens } from "./types.ts";
 
 export const MAX_EVENT_TAIL = 200;
-const STDERR_TAIL_BYTES = 4096;
+export const STDERR_TAIL_CHARS = 4096;
+// Kept larger than what is returned so a secret cut by the buffer edge cannot survive: mask first, then take the tail.
+const STDERR_KEEP_BYTES = 64 * 1024;
 
 export type StopReason = {
   reason: "timed_out" | "stalled" | "aborted" | "budget_exceeded" | "too_large" | "api_error" | "rate_limited";
@@ -109,7 +111,7 @@ class Supervision {
     this.#clearAll();
     this.out.exit = exit;
     this.out.exitConfirmed = exit !== undefined;
-    this.out.stderr = this.#p.redact(this.#stderrBytes.toString("utf8"));
+    this.out.stderr = this.#p.redact(this.#stderrBytes.toString("utf8")).slice(-STDERR_TAIL_CHARS);
     this.out.durationMs = this.#p.clock.now() - this.#t0;
     return this.out;
   }
@@ -183,7 +185,7 @@ class Supervision {
     try {
       for await (const chunk of this.#h.stderr) {
         this.#stderrBytes = Buffer.concat([this.#stderrBytes, chunk]);
-        if (this.#stderrBytes.length > STDERR_TAIL_BYTES) this.#stderrBytes = this.#stderrBytes.subarray(-STDERR_TAIL_BYTES);
+        if (this.#stderrBytes.length > STDERR_KEEP_BYTES) this.#stderrBytes = this.#stderrBytes.subarray(-STDERR_KEEP_BYTES);
       }
     } catch {
       // stderr is diagnostic only

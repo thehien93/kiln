@@ -1,6 +1,0 @@
-{"type":"thread.started","thread_id":"thread_0192"}
-{"type":"turn.started"}
-{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"ls","status":"in_progress"}}
-{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"ls","aggregated_output":"a\n","exit_code":0,"status":"completed"}}
-{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"{\"task_id\":\"demo#1\",\"run_id\":\"r-0001\",\"stage\":\"implement\",\"attempt\":1,\"agent\":{\"runtime\":\"codex\",\"model\":\"gpt-test\"},\"status\":\"done\",\"summary\":\"Fixed the thing.\",\"completed_steps\":[\"plan#1\"],\"next_steps\":[],\"files_touched\":[\"src/a.ts\"],\"decisions\":[],\"dead_ends\":[],\"notes\":[],\"open_questions\":[],\"blocker\":null,\"verify_ref\":null,\"context_pointers\":[]}"}}
-{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}

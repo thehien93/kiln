@@ -1,6 +1,6 @@
 // Stand-in for `claude` and `codex` in tests. It replays a recorded-shape event stream and misbehaves on request.
 // Configured only through env (the runner passes the env it was given): FAKE_EVENTS, FAKE_MODE, FAKE_AFTER,
-// FAKE_EXIT, FAKE_STDERR, FAKE_RECORD, FAKE_SECRET_VAR.
+// FAKE_EXIT, FAKE_STDERR, FAKE_RECORD, FAKE_SECRET_VAR (name of the env var whose value echo-input also prints as base64).
 import { readFileSync, writeFileSync } from "node:fs";
 
 const env = process.env;
@@ -44,11 +44,20 @@ async function main(): Promise<void> {
       process.stdout.write(JSON.stringify({ type: "assistant", message: "late" }) + "\n");
       process.stdout.write(JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true }) + "\n");
       break;
-    case "echo-secret": {
-      const secret = env[env.FAKE_SECRET_VAR ?? ""] ?? "";
-      process.stdout.write(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `key is ${secret}` }] } }) + "\n");
-      process.stderr.write(`debug ${secret}\n`);
-      process.stdout.write(events);
+    case "echo-input": {
+      // Echoes the whole env and the prompt, raw and as base64, to stderr and into every free-text field.
+      const dump = JSON.stringify({ env, stdin });
+      const text = `${dump} b64=${Buffer.from(dump).toString("base64")} ${Buffer.from(env.FAKE_SECRET_VAR === undefined ? "" : (env[env.FAKE_SECRET_VAR] ?? "")).toString("base64")}`;
+      const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
+      process.stderr.write(text + "\n");
+      if (process.argv[2] === "exec") {
+        out({ type: "thread.started", thread_id: "t" });
+        out({ type: "error", message: text });
+        out({ type: "item.completed", item: { id: "i", type: "agent_message", text } });
+        out({ type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } });
+      } else {
+        out({ type: "result", subtype: "success", is_error: true, result: text, total_cost_usd: 0 });
+      }
       break;
     }
     case "retries":

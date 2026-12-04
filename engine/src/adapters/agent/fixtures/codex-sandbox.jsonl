@@ -1,3 +1,0 @@
-{"type":"thread.started","thread_id":"thread_0192"}
-{"type":"turn.started"}
-{"type":"item.completed","item":{"id":"i","type":"command_execution","command":"ls","aggregated_output":"bwrap: No permissions to create a new namespace","exit_code":1,"status":"failed"}}

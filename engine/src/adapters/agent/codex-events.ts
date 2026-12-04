@@ -49,7 +49,8 @@ export function createCodexParser(): EventParser {
       }
       if (type === "error") {
         const message = str(e.message) ?? "";
-        if (/reconnect|retrying/i.test(message)) return { kind: "retry", type, rateLimited: /429|rate.?limit/i.test(message) };
+        // Real shape: "Reconnecting... 1/5 (<reason>)". "before retrying" in a context-window error is not a retry.
+        if (/^Reconnecting\.\.\. \d+\/\d+/.test(message)) return { kind: "retry", type, rateLimited: /too many requests/i.test(message) };
         return { kind: "other", type, text: message };
       }
       return { kind: "other", type };

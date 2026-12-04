@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `gpt-5` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"{\"task_id\":\"demo#1\",\"run_id\":\"r-0001\",\"stage\":\"implement\",\"attempt\":1,\"agent\":{\"runtime\":\"codex\",\"model\":\"m\"},\"status\":\"done\",\"summary\":\"ok\",\"completed_steps\":[],\"next_steps\":[],\"files_touched\":[],\"decisions\":[],\"dead_ends\":[],\"notes\":[],\"open_questions\":[],\"blocker\":null,\"verify_ref\":null,\"context_pointers\":[]}"}}
+{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":500,"cache_write_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":0}}

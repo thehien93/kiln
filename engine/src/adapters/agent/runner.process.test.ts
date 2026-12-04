@@ -2,11 +2,24 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createClaudeRunner, createCodexRunner } from "./runner.ts";
-import { fakeExec, fixture, makeInput, readRecord, scratch } from "./test-kit.ts";
+import { derive, fakeExec, fixture, makeInput, readRecord, scratch } from "./test-kit.ts";
 import type { AgentRunner, RunInput, RunResult } from "./types.ts";
 
-// The fake CLI is a real child process that replays event streams shaped like the pinned CLIs' output
-// (hand-written from the CLIs' documented message types: no model call was made to record them).
+// The fake CLI is a real child process that replays captures of the real CLIs (Claude Code 2.1.336 and
+// codex-cli 0.173.0 against a local mock API, see fixtures/capture/README.md) and misbehaves on request.
+const C = (m: string) => `claude-2.1.336-${m}.jsonl`;
+const X = (m: string) => `codex-0.173.0-${m}.jsonl`;
+
+const swap = (from: string, to: string) => (ls: string[]) => ls.map((l) => l.replaceAll(from, to));
+const BAD_RUN = derive(C("success"), (ls) => swap('\\"run_id\\":\\"r-0001', '\\"run_id\\":\\"r-9999')(swap('"run_id":"r-0001"', '"run_id":"r-9999"')(ls)));
+const NO_FINAL = derive(C("success"), (ls) => ls.slice(0, -1));
+const CLAUDE_RETRIES = derive(C("529"), (ls) => ls.slice(0, 2));
+const CODEX_RETRIES = derive(X("429"), (ls) => ls.slice(0, 4));
+// Not a capture: the real CLIs only print this when a tool call runs in a container with Docker's default seccomp profile.
+const SANDBOX = derive(X("success"), (ls) => [
+  ...ls.slice(0, 3),
+  JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", aggregated_output: "bwrap: No permissions to create a new namespace", exit_code: 1, status: "failed" } }),
+]);
 
 const FAST = { killGraceMs: 60 };
 const claude = () => createClaudeRunner({ exec: fakeExec(), ...FAST });
@@ -24,7 +37,7 @@ const codex = (budget: "none" | "priced" = "none") =>
 async function go(runner: AgentRunner, events: string, fake: Record<string, string> = {}, over: Partial<RunInput> = {}): Promise<RunResult> {
   const s = scratch();
   try {
-    const env = { FAKE_EVENTS: fixture(events), ...fake };
+    const env = { FAKE_EVENTS: events.startsWith("/") ? events : fixture(events), ...fake };
     return await runner.run(makeInput(s.dir, env, over));
   } finally {
     s.cleanup();
@@ -32,23 +45,23 @@ async function go(runner: AgentRunner, events: string, fake: Record<string, stri
 }
 
 test("Claude: a valid stream finishes with the handoff, cost, tokens and session", async () => {
-  const r = await go(claude(), "claude-success.jsonl");
+  const r = await go(claude(), C("success"));
   assert.equal(r.exitReason, "finished");
-  assert.equal(r.handoff?.summary, "Fixed the thing.");
-  assert.equal(r.costUsd, 0.0421);
-  assert.deepEqual(r.tokens, { input: 530, cachedInput: 410, output: 80 });
-  assert.equal(r.sessionId, "6f1c2a9e-3b7d-4c55-9a1e-0d2f4b8a7c11");
+  assert.equal(r.handoff?.summary, "ok");
+  assert.ok(Math.abs((r.costUsd ?? 0) - 0.00105) < 1e-9);
+  assert.deepEqual(r.tokens, { input: 100, cachedInput: 0, output: 50 });
+  assert.equal(r.sessionId, "00000000-0000-4000-8000-000000000001");
   assert.equal(r.budgetEnforcement, "cli");
   assert.equal(r.exitCode, 0);
-  assert.equal(r.eventCount, 5);
+  assert.equal(r.eventCount, 4);
 });
 
 test("Codex: a valid stream finishes with the handoff from the last agent message", async () => {
-  const r = await go(codex(), "codex-success.jsonl");
+  const r = await go(codex(), X("success"));
   assert.equal(r.exitReason, "finished");
   assert.equal(r.handoff?.agent.runtime, "codex");
-  assert.equal(r.sessionId, "thread_0192");
-  assert.deepEqual(r.tokens, { input: 24763, cachedInput: 24448, output: 122 });
+  assert.equal(r.sessionId, "00000000-0000-4000-8000-000000000001");
+  assert.deepEqual(r.tokens, { input: 1000, cachedInput: 500, output: 50 });
   assert.equal(r.costUsd, undefined, "no prices were given, so no cost is invented");
   assert.equal(r.budgetEnforcement, "none");
 });
@@ -57,7 +70,7 @@ test("the prompt arrives on stdin and the child gets exactly the env it was give
   const s = scratch();
   try {
     const record = join(s.dir, "record.json");
-    const env = { FAKE_EVENTS: fixture("claude-success.jsonl"), FAKE_RECORD: record, ONLY_THIS: "1" };
+    const env = { FAKE_EVENTS: fixture(C("success")), FAKE_RECORD: record, ONLY_THIS: "1" };
     await claude().run(makeInput(s.dir, env, { brief: "BRIEF with\nnewlines and -- dashes" }));
     const rec = readRecord(record);
     assert.equal(rec.stdin, "BRIEF with\nnewlines and -- dashes");
@@ -70,18 +83,18 @@ test("the prompt arrives on stdin and the child gets exactly the env it was give
 });
 
 test("Claude: budget stop, schema failure, rate limit and auth failure map to their own reasons", async () => {
-  const budget = await go(claude(), "claude-budget.jsonl", { FAKE_EXIT: "1" });
+  const budget = await go(claude(), C("budget"), { FAKE_EXIT: "1" });
   assert.equal(budget.exitReason, "budget_exceeded");
   assert.equal(budget.handoff, undefined);
-  assert.equal((await go(claude(), "claude-schema-fail.jsonl", { FAKE_EXIT: "1" })).exitReason, "output_invalid");
-  assert.equal((await go(claude(), "claude-rate-limited.jsonl", { FAKE_EXIT: "1" })).exitReason, "rate_limited");
-  const auth = await go(claude(), "claude-auth.jsonl", { FAKE_EXIT: "1" });
+  assert.equal((await go(claude(), C("badso"), { FAKE_EXIT: "1" })).exitReason, "output_invalid");
+  assert.equal((await go(claude(), C("429"), { FAKE_EXIT: "1" })).exitReason, "rate_limited");
+  const auth = await go(claude(), C("401"), { FAKE_EXIT: "1" });
   assert.equal(auth.exitReason, "cli_start_failed");
   assert.match(auth.detail ?? "", /API key/);
 });
 
 test("a handoff with the wrong run id is a result with the raw text, not an exception", async () => {
-  const r = await go(claude(), "claude-bad-handoff.jsonl");
+  const r = await go(claude(), BAD_RUN);
   assert.equal(r.exitReason, "output_invalid");
   assert.equal(r.handoff, undefined);
   assert.match(r.detail ?? "", /handoff invalid/);
@@ -89,21 +102,21 @@ test("a handoff with the wrong run id is a result with the raw text, not an exce
 });
 
 test("Codex: turn.failed after a 429 is rate limited; a missing final event after the CLI crashed is an infra error", async () => {
-  assert.equal((await go(codex(), "codex-turn-failed.jsonl", { FAKE_EXIT: "1" })).exitReason, "rate_limited");
-  const crash = await go(claude(), "claude-no-final.jsonl", { FAKE_EXIT: "137" });
+  assert.equal((await go(codex(), X("429"), { FAKE_EXIT: "1" })).exitReason, "rate_limited");
+  const crash = await go(claude(), NO_FINAL, { FAKE_EXIT: "137" });
   assert.equal(crash.exitReason, "api_error");
-  const clean = await go(claude(), "claude-no-final.jsonl");
+  const clean = await go(claude(), NO_FINAL);
   assert.equal(clean.exitReason, "output_invalid");
 });
 
 test("Codex budget: with prices the cost is computed and a run over budget is budget_exceeded, handoff kept", async () => {
-  // fresh 315 * 1000 + cached 24448 * 100 + output 122 * 8000 = 3_735_800 -> 3.7358 USD
-  const over = await go(codex("priced"), "codex-success.jsonl", {}, { budgetUsd: 1 });
+  // fresh 500 * 1000 + cached 500 * 100 + output 50 * 8000 = 950_000 -> 0.95 USD
+  const over = await go(codex("priced"), X("success"), {}, { budgetUsd: 0.5 });
   assert.equal(over.exitReason, "budget_exceeded");
   assert.equal(over.budgetEnforcement, "usage-pricing");
-  assert.equal(over.costUsd?.toFixed(4), "3.7358");
+  assert.equal(over.costUsd?.toFixed(4), "0.9500");
   assert.equal(over.handoff?.status, "done");
-  const fine = await go(codex("priced"), "codex-success.jsonl", {}, { budgetUsd: 5 });
+  const fine = await go(codex("priced"), X("success"), {}, { budgetUsd: 5 });
   assert.equal(fine.exitReason, "finished");
 });
 
@@ -118,33 +131,33 @@ test("a CLI that cannot be started is an environment failure", async () => {
   });
   const m = await missing.run(makeInput(process.cwd(), {}));
   assert.equal(m.exitReason, "cli_start_failed");
-  const exit127 = await go(claude(), "claude-success.jsonl", { FAKE_MODE: "exit", FAKE_EXIT: "127", FAKE_STDERR: "claude: not found" });
+  const exit127 = await go(claude(), C("success"), { FAKE_MODE: "exit", FAKE_EXIT: "127", FAKE_STDERR: "claude: not found" });
   assert.equal(exit127.exitReason, "cli_start_failed");
   assert.match(exit127.stderrTail, /not found/);
 });
 
 test("Codex sandbox that cannot start under the default seccomp profile is an environment failure", async () => {
-  const r = await go(codex(), "codex-sandbox.jsonl", { FAKE_EXIT: "1" });
+  const r = await go(codex(), SANDBOX, { FAKE_EXIT: "1" });
   assert.equal(r.exitReason, "cli_start_failed");
   assert.match(r.detail ?? "", /sandbox cannot start/);
-  const viaStderr = await go(codex(), "claude-no-final.jsonl", { FAKE_MODE: "exit", FAKE_EXIT: "1", FAKE_STDERR: "bwrap: No permissions to create a new namespace" });
+  const viaStderr = await go(codex(), NO_FINAL, { FAKE_MODE: "exit", FAKE_EXIT: "1", FAKE_STDERR: "bwrap: No permissions to create a new namespace" });
   assert.equal(viaStderr.exitReason, "cli_start_failed");
 });
 
 test("truncated final line, huge line, invalid UTF-8 and output after the final event never crash the engine", async () => {
-  const cut = await go(claude(), "claude-success.jsonl", { FAKE_MODE: "truncate" });
+  const cut = await go(claude(), C("success"), { FAKE_MODE: "truncate" });
   assert.equal(cut.exitReason, "output_invalid");
   assert.equal(cut.invalidLines.truncated, 1);
 
-  const huge = await go(claude(), "claude-success.jsonl", { FAKE_MODE: "hugeline" }, {});
+  const huge = await go(claude(), C("success"), { FAKE_MODE: "hugeline" }, {});
   assert.equal(huge.exitReason, "finished", "a dropped oversized line does not stop later events");
   assert.equal(huge.invalidLines.oversized, 1);
 
-  const utf = await go(claude(), "claude-success.jsonl", { FAKE_MODE: "badutf8" });
+  const utf = await go(claude(), C("success"), { FAKE_MODE: "badutf8" });
   assert.equal(utf.exitReason, "finished");
   assert.equal(utf.invalidLines.invalidUtf8, 1);
 
-  const late = await go(claude(), "claude-success.jsonl", { FAKE_MODE: "trailing" });
+  const late = await go(claude(), C("success"), { FAKE_MODE: "trailing" });
   assert.equal(late.exitReason, "finished", "a later error result must not override the first final event");
   assert.equal(late.linesAfterFinal, 2);
   assert.equal(late.invalidLines.malformed, 1);
@@ -154,7 +167,7 @@ test("a stream over the size cap stops the process with output_invalid", async (
   const runner = createClaudeRunner({ exec: fakeExec(), maxStreamBytes: 100_000, maxLineBytes: 10_000, ...FAST });
   const s = scratch();
   try {
-    const r = await runner.run(makeInput(s.dir, { FAKE_EVENTS: fixture("claude-success.jsonl"), FAKE_MODE: "hugeline" }));
+    const r = await runner.run(makeInput(s.dir, { FAKE_EVENTS: fixture(C("success")), FAKE_MODE: "hugeline" }));
     assert.equal(r.exitReason, "output_invalid");
     assert.match(r.detail ?? "", /exceeded/);
     assert.equal(r.killed, true);
@@ -164,54 +177,62 @@ test("a stream over the size cap stops the process with output_invalid", async (
 });
 
 test("no event within stall_timeout stops the run as stalled", async () => {
-  const r = await go(claude(), "claude-success.jsonl", { FAKE_MODE: "silent" }, { stallTimeoutMs: 300 });
+  const r = await go(claude(), C("success"), { FAKE_MODE: "silent" }, { stallTimeoutMs: 300 });
   assert.equal(r.exitReason, "stalled");
   assert.equal(r.killed, true);
   assert.equal(r.exitConfirmed, true);
 });
 
 test("running past timeoutMs stops the run as timed_out even while events keep coming", async () => {
-  const r = await go(claude(), "claude-retries.jsonl", { FAKE_MODE: "retries" }, { timeoutMs: 400, stallTimeoutMs: 10_000 });
+  const r = await go(claude(), CLAUDE_RETRIES, { FAKE_MODE: "retries" }, { timeoutMs: 400, stallTimeoutMs: 10_000 });
   assert.equal(r.exitReason, "timed_out");
 });
 
 test("API retries are not progress: a CLI retrying against a blocked network stalls as an infra error", async () => {
-  const r = await go(claude(), "claude-retries.jsonl", { FAKE_MODE: "retries" }, { stallTimeoutMs: 300, timeoutMs: 10_000 });
+  const r = await go(claude(), CLAUDE_RETRIES, { FAKE_MODE: "retries" }, { stallTimeoutMs: 300, timeoutMs: 10_000 });
   assert.equal(r.exitReason, "api_error");
   assert.ok(r.retryEvents >= 3, `saw ${r.retryEvents} retries`);
   assert.match(r.detail ?? "", /kept retrying/);
-  const cx = await go(codex(), "codex-retries.jsonl", { FAKE_AFTER: "hang" }, { stallTimeoutMs: 300 });
-  assert.equal(cx.exitReason, "api_error");
+  const cx = await go(codex(), CODEX_RETRIES, { FAKE_AFTER: "hang" }, { stallTimeoutMs: 300 });
+  assert.equal(cx.exitReason, "rate_limited", "the captured Codex retry says 429 Too Many Requests");
 });
 
 test("the engine abort stops the run as aborted and a process that ignores SIGTERM is killed", async () => {
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 250);
-  const r = await go(claude(), "claude-no-final.jsonl", { FAKE_AFTER: "ignoreterm" }, { signal: ac.signal });
+  const r = await go(claude(), NO_FINAL, { FAKE_AFTER: "ignoreterm" }, { signal: ac.signal });
   assert.equal(r.exitReason, "aborted");
   assert.equal(r.killed, true);
   assert.equal(r.exitConfirmed, true);
   assert.equal(r.signal, "SIGKILL");
   const pre = new AbortController();
   pre.abort();
-  const early = await go(claude(), "claude-no-final.jsonl", { FAKE_AFTER: "hang" }, { signal: pre.signal });
+  const early = await go(claude(), NO_FINAL, { FAKE_AFTER: "hang" }, { signal: pre.signal });
   assert.equal(early.exitReason, "aborted");
 });
 
 test("a process that lingers after its final event is killed but the run still finished", async () => {
-  const r = await go(claude(), "claude-success.jsonl", { FAKE_AFTER: "ignoreterm" });
+  const r = await go(claude(), C("success"), { FAKE_AFTER: "ignoreterm" });
   assert.equal(r.exitReason, "finished");
   assert.equal(r.killed, true);
   assert.equal(r.signal, "SIGKILL");
 });
 
-test("an env value never appears in the result, even when the CLI prints it to stdout and stderr", async () => {
-  const key = "sk-ant-api03-SUPERSECRETVALUE1234567890";
-  const env = { ANTHROPIC_API_KEY: key, FAKE_SECRET_VAR: "ANTHROPIC_API_KEY", FAKE_MODE: "echo-secret", FAKE_STDERR: `boot ${key}` };
+test("the key is masked raw and as base64, and echoed prompt text cannot flood any field of the result", async () => {
+  const key = "sk-ant-api03-SUPERSECRETVALUE1234567890abcd";
+  const env = { ANTHROPIC_API_KEY: key, FAKE_SECRET_VAR: "ANTHROPIC_API_KEY", FAKE_MODE: "echo-input", FAKE_STDERR: `boot ${key}` };
+  const brief = "TICKET-TEXT ".repeat(16_000);
+  const fragments = [0, 1, 2].map((lead) => Buffer.concat([Buffer.alloc(lead), Buffer.from(key)]).toString("base64").slice(4, 20));
   for (const runner of [claude(), codex()]) {
-    const r = await go(runner, "claude-bad-handoff.jsonl", env);
+    const r = await go(runner, C("success"), env, { brief });
     const text = JSON.stringify(r);
-    assert.ok(!text.includes(key), "key leaked");
-    assert.ok(text.includes("[redacted]"), "the redaction left a trace");
+    assert.ok(!text.includes(key), "raw key leaked");
+    for (const f of fragments) assert.ok(!text.includes(f), `base64 of the key leaked (${f})`);
+    assert.ok(text.includes("[redacted]"), "the masking left no trace, so the test saw nothing to mask");
+    assert.ok(r.stderrTail.length <= 4096);
+    assert.ok((r.rawHandoff?.length ?? 0) <= 16 * 1024);
+    assert.ok((r.detail?.length ?? 0) <= 500);
+    assert.ok(r.events.length <= 200 && r.events.every((e) => (e.text?.length ?? 0) <= 500));
+    assert.ok(text.length < 100_000, `result is ${text.length} characters`);
   }
 });

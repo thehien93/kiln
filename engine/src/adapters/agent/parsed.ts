@@ -1,6 +1,14 @@
 import type { Tokens } from "./types.ts";
 
-export type FinalOutcome = "ok" | "budget" | "rate_limited" | "api_error" | "output_invalid" | "auth";
+export type FinalOutcome =
+  | "ok"
+  | "budget"
+  | "rate_limited"
+  | "api_error"
+  | "output_invalid"
+  | "auth"
+  | "config_error"
+  | "context_exceeded";
 
 export type Final = {
   outcome: FinalOutcome;
@@ -39,9 +47,16 @@ export function obj(v: unknown): Record<string, unknown> | undefined {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 }
 
-/** Classify the text of a CLI error. Used for results that carry no machine-readable code. */
-export function classifyErrorText(text: string): Exclude<FinalOutcome, "ok" | "budget" | "output_invalid"> {
-  if (/not logged in|invalid api key|invalid x-api-key|authentication|unauthori[sz]ed|\b40[13]\b/i.test(text)) return "auth";
-  if (/rate.?limit|usage limit|too many requests|\b429\b/i.test(text)) return "rate_limited";
+export type ErrorClass = Exclude<FinalOutcome, "ok" | "budget" | "output_invalid">;
+
+/**
+ * Fallback for errors that carry no machine-readable fields. Matches message shapes seen from the pinned CLIs
+ * (Claude 2.1.336, Codex 0.173.0), never a bare number: "401" or "429" inside other text decides nothing.
+ */
+export function classifyErrorText(text: string): ErrorClass {
+  if (/ran out of room in the model's context window|prompt is too long|context_length_exceeded/i.test(text)) return "context_exceeded";
+  if (/model [^\n]{0,80} does not exist|model_not_found|issue with the selected model/i.test(text)) return "config_error";
+  if (/\bnot logged in\b|\binvalid (x-)?api key\b|\bincorrect api key\b|\bunauthori[sz]ed\b|authentication_error/i.test(text)) return "auth";
+  if (/too many requests|rate[_ ]limit|usage limit/i.test(text)) return "rate_limited";
   return "api_error";
 }

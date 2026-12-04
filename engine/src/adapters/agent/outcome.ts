@@ -4,6 +4,8 @@ import type { Supervised } from "./supervise.ts";
 import type { BudgetEnforcement, ExitReason, RunResult } from "./types.ts";
 
 export const MAX_RAW_HANDOFF_CHARS = 16 * 1024;
+export const MAX_DETAIL_CHARS = 500;
+const capDetail = (text: string): string => (text.length > MAX_DETAIL_CHARS ? `${text.slice(0, MAX_DETAIL_CHARS - 3)}...` : text);
 const SANDBOX_MESSAGE =
   "Codex sandbox cannot start in this container (bwrap: No permissions to create a new namespace); this is an environment problem, use danger-full-access or a seccomp profile that allows namespaces";
 
@@ -69,6 +71,8 @@ function decideFinal(sup: Supervised, ctx: OutcomeContext, warnings: string[]): 
   }
   if (final.outcome === "rate_limited") return { exitReason: "rate_limited", detail: message, ...base };
   if (final.outcome === "api_error") return { exitReason: "api_error", detail: message, ...base };
+  if (final.outcome === "config_error") return { exitReason: "config_error", detail: message, ...base };
+  if (final.outcome === "context_exceeded") return { exitReason: "context_exceeded", detail: message, ...base };
   if (final.outcome === "auth") return { exitReason: "cli_start_failed", detail: message ?? "authentication failed", ...base };
   if (final.outcome === "output_invalid") return { exitReason: "output_invalid", detail: message, ...base };
   if (read.handoff === undefined) return { exitReason: "output_invalid", detail: `handoff invalid: ${read.why ?? ""}`, ...base };
@@ -81,7 +85,7 @@ export function buildResult(sup: Supervised, ctx: OutcomeContext): RunResult {
   if (sup.startError !== undefined) d = { exitReason: "cli_start_failed", detail: sup.startError };
   else if (sup.stop !== undefined) {
     const read = sup.final === undefined ? undefined : readHandoff(sup.final.handoffText, ctx);
-    d = { exitReason: STOP_TO_REASON[sup.stop.reason], detail: ctx.redact(sup.stop.detail), handoff: read?.handoff };
+    d = { exitReason: STOP_TO_REASON[sup.stop.reason], detail: capDetail(ctx.redact(sup.stop.detail)), handoff: read?.handoff };
   } else d = decideFinal(sup, ctx, warnings);
   if (sup.sandboxUnavailable && d.exitReason === "finished") {
     warnings.push("the Codex sandbox could not start for some tool calls (bwrap namespace error); results may be unreliable");
@@ -104,7 +108,7 @@ export function buildResult(sup: Supervised, ctx: OutcomeContext): RunResult {
     warnings,
     durationMs: sup.durationMs,
   };
-  if (d.detail !== undefined) result.detail = d.detail;
+  if (d.detail !== undefined) result.detail = capDetail(ctx.redact(d.detail));
   if (d.handoff !== undefined) result.handoff = d.handoff;
   if (d.rawHandoff !== undefined) result.rawHandoff = d.rawHandoff;
   if (sup.costUsd !== undefined) result.costUsd = sup.costUsd;
