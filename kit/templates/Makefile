@@ -1,4 +1,4 @@
-# Kiln kit Makefile. Works with GNU Make 3.81 and later: no .ONESHELL, no $(file ...), no ::=.
+# Kiln kit Makefile. Always run it as `make -f Makefile ...`: GNUmakefile and makefile would take precedence. Works with GNU Make 3.81 and later: no .ONESHELL, no $(file ...), no ::=.
 # This file is a guardrail path: the engine reads it from the base branch. Set each command below to
 # the project's own command; a command left empty fails with a message instead of passing.
 # PORT and DATABASE_URL, when the workspace manager sets them, reach the commands through the environment.
@@ -19,8 +19,8 @@ endef
 
 # Two recipe lines, not prerequisites: the order holds under make -j and a failure of the first stops the second.
 setup:
-	$(MAKE) setup-install
-	$(MAKE) setup-generate
+	$(MAKE) -f Makefile setup-install
+	$(MAKE) -f Makefile setup-generate
 
 # Dependencies only, from the lockfile, without lifecycle scripts (spec 7.4).
 setup-install:

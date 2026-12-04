@@ -3,13 +3,13 @@ id: my-project
 repo: { path: ~/code/my-project, remote: github.com/owner/my-project, base_branch: main }
 
 commands:
-  setup: make setup
-  setup_install: make setup-install
-  setup_generate: make setup-generate
-  start: make start
-  healthcheck: make healthcheck
+  setup: make -f Makefile setup
+  setup_install: make -f Makefile setup-install
+  setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
-  stop: make stop
+  stop: make -f Makefile stop
 
 workspace:
   ports: { app: 3000 }

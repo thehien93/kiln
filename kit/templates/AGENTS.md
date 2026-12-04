@@ -3,7 +3,7 @@
 Table of contents for agents working in this repo. Keep it under 100 lines: put detail in `docs/`.
 
 ## What this project is
-<one paragraph: what the product does and who uses it>
+REPLACE-ME: one paragraph on what the product does and who uses it
 
 ## Where things are
 - Architecture and dependency rules: [ARCHITECTURE.md](ARCHITECTURE.md)

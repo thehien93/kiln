@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fingerprint, parseAllow, scanText, scanTree, RULES } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
+import { fingerprint, parseAllow, redactPath, scanText, scanTree, RULES } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
 import { fakeSecrets } from "./helpers.ts";
 
 const secrets = fakeSecrets();
@@ -16,7 +16,7 @@ test("every rule finds its secret, and the finding never contains it", () => {
     assert.equal(f?.rule, rule);
     assert.equal(f?.line, 2);
     assert.equal(f?.path, "a.txt");
-    assert.equal(f?.fingerprint, fingerprint(secret));
+    assert.equal(f?.fingerprint, fingerprint(secret.trim()));
     assert.ok(!JSON.stringify(f).includes(secret.slice(8)), `${rule} finding leaks the secret`);
   }
   assert.deepEqual(Object.keys(secrets).sort(), [...RULES].sort(), "a rule has no test");
@@ -59,7 +59,7 @@ test("a malformed allow file throws instead of allowing everything", () => {
   assert.equal(parseAllow(JSON.stringify({ allow: [entry] })).length, 1);
 });
 
-test("scanTree walks without git, skips .git, skip paths, symlinks and binary files", () => {
+test("scanTree walks without git, skips the root .git, skip paths and symlinks, reads binary files as latin1", () => {
   const root = mkdtempSync(join(tmpdir(), "kiln scan "));
   try {
     const secret = secrets["aws-access-key-id"] as string;
@@ -73,10 +73,9 @@ test("scanTree walks without git, skips .git, skip paths, symlinks and binary fi
     symlinkSync(join(root, "src", "a.ts"), join(root, "link.ts"));
     const result = scanTree(root, { skip: ["node_modules/"] });
     assert.deepEqual(
-      result.findings.map((f) => `${f.path}:${f.line}`),
-      ["src/a.ts:1"],
+      result.findings.map((f) => `${f.path}:${f.line}`).sort(),
+      ["bin.dat:1", "src/a.ts:1"],
     );
-    assert.deepEqual(result.skipped, [{ path: "bin.dat", reason: "binary" }]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

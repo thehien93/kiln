@@ -2,25 +2,32 @@
 //
 // - No git, no network, no package other than Node built-ins: it runs in a checkout without .git,
 //   read-only except the project's writable_paths. It writes only to $KILN_EVIDENCE_DIR.
-// - Order: make setup-generate, then V1, V2, V3, V4. It stops at the first failing tier; the tiers after
-//   it are written as "skipped". A failure of setup-generate is reported as a V1 failure whose summary
-//   starts with "setup-generate failed" (the result schema has no setup tier).
-// - A required tier without commands in .kiln/checks.json fails. A tier is only skipped when the file
-//   says {"off": "<reason>"}; the engine does not count a skipped tier as passed.
-// - verify.json is written on every path: tier failure, a crashing command, an exception, SIGINT,
-//   SIGTERM or SIGHUP. The exit code is 0 exactly when verify.json says passed. SIGKILL cannot be caught.
+// - Order: make -f Makefile setup-generate, then V1, V2, V3, V4. It stops at the first failing tier; the
+//   tiers after it are written as "skipped". A failure of setup-generate is reported as a V1 failure whose
+//   summary starts with "setup-generate failed" (the result schema has no setup tier).
+// - A required tier without commands in .kiln/checks.json fails. V2 to V4 are only skipped when the file
+//   says {"off": "<reason>"}; V1 cannot be off (it carries docs-lint, the secret scan and the other
+//   built-in checks). The engine does not count a skipped tier as passed.
+// - The exit code is the verdict and starts as failure. It becomes 0 only after a passing verify.json has
+//   been written AND read back. Every error path (cannot write, evidence dir replaced, exception, signal)
+//   exits non-zero. SIGKILL cannot be caught; a missing verify.json is a failure to the engine.
+// - One run per evidence folder: the engine gives every run a fresh folder, so there is no waiting and no
+//   stale-lock recovery. A second run, or a lock left by a killed run, stops with an error.
 
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { constants } from "node:os";
-import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lintDocs } from "./docs-lint.mjs";
-import { ALLOW_FILE, formatFinding, parseAllow, scanTree } from "./secret-scan.mjs";
+import { findMakefileShadows, findPlaceholders } from "./project-checks.mjs";
+import { createBudget, runCommand } from "./run-command.mjs";
+import { ALLOW_FILE, formatFinding, parseAllow, redactPath, scanTree } from "./secret-scan.mjs";
 
 const TIERS = ["V1", "V2", "V3", "V4"];
+const MAKE = ["make", "-f", "Makefile"];
 const MAX_SUMMARY = 4000;
 const MAX_CONFIG_BYTES = 65536;
+const MAX_LOG_LINES = 200;
 const BASE_ENV = [
   "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "CI", "KILN_EVIDENCE_DIR", "PORT", "DATABASE_URL",
   "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "npm_config_cache",
@@ -28,21 +35,41 @@ const BASE_ENV = [
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const evidenceDir = process.env.KILN_EVIDENCE_DIR ?? "";
-const state = { done: [], current: null, child: null, finished: false };
+const lockPath = join(evidenceDir, "verify.lock");
+const resultPath = join(evidenceDir, "verify.json");
+const state = { done: [], current: null, child: null, finished: false, locked: false, verified: false };
+const budget = createBudget();
+
+process.exitCode = 1;
+process.on("exit", (code) => {
+  if (code === 0 && !state.verified) process.exitCode = 1; // backstop: 0 only for a written, read-back pass
+});
 
 function clean(text) {
   // eslint-disable-next-line no-control-regex
   return text.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, MAX_SUMMARY);
 }
 
+/** Write verify.json, read it back, and return passed. Throws when the file cannot be trusted. */
 function writeResult() {
   const fails = state.done.filter((t) => t.status === "fail").length;
   const passes = state.done.filter((t) => t.status === "pass").length;
   const passed = fails === 0 && passes > 0;
   const tmp = join(evidenceDir, `verify.json.tmp-${process.pid}`);
   writeFileSync(tmp, `${JSON.stringify({ passed, tiers: state.done }, null, 2)}\n`);
-  renameSync(tmp, join(evidenceDir, "verify.json"));
+  renameSync(tmp, resultPath);
+  const back = JSON.parse(readFileSync(resultPath, "utf8"));
+  if (back.passed !== passed || back.tiers.length !== state.done.length) throw new Error("verify.json read back differently");
   return passed;
+}
+
+function releaseLock() {
+  if (!state.locked) return;
+  try {
+    unlinkSync(lockPath);
+  } catch {
+    // the evidence dir is gone: the run already fails
+  }
 }
 
 function skipRemaining(reason) {
@@ -55,11 +82,24 @@ function record(tier, status, summary) {
   state.done.push({ tier, status, summary: clean(summary) });
 }
 
+function exit(code) {
+  releaseLock();
+  process.exit(code);
+}
+
 function finish(reasonForSkips) {
   if (state.finished) return;
   state.finished = true;
   skipRemaining(reasonForSkips);
-  process.exit(writeResult() ? 0 : 1);
+  let passed;
+  try {
+    passed = writeResult();
+  } catch (error) {
+    process.stderr.write(`verify: cannot write verify.json: ${error.message}\n`);
+    return exit(1);
+  }
+  state.verified = true;
+  exit(passed ? 0 : 1);
 }
 
 function abort(summary, code) {
@@ -72,15 +112,14 @@ function abort(summary, code) {
       // already gone
     }
   }
-  if (state.current !== null) record(state.current, "fail", summary);
-  else record("V1", "fail", summary);
+  record(state.current ?? "V1", "fail", summary);
   skipRemaining(`not run: ${summary}`);
   try {
     writeResult();
   } catch (error) {
     process.stderr.write(`verify: cannot write verify.json: ${error.message}\n`);
   }
-  process.exit(code);
+  exit(code);
 }
 
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -94,8 +133,7 @@ function isArgv(v) {
 }
 
 function loadConfig() {
-  const file = join(root, ".kiln", "checks.json");
-  const text = readFileSync(file, "utf8");
+  const text = readFileSync(join(root, ".kiln", "checks.json"), "utf8");
   if (text.length > MAX_CONFIG_BYTES) throw new Error(".kiln/checks.json is too large");
   const data = JSON.parse(text);
   const bad = (m) => new Error(`.kiln/checks.json: ${m}`);
@@ -111,6 +149,7 @@ function loadConfig() {
     const off = keys.length === 1 && keys[0] === "off" && typeof cfg.off === "string" && cfg.off.trim() !== "";
     const cmds = keys.length === 1 && keys[0] === "commands" && Array.isArray(cfg.commands) && cfg.commands.every(isArgv);
     if (!off && !cmds) throw bad(`${tier} must be {"commands": [[argv...], ...]} or {"off": "<reason>"}`);
+    if (tier === "V1" && off) throw bad("V1 cannot be off: it carries docs-lint, the secret scan and the other built-in checks");
   }
   for (const key of ["dependency_paths", "env_passthrough"]) {
     const v = data[key] ?? [];
@@ -125,31 +164,27 @@ function childEnv(extraNames) {
   return env;
 }
 
-/** Run argv in the project root with an explicit env; stdout and stderr go to a log in the evidence dir. */
-function runCommand(argv, logName, env) {
-  const log = openSync(join(evidenceDir, logName), "w");
-  return new Promise((done) => {
-    const child = spawn(argv[0], argv.slice(1), { cwd: root, env, stdio: ["ignore", log, log], detached: true });
-    state.child = child;
-    let ended = false;
-    const end = (result) => {
-      if (ended) return; // a failed spawn emits both "error" and "close"
-      ended = true;
-      state.child = null;
-      closeSync(log);
-      done(result);
-    };
-    child.on("error", (error) => end({ code: 127, detail: `could not start: ${error.code ?? error.message}` }));
-    child.on("close", (code, signal) => end({ code: code ?? 128, detail: signal ? `killed by ${signal}` : `exit ${code}` }));
-  });
+function run(argv, logName, env) {
+  return runCommand(argv, { cwd: root, env, logPath: join(evidenceDir, logName), budget, onChild: (c) => { state.child = c; } });
+}
+
+function builtinMakefiles() {
+  const problems = findMakefileShadows(root);
+  return problems.length === 0 ? null : `makefile: ${problems.join("; ")}`;
+}
+
+function builtinPlaceholders() {
+  const found = findPlaceholders(root);
+  if (found.length === 0) return null;
+  return `placeholders left from the template (REPLACE-...): ${found.slice(0, 10).map((f) => `${f.path}:${f.line}`).join(", ")}`;
 }
 
 function builtinDocsLint() {
-  const problems = lintDocs(root);
-  writeFileSync(join(evidenceDir, "V1-docs-lint.log"), problems.map((p) => `${p.path}: ${p.rule}: ${p.message}\n`).join(""));
+  const problems = lintDocs(root).map((p) => ({ ...p, path: redactPath(p.path) }));
+  const lines = problems.slice(0, MAX_LOG_LINES).map((p) => `${p.path}: ${p.rule}: ${p.message}\n`);
+  writeFileSync(join(evidenceDir, "V1-docs-lint.log"), lines.join(""));
   if (problems.length === 0) return null;
-  const list = problems.slice(0, 10).map((p) => `${p.path} ${p.rule}`).join("; ");
-  return `docs-lint: ${problems.length} problems: ${list}`;
+  return `docs-lint: ${problems.length} problems: ${problems.slice(0, 10).map((p) => `${p.path} ${p.rule}`).join("; ")}`;
 }
 
 function builtinSecretScan(config) {
@@ -159,8 +194,8 @@ function builtinSecretScan(config) {
   } catch (error) {
     if (error.code !== "ENOENT") return `secret-scan: ${error.message}`;
   }
-  const { findings, skipped, scanned } = scanTree(root, { allow, skip: config.dependencyPaths });
-  const lines = [...skipped.map((s) => `skipped ${s.path} (${s.reason})`), ...findings.map(formatFinding)];
+  const { findings, scanned } = scanTree(root, { allow, skip: config.dependencyPaths });
+  const lines = findings.slice(0, MAX_LOG_LINES).map(formatFinding);
   writeFileSync(join(evidenceDir, "V1-secret-scan.log"), `${lines.join("\n")}\nscanned ${scanned} files\n`);
   if (findings.length === 0) return null;
   return `secret-scan: ${findings.length} findings: ${findings.slice(0, 10).map(formatFinding).join("; ")}`;
@@ -171,7 +206,7 @@ async function runTier(tier, config, env) {
   const cfg = config.tiers[tier];
   if (cfg?.off !== undefined) return record(tier, "skipped", `off: ${cfg.off}`);
   if (tier === "V1") {
-    const problem = builtinDocsLint() ?? builtinSecretScan(config);
+    const problem = builtinMakefiles() ?? builtinPlaceholders() ?? builtinDocsLint() ?? builtinSecretScan(config);
     if (problem !== null) return record(tier, "fail", problem);
   }
   const commands = cfg?.commands ?? [];
@@ -179,7 +214,7 @@ async function runTier(tier, config, env) {
     return record(tier, "fail", `${tier} is required but has no commands: configure it in .kiln/checks.json (docs/runbooks/verify.md)`);
   }
   for (const [i, argv] of commands.entries()) {
-    const result = await runCommand(argv, `${tier}-${i + 1}.log`, env);
+    const result = await run(argv, `${tier}-${i + 1}.log`, env);
     if (result.code !== 0) {
       return record(tier, "fail", `${tier} command ${i + 1} of ${commands.length} failed (${result.detail}): ${argv.join(" ")}; log ${tier}-${i + 1}.log`);
     }
@@ -187,17 +222,39 @@ async function runTier(tier, config, env) {
   return record(tier, "pass", `${commands.length} command${commands.length === 1 ? "" : "s"} passed`);
 }
 
-async function main() {
-  if (evidenceDir === "") {
-    process.stderr.write("verify: KILN_EVIDENCE_DIR is not set, there is nowhere to write verify.json\n");
+/** One run per evidence folder, and no stale verify.json. Exits 2 with a message when it cannot. */
+function claimEvidenceDir() {
+  const fail = (message) => {
+    process.stderr.write(`verify: ${message}\n`);
     process.exit(2);
-  }
+  };
+  if (evidenceDir === "") fail("KILN_EVIDENCE_DIR is not set, there is nowhere to write verify.json");
   try {
     mkdirSync(evidenceDir, { recursive: true });
   } catch (error) {
-    process.stderr.write(`verify: cannot create KILN_EVIDENCE_DIR: ${error.message}\n`);
-    process.exit(2);
+    fail(`cannot create KILN_EVIDENCE_DIR: ${error.message}`);
   }
+  try {
+    closeSync(openSync(lockPath, "wx"));
+    state.locked = true;
+  } catch (error) {
+    fail(
+      error.code === "EEXIST"
+        ? "another verify run uses this KILN_EVIDENCE_DIR, or a killed run left verify.lock. The engine gives every run a fresh folder, so this run does not wait and does not recover a stale lock."
+        : `cannot lock KILN_EVIDENCE_DIR: ${error.message}`,
+    );
+  }
+  try {
+    rmSync(resultPath, { force: true });
+    if (existsSync(resultPath)) throw new Error("still exists");
+  } catch (error) {
+    releaseLock();
+    fail(`cannot remove a stale verify.json: ${error.message}`);
+  }
+}
+
+async function main() {
+  claimEvidenceDir();
   state.current = "V1";
   let config;
   try {
@@ -207,9 +264,10 @@ async function main() {
     return finish("not run: V1 failed");
   }
   const env = childEnv(config.env);
-  const generate = await runCommand(["make", "setup-generate"], "setup-generate.log", env);
+  const generate = await run([...MAKE, "setup-generate"], "setup-generate.log", env);
   if (generate.code !== 0) {
-    record("V1", "fail", `setup-generate failed (${generate.detail}); log setup-generate.log`);
+    const missing = generate.code === 127 ? ' ("make" is missing or not on PATH)' : "";
+    record("V1", "fail", `setup-generate failed (${generate.detail})${missing}; log setup-generate.log`);
     return finish("not run: setup-generate failed");
   }
   for (const tier of TIERS) {

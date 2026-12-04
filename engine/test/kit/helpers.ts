@@ -19,7 +19,13 @@ export function fakeSecrets(): Record<string, string> {
     "anthropic-api-key": `${"sk"}-ant-${a(30)}`,
     "openai-api-key": `${"sk"}-${a(48)}`,
     "google-api-key": `${"AI"}za${a(35)}`,
-    "stripe-live-key": `${"sk"}_live_${a(28)}`,
+    "stripe-key": `${"sk"}_test_${a(28)}`,
+    "stripe-webhook-secret": `${"whsec"}_${a(30)}`,
+    "slack-app-token": `${"xapp"}-1-${a(40)}`,
+    "slack-webhook-url": `https://hooks.${"slack"}.com/services/T${a(10)}/B${a(10)}/${a(24)}`,
+    "sendgrid-api-key": `${"SG"}.${a(22)}.${a(43)}`,
+    jwt: `${"eyJ"}${a(12)}.${"eyJ"}${a(12)}.${a(12)}`,
+    "url-password": `postgres://app:${"Zq9xK2mP7w"}@db.internal:5432`,
     "npm-token": `${"npm"}_${a(36)}`,
     "gitlab-token": `${"glpat"}-${a(24)}`,
   };
@@ -54,6 +60,10 @@ export function installKit(): Project {
 
 /** Make the project configured: every tier passes, setup-generate is a no-op. */
 export function configure(p: Project, checks: Checks = passingChecks()): void {
+  for (const f of [".kiln/project.yaml", "AGENTS.md", "ARCHITECTURE.md", "docs/runbooks/testing.md"]) {
+    const file = join(p.root, f);
+    writeFileSync(file, readFileSync(file, "utf8").replace(/REPLACE-[A-Za-z0-9-]*/g, "filled-in"));
+  }
   writeFileSync(join(p.root, ".kiln", "checks.json"), JSON.stringify(checks));
   const makefile = join(p.root, "Makefile");
   writeFileSync(makefile, `${readFileSync(makefile, "utf8")}\nGENERATE_CMD = true\n`);
@@ -110,6 +120,13 @@ export function runVerify(p: Project, extra: Record<string, string> = {}): Verif
   const agree = (r.status === 0) === result.passed;
   if (!agree) throw new Error(`exit ${r.status} disagrees with passed=${result.passed}\n${r.stdout}\n${r.stderr}`);
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, result, raw };
+}
+
+/** Run scripts/verify without reading verify.json (for runs where it must not exist or cannot be trusted). */
+export function spawnVerify(p: Project, extra: Record<string, string> = {}, path?: string): { status: number | null; stdout: string; stderr: string } {
+  const env = { ...cleanEnv(p, extra), ...(path === undefined ? {} : { PATH: path }) };
+  const r = spawnSync(join(p.root, "scripts", "verify"), [], { cwd: p.root, env, encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
 export function startVerify(p: Project, extra: Record<string, string> = {}) {

@@ -1,23 +1,33 @@
 // Secret scan for the Kiln kit. No dependencies, no git, Node built-ins only.
 //
 // Usable three ways:
-//   - as a module: scanText(text, { path, allow }) for any text, for example a diff before a push;
+//   - as a module: scanText(text, { path, allow }) for any text;
 //   - as a tree walk without .git: scanTree(root, { allow, skip });
 //   - as a CLI: node secret-scan.mjs [root]  (exit 1 when something is found).
 //
+// Scanning a diff (the engine, before a push): there is no diff parser here. The caller extracts the
+// added lines of ONE file and calls scanText(addedLines, { path: thatFile }). `line` is then relative to
+// the text given (1 = its first line), not to the file, so the caller maps it back if it needs to.
+//
 // A finding never contains the secret. It has the rule, the path, the line and a fingerprint: the first
-// 16 hex characters of the sha256 of the matched text. The allow list (.kiln/secret-allow.json, a
-// guardrail file, never an inline comment in the scanned file) pins one fingerprint at one path pattern.
+// 16 hex characters of the sha256 of the matched text. A path segment that itself matches a rule is
+// replaced by [redacted:<rule>] in every output. The allow list (.kiln/secret-allow.json, a guardrail
+// file, never an inline comment in the scanned file) pins one fingerprint at one path pattern.
+//
+// What is scanned: every regular file except the root .git and the `skip` directories (the project's
+// dependency_paths). Text is read as UTF-8, UTF-16 with a BOM is decoded, and a file with a NUL byte is
+// read as latin1 and checked with the prefix-based rules only. A file over MAX_FILE_BYTES is not read: it
+// is reported as rule "file-too-large" (fingerprint = hash of its content) so it fails unless allowed.
 //
 // Limits compared with gitleaks (https://github.com/gitleaks/gitleaks):
-//   - about a dozen high-confidence token shapes instead of 150+ rules; a secret of another shape passes;
-//   - no entropy detection, so a random password or a generic `api_key = "..."` passes;
+//   - about twenty high-confidence token shapes instead of 150+ rules; a secret of another shape passes;
+//   - no entropy detection, so a random password, a generic `api_key = "..."` and an AWS secret access
+//     key (40 random characters, no prefix) pass unless they sit in a URL with a password;
 //   - no history scan: it sees the files (or the text) it is given, not earlier commits;
-//   - no decoding: base64, URL-encoded, archives and a token split over two string literals pass;
-//   - plain text only: files with a NUL byte are skipped, and files over MAX_FILE_BYTES are skipped
-//     (reported in `skipped`, not an error);
+//   - no decoding: base64, URL-encoded, archives, UTF-16 without a BOM and a token split over two
+//     string literals pass; symlinks are not followed;
 //   - no baseline file, no per-rule configuration, no commit-based allow;
-//   - a private key is recognised by its header plus the start of its body, not by its length.
+//   - a URL password is only flagged when it is not an obvious placeholder (password, changeme, ...).
 // It is a tripwire for the common accidents, not a replacement for gitleaks or GitHub push protection.
 
 import { createHash } from "node:crypto";
@@ -27,23 +37,47 @@ import { pathToFileURL } from "node:url";
 
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 export const ALLOW_FILE = ".kiln/secret-allow.json";
+export const FILE_RULE = "file-too-large";
 
-/** [rule, regexp]. Every pattern needs a distinctive prefix and a token-like length. */
+const L = "(?<![A-Za-z0-9])"; // a token may follow `_` or `-`, not a letter or digit
+const R = "(?![A-Za-z0-9])";
+const PEM_SEP = "(?:\\s|\\\\[nrt]|[#*;>]|//|[A-Za-z-]+:[ \\t][^\\n\\\\]{0,100})*"; // blank, \n, comment marks, Proc-Type lines
+
+const PLACEHOLDER_PASSWORDS = new Set([
+  "password", "passwd", "secret", "changeme", "change-me", "example", "test", "testing", "postgres", "mysql", "admin",
+  "redacted", "placeholder", "password123", "yourpassword", "mypassword",
+]);
+
+function urlPasswordAccepted(m) {
+  const [, user, pw] = m;
+  const lower = pw.toLowerCase();
+  if (/^[$%{<\[(*]/.test(pw) || /^[x*.\-_#]+$/i.test(pw)) return false;
+  if (PLACEHOLDER_PASSWORDS.has(lower) || lower === user.toLowerCase()) return false;
+  return !/^(your|my|example|replace|redacted|placeholder|changeme)/.test(lower);
+}
+
+/** prefix: the rule needs a distinctive prefix, so it is also applied to binary files read as latin1. */
 const PATTERNS = [
-  ["private-key", /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----[A-Za-z0-9+/=\s]{16,200}/g],
-  ["aws-access-key-id", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
-  ["github-token", /\bgh[pousr]_[A-Za-z0-9]{36,}\b/g],
-  ["github-fine-grained-token", /\bgithub_pat_[A-Za-z0-9_]{50,}\b/g],
-  ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{20,}/g],
-  ["anthropic-api-key", /\bsk-ant-[A-Za-z0-9_-]{20,}/g],
-  ["openai-api-key", /\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{40,}/g],
-  ["google-api-key", /\bAIza[A-Za-z0-9_-]{35}\b/g],
-  ["stripe-live-key", /\b[sr]k_live_[A-Za-z0-9]{24,}\b/g],
-  ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/g],
-  ["gitlab-token", /\bglpat-[A-Za-z0-9_-]{20,}/g],
+  { rule: "private-key", prefix: true, re: new RegExp(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----${PEM_SEP}[A-Za-z0-9+/]{16,200}`, "g") },
+  { rule: "aws-access-key-id", prefix: true, re: new RegExp(`${L}(?:AKIA|ASIA)[0-9A-Z]{16}${R}`, "g") },
+  { rule: "github-token", prefix: true, re: new RegExp(`${L}gh[pousr]_[A-Za-z0-9]{36,}`, "g") },
+  { rule: "github-fine-grained-token", prefix: true, re: new RegExp(`${L}github_pat_[A-Za-z0-9_]{50,}`, "g") },
+  { rule: "slack-token", prefix: true, re: new RegExp(`${L}xox[abeoprs]-[A-Za-z0-9-]{20,}`, "g") },
+  { rule: "slack-app-token", prefix: true, re: new RegExp(`${L}xapp-[0-9]-[A-Za-z0-9-]{30,}`, "g") },
+  { rule: "slack-webhook-url", prefix: true, re: /https:\/\/hooks\.slack\.com\/(?:services|workflows)\/[A-Za-z0-9\/]{20,}/g },
+  { rule: "anthropic-api-key", prefix: true, re: new RegExp(`${L}sk-ant-[A-Za-z0-9_-]{20,}`, "g") },
+  { rule: "openai-api-key", prefix: true, re: new RegExp(`${L}sk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{40,}`, "g") },
+  { rule: "google-api-key", prefix: true, re: new RegExp(`${L}AIza[A-Za-z0-9_-]{35}${R}`, "g") },
+  { rule: "stripe-key", prefix: true, re: new RegExp(`${L}[sr]k_(?:live|test)_[A-Za-z0-9]{24,}`, "g") },
+  { rule: "stripe-webhook-secret", prefix: true, re: new RegExp(`${L}whsec_[A-Za-z0-9]{24,}`, "g") },
+  { rule: "sendgrid-api-key", prefix: true, re: new RegExp(`${L}SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}`, "g") },
+  { rule: "npm-token", prefix: true, re: new RegExp(`${L}npm_[A-Za-z0-9]{36}${R}`, "g") },
+  { rule: "gitlab-token", prefix: true, re: new RegExp(`${L}glpat-[A-Za-z0-9_-]{20,}`, "g") },
+  { rule: "jwt", prefix: true, re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g },
+  { rule: "url-password", prefix: false, accept: urlPasswordAccepted, re: /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{1,20}:\/\/([^\s:\/@'"<>]{1,64}):([^\s\/@'"<>]{6,128})@[^\s\/'"<>@]{1,100}/g },
 ];
 
-export const RULES = PATTERNS.map(([rule]) => rule);
+export const RULES = PATTERNS.map((p) => p.rule);
 
 export function fingerprint(match) {
   return createHash("sha256").update(match).digest("hex").slice(0, 16);
@@ -65,8 +99,9 @@ function globToRegExp(glob) {
 }
 
 /**
- * Parse the allow file. Each entry pins one secret: { rule, path (glob), fingerprint, reason }.
- * Anything else throws, so a typo in a guardrail file fails the scan instead of allowing everything.
+ * Parse the allow file. Each entry pins one secret (or one oversized file, rule "file-too-large"):
+ * { rule, path (glob), fingerprint, reason }. Anything else throws, so a typo in a guardrail file fails
+ * the scan instead of allowing everything.
  */
 export function parseAllow(text) {
   let data;
@@ -85,7 +120,7 @@ export function parseAllow(text) {
       if (!["rule", "path", "fingerprint", "reason"].includes(k)) throw bad(`allow[${i}] has unknown key "${k}"`);
     }
     const { rule, path, fingerprint: fp, reason } = entry;
-    if (!RULES.includes(rule)) throw bad(`allow[${i}].rule must be one of ${RULES.join(", ")}`);
+    if (!RULES.includes(rule) && rule !== FILE_RULE) throw bad(`allow[${i}].rule must be one of ${[...RULES, FILE_RULE].join(", ")}`);
     if (typeof path !== "string" || path === "") throw bad(`allow[${i}].path must be a glob`);
     if (typeof fp !== "string" || !/^[0-9a-f]{16}$/.test(fp)) throw bad(`allow[${i}].fingerprint must be 16 hex characters`);
     if (typeof reason !== "string" || reason.trim() === "") throw bad(`allow[${i}].reason must say why`);
@@ -93,37 +128,85 @@ export function parseAllow(text) {
   });
 }
 
-function isAllowed(finding, allow) {
-  return allow.some((a) => a.rule === finding.rule && a.fingerprint === finding.fingerprint && a.pathRe.test(finding.path));
+function isAllowed(rule, fp, path, allow) {
+  return allow.some((a) => a.rule === rule && a.fingerprint === fp && a.pathRe.test(path));
 }
 
-/**
- * Scan text. `path` only labels the findings (and is matched by the allow list). `allow` is the value
- * returned by parseAllow. Returns [{ rule, path, line, fingerprint }]; the matched text is never returned.
- */
-export function scanText(text, options = {}) {
-  const path = options.path ?? "<text>";
-  const allow = options.allow ?? [];
+/** Replace every part of `path` that matches a rule with [redacted:<rule>]. */
+export function redactPath(path) {
+  let out = path;
+  for (const { rule, re, accept } of PATTERNS) {
+    out = out.replace(re, (...args) => {
+      const groups = args.slice(0, args.findIndex((a) => typeof a === "number"));
+      return accept === undefined || accept(groups) ? `[redacted:${rule}]` : groups[0];
+    });
+  }
+  return out;
+}
+
+function lineStarts(text) {
+  const starts = [0];
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
+  return starts;
+}
+
+function lineOf(starts, index) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= index) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+function scan(text, path, allow, prefixOnly) {
   const findings = [];
-  for (const [rule, pattern] of PATTERNS) {
-    for (const m of text.matchAll(pattern)) {
-      const line = text.slice(0, m.index).split("\n").length;
-      const finding = { rule, path, line, fingerprint: fingerprint(m[0]) };
-      if (!isAllowed(finding, allow)) findings.push(finding);
+  let starts;
+  const label = redactPath(path);
+  for (const { rule, re, prefix, accept } of PATTERNS) {
+    if (prefixOnly && !prefix) continue;
+    for (const m of text.matchAll(re)) {
+      if (accept !== undefined && !accept(m)) continue;
+      const fp = fingerprint(m[0]);
+      if (isAllowed(rule, fp, path, allow)) continue;
+      starts ??= lineStarts(text);
+      findings.push({ rule, path: label, line: lineOf(starts, m.index), fingerprint: fp });
     }
   }
   return findings.sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
 }
 
-function looksBinary(file) {
+/**
+ * Scan text. `path` only labels the findings (and is matched by the allow list); `line` is relative to
+ * `text`. `allow` is the value returned by parseAllow. Returns [{ rule, path, line, fingerprint }]; the
+ * matched text is never returned.
+ */
+export function scanText(text, options = {}) {
+  return scan(text, options.path ?? "<text>", options.allow ?? [], false);
+}
+
+function decode(buf) {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return { text: buf.subarray(2).toString("utf16le"), prefixOnly: false };
+  if (buf[0] === 0xfe && buf[1] === 0xff) {
+    const even = buf.subarray(2, 2 + ((buf.length - 2) & ~1));
+    return { text: Buffer.from(even).swap16().toString("utf16le"), prefixOnly: false };
+  }
+  if (buf.subarray(0, 8192).includes(0)) return { text: buf.toString("latin1"), prefixOnly: true };
+  return { text: buf.toString("utf8"), prefixOnly: false };
+}
+
+function hashFile(file) {
+  const hash = createHash("sha256");
   const fd = openSync(file, "r");
   try {
-    const buf = Buffer.alloc(8192);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    return buf.subarray(0, n).includes(0);
+    const buf = Buffer.alloc(1024 * 1024);
+    for (let n = readSync(fd, buf, 0, buf.length, null); n > 0; n = readSync(fd, buf, 0, buf.length, null)) hash.update(buf.subarray(0, n));
   } finally {
     closeSync(fd);
   }
+  return hash.digest("hex").slice(0, 16);
 }
 
 function* walk(root, dir, skipDirs) {
@@ -131,31 +214,32 @@ function* walk(root, dir, skipDirs) {
     const full = join(dir, entry.name);
     const rel = relative(root, full).split(sep).join("/");
     if (entry.isDirectory()) {
-      if (entry.name !== ".git" && !skipDirs.has(rel)) yield* walk(root, full, skipDirs);
+      if (rel !== ".git" && !skipDirs.has(rel)) yield* walk(root, full, skipDirs);
     } else if (entry.isFile()) yield { full, rel };
   }
 }
 
 /**
  * Scan every regular file under `root` without git. Symlinks are not followed. `skip` is a list of
- * directories relative to root (for example dependency_paths) that are not entered; .git never is.
- * Returns { findings, skipped: [{ path, reason }], scanned }.
+ * directories relative to root (the project's dependency_paths) that are not entered; only the root .git
+ * is skipped besides them. Returns { findings, scanned }.
  */
 export function scanTree(root, options = {}) {
   const allow = options.allow ?? [];
   const skipDirs = new Set((options.skip ?? []).map((p) => p.replace(/\/+$/, "")));
   const findings = [];
-  const skipped = [];
   let scanned = 0;
   for (const { full, rel } of walk(root, root, skipDirs)) {
-    if (lstatSync(full).size > MAX_FILE_BYTES) skipped.push({ path: rel, reason: `larger than ${MAX_FILE_BYTES} bytes` });
-    else if (looksBinary(full)) skipped.push({ path: rel, reason: "binary" });
-    else {
-      scanned += 1;
-      findings.push(...scanText(readFileSync(full, "utf8"), { path: rel, allow }));
+    scanned += 1;
+    if (lstatSync(full).size > MAX_FILE_BYTES) {
+      const fp = hashFile(full);
+      if (!isAllowed(FILE_RULE, fp, rel, allow)) findings.push({ rule: FILE_RULE, path: redactPath(rel), line: 0, fingerprint: fp });
+      continue;
     }
+    const { text, prefixOnly } = decode(readFileSync(full));
+    findings.push(...scan(text, rel, allow, prefixOnly));
   }
-  return { findings, skipped, scanned };
+  return { findings, scanned };
 }
 
 export function formatFinding(f) {
@@ -173,10 +257,9 @@ function main(argv) {
       return 2;
     }
   }
-  const { findings, skipped, scanned } = scanTree(root, { allow });
-  for (const s of skipped) process.stdout.write(`skipped ${s.path} (${s.reason})\n`);
+  const { findings, scanned } = scanTree(root, { allow });
   for (const f of findings) process.stdout.write(`${formatFinding(f)}\n`);
-  process.stdout.write(`secret-scan: ${scanned} files scanned, ${findings.length} findings, ${skipped.length} skipped\n`);
+  process.stdout.write(`secret-scan: ${scanned} files scanned, ${findings.length} findings\n`);
   return findings.length === 0 ? 0 : 1;
 }
 

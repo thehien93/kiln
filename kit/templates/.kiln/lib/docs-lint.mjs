@@ -5,7 +5,8 @@
 //                    does not exist (anchors are not checked; http(s), mailto and absolute links are ignored)
 //   not-in-index     a file under docs/ that docs/index.md does not link to
 //   agents-too-long  AGENTS.md has more than MAX_AGENTS_LINES lines
-// A missing AGENTS.md or docs/index.md is reported too (missing-file).
+// A missing AGENTS.md or docs/index.md is reported too (missing-file), and so is an AGENTS.md that is not a
+// regular file (not-regular-file). Links inside HTML comments are ignored; a link target may contain spaces.
 
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -29,14 +30,19 @@ function listFiles(dir) {
 export function extractLinks(markdown) {
   const links = [];
   let fenced = false;
-  for (const raw of markdown.split("\n")) {
+  // A link inside an HTML comment is invisible to a reader: it neither counts nor can be broken.
+  const visible = markdown.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, " "));
+  for (const raw of visible.split("\n")) {
     if (/^\s*(```|~~~)/.test(raw)) {
       fenced = !fenced;
       continue;
     }
     if (fenced) continue;
     const line = raw.replace(/`[^`]*`/g, "");
-    for (const m of line.matchAll(/\]\(\s*(?:<([^>]*)>|([^)\s]+))(?:\s+["'][^)]*)?\)/g)) links.push(m[1] ?? m[2]);
+    // A target may contain spaces (checked as written); a trailing "title" is not part of it.
+    for (const m of line.matchAll(/\]\(\s*(?:<([^>]*)>|([^)]*?))(?:\s+["'][^)]*)?\s*\)/g)) {
+      if ((m[1] ?? m[2]) !== "") links.push(m[1] ?? m[2]);
+    }
     const def = /^\s{0,3}\[[^\]]+\]:\s*(?:<([^>]*)>|(\S+))/.exec(line);
     if (def) links.push(def[1] ?? def[2]);
   }
@@ -88,6 +94,10 @@ function lintAgents(root, problems) {
   const file = join(root, "AGENTS.md");
   if (!existsSync(file)) {
     problems.push({ rule: "missing-file", path: "AGENTS.md", message: "AGENTS.md is missing" });
+    return;
+  }
+  if (!lstatSync(file).isFile()) {
+    problems.push({ rule: "not-regular-file", path: "AGENTS.md", message: "AGENTS.md must be a regular file, not a symlink or directory" });
     return;
   }
   const lines = readFileSync(file, "utf8").replace(/\n$/, "").split("\n").length;
