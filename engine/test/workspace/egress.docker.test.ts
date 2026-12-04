@@ -35,6 +35,23 @@ s.on("connect", () => { console.log("connected"); process.exit(0); });
 s.on("timeout", () => { console.log("timeout"); process.exit(0); });
 s.on("error", (e) => { console.log("error " + e.code); process.exit(0); });`;
 
+// Run in a plain bridge container: try the bridge gateway and the host-gateway name, print outcomes as JSON.
+const CONTROL = `
+const net = require("node:net"), dns = require("node:dns");
+const [gw, port] = process.argv.slice(1);
+const out = {};
+const tryOne = (h) => new Promise((res) => {
+  const s = net.connect({ host: h, port: Number(port), timeout: 4000 });
+  s.on("connect", () => { out[h] = "connected"; s.destroy(); res(); });
+  s.on("timeout", () => { out[h] = "timeout"; s.destroy(); res(); });
+  s.on("error", (e) => { out[h] = "error " + e.code; res(); });
+});
+dns.lookup("host.docker.internal", async (e, ip) => {
+  await tryOne(gw);
+  if (!e) await tryOne(ip);
+  console.log(JSON.stringify(out));
+});`;
+
 let t: TestEnv;
 let project: string;
 let slot: Slot;
@@ -108,16 +125,22 @@ describe("egress allowlist (spec 7.4, I1)", () => {
         const inSlot = new net.BlockList();
         inSlot.addSubnet(base, Number(bits), "ipv4");
         const mine = Object.values(os.networkInterfaces()).flat().map((i) => i?.address ?? "");
-        // Linux only: OrbStack on macOS puts its own routing address in the subnet; the connects below cover it.
+        // Linux only. On macOS (OrbStack) the host reports an address inside this subnet that is not a
+        // container-reachable interface (cause not investigated); there the connects below are the check.
         if (process.platform === "linux") assert.deepEqual(mine.filter((a) => net.isIPv4(a) && inSlot.check(a, "ipv4")), [], "the host holds no address inside the slot network");
       }
       assert.ok(targets.length >= 2, `gateways: ${targets}`);
+      // Control, asserted: a container on the plain bridge DOES reach this very listener, by the bridge
+      // gateway or by host.docker.internal (host-gateway). Without it "the runner cannot connect" proves nothing.
+      const ctl = JSON.parse(await docker(["run", "--rm", "--label", `kiln.test=${t.id}`, "--network", "bridge", "--add-host", "host.docker.internal:host-gateway",
+        "--entrypoint", "node", t.image, "-e", CONTROL, (await gw("bridge"))[0] ?? "", port])) as Record<string, string>;
+      console.log(`control (plain bridge container): ${JSON.stringify(ctl)}`);
+      const reached = Object.entries(ctl).filter(([, v]) => v === "connected").map(([k]) => k);
+      assert.ok(reached.length > 0, `control: a plain bridge container must reach the listener (${JSON.stringify(ctl)})`);
       const results: string[] = [];
-      for (const host of targets) results.push(`${host} -> ${await node(DIRECT, host, port)}`);
+      for (const host of [...new Set([...targets, ...reached])]) results.push(`${host} -> ${await node(DIRECT, host, port)}`);
       console.log(`runner to host listener: ${results.join("; ")}`);
-      assert.deepEqual(results.filter((r) => r.endsWith("connected")), [], "the runner must not reach the host");
-      const control = await docker(["run", "--rm", "--label", `kiln.test=${t.id}`, "--network", "bridge", "--entrypoint", "node", t.image, "-e", DIRECT, (await gw("bridge"))[0] ?? "", port]).catch((e: Error) => e.message);
-      console.log(`control (plain bridge container -> host listener at the bridge gateway): ${control}`);
+      assert.deepEqual(results.filter((r) => r.endsWith("connected")), [], "the runner must not reach the host, also not at the addresses the control reached");
     } finally { server.close(); }
   });
 

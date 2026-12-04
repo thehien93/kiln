@@ -1,3 +1,5 @@
+import { redact } from "./env.ts";
+
 // Every error of the workspace module carries a stable string `code`. Messages never contain
 // slot env values: they are redacted before an error is built (see redact in env.ts).
 export class WorkspaceError extends Error {
@@ -66,9 +68,24 @@ export class ProxyStartError extends WorkspaceError {
   }
 }
 
-/** A stream callback of an exec threw. The runner was killed. */
+/** A stream callback of an exec threw. The runner was killed. The callback's message is redacted. */
 export class ExecCallbackError extends WorkspaceError {
-  constructor(cause: unknown) {
-    super("EXEC_CALLBACK_FAILED", `output callback threw: ${cause instanceof Error ? cause.message : String(cause)}`);
+  constructor(cause: unknown, secrets: readonly string[] = []) {
+    const text = cause instanceof Error ? cause.message : String(cause);
+    super("EXEC_CALLBACK_FAILED", `output callback threw: ${redact(text, secrets).slice(0, 500)}`);
+  }
+}
+
+/** The slot already has resources (a live slot, or leftovers: destroy it first). Nothing was touched. */
+export class SlotExistsError extends WorkspaceError {
+  constructor(key: string) {
+    super("SLOT_EXISTS", `slot ${key} already exists; destroy it first`);
+  }
+}
+
+/** A container, network or volume has the slot's name but not its labels. It is never reused. */
+export class SlotNameConflictError extends WorkspaceError {
+  constructor(what: string) {
+    super("SLOT_NAME_CONFLICT", `${what} has the name of this slot but is not labelled for it; refusing to use or remove it`);
   }
 }

@@ -6,6 +6,8 @@ export interface RunOptions {
   /** docker binary; tests point this at a fake. */
   bin?: string;
   stdin?: Buffer | string;
+  /** Open fd handed to the client as its fd 3, for --env-file /dev/fd/3. The caller closes it. */
+  fd3?: number;
   timeoutMs?: number;
   /** Limit for stdout and for stderr separately. Past it the client is killed and `truncated` is set. */
   maxOutputBytes?: number;
@@ -41,21 +43,21 @@ export function dockerEnv(): Record<string, string> {
 export function runDocker(args: readonly string[], opts: RunOptions = {}): Promise<RunResult> {
   const limit = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   return new Promise((resolve, reject) => {
-    const child = spawn(opts.bin ?? "docker", [...args], { env: dockerEnv(), stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn(opts.bin ?? "docker", [...args], { env: dockerEnv(), stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", ...(opts.fd3 === undefined ? [] : [opts.fd3])] });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     const size = { out: 0, err: 0 };
     let timedOut = false;
     let truncated = false;
     let failure: unknown;
-    const stop = (): void => { child.kill("SIGKILL"); };
+    const stop = (): void => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); };
     const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
     const collect = (kind: "out" | "err", chunks: Buffer[], cb?: (c: Buffer) => void) => (chunk: Buffer): void => {
       if (truncated || failure !== undefined) return;
       size[kind] += chunk.length;
       if (size[kind] > limit) { truncated = true; stop(); return; }
       chunks.push(chunk);
-      try { cb?.(chunk); } catch (e) { failure = new ExecCallbackError(e); stop(); }
+      try { cb?.(chunk); } catch (e) { failure = new ExecCallbackError(e, opts.secrets ?? []); stop(); }
     };
     child.stdout?.on("data", collect("out", out, opts.onStdout));
     child.stderr?.on("data", collect("err", err, opts.onStderr));

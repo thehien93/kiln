@@ -1,11 +1,11 @@
-import { realpath, stat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
 import { connectNetwork, createContainer, RUNNER_UID, startContainer } from "./container.ts";
 import type { ContainerHandle, Limits } from "./container.ts";
-import { docker } from "./docker-cli.ts";
+import { docker, runDocker } from "./docker-cli.ts";
 import { secretsOf, validateEnv } from "./env.ts";
-import { InvalidSpecError, ProxyStartError, SlotCreateError, SlotDestroyError } from "./errors.ts";
+import { InvalidSpecError, ProxyStartError, SlotCreateError, SlotDestroyError, SlotExistsError, SlotNameConflictError } from "./errors.ts";
 import { ensureRunnerImage } from "./image.ts";
+import { withKeyLock } from "./lock.ts";
+import { bareRepoDir } from "./mirror.ts";
 
 const ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const ALLOW = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?:\d{1,5}$/;
@@ -93,30 +93,29 @@ async function waitProxy(slot: Slot): Promise<void> {
   throw new ProxyStartError(`egress proxy of ${slot.key} did not start within 20 s`);
 }
 
-async function mirrorDir(path: string): Promise<string> {
-  if (!isAbsolute(path)) throw new InvalidSpecError("mirrorPath must be absolute");
-  const real = await realpath(path).catch(() => {
-    throw new InvalidSpecError(`mirrorPath does not exist: ${path}`);
-  });
-  if (!(await stat(real)).isDirectory()) throw new InvalidSpecError("mirrorPath must be a directory");
-  return real;
+/** What one createSlot call made, by id. Cleanup after a failure removes exactly this and nothing else. */
+interface Made {
+  containers: string[];
+  networks: string[];
+  volume?: string;
 }
 
-async function startProxy(slot: Slot, image: string, allow: string[], labels: Record<string, string>, bin?: string): Promise<void> {
-  await createContainer({
+async function startProxy(slot: Slot, image: string, allow: string[], labels: Record<string, string>, made: Made, bin?: string): Promise<void> {
+  const proxy = await createContainer({
     name: slot.proxy.name, image, labels, network: slot.network, networkAlias: "proxy", bin,
     env: { ALLOW: allow.join(","), PORT: String(PROXY_PORT) }, user: String(RUNNER_UID),
     limits: { memory: "256m", pids: 128, cpus: 0.5 }, entrypoint: "node", command: ["/opt/kiln/egress-proxy.ts"],
   });
+  made.containers.push(proxy.id ?? slot.proxy.name);
   await connectNetwork(slot.proxy, slot.egressNetwork);
   await startContainer(slot.proxy);
   await waitProxy(slot);
 }
 
-async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>): Promise<void> {
+async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>, made: Made): Promise<void> {
   const proxyUrl = `http://proxy:${PROXY_PORT}`;
   const noProxy = "localhost,127.0.0.1";
-  await createContainer({
+  const runner = await createContainer({
     name: slot.runner.name, image, labels, network: slot.network, bin: opts.bin,
     env: { ...opts.env, HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, https_proxy: proxyUrl, http_proxy: proxyUrl, NO_PROXY: noProxy, no_proxy: noProxy },
     user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/work", limits: opts.limits, command: ["sleep", "infinity"],
@@ -126,35 +125,83 @@ async function startRunner(slot: Slot, image: string, mirror: string, opts: Slot
     ],
     tmpfs: [{ target: "/home/kiln", sizeMb: 256, uid: RUNNER_UID }, { target: "/tmp", sizeMb: 512, uid: RUNNER_UID }],
   });
+  made.containers.push(runner.id ?? slot.runner.name);
   await startContainer(slot.runner);
+}
+
+async function exists(kind: "container" | "volume" | "network", ref: string, bin?: string): Promise<boolean> {
+  return (await runDocker([kind, "inspect", "--format", "{{.Name}}", ref], { bin })).exitCode === 0;
+}
+
+/** Create the claim network. If that fails because the name is taken, say whose it is and touch nothing. */
+async function claim(slot: Slot, args: string[], bin?: string): Promise<string> {
+  try {
+    return await docker(["network", "create", ...args, slot.network], { bin });
+  } catch (e) {
+    const r = await runDocker(["network", "inspect", "--format", '{{index .Labels "kiln.slot"}}', slot.network], { bin });
+    if (r.exitCode !== 0) throw e;
+    if (r.stdout.toString().trim() === slot.key) throw new SlotExistsError(slot.key);
+    throw new SlotNameConflictError(`network ${slot.network}`);
+  }
+}
+
+async function removeMade(made: Made, bin?: string): Promise<boolean> {
+  let ok = true;
+  const rm = async (args: string[]): Promise<void> => { await docker(args, { bin }).catch(() => { ok = false; }); };
+  for (const id of made.containers) await rm(["rm", "-f", "--volumes", id]);
+  for (const id of made.networks) await rm(["network", "rm", id]);
+  if (made.volume) await rm(["volume", "rm", "--force", made.volume]);
+  return ok;
+}
+
+/** Every part must still exist and both containers must run. A destroy from another process can take parts away. */
+async function verifyParts(made: Made, bin?: string): Promise<void> {
+  const state = async (id: string): Promise<string> => (await runDocker(["inspect", "--format", "{{.State.Running}}", id], { bin })).stdout.toString().trim();
+  for (const id of made.containers) if ((await state(id)) !== "true") throw new Error(`container ${id} is gone or stopped`);
+  for (const id of made.networks) if (!(await exists("network", id, bin))) throw new Error(`network ${id} is gone`);
+  if (made.volume && !(await exists("volume", made.volume, bin))) throw new Error(`volume ${made.volume} is gone`);
 }
 
 /**
  * Create the slot: an --internal network, an egress network, a work volume, the egress proxy
  * (own container, on both networks) and the runner (internal network only, mirror.git read-only).
- * On any failure everything created so far is removed again.
+ *
+ * The internal network is the claim: Docker creates a name once, so of two concurrent calls for the same
+ * slot exactly one proceeds and the other throws SLOT_EXISTS before touching anything. On a failure only
+ * what this call created is removed, by id. Creates and destroys of one slot are serialized inside the
+ * process; across processes the engine's task lock (one engine owns a slot at a time) is what covers it.
+ * Before it returns, every part is checked by id again.
  */
-export async function createSlot(opts: SlotOptions): Promise<Slot> {
+export function createSlot(opts: SlotOptions): Promise<Slot> {
   check(opts);
+  return withKeyLock(`${opts.projectId}.${opts.slotId}`, () => createLocked(opts));
+}
+
+async function createLocked(opts: SlotOptions): Promise<Slot> {
   validateEnv(opts.env);
   const allow = normalizeAllowlist(opts.allowlist);
-  const mirror = await mirrorDir(opts.mirrorPath);
+  const mirror = await bareRepoDir(opts.mirrorPath);
   const slot = openSlot(opts.projectId, opts.slotId, { bin: opts.bin, env: opts.env, labels: opts.labels });
   const image = opts.image ?? (await ensureRunnerImage({ bin: opts.bin, labels: opts.labels }));
   const lab = (role: string): Record<string, string> => ({ ...slot.labels, "kiln.role": role });
   const labelArgs = (role: string): string[] => Object.entries(lab(role)).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
-  const o = { bin: opts.bin };
+  const made: Made = { containers: [], networks: [] };
+  const bin = opts.bin;
+  made.networks.push(await claim(slot, ["--internal", "-o", "com.docker.network.bridge.inhibit_ipv4=true", ...labelArgs("net")], bin));
   try {
-    await docker(["network", "create", "--internal", "-o", "com.docker.network.bridge.inhibit_ipv4=true", ...labelArgs("net"), slot.network], o);
-    await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], o);
-    await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], o);
-    await startProxy(slot, image, allow, lab("proxy"), opts.bin);
-    await startRunner(slot, image, mirror, opts, lab("runner"));
+    for (const [kind, name] of [["container", slot.proxy.name], ["container", slot.runner.name], ["volume", slot.workVolume], ["network", slot.egressNetwork]] as const) {
+      if (await exists(kind, name, bin)) throw new SlotNameConflictError(`${kind} ${name}`);
+    }
+    made.networks.push(await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], { bin }));
+    await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], { bin });
+    made.volume = slot.workVolume;
+    await startProxy(slot, image, allow, lab("proxy"), made, bin);
+    await startRunner(slot, image, mirror, opts, lab("runner"), made);
+    await verifyParts(made, bin);
   } catch (e) {
-    let cleanupFailed = false;
-    await destroySlot(opts.projectId, opts.slotId, { bin: opts.bin }).catch(() => { cleanupFailed = true; });
-    const msg = e instanceof Error ? e.message : String(e);
-    throw new SlotCreateError(`creating slot ${slot.key} failed: ${msg}`, cleanupFailed);
+    const cleaned = await removeMade(made, bin);
+    if (e instanceof SlotNameConflictError) throw e;
+    throw new SlotCreateError(`creating slot ${slot.key} failed: ${e instanceof Error ? e.message : String(e)}`, !cleaned);
   }
   return slot;
 }
@@ -167,16 +214,21 @@ function labelFilter(key: string): string[] {
   return ["--filter", `label=kiln.slot=${key}`];
 }
 
-/** Remove every container, network and volume labelled for the slot. Safe to call twice or for a slot that never existed. */
-export async function destroySlot(projectId: string, slotId: string, opts: { bin?: string } = {}): Promise<void> {
+/**
+ * Remove every container, network and volume labelled for the slot, by id. Safe to call twice or for a
+ * slot that never existed. Things that only share the slot's name, without its labels, are not touched.
+ * Serialized with createSlot for the same slot.
+ */
+export function destroySlot(projectId: string, slotId: string, opts: { bin?: string } = {}): Promise<void> {
   check({ projectId, slotId });
+  return withKeyLock(`${projectId}.${slotId}`, () => destroyLocked(projectId, slotId, opts));
+}
+
+async function destroyLocked(projectId: string, slotId: string, opts: { bin?: string }): Promise<void> {
   const key = `${projectId}.${slotId}`;
   const f = labelFilter(key);
   const o = { bin: opts.bin };
-  const errors: string[] = [];
-  const attempt = async (args: string[]): Promise<void> => {
-    await docker(args, o).catch((e: unknown) => { errors.push(e instanceof Error ? e.message : String(e)); });
-  };
+  const attempt = async (args: string[]): Promise<void> => { await docker(args, o).catch(() => {}); };
   for (const id of await ids(["ps", "-aq", ...f], opts.bin)) await attempt(["rm", "-f", "--volumes", id]);
   for (const id of await ids(["network", "ls", "-q", ...f], opts.bin)) await attempt(["network", "rm", id]);
   for (const name of await ids(["volume", "ls", "-q", ...f], opts.bin)) await attempt(["volume", "rm", "--force", name]);

@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { docker } from "./docker-cli.ts";
-import { secretsOf, validateEnv, withEnvFile } from "./env.ts";
+import { closeSync } from "node:fs";
+import { ENV_FILE_FD_PATH, openEnvFd, secretsOf } from "./env.ts";
 import { InvalidSpecError } from "./errors.ts";
 
 export const RUNNER_UID = 10001;
@@ -52,9 +53,18 @@ export interface ContainerSpec {
 /** What exec, kill and remove need to talk to a container. */
 export interface ContainerHandle {
   name: string;
+  /** Id docker returned from create (absent for handles rebuilt from a name). */
+  id?: string;
   bin?: string;
   /** Env values to scrub from error text. */
   secrets: readonly string[];
+}
+
+function checkLimits(l: Limits): void {
+  const bad = (what: string): never => { throw new InvalidSpecError(`limit ${what} must be a positive finite value (no zero, negative or unlimited)`); };
+  if (!/^[1-9][0-9]*[bkmg]?$/i.test(String(l.memory))) bad("memory");
+  if (!Number.isInteger(l.pids) || l.pids < 1 || l.pids > 4_194_304) bad("pids");
+  if (!Number.isFinite(l.cpus) || l.cpus <= 0 || l.cpus > 1024) bad("cpus");
 }
 
 const BAD_PATH = /[,"\n\r\0]/;
@@ -69,8 +79,9 @@ function checkMount(m: Mount): void {
   }
 }
 
-export function createArgs(spec: ContainerSpec, envFile: string | undefined): string[] {
+export function createArgs(spec: ContainerSpec, hasEnv: boolean): string[] {
   const limits = { ...DEFAULT_LIMITS, ...spec.limits };
+  checkLimits(limits);
   for (const m of spec.mounts ?? []) checkMount(m);
   const args = ["create", "--name", spec.name, "--init", "--restart", "no", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
     "--read-only", "--memory", limits.memory, "--memory-swap", limits.memory, "--pids-limit", String(limits.pids), "--cpus", String(limits.cpus),
@@ -86,19 +97,23 @@ export function createArgs(spec: ContainerSpec, envFile: string | undefined): st
   }
   if (spec.user) args.push("--user", spec.user);
   if (spec.workdir) args.push("--workdir", spec.workdir);
-  if (envFile) args.push("--env-file", envFile);
+  if (hasEnv) args.push("--env-file", ENV_FILE_FD_PATH);
   if (spec.entrypoint) args.push("--entrypoint", spec.entrypoint);
   args.push(spec.image, ...(spec.command ?? []));
   return args;
 }
 
-/** Create (not start) a container. Returns its handle. */
+/** Create (not start) a container. Returns its handle, with the id docker gave it. */
 export async function createContainer(spec: ContainerSpec): Promise<ContainerHandle> {
   const env = spec.env ?? {};
-  validateEnv(env);
+  const fd3 = openEnvFd(env);
   const secrets = secretsOf(env);
-  await withEnvFile(env, (file) => docker(createArgs(spec, file), { bin: spec.bin, secrets }));
-  return { name: spec.name, bin: spec.bin, secrets };
+  try {
+    const id = await docker(createArgs(spec, fd3 !== undefined), { bin: spec.bin, secrets, fd3 });
+    return { name: spec.name, id, bin: spec.bin, secrets };
+  } finally {
+    if (fd3 !== undefined) closeSync(fd3);
+  }
 }
 
 export async function startContainer(c: ContainerHandle): Promise<void> {
