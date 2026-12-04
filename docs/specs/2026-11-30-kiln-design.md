@@ -293,7 +293,7 @@ Quy tắc:
 | RUNNING[*] | crash/stall/timeout | RUNNING[*] (crash handoff; run rebase làm lại từ đầu, §5.5) | infra+1 |
 | RUNNING[rebase] | handoff `done`, engine `rebase --continue` xong và rebase đã hoàn tất (§5.5) | VERIFYING | — |
 | RUNNING[rebase] | handoff `done`, engine `rebase --continue` gặp conflict ở commit **kế tiếp** | RUNNING[rebase] (run mới, cùng workspace, chỉ giải conflict mới) | — (có tiến triển: mỗi lần qua ít nhất một commit) |
-| RUNNING[rebase] | handoff `partial`/`replan`, hoặc `done` mà file vẫn còn conflict marker, hoặc rebase xong mà thiếu commit (§5.5) | RUNNING[rebase] làm lại từ đầu (§5.5) | attempts+1 |
+| RUNNING[rebase] | handoff `partial`/`replan`, hoặc `done` mà file vẫn còn conflict marker, hoặc rebase xong mà thiếu commit (§5.5), hoặc agent đã đổi HEAD/trạng thái rebase (§5.5) | RUNNING[rebase] làm lại từ đầu (§5.5) | attempts+1 |
 | PREPARING / VERIFYING / EVALUATING | lỗi hạ tầng: không tạo được container/checkout, container chết trước khi có exit code của `verify`, evaluator crash/stall/timeout hoặc verdict không qua schema, engine khởi động lại giữa chừng | **cùng state**, làm lại từ đầu bằng container mới (backoff §4.3) — không bao giờ coi là `fail`/`reject` | infra+1 (spawn lại evaluator vẫn reserve một run) |
 | MERGE_QUEUED | lỗi hạ tầng như trên, hoặc engine khởi động lại giữa lap (merge API đã thành công thì PR-sync ghi MERGED trước) | MERGE_QUEUED (làm lại từ đầu lap) | infra+1, không tính lap |
 | VERIFYING / MERGE_QUEUED | `verify` chạy quá `stage_timeout_min` (test của PR có thể treo) | như verify fail: RUNNING[implement] với finding "timeout" | attempts+1 |
