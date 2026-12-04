@@ -68,7 +68,7 @@ function base64Chunks(secret: string): string[] {
   return out;
 }
 
-const HEADER_VALUE_RE = /^[^:\s]+:\s*(Basic|Bearer)\s+(\S+)$/i;
+const HEADER_VALUE_RE = /^[^:\s]+:\s*(Basic|Bearer|token)\s+(\S+)\s*$/i;
 
 /** The secrets inside one env value. A whole auth header also yields its credential and, for Basic, the decoded token. */
 function secretsIn(value: string): string[] {

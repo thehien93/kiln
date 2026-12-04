@@ -135,8 +135,6 @@ function storeInvalid(d: Dossier, input: string | Uint8Array, runId: string, run
       2,
     )}\n`,
   );
-  const stored = listDir(d.root, ["evidence", runDir]).filter((e) => e.name.startsWith(INVALID_HANDOFF_PREFIX)).length;
-  if (stored >= MAX_INVALID_PER_RUN) return { valid: false, runId, evidencePath: null, checksum: sha256(bytes), issues };
   for (let n = 1; n <= MAX_INVALID_PER_RUN; n++) {
     const name = `${INVALID_HANDOFF_PREFIX}${pad(n)}.json`;
     try {

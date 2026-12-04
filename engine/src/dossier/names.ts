@@ -58,6 +58,16 @@ export function checkSegment(segment: string): string {
   return segment;
 }
 
+const OS_NOISE_NAMES = new Set([".DS_Store", ".localized", "Icon\r"]);
+
+/**
+ * Files the OS or Finder creates in a folder the owner merely opened. Callers pass only REGULAR files here:
+ * a symlink or directory with one of these names is still foreign and must stay visible.
+ */
+export function isOsNoiseName(name: string): boolean {
+  return OS_NOISE_NAMES.has(name) || name.startsWith("._");
+}
+
 /** A caller-chosen evidence file name. Hidden names are refused: they are reserved for temp files. */
 export function checkEvidenceName(name: string): string {
   checkSegment(name);

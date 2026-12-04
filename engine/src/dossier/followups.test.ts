@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   DossierError, MAX_EVIDENCE_FILES_PER_RUN, MAX_INVALID_PER_RUN, healJournal, initDossier, listHandoffNumbers, readJournal, storeEvidence,
-  storeHandoff, taskDirName,
+  snapshotDossier, storeHandoff, taskDirName, verifyDossier,
 } from "./index.ts";
 import { TASK_YAML, handoff, makeDossier } from "./fixtures.ts";
 
@@ -88,4 +88,45 @@ test("a task id is limited by its encoded folder name, so every accepted id can 
   assert.equal(taskDirName(ok).length, 199);
   assert.equal(initDossier(home, "p", TASK_YAML.replace("wedding-invite#142", ok)).dossier.taskId, ok);
   assert.equal(code(() => taskDirName(`p#${"A".repeat(99)}`)), "bad_name");
+});
+
+const NOISE = [".DS_Store", ".localized", "Icon\r", "._001-plan.json", "._anything"];
+
+test("Finder litter in the dossier folders is ignored by handoffs, evidence limits and the checksum", () => {
+  const { dossier: d } = makeDossier();
+  const before = snapshotDossier(d);
+  for (const dir of ["", "handoffs", "evidence", "brief"]) for (const n of NOISE) writeFileSync(join(d.root, dir, n), "x");
+  mkdirSync(join(d.root, "evidence", "run-r-1"));
+  for (const n of NOISE) writeFileSync(join(d.root, "evidence", "run-r-1", n), "x");
+  const r = storeHandoff(d, JSON.stringify(handoff("r-1")), { runId: "r-1" });
+  assert.ok(r.valid && r.number === 1);
+  assert.deepEqual(listHandoffNumbers(d).map((h) => h.number), [1]);
+  const bad = storeHandoff(d, "garbage", { runId: "r-1" });
+  assert.ok(!bad.valid && bad.evidencePath?.endsWith("invalid-handoff-001.json") === true);
+  // all 64 evidence slots stay usable: the litter does not count against the limit
+  for (let i = 0; i < MAX_EVIDENCE_FILES_PER_RUN; i++) storeEvidence(d, "r-1", `f${i}`, "x");
+  assert.equal(code(() => storeEvidence(d, "r-1", "over", "x")), "too_large");
+  const diff = verifyDossier(d, before);
+  assert.ok(!diff.added.some((p) => NOISE.some((n) => p.endsWith(n))), JSON.stringify(diff.added));
+  // a dossier that only gained litter is intact
+  const clean = makeDossier().dossier;
+  const snap = snapshotDossier(clean);
+  writeFileSync(join(clean.root, "handoffs", ".DS_Store"), "x");
+  writeFileSync(join(clean.root, "Icon\r"), "x");
+  assert.equal(verifyDossier(clean, snap).intact, true);
+});
+
+test("an ignored name does not hide a symlink or directory, and look-alikes of handoffs stay errors", () => {
+  const makers = [
+    (dir: string) => symlinkSync("/etc/hostname", join(dir, ".DS_Store")),
+    (dir: string) => symlinkSync("/etc/hostname", join(dir, "._x")),
+    (dir: string) => mkdirSync(join(dir, ".localized")),
+    (dir: string) => mkdirSync(join(dir, "Icon\r")),
+    (dir: string) => symlinkSync("/etc/hostname", join(dir, "002.claim")),
+  ];
+  for (const make of makers) {
+    const { dossier: d } = makeDossier();
+    make(join(d.root, "handoffs"));
+    assert.equal(code(() => listHandoffNumbers(d)), "corrupt");
+  }
 });
