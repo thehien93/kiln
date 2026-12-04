@@ -44,7 +44,7 @@ export type BriefReport = {
   requiredTokens: number;
   cut: CutItem[];
   /** How much of the cut note survived: it is shortened, then dropped, before items 1 to 3 would be touched. */
-  noteLevel: NoteLevel;
+  noteLevel: NoteLevel | "none";
   /** Entries beyond the per-list caps, never considered (newest first). Not part of `cut`. */
   omitted: { learned: number; lessons: number; pointers: number };
   /** Kinds of text clipped to a field limit (not cut by budget): learned, verify, handoff, lesson. */
@@ -141,19 +141,20 @@ function searchCuts(parts: Parts, budget: number, note: NoteLevel): Fit | null {
 
 /**
  * Pick the fullest brief that fits: no cut, else the fewest whole-entry cuts (7 up to 4) with the full note, else
- * with the short note, else every cuttable entry gone and no note. The last step needs only items 1 to 3 to fit,
+ * with the short note, else every cuttable entry gone with only the fixed one-line note. That last step is items 1 to 3
+ * plus the fixed line,
  * which is also exactly what `requiredTokens` measures, so a budget that fits items 1 to 3 never fails.
  */
 function fit(parts: Parts, budget: number): { fit: Fit; requiredTokens: number } | { requiredTokens: number } {
   const none = keptAfter(parts, totalEntries(parts));
-  const requiredText = renderBrief(parts, none, "none");
+  const requiredText = renderBrief(parts, none, "fixed");
   const requiredTokens = estimateTokens(requiredText);
   if (requiredTokens > budget) return { requiredTokens };
   const whole = keptAfter(parts, 0);
-  const all = renderBrief(parts, whole, "none");
-  if (estimateTokens(all) <= budget) return { fit: { text: all, kept: whole, note: "none" }, requiredTokens };
+  const all = renderBrief(parts, whole, "fixed");
+  if (estimateTokens(all) <= budget) return { fit: { text: all, kept: whole, note: "fixed" }, requiredTokens };
   const found = searchCuts(parts, budget, "full") ?? searchCuts(parts, budget, "short");
-  return { fit: found ?? { text: requiredText, kept: none, note: "none" }, requiredTokens };
+  return { fit: found ?? { text: requiredText, kept: none, note: "fixed" }, requiredTokens };
 }
 
 /**
@@ -179,7 +180,7 @@ export function buildBrief(input: BriefInput): BriefResult {
   return {
     ok: true, text,
     report: {
-      budgetTokens: budget, estimatedTokens: estimateTokens(text), requiredTokens: r.requiredTokens, cut: cutItems(parts, kept), noteLevel: note,
+      budgetTokens: budget, estimatedTokens: estimateTokens(text), requiredTokens: r.requiredTokens, cut: cutItems(parts, kept), noteLevel: cutItems(parts, kept).length === 0 ? "none" : note,
       omitted: report.omitted, truncated: [...parts.truncated].sort(), droppedPointers: report.droppedPointers,
     },
   };

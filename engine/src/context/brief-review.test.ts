@@ -31,12 +31,12 @@ test("every budget from the size of items 1 to 3 up to +150 gives a brief that f
   assert.equal(below.error.requiredTokens, required);
 });
 
-test("the cut note is shortened, then dropped, before the brief fails", () => {
+test("the cut note is shortened to a fixed line, never dropped, before the brief fails", () => {
   const i = withLearned(12);
   const required = ok({ ...i, budgetTokens: 100000 }).report.requiredTokens;
   const levels = new Set<string>();
   for (let b = required; b <= required + 250; b++) levels.add(ok({ ...i, budgetTokens: b }).report.noteLevel);
-  assert.ok(levels.has("full") && (levels.has("short") || levels.has("none")), [...levels].join());
+  assert.ok(levels.has("full") && (levels.has("short") || levels.has("fixed")), [...levels].join());
 });
 
 test("the token estimate counts dense ASCII at about one token per character", () => {
@@ -105,6 +105,27 @@ test("cutting is linear: thousands of entries are capped, bisected and reported,
   assert.ok(r.report.estimatedTokens <= 1500);
   const many = input({ lessons: Array.from({ length: 120 }, (_, n) => ({ path: `brain/l${String(n).padStart(3, "0")}.md`, text: "t" })) });
   assert.equal(ok(many).report.omitted.lessons, 70);
+});
+
+test("whenever something was cut, the brief says so, even at the smallest budget that fits", () => {
+  const i = withLearned(12);
+  const full = ok({ ...i, budgetTokens: 100000 });
+  const required = full.report.requiredTokens;
+  assert.equal(full.report.noteLevel, "none");
+  assert.ok(!full.text.includes("Cut for the token budget"));
+  for (let b = required; b < full.report.estimatedTokens; b++) {
+    const r = ok({ ...i, budgetTokens: b });
+    assert.ok(r.report.cut.length > 0);
+    assert.match(r.text, /Cut for the token budget/, `budget ${b}`);
+  }
+  const tightest = ok({ ...i, budgetTokens: required });
+  assert.equal(tightest.report.noteLevel, "fixed");
+  assert.match(tightest.text, /Absence does not mean none\./);
+});
+
+test("nothing cuttable means no note", () => {
+  const r = ok({ ...input({ knowledgeIndex: undefined }), budgetTokens: 100000 });
+  assert.equal(r.report.noteLevel, "none");
 });
 
 test("repo paths may contain single spaces", () => {

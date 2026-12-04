@@ -4,7 +4,7 @@ import { fence, sanitize } from "./fence.ts";
 import { progressJson, renderHandoff } from "./sections.ts";
 
 export type CutItem = { item: 4 | 5 | 6 | 7; name: string; dropped: number; kept: number };
-export type NoteLevel = "full" | "short" | "none";
+export type NoteLevel = "full" | "short" | "fixed";
 export type Lesson = { path: string; text: string };
 
 /** Everything that goes into a brief after validation, ordering and caps. The cuttable lists are in priority order. */
@@ -84,10 +84,17 @@ function taskText(t: Task): string {
   ].join("\n");
 }
 
+/**
+ * The shortest note, part of the required size: whenever anything was cut this line is there, so an agent never
+ * reads the absence of dead ends, verify results or lessons as "none".
+ */
+export const FIXED_NOTE = "Cut for the token budget: items 4 to 7 may be missing. Absence does not mean none.";
+
 function note(p: Parts, kept: Kept, level: NoteLevel): string[] {
   const cut = cutItems(p, kept);
-  if (level === "none" || cut.length === 0) return [];
-  if (level === "short") return ["## Cut for the token budget", "", `Items ${cut.map((c) => c.item).sort().join(", ")} were cut in part.`];
+  if (cut.length === 0) return [];
+  if (level === "fixed") return [FIXED_NOTE];
+  if (level === "short") return ["## Cut for the token budget", "", `Items ${cut.map((c) => c.item).sort().join(", ")} were cut in part. Absence does not mean none.`];
   const what = cut.map((c) => `item ${c.item} ${c.name}: ${c.dropped} omitted, ${c.kept} kept`).join("; ");
   return ["## Cut for the token budget", "", `Whole entries were left out to fit the budget (${what}). Look in the repository for anything you need that is missing.`];
 }

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { join } from "node:path";
-import { GitError } from "../git/index.ts";
-import { commitFiles, cleanup, initBare, tmp } from "../git/test-helpers.ts";
+import { GitError, runGit } from "../git/index.ts";
+import { commitFiles, cleanup, entry, initBare, tmp } from "../git/test-helpers.ts";
 import { ContextError, buildBrief, dirReader, gitBaseReader, loadLessons, loadSkill } from "./index.ts";
 import { input } from "./test-fixtures.ts";
 
@@ -107,6 +107,43 @@ test("a missing commit and a bad path are typed errors", async () => {
   await assert.rejects(read("../../etc/passwd"), (e: unknown) => e instanceof ContextError && e.code === "invalid_input");
   await assert.rejects(gitBaseReader(gitDir, "b".repeat(40)), (e: unknown) => e instanceof ContextError && e.code === "base_unavailable");
   assert.equal(await read("kit/skills/execute"), undefined, "a directory is not a file");
+});
+
+test("only a path that is really missing gives undefined; any other git failure propagates", async () => {
+  const root = await tmp();
+  dirs.push(root);
+  const gitDir = await initBare(join(root, "engine.git"));
+  const base = await commitFiles(gitDir, { docs: { "My Index.md": "idx" } });
+  const read = await gitBaseReader(gitDir, base);
+  assert.equal(await read("docs/My Index.md"), "idx", "a space in the path works");
+  assert.equal(await read("docs/nope.md"), undefined);
+  assert.equal(await read("docs"), undefined, "a directory is not a file");
+  await cleanup(gitDir); // the repository disappears: git now fails for a reason that is not "missing"
+  await assert.rejects(read(".kiln/skills/execute/SKILL.md"));
+});
+
+test("a corrupt tree object is a git failure that propagates, not a missing file", async () => {
+  const root = await tmp();
+  dirs.push(root);
+  const gitDir = await initBare(join(root, "engine.git"));
+  const base = await commitFiles(gitDir, { ".kiln": { skills: { execute: { "SKILL.md": "override" } } } });
+  const read = await gitBaseReader(gitDir, base);
+  assert.equal(await read(".kiln/skills/execute/SKILL.md"), "override");
+  const tree = (await runGit(["rev-parse", `${base}^{tree}`], { gitDir })).stdout.toString().trim();
+  const obj = join(gitDir, "objects", tree.slice(0, 2), tree.slice(2));
+  chmodSync(obj, 0o644);
+  writeFileSync(obj, "not a zlib stream");
+  await assert.rejects(read(".kiln/skills/execute/SKILL.md"), (e: unknown) => e instanceof GitError);
+});
+
+test("a symlink at the override path in the base tree is refused, never read as text or skipped", async () => {
+  const root = await tmp();
+  dirs.push(root);
+  const gitDir = await initBare(join(root, "engine.git"));
+  const base = await commitFiles(gitDir, { ".kiln": { skills: { execute: { "SKILL.md": entry("120000", "../../../../etc/passwd") } } } });
+  const read = await gitBaseReader(gitDir, base);
+  await assert.rejects(read(".kiln/skills/execute/SKILL.md"), (e: unknown) => e instanceof ContextError && /symlink/.test(e.message));
+  await assert.rejects(loadSkill(read, dirReader(await kitDir()), "execute"), (e: unknown) => e instanceof ContextError && /symlink/.test(e.message));
 });
 
 test("a lesson file over the size limit at base is refused, not cut", async () => {
