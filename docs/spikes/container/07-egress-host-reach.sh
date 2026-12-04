@@ -8,6 +8,8 @@ set -u
 IMAGE="${IMAGE:?}"
 N="kiln-hostreach-$SPIKE_ID"; PORT=47213
 LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || true)"
+# The results are committed, so never print the real LAN address.
+exec > >(LAN_IP="$LAN_IP" awk 'BEGIN{ip=ENVIRON["LAN_IP"]} {if(ip!=""){while((i=index($0,ip))>0)$0=substr($0,1,i-1) "<LAN-IP>" substr($0,i+length(ip))} print; fflush()}')
 
 docker network create --internal --label "$LABEL" "$N-slot" >/dev/null
 docker run -d --label "$LABEL" --name "$N-listener" -p "127.0.0.1::$PORT" ${LAN_IP:+-p "$LAN_IP::$PORT"} "$IMAGE" \

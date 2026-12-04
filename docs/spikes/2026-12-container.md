@@ -304,7 +304,7 @@ All 18 checks passed: the first three rows are the allowed direction, the rest t
 | **ignoring proxy variables**: `net.connect` to 1.1.1.1:443 and to 8.8.8.8:53 | refused / unreachable |
 | DNS: `getent hosts registry.npmjs.org`; a resolver pointed at 1.1.1.1 over UDP 53 | both fail (no DNS exfil path) |
 | `host.docker.internal` | does not resolve |
-| **the Mac itself by IPv4** (`07-egress-host-reach.sh`: own labelled listener published only on `127.0.0.1` and the Mac's LAN IP, never `0.0.0.0`): `0.250.250.254` (what `host.docker.internal` resolves to) and the LAN IP `192.168.0.15` | from a plain bridge container both **connect** (control); from the `--internal` runner both fail `ENETUNREACH`. **Proven for these two addresses only.** |
+| **the Mac itself by IPv4** (`07-egress-host-reach.sh`: own labelled listener published only on `127.0.0.1` and the Mac's LAN IP, never `0.0.0.0`): `0.250.250.254` (what `host.docker.internal` resolves to) and the LAN IP `<LAN-IP>` | from a plain bridge container both **connect** (control); from the `--internal` runner both fail `ENETUNREACH`. **Proven for these two addresses only.** |
 | the bridge gateway `192.168.215.1` | **unproven**: the control is also refused (the listener is not published there, by design), so the runner's failure means nothing |
 | the Mac by IPv6 (OrbStack ULA `fd07:…::fe`, `fd07:…::1`) | **unproven**: the control fails too (`ENETUNREACH`). The runner has no IPv6 address or route, which is the only evidence |
 | ICMP (ping) | **unproven**: no `ping` in the image and no raw-socket capability under `--cap-drop ALL`, so neither runner nor control can test it |
@@ -373,10 +373,10 @@ source lib.sh && cleanup_images                 # images only; containers, volum
 for each id in spike-ca959560 (second round), spike-b22e79ab (first round), spike-0badc0de (interrupt test):
   docker ps -a / docker volume ls / docker network ls / docker image ls --filter label=kiln.test=<id>   -> 0 / 0 / 0 / 0
   (the images of spike-ca959560 were removed with docker image rm of the ids found by that label)
-$ docker ps -> 11 containers, all supabase_*_wedding-invite-platform, untouched
+$ docker ps -> 11 unrelated containers, untouched
 ```
 
-One difference from the start of the spike: `serene_kalam`, a container with a random name and no `kiln.test` label that was running at the start, is no longer present (not running, not stopped). Every removal this spike did selects by `kiln.test=<id>` label, so this was not a spike removal; it looks like a short-lived `--rm` container of another project that finished, but I cannot prove that.
+One difference from the start of the spike: one unrelated container with a random name and no `kiln.test` label that was running at the start, is no longer present (not running, not stopped). Every removal this spike did selects by `kiln.test=<id>` label, so this was not a spike removal; it looks like a short-lived `--rm` container of another project that finished, but I cannot prove that.
 
 Interrupt test (`results/trap-proof-interrupted-01.txt`, `results/10-cleanup-guards.txt`): `01-slot-timing.sh` was started with its own id, SIGINT was sent while the Postgres slot loop was running (containers, volumes and a network with that label existed), the script exited with status 130 after printing `[trap] cleaning label …`, and the label then matched nothing. `lib.sh` refuses an empty or malformed `SPIKE_ID`, and `cleanup_mine` refuses an empty label.
 
