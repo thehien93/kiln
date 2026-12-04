@@ -6,7 +6,7 @@ cli="$1"; mode="$2"; where="$3"
 top=/work/top; repo=$top/repo
 mkdir -p "$repo" /home/kiln/.codex /tmp/fx
 node /spike/make-fixture.mjs "$repo" /tmp/manifest.json
-case "$mode" in *noov*|trusted*|spectrusted*|trustcfg*) find "$top" -name 'AGENTS.override.md' -delete ;; esac
+case "$mode" in *noov*|dfa*|rdonly*|trusted*|spectrusted*|trustcfg*) find "$top" -name 'AGENTS.override.md' -delete ;; esac
 cd "$repo" && git init -q . && git add -A >/dev/null 2>&1
 node /spike/mock-api.mjs 8080 /tmp/req.jsonl &
 sleep 0.5
@@ -38,6 +38,9 @@ case "$cli:$mode" in
   codex:spectrusted) set -- codex exec -s workspace-write --ignore-user-config --ignore-rules --skip-git-repo-check -c 'model_provider="mock"' -c 'model_providers.mock.name="mock"' -c 'model_providers.mock.base_url="http://127.0.0.1:8080/v1"' -c 'model_providers.mock.wire_api="responses"' -c "projects.\"$repo\".trust_level=\"trusted\"" hi; timeout 40 "$@" >/tmp/cli.out 2>&1 ;;
   codex:trustcfg) printf '[projects."%s"]\ntrust_level = "trusted"\n\n[features]\ncodex_hooks = true\n' "$repo" > "$CODEX_HOME/config.toml"
                   eval "timeout 40 codex exec --skip-git-repo-check $MOCK hi" >/tmp/cli.out 2>&1 ;;
+  codex:dfa)      set -- codex exec -s danger-full-access --skip-git-repo-check -c 'model_provider="mock"' -c 'model_providers.mock.name="mock"' -c 'model_providers.mock.base_url="http://127.0.0.1:8080/v1"' -c 'model_providers.mock.wire_api="responses"' hi; timeout 40 "$@" >/tmp/cli.out 2>&1 ;;
+  codex:dfaspec)  set -- codex exec -s danger-full-access --ignore-user-config --ignore-rules --skip-git-repo-check -c 'model_provider="mock"' -c 'model_providers.mock.name="mock"' -c 'model_providers.mock.base_url="http://127.0.0.1:8080/v1"' -c 'model_providers.mock.wire_api="responses"' hi; timeout 40 "$@" >/tmp/cli.out 2>&1 ;;
+  codex:rdonly)   set -- codex exec -s read-only --skip-git-repo-check -c 'model_provider="mock"' -c 'model_providers.mock.name="mock"' -c 'model_providers.mock.base_url="http://127.0.0.1:8080/v1"' -c 'model_providers.mock.wire_api="responses"' hi; timeout 40 "$@" >/tmp/cli.out 2>&1 ;;
   codex:default)  eval "timeout 40 codex exec --skip-git-repo-check $MOCK hi" >/tmp/cli.out 2>&1 ;;
   codex:spec)     eval "timeout 40 codex exec -s workspace-write --ignore-user-config --ignore-rules --skip-git-repo-check $MOCK hi" >/tmp/cli.out 2>&1 ;;
 esac

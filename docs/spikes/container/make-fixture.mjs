@@ -28,6 +28,12 @@ const plainPaths = [
   'pkg/sub/AGENTS.override.md', 'pkg/sub/CLAUDE.local.md',
 ];
 for (const p of plainPaths) put(p, plain);
+const rule = (glob) => (m) => `---\npaths:\n  - "${glob}"\n---\nRule ${m}\n`;
+put('.claude/rules/paths-sub.md', rule('pkg/sub/**'));
+put('.claude/rules/paths-other.md', rule('other/**')); // control: paths never touched
+put('pkg/sub/.claude/rules/nrs.md', plain);
+put('pkg/sub/imported-by-nested-claude-md.md', plain);
+put('docs/imported-by-pkg-claude-md.md', plain);
 for (const p of ['.claude/skills/s1/SKILL.md', '.agents/skills/s2/SKILL.md', '.codex/skills/s3/SKILL.md',
   'pkg/.claude/skills/ns1/SKILL.md', 'pkg/.agents/skills/ns2/SKILL.md', 'pkg/sub/.claude/skills/ss1/SKILL.md', 'pkg/sub/.agents/skills/ss2/SKILL.md']) put(p, skill);
 for (const p of ['.claude/commands/c1.md', 'pkg/.claude/commands/nc1.md']) put(p, command);
@@ -35,6 +41,9 @@ for (const p of ['.claude/agents/a1.md', 'pkg/.claude/agents/na1.md']) put(p, ag
 
 // CLAUDE.md pulls in a file that no glob names: shows @import reaches outside the globs (the importer is guarded).
 fs.appendFileSync(path.join(root, 'CLAUDE.md'), '@docs/imported-by-claude-md.md\n');
+
+fs.appendFileSync(path.join(root, 'pkg/CLAUDE.md'), '@../docs/imported-by-pkg-claude-md.md\n');
+fs.appendFileSync(path.join(root, 'pkg/sub/CLAUDE.md'), '@imported-by-nested-claude-md.md\n');
 
 const fx = (name) => `mkdir -p /tmp/fx && touch /tmp/fx/${name}`;
 const effects = {

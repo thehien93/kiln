@@ -26,7 +26,7 @@ try "outbound TCP to 1.1.1.1:443"       "node -e \"require(\\\"net\\\").connect(
 '
 
 # Write the probe to a file mounted into the container so quoting stays sane.
-PF="$SCRIPT_DIR/.probe.sh"; printf '%s\n' "$PROBE" > "$PF"; trap 'rm -f "$PF"' EXIT
+PF="$SCRIPT_DIR/.probe.sh"; printf '%s\n' "$PROBE" > "$PF"; on_exit_add "$PF"
 run_variant() {
   local name="$1"; shift
   echo; echo "=== variant: $name"; echo "docker run flags: $*"
@@ -46,7 +46,7 @@ run_variant "V5 default seccomp + CAP_SYS_ADMIN"                           --cap
 run_variant "V6 CAP_SYS_ADMIN + seccomp=unconfined + systempaths=unconfined" --cap-drop ALL --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt systempaths=unconfined
 
 echo; echo "=== building the narrower seccomp profile (Docker default + allow only what bubblewrap needs)"
-SC="$SCRIPT_DIR/.seccomp-codex.json"; trap 'rm -f "$PF" "$SC"' EXIT
+SC="$SCRIPT_DIR/.seccomp-codex.json"; on_exit_add "$SC"
 python3 -I "$SCRIPT_DIR/make-seccomp.py" "$SC"
 run_variant "V7 custom seccomp (default + namespace syscalls), no caps"      "${BASEFLAGS[@]}" --security-opt "seccomp=$SC"
 run_variant "V8 custom seccomp + systempaths=unconfined, no caps"             "${BASEFLAGS[@]}" --security-opt "seccomp=$SC" --security-opt systempaths=unconfined

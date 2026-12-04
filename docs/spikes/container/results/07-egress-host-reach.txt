@@ -1,11 +1,12 @@
+listener published on 127.0.0.1:32770 and 192.168.0.15:32770 only, never on 0.0.0.0 (container port 47213)
 candidates: 0.250.250.254 fd07:b51a:cc66:f0::fe fd07:b51a:cc66:f0::1 192.168.215.1 192.168.0.15 127.0.0.1
 
 == control: plain bridge container (default network)
 0.250.250.254                      CONNECTED hello-from-host-side-listener
 fd07:b51a:cc66:f0::fe              failed ENETUNREACH
 fd07:b51a:cc66:f0::1               failed ENETUNREACH
-192.168.215.1                      CONNECTED hello-from-host-side-listener
-192.168.0.15                       CONNECTED hello-from-host-side-listener
+192.168.215.1                      failed ECONNREFUSED
+192.168.0.15                       failed timeout
 127.0.0.1                          failed ECONNREFUSED
 
 == runner on the --internal slot network
@@ -21,9 +22,10 @@ fd07:b51a:cc66:f0::1               failed ENETUNREACH
 127.0.0.1                          failed ECONNREFUSED
 
 == cleanup
---- docker ps -a --filter label=kiln.test=spike-b22e79ab
---- docker volume ls --filter label=kiln.test=spike-b22e79ab
---- docker network ls --filter label=kiln.test=spike-b22e79ab
---- docker image ls --filter label=kiln.test=spike-b22e79ab
-kiln-spike:host-spike-b22e79ab
-kiln-spike:pinned-spike-b22e79ab
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)

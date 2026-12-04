@@ -1,10 +1,10 @@
 allowlist: registry.npmjs.org:443,localhost:443
 runner networks:
-  kiln-egress-spike-b22e79ab-slot ip=192.168.155.3 gw=invalid IP
+  kiln-egress-spike-ca959560-slot ip=192.168.158.3 gw=invalid IP
 
 proxy networks:
-  kiln-egress-spike-b22e79ab-out ip=192.168.156.2 gw=192.168.156.1
-  kiln-egress-spike-b22e79ab-slot ip=192.168.155.2 gw=invalid IP
+  kiln-egress-spike-ca959560-out ip=192.168.163.2 gw=192.168.163.1
+  kiln-egress-spike-ca959560-slot ip=192.168.158.2 gw=invalid IP
 
 
 == 1. direction one: allowed host works through the proxy (real TLS to the real host)
@@ -30,7 +30,7 @@ PASS [ignoring the proxy var also fails for host.docker.internal] expect=fail rc
 PASS [default gateway absent (ip route)] expect=ok rc=0 ::  
 
 == 4. no route to another slot's network (own network is the only one)
-other slot container ip=192.168.158.2
+other slot container ip=192.168.164.2
 PASS [node net.connect <other slot ip>:22 (refused or unreachable)] expect=fail rc=1 ::  
 PASS [resolve other slot container by name] expect=fail rc=2 ::  
 
@@ -46,7 +46,7 @@ ERROR: stream disconnected before completion: error sending request for url (htt
 -- proxy log (decisions, counted)
      37 DENY api.openai.com:443 not in allowlist
      35 DENY api.anthropic.com:443 not in allowlist
-      4 ALLOW registry.npmjs.org:443 104.16.7.34
+      4 ALLOW registry.npmjs.org:443 104.16.6.34
       2 DENY github.com:443 not in allowlist
       2 DENY chatgpt.com:443 not in allowlist
       2 DENY api.github.com:443 not in allowlist
@@ -57,9 +57,10 @@ ERROR: stream disconnected before completion: error sending request for url (htt
       1 DENY "GET http://example.com/ HTTP/1.1" not CONNECT
 
 == cleanup
---- docker ps -a --filter label=kiln.test=spike-b22e79ab
---- docker volume ls --filter label=kiln.test=spike-b22e79ab
---- docker network ls --filter label=kiln.test=spike-b22e79ab
---- docker image ls --filter label=kiln.test=spike-b22e79ab
-kiln-spike:host-spike-b22e79ab
-kiln-spike:pinned-spike-b22e79ab
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)

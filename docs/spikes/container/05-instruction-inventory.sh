@@ -10,7 +10,7 @@ echo "image: $IMAGE  claude=$(docker run --rm --label "$LABEL" "$IMAGE" claude -
 SCEN=("claude default root" "claude default sub" "claude spec root" "claude spec sub" "claude bare root"
       "claude ssuser root" "claude ssproject root" "claude strict root" "claude default sub"
       "codex default root" "codex default sub" "codex spec root" "codex spec sub"
-      "codex noov root" "codex noov sub" "codex trusted root" "codex trusted sub" "codex spectrusted sub" "codex trustcfg root" "claude ssuserhome root" "codex spechome root")
+      "codex noov root" "codex noov sub" "codex trusted root" "codex trusted sub" "codex spectrusted sub" "codex trustcfg root" "claude ssuserhome root" "codex spechome root" "codex dfa root" "codex dfaspec root" "codex rdonly root")
 [ -n "${ONLY:-}" ] && SCEN=("$ONLY")
 for s in "${SCEN[@]}"; do
   echo; echo "=== $s"

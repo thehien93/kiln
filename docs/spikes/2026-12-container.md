@@ -8,15 +8,15 @@ This is evidence, not product code. Nothing here edits the spec; where a result 
 
 | # | Spike item | Verdict |
 |---|---|---|
-| 1 | Container runtime, slot create/destroy, volume install | **PASS** on OrbStack. Slot create 0.2 s, destroy 0.25 s; with Postgres ready in about 1.7 s. Colima: not tested. |
+| 1 | Container runtime, slot create/destroy, volume install | **PASS** on OrbStack. On a machine already busy with other work (load average 11 to 19): runner-only slot 0.2 to 0.3 s to create and about the same to destroy; with Postgres ready in 1.4 to 2.2 s. Under 8 CPU-burner containers everything is 4 to 10x slower (ranges in section 1). Colima: not tested. |
 | 2 | `git clone --no-local` from read-only `mirror.git`, `/etc/gitconfig` safe.directory | **PASS**, with a surprise: on OrbStack the bind-mounted mirror is shown as owned by the caller, so the ownership problem only reproduces with a real foreign owner. The spec's claim about `-c safe.directory` is confirmed. |
 | 3 | `docker exec … git bundle create -` to stdout, then `git fetch` on host | **PASS** from two different container uids to host uid 501. |
-| 4 | Codex `-s workspace-write` sandbox inside the container | **FAIL with Docker's default seccomp profile. PASS only with a relaxed seccomp profile** (no extra capabilities, not privileged). `.git` is **not writable** inside that sandbox. |
+| 4 | Codex `-s workspace-write` sandbox inside the container | **FAIL with Docker's default seccomp profile. PASS only with a relaxed seccomp profile** (no extra capabilities, not privileged). `.git` is **not writable** inside that sandbox. **Decision for week 1: keep Docker's default seccomp profile and run Codex with `-s danger-full-access`**, the fallback §7.2 already allows (trade-offs in section 4). |
 | 5 | Claude `--bare` + `apiKeyHelper` + `--strict-mcp-config --mcp-config` | **PASS up to the authentication step.** Real authentication and Playwright MCP: **not verified: needs key / package not approved**. |
-| 6 | Files each CLI auto-loads vs `AGENT_INSTRUCTION_GLOBS` | **Done for both pinned versions and both host versions.** Globs cover everything found, with three gaps listed below. One finding changes how W1-14 must run Claude: `--setting-sources user` drops all repo context. |
-| 7 | Egress allowlist | **PASS** in both directions with real connections; a process that ignores proxy variables gets nothing out. |
+| 6 | Files each CLI auto-loads vs `AGENT_INSTRUCTION_GLOBS` | **Done for eager loading and for loading after a tool call (lazy), on both version pairs. Not claimed complete**: only the paths in the fixture were tried. Loaded files outside the globs: `@import` targets (also nested ones), plus `../CLAUDE.md` above the repo. `-s danger-full-access` without `--ignore-user-config` loads the repo's `.codex/config.toml`. `--setting-sources user` drops all repo context for Claude. |
+| 7 | Egress allowlist | **PASS** for TCP and DNS by name, and for the Mac's IPv4 addresses: allowed host connects, others refused, a process ignoring proxy variables gets nothing out. **IPv6 and ICMP are unproven** (the control cannot use them either). |
 
-Criteria not met: none of the issue's checkboxes is unmet, but items 4 and 5 carry the "not verified" parts named above, and item 4 means spec §7.2's Codex layer 1 needs an owner decision.
+Criteria not met: none of the issue's checkboxes is unmet, but items 4 and 5 carry the "not verified" parts named above. Item 4 was an owner decision; the week-1 outcome is recorded in section 4.
 
 ## Environment
 
@@ -31,34 +31,39 @@ Criteria not met: none of the issue's checkboxes is unmet, but items 4 and 5 car
 
 **The host CLIs differ from §10** (Claude 2.1.335 vs 2.1.332, Codex 0.173.0 vs 0.142.4). Every behavioural result below (sandbox matrix, file inventory, `--bare` run) was run on both images and was identical, so the version drift changed nothing measured here. The pin in §10 still needs a decision: npm `latest` is 2.1.335 and `stable` is 2.1.332 for Claude Code; Codex `latest` is 0.173.0.
 
-Everything created carried `kiln.test=spike-b22e79ab` and was removed by that label only. No prune was run. No credential file was read; the only keys in any log are literal fake strings (`sk-ant-fake-…`, `sk-ant-HELPER-KEY-not-real`) sent to a local mock on a `--network none` container, or to a proxy that refused them.
+Everything created carried `kiln.test=spike-ca959560` (the first round of this report used `spike-b22e79ab`; images were rebuilt for the second round) and was removed by that label only. Every script now installs a trap on EXIT, INT and TERM that runs the label cleanup, and `lib.sh` refuses to run with a missing or malformed id; section "Cleanup evidence" shows an interrupted run. No prune was run. No credential file was read; the only keys in any log are literal fake strings (`sk-ant-fake-…`, `sk-ant-HELPER-KEY-not-real`) sent to a local mock on a `--network none` container, or to a proxy that refused them.
 
 ---
 
 ## 1. Runtime: slot create/destroy and install on a volume
 
-Script: `01-slot-timing.sh`. Output: `results/01-slot-timing.txt`.
+Script: `01-slot-timing.sh`. Output: `results/01-slot-timing-idle.txt` and `results/01-slot-timing-load8.txt`.
 
 A slot here is one `--internal` network, one named volume, a runner container (`--cap-drop ALL`, `no-new-privileges`, read-only rootfs, tmpfs `/tmp` and HOME), and optionally a Postgres container.
 
-```
-run 1: create=258ms first-exec=65ms destroy=240ms      (runner only, 5 runs: create 201-258 ms, destroy 236-283 ms)
-== full slot incl. a Postgres service container (postgres:17-alpine), 3 runs
-run 1: create=979ms db-ready-after=1236ms destroy=322ms
-run 2: create=390ms db-ready-after=1197ms destroy=312ms
-run 3: create=380ms db-ready-after=1371ms destroy=328ms
-```
+**Load conditions matter, and this machine was never quiet.** The "no extra load" run is idle only as far as this spike goes: the host load average was 11.1 / 19.0 / 33.4 before it and 16.4 after, because other agents and the owner's other projects were running. The loaded run added 8 CPU-burning containers on an 8-CPU VM (load average 16 to 28 during it). Treat these as ranges for a busy developer machine, not as best-case numbers. A reviewer measuring slot creation at 1.3 to 1.8 s on a busy machine is consistent with the loaded column.
 
-Dependency install with a frozen lockfile (`pnpm install --frozen-lockfile --ignore-scripts`, yaml, ajv, typescript, @types/node, eslint, vitest, prettier: 3063 files), three interleaved reps:
+| Measure (5 runs each) | Busy machine, no extra load | Plus 8 CPU burners |
+|---|---|---|
+| Runner-only slot: create | 214 to 267 ms | 902 to 1202 ms |
+| Runner-only slot: first `docker exec` | 63 to 73 ms | 170 to 246 ms |
+| Runner-only slot: destroy | 227 to 266 ms | 884 to 1125 ms |
+| Slot with Postgres: create | 394 to 597 ms | 2.0 to 9.3 s |
+| Slot with Postgres: until a real query succeeds | 1.0 to 1.6 s after create | 0.5 to 10.2 s after create |
+| Slot with Postgres: destroy | 283 to 315 ms | 1.1 to 5.4 s |
+
+Dependency install with a frozen lockfile (`pnpm install --frozen-lockfile --ignore-scripts`; yaml, ajv, typescript, @types/node, eslint, vitest, prettier: 3063 files), five interleaved reps, volume vs host bind mount (virtiofs):
 
 | Where `node_modules` and the store live | Cold (empty store) | Warm (store hot, modules empty) |
 |---|---|---|
-| Docker named volume | 2.9 / 3.2 / 3.7 s | 0.79 / 0.81 / 0.81 s |
-| Host bind mount (virtiofs) | 3.3 / 2.7 / 3.2 s | 1.18 / 1.12 / 1.13 s |
+| Named volume, busy machine | 2.7 to 6.0 s (one 6.0 s outlier, the rest 2.7 to 3.1 s) | 0.80 to 0.98 s |
+| Bind mount, busy machine | 2.95 to 3.8 s | 1.3 to 1.6 s (one 3.0 s outlier) |
+| Named volume, plus 8 burners | 5.9 to 8.8 s | 3.0 to 4.3 s |
+| Bind mount, plus 8 burners | 9.3 to 11.0 s | 5.8 to 7.1 s |
 
-`tsc --version` ran from `node_modules` on the volume. The cold number is dominated by the registry download, so cold volume vs bind is a tie. Warm, the volume is about 1.4x faster. This is a small tree; a repo with 100k files will widen the gap, which was not measured.
+`tsc --version` ran from `node_modules` on the volume. Cold installs are dominated by the registry download and are noisy, so cold volume vs bind is a tie. In every warm rep of these two runs the volume was faster than the bind mount, but a reviewer's run on a busy machine had the bind mount faster once, and my first-round run showed a similar spread. So the data supports "the volume is not slower" and does not support a fixed speed-up factor. This is a small tree; a large repo was not measured.
 
-**Verdict: PASS.** A slot is ready in under 2 s and gone in under 0.4 s, so container-per-slot costs nothing noticeable next to a model run. Use named volumes for workspace and caches, not bind mounts.
+**Verdict: PASS.** A slot is usable in well under a second (runner only) to a few seconds (with a database) on a busy machine, and the cost grows several-fold when the machine is saturated. Plan timeouts for slot creation in seconds, not milliseconds. Use named volumes for workspace and caches; do not rely on any particular speed-up over bind mounts.
 
 Not verified: Colima (not installed here, and installing it on the host is out of scope). OrbStack is the runtime this spike supports.
 
@@ -135,7 +140,7 @@ Matrix, all as uid 1001, `--cap-drop ALL`, `no-new-privileges`, not privileged:
 | V8 V7 + `systempaths=unconfined` | yes | |
 | **V9 = V7 in the runner shape W1-06 would use**: `--read-only` rootfs, tmpfs `/tmp` and HOME, named volume at `/work` | **yes**, on both Codex versions, same allow/deny table as V7 | harmless `WARNING: could not create PATH aliases` because `CODEX_HOME` did not exist |
 
-So the container does not need to be privileged and does not need `CAP_SYS_ADMIN` (adding it does not help under the default profile). What blocks Codex is Docker's default seccomp profile, which only allows namespace-creating syscalls to processes holding `CAP_SYS_ADMIN`. The narrowest thing that works is V7. `systempaths=unconfined` is not needed.
+So the container does not need to be privileged and does not need `CAP_SYS_ADMIN` (adding it does not help under the default profile). What blocks Codex is Docker's default seccomp profile, which only allows namespace-creating syscalls to processes holding `CAP_SYS_ADMIN`. V7 is a profile that works; it was not minimised. `systempaths=unconfined` is not needed.
 
 What the sandbox enforces once it runs (V3, V4, V6, V7 identical; both Codex versions identical):
 
@@ -153,11 +158,26 @@ ALLOWED read /etc/passwd                 DENIED  outbound TCP to 1.1.1.1:443 (ne
 - Is `.git` writable? **No.** The workspace root is writable, `.git`, `.codex` and `.agents` inside it are read-only to sandboxed commands. A Codex agent cannot `git add` or `git commit`. That is consistent with spec H8a/rule 3 (the engine does the checkpoint commit, in the container, outside the Codex sandbox), but the `execute` skill must not tell a Codex worker to commit.
 - Network: off inside the sandbox, as §7.2 assumes. Codex's own model calls are made by the Codex process outside the sandbox, so the container egress allowlist (item 7) is still what governs those.
 
-**Trade-off, owner decision needed.** A seccomp profile that allows user namespaces in the Codex runner container widens the kernel attack surface for every process in that container, including code the agent runs outside the nested sandbox. Two honest options:
-- A (recommended): use V7 for the **Codex runner container only** (generate it with `make-seccomp.py`, pinned to a moby tag). Keep Docker's default profile for the Claude runner, DB, grader and helper containers. You keep §7.2 layer 1 as written (`-s workspace-write`), with `.git`, `.codex`, `.agents` read-only and tool network off.
-- B: keep the default profile and use the spec's own fallback: container + egress allowlist and `-s danger-full-access`. Then `.git` is writable by the agent and tool commands have the proxy's network, so layers 1 and 2 of §7.2 both lean on the container.
+**What the relaxed profile costs.** V7 is Docker's default profile plus an unconditional allow of seven syscalls. Only that whole set was tried; I did not test whether a smaller subset also works, so V7 is a working profile, not a minimal one. `09-userns-risk.sh` (output `results/09-userns-risk.txt`) measures what a process **outside** the Codex sandbox gets under V7, as uid 1001 with no capabilities, `--read-only` rootfs and a read-only mirror mount:
 
-Not verified: `codex exec -s workspace-write` end to end, because a tool call only happens after a model response and that needs a key. `codex sandbox -P :workspace` is the same helper and policy family; the equivalence is an inference. Also not verified: AppArmor-enforcing Linux hosts (OrbStack's kernel has none active here); there `docker-default` AppArmor blocks `mount` too and `apparmor=unconfined` would be needed as well.
+```
+control, Docker default seccomp:   unshare -Urm  ->  unshare failed: Operation not permitted
+V7 profile:                        unshare -Urm  ->  works; inside it uid=0 and CapEff=000001ffffffffff (all capabilities)
+                                   mount -o remount,rw /mirror.git   -> permission denied
+                                   mount -o remount,rw /             -> permission denied
+                                   write /mirror.git/new, /etc/new   -> Read-only file system
+                                   mount tmpfs on /mnt, bind mount over /mirror.git -> allowed, but only inside that private namespace
+                                   mirror unchanged as seen from the container
+```
+
+So under V7 any process in the container, not just Codex, can become root with a full capability set inside its own user namespace. It still cannot remount the read-only mirror or rootfs, because those mounts belong to the parent namespace. What it does gain is kernel attack surface (user namespaces are a frequent source of kernel privilege-escalation bugs) and the ability to mount private filesystems and bind over paths in its own view.
+
+**Decision for week 1 (recorded from the PR review of this spike): keep Docker's default seccomp profile and run Codex with `-s danger-full-access`.** This is the fallback that spec §7.2 already allows for exactly this case ("if the Codex sandbox does not run in the container, layer 1 becomes container + egress allowlist and only `-s danger-full-access` is allowed, never `--dangerously-bypass-approvals-and-sandbox`"). Reasons: no widening of the kernel attack surface for a feature that was only proven with `codex sandbox`, not end to end; the container, the `--internal` network and the egress allowlist then carry layer 1 for both runners. Consequences the implementer must accept:
+- Codex tool commands get the container's network (through the allowlist proxy) instead of the sandbox's "network off", and can write `.git`, `.codex` and `.agents` inside the workspace. H8a, rule 3 and the §7.4 rule 2(e) scan are therefore the only protection for those paths, which is what the spec already assumes.
+- Codex must be started with `--ignore-user-config` (the spec already says so). Measured in section 6: with `-s danger-full-access` and **without** that flag, the repo's `.codex/config.toml` is loaded and its MCP server command is executed at start-up; with the flag it is not.
+- V7 and `make-seccomp.py` (pinned by sha256) stay in this directory as the known-good alternative if a later week wants `workspace-write`; adopting it would be a new owner decision with the table above as input.
+
+Not verified: `codex exec -s workspace-write` end to end, because a tool call only happens after a model response and that needs a key. `codex sandbox -P :workspace` runs the same kind of Linux sandbox; that it is the same code path as `exec` is an inference. Also not verified: AppArmor-enforcing Linux hosts (OrbStack's kernel has none active here); there `docker-default` AppArmor blocks `mount` as well and `apparmor=unconfined` would be needed on top of V7.
 
 ## 5. Claude `--bare` + `apiKeyHelper` + `--strict-mcp-config --mcp-config`
 
@@ -279,7 +299,7 @@ Limits, stated plainly: the proxy decides on the CONNECT target, not on what is 
 ## What the spec should say (spec not edited)
 
 1. §7.4 spike item `git clone --no-local`: keep the `/etc/gitconfig` mechanism and the sentence about `-c safe.directory`; add that OrbStack bind mounts present the mirror as owned by the caller, so the failure only appears with a real foreign owner (Linux, Colima, volume-held mirror). Environment-variable config (`GIT_CONFIG_COUNT`) does not work either.
-2. §7.4 spike item Codex sandbox and §7.2 Codex row: replace "if the sandbox does not run in the container" by the measured fact: it does not run under Docker's default seccomp profile and runs under a profile that additionally allows `unshare/setns/clone/clone3/mount/umount2/pivot_root`, without extra capabilities. Add that inside `workspace-write` the workspace `.git`, `.codex` and `.agents` are read-only, so a Codex worker cannot commit; the engine's checkpoint commit is the only commit path. The owner picks option A or B from item 4.
+2. §7.4 spike item Codex sandbox and §7.2 Codex row: replace "if the sandbox does not run in the container" by the measured fact: it does not run under Docker's default seccomp profile and runs under a profile that additionally allows `unshare/setns/clone/clone3/mount/umount2/pivot_root`, without extra capabilities. Add that inside `workspace-write` the workspace `.git`, `.codex` and `.agents` are read-only, so a Codex worker cannot commit; the engine's checkpoint commit is the only commit path. Record the week-1 decision (default seccomp, `-s danger-full-access`) and that `workspace-write` needs the relaxed profile, with the cost measured in section 4.
 3. §10 Claude worker flags: state that `--setting-sources user` also stops the repo's `CLAUDE.md`, rules, skills, commands, agents and `.mcp.json` from loading, and say where Kiln's skills and instructions come from instead (container `$HOME/.claude/`, which does load under that flag).
 4. §7.3 `AGENT_INSTRUCTION_GLOBS` paragraph: add the three gaps (`@import` targets, ancestors of the repo root for Claude, trust-gated `.codex/config.toml`), and note Codex precedence (`AGENTS.override.md` over `AGENTS.md` per directory, git root as the upper bound).
 5. §10 version line: "Claude Code 2.1.332, codex-cli 0.142.4" is not what the host has (2.1.335, 0.173.0). Results were identical, so either pin and update the line deliberately or record both.
@@ -292,7 +312,7 @@ Limits, stated plainly: the proxy decides on the CONNECT target, not on what is 
 - Put `[safe] directory = /mirror.git` in the image's `/etc/gitconfig`; mount `mirror.git` `:ro`; clone with `--no-local` and the hardening flags (`-c core.hooksPath=/dev/null -c core.fsmonitor=false`, `--no-verify`); read bundles with `docker exec` without `-t` and validate with `git bundle list-heads` and `verify` on the host before `fetch`.
 - Egress: one proxy per slot on the slot network, allowlist by exact `host:port`, refuse private resolutions, inject `HTTPS_PROXY`/`HTTP_PROXY` explicitly, never rely on the proxy variables for isolation (the `--internal` network is the enforcement).
 - Make the clone the root of the writable volume, or extend the §7.4 rule 2(e) scan to ancestor directories (gap 2).
-- Codex runner needs its own container profile if the owner picks option A: a generated seccomp file, not `unconfined`. Do not write `trust_level` for the workspace into the image's `$CODEX_HOME/config.toml`.
+- Week 1: every container uses Docker's default seccomp profile; no custom profile. Do not write `trust_level` for the workspace into the image's `$CODEX_HOME/config.toml`.
 - Do not put `ping`-style raw-socket tooling in the image and keep `--cap-drop ALL`.
 
 **W1-10 (AgentRunner)**

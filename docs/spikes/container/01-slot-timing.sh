@@ -5,6 +5,11 @@ set -u
 . "$(dirname "$0")/lib.sh"
 IMAGE="${IMAGE:?}"
 RUNS="${RUNS:-5}"
+REPS="${REPS:-5}"
+# LOAD=<n> starts n CPU-burning labelled containers for the whole run, to show how timings move on a busy machine.
+LOAD="${LOAD:-0}"
+for i in $(seq 1 "$LOAD"); do docker run -d --label "$LABEL" --name "kiln-load-$SPIKE_ID-$i" "$IMAGE" sh -c 'while :; do :; done' >/dev/null; done
+echo "condition: LOAD=$LOAD busy containers, host load average before: $(uptime | sed 's/.*load averages*: //')"
 SLOT="kiln-slot-$SPIKE_ID"
 
 echo "== slot create/destroy (network + volume + runner container), $RUNS runs"
@@ -25,9 +30,9 @@ for i in $(seq 1 "$RUNS"); do
   echo "run $i: create=$((m-s))ms first-exec=$((r-m))ms destroy=$((e-r))ms"
 done
 
-echo "== full slot incl. a Postgres service container (postgres:17-alpine, official image), 3 runs: create -> pg_isready -> destroy"
+echo "== full slot incl. a Postgres service container (postgres:17-alpine, official image), $RUNS runs: create -> pg_isready -> destroy"
 docker pull -q postgres:17-alpine >/dev/null
-for i in 1 2 3; do
+for i in $(seq 1 "$RUNS"); do
   s=$(now_ms)
   docker network create --internal --label "$LABEL" "$SLOT-net" >/dev/null
   docker volume create --label "$LABEL" "$SLOT-ws" >/dev/null
@@ -48,11 +53,11 @@ for i in 1 2 3; do
   echo "run $i: create=$((m-s))ms db-ready-after=$((r-m))ms destroy=$((e-r))ms"
 done
 
-echo "== dependency install, frozen lockfile (typescript, yaml, ajv, @types/node, eslint, vitest, prettier), 3 reps each, interleaved"
+echo "== dependency install, frozen lockfile (typescript, yaml, ajv, @types/node, eslint, vitest, prettier), $REPS reps each, interleaved"
 docker volume create --label "$LABEL" "$SLOT-ws" >/dev/null
 docker volume create --label "$LABEL" "$SLOT-store" >/dev/null
 mkdir -p "$SCRIPT_DIR/.tmp-bind" && BIND="$(mktemp -d "$SCRIPT_DIR/.tmp-bind/ws.XXXXXX")"
-trap 'rm -rf "$SCRIPT_DIR/.tmp-bind"' EXIT
+on_exit_add "$SCRIPT_DIR/.tmp-bind"
 PKG='{"name":"dep-probe","private":true,"type":"module","dependencies":{"yaml":"2.8.1","ajv":"8.17.1"},"devDependencies":{"typescript":"5.9.3","@types/node":"24.9.1","eslint":"9.38.0","vitest":"3.2.4","prettier":"3.6.2"}}'
 
 run_in() { # run_in <mountflag> <script>
@@ -62,7 +67,7 @@ run_in() { # run_in <mountflag> <script>
 # Generate the lockfile on the volume, then time clean installs.
 run_in "$SLOT-ws:/work" "echo '$PKG' > package.json && pnpm install --lockfile-only >/dev/null 2>&1; ls pnpm-lock.yaml" || { echo "lockfile gen failed"; }
 docker run --rm --label "$LABEL" -v "$SLOT-ws:/src:ro" -v "$BIND:/work" --user root "$IMAGE" sh -c 'cp /src/package.json /src/pnpm-lock.yaml /work/ && chown -R 1001 /work'
-for rep in 1 2 3; do
+for rep in $(seq 1 "$REPS"); do
   for target in "volume:$SLOT-ws:/work" "bind:$BIND:/work"; do
     kind="${target%%:*}"; mnt="${target#*:}"
     run_in "$mnt" 'rm -rf node_modules .pnpm-store .cache /tmp/h'
@@ -79,6 +84,7 @@ for rep in 1 2 3; do
 done
 echo "== tsc --version smoke (node_modules usable on volume)"
 run_in "$SLOT-ws:/work" 'node node_modules/typescript/bin/tsc --version'
+echo "host load average after: $(uptime | sed 's/.*load averages*: //')"
 echo "== cleanup"
 cleanup_mine
 list_mine

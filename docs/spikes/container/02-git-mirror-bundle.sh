@@ -7,7 +7,7 @@ set -u
 IMAGE="${IMAGE:?}"
 BASE="$SCRIPT_DIR/.tmp-git"
 rm -rf "$BASE"; mkdir -p "$BASE"
-trap 'rm -rf "$BASE"' EXIT
+on_exit_add "$BASE"
 GIT="git -c user.name=spike -c user.email=spike@example.invalid"
 C="kiln-git-$SPIKE_ID"; VOL="$C-ws"
 docker volume create --label "$LABEL" "$VOL" >/dev/null

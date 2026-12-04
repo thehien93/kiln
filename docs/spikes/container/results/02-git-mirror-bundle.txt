@@ -1,6 +1,6 @@
 == host: build src repo, engine.git (host-owned), mirror.git (host-owned)
-host uid=501 mirror owner uid=501 base=d55b1245063e39e790af74aff00200f2a80d17a2
-mirror fingerprint before: 5687144dcdda6c60       46 
+host uid=501 mirror owner uid=501 base=eb9fd728008b270d56c1091dbf659adb65499b3c
+mirror fingerprint before: 3e7aa5898747de4a       46 
 
 == A. who owns the mirror inside the container, and mount flags
 1001
@@ -12,9 +12,9 @@ mac /mirror.git virtiofs ro,relatime 0 0
 == B. clone --no-local with safe.directory in /etc/gitconfig (the spec mechanism)
 Cloning into '/work/ws'...
 rc=0
-d55b124 c3
-7239b60 c2
-55a5ff5 c1
+eb9fd72 c3
+3292f0e c2
+d7ed177 c1
 
 == C. negative controls: without /etc/gitconfig the clone must fail, and -c safe.directory must not rescue it
 Cloning into '/work/neg1'...
@@ -72,7 +72,7 @@ error: failed to push some refs to '/mirror.git'
 push rc=1 (expect non-zero)
 touch: cannot touch '/mirror.git/x': Read-only file system
 root touch rc=1 (expect non-zero)
-mirror fingerprint after:  5687144dcdda6c60       46 
+mirror fingerprint after:  3e7aa5898747de4a       46 
 RESULT mirror unchanged: PASS
 
 == E. hostile .git/config: hook + fsmonitor must not run with the spec's flags; control proves they would run otherwise
@@ -86,12 +86,12 @@ ls: cannot access '/tmp/fsm-ran': No such file or directory
 (above: hardened, both should be 'No such file')
 
 == F. bundle over stdout: runner uid 1001 -> host uid 501, fetch into engine.git
-bundle rc=0 bytes=     841
-d55b1245063e39e790af74aff00200f2a80d17a2 
+bundle rc=0 bytes=     840
+eb9fd728008b270d56c1091dbf659adb65499b3c 
 The bundle uses this hash algorithm: sha1
-770ff25e60c1e43adc17764f276d556fe3a2dda2 refs/heads/kiln/t1
+2d0c0bbf919c121d15d4676702030560448a5794 refs/heads/kiln/t1
 fetch rc=0
-RESULT bundle round trip: PASS (770ff25e60c1e43adc17764f276d556fe3a2dda2)
+RESULT bundle round trip: PASS (2d0c0bbf919c121d15d4676702030560448a5794)
 I8 ancestry check on host: descendant of delivered SHA
 
 == G. second, different runner uid (2002) does the same against the same ro mirror, binary-safe over docker exec
@@ -99,13 +99,14 @@ uid2002 bundle rc=0 bytes=  300503
 The bundle uses this hash algorithm: sha1
 fetch rc=0
 == H. foreign ref in a bundle is visible to the host (I8 check input): list-heads shows names
-770ff25e60c1e43adc17764f276d556fe3a2dda2 refs/heads/kiln/t1
-770ff25e60c1e43adc17764f276d556fe3a2dda2 refs/heads/evil-ref
+2d0c0bbf919c121d15d4676702030560448a5794 refs/heads/kiln/t1
+2d0c0bbf919c121d15d4676702030560448a5794 refs/heads/evil-ref
 
 == cleanup
---- docker ps -a --filter label=kiln.test=spike-b22e79ab
---- docker volume ls --filter label=kiln.test=spike-b22e79ab
---- docker network ls --filter label=kiln.test=spike-b22e79ab
---- docker image ls --filter label=kiln.test=spike-b22e79ab
-kiln-spike:host-spike-b22e79ab
-kiln-spike:pinned-spike-b22e79ab
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)
