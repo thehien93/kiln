@@ -3,7 +3,7 @@ import { loadVerifyResult } from "../contract/index.ts";
 import type { VerifyResult } from "../contract/index.ts";
 import type { Dossier } from "./dossier.ts";
 import { DossierError } from "./errors.ts";
-import { checkEvidenceName, runDirName } from "./names.ts";
+import { INVALID_HANDOFF_PREFIX, checkEvidenceName, runDirName } from "./names.ts";
 import { listDir, writeFileAtomic } from "./safe-fs.ts";
 
 export const MAX_EVIDENCE_FILE_BYTES = 1024 * 1024;
@@ -27,7 +27,8 @@ function put(d: Dossier, segments: string[], data: Uint8Array, limit: number): S
 export function storeEvidence(d: Dossier, runId: string, name: string, data: string | Uint8Array): StoredFile {
   const runDir = runDirName(runId);
   checkEvidenceName(name);
-  if (listDir(d.root, ["evidence", runDir]).length >= MAX_EVIDENCE_FILES_PER_RUN) {
+  // Invalid-handoff records have their own limit and never use up a slot here.
+  if (listDir(d.root, ["evidence", runDir]).filter((e) => !e.name.startsWith(INVALID_HANDOFF_PREFIX)).length >= MAX_EVIDENCE_FILES_PER_RUN) {
     throw new DossierError("too_large", `run ${runId} already has ${MAX_EVIDENCE_FILES_PER_RUN} evidence files`);
   }
   return put(d, ["evidence", runDir, name], toBytes(data), MAX_EVIDENCE_FILE_BYTES);
