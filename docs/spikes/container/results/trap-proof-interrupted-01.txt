@@ -1,0 +1,13 @@
+condition: LOAD=2 busy containers, host load average before: 13.37 24.17 30.74
+== slot create/destroy (network + volume + runner container), 5 runs
+run 1: create=228ms first-exec=79ms destroy=258ms
+run 2: create=245ms first-exec=106ms destroy=235ms
+run 3: create=208ms first-exec=64ms destroy=237ms
+run 4: create=228ms first-exec=67ms destroy=234ms
+run 5: create=217ms first-exec=66ms destroy=245ms
+== full slot incl. a Postgres service container (postgres:17-alpine, official image), 5 runs: create -> pg_isready -> destroy
+[trap] cleaning label kiln.test=spike-0badc0de (exit status 130)
+
+## proof (added by hand after the run): SIGINT sent with `pkill -INT -f 01-slot-timing.sh` while the Postgres slot loop was running.
+## mid-run, label kiln.test=spike-0badc0de matched containers kiln-slot-...-runner, kiln-slot-...-db, kiln-load-...-1, kiln-load-...-2; volumes ...-db, ...-ws; network ...-net.
+## after exit (status 130, "[trap] cleaning label" line above), docker ps -a / volume ls / network ls filtered by that label: all empty.

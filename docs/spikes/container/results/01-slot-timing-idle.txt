@@ -1,0 +1,46 @@
+condition: LOAD=0 busy containers, host load average before: 11.14 18.99 33.42
+== slot create/destroy (network + volume + runner container), 5 runs
+run 1: create=267ms first-exec=72ms destroy=263ms
+run 2: create=244ms first-exec=72ms destroy=266ms
+run 3: create=242ms first-exec=69ms destroy=256ms
+run 4: create=267ms first-exec=73ms destroy=243ms
+run 5: create=214ms first-exec=63ms destroy=227ms
+== full slot incl. a Postgres service container (postgres:17-alpine, official image), 5 runs: create -> pg_isready -> destroy
+run 1: create=597ms db-ready-after=1639ms destroy=311ms
+run 2: create=415ms db-ready-after=1364ms destroy=298ms
+run 3: create=394ms db-ready-after=1020ms destroy=299ms
+run 4: create=430ms db-ready-after=1537ms destroy=315ms
+run 5: create=423ms db-ready-after=1174ms destroy=283ms
+== dependency install, frozen lockfile (typescript, yaml, ajv, @types/node, eslint, vitest, prettier), 5 reps each, interleaved
+pnpm-lock.yaml
+rep 1 volume cold (empty store+modules): 2897ms  rc=0 3063 
+rep 1 volume warm (store hot, modules empty): 800ms
+rep 1 bind cold (empty store+modules): 3122ms  rc=0 3063 
+rep 1 bind warm (store hot, modules empty): 1308ms
+rep 2 volume cold (empty store+modules): 6011ms  rc=0 3063 
+rep 2 volume warm (store hot, modules empty): 836ms
+rep 2 bind cold (empty store+modules): 2951ms  rc=0 3063 
+rep 2 bind warm (store hot, modules empty): 1457ms
+rep 3 volume cold (empty store+modules): 3092ms  rc=0 3063 
+rep 3 volume warm (store hot, modules empty): 882ms
+rep 3 bind cold (empty store+modules): 3770ms  rc=0 3063 
+rep 3 bind warm (store hot, modules empty): 1334ms
+rep 4 volume cold (empty store+modules): 2899ms  rc=0 3063 
+rep 4 volume warm (store hot, modules empty): 978ms
+rep 4 bind cold (empty store+modules): 3247ms  rc=0 3063 
+rep 4 bind warm (store hot, modules empty): 3041ms
+rep 5 volume cold (empty store+modules): 2685ms  rc=0 3063 
+rep 5 volume warm (store hot, modules empty): 897ms
+rep 5 bind cold (empty store+modules): 3442ms  rc=0 3063 
+rep 5 bind warm (store hot, modules empty): 1567ms
+== tsc --version smoke (node_modules usable on volume)
+Version 5.9.3
+host load average after: 16.39 18.41 31.87
+== cleanup
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)

@@ -1,0 +1,73 @@
+allowlist: registry.npmjs.org:443,localhost:443
+runner networks:
+  kiln-egress-spike-ca959560-slot ip=192.168.158.3 gw=invalid IP
+
+proxy networks:
+  kiln-egress-spike-ca959560-out ip=192.168.163.2 gw=192.168.163.1
+  kiln-egress-spike-ca959560-slot ip=192.168.158.2 gw=invalid IP
+
+
+== 1. direction one: allowed host works through the proxy (real TLS to the real host)
+PASS [curl https://registry.npmjs.org/typescript via proxy -> HTTP 200] expect=ok rc=0 :: 200 
+PASS [npm view typescript version via proxy env] expect=ok rc=0 :: 7.0.2 
+PASS [pnpm view yaml version via proxy env] expect=ok rc=0 :: 2.9.1 
+PASS [git ls-remote over https via proxy: github.com is not allowlisted, must fail] expect=fail rc=128 :: fatal: unable to access 'https://github.com/octocat/Hello-World.git/': CONNECT tunnel failed, response 403 
+
+== 2. direction two: any other host is refused by the proxy
+PASS [curl https://example.org via proxy (not allowlisted)] expect=fail rc=56 :: curl: (56) CONNECT tunnel failed, response 403 
+PASS [curl https://api.github.com via proxy (not allowlisted)] expect=fail rc=56 :: curl: (56) CONNECT tunnel failed, response 403 
+PASS [allowlisted host, wrong port 80 (CONNECT registry.npmjs.org:80)] expect=fail rc=56 :: curl: (56) CONNECT tunnel failed, response 403 
+PASS [plain HTTP request through proxy (non-CONNECT, proxy answers 405)] expect=fail rc=22 :: curl: (22) The requested URL returned error: 405 
+PASS [allowlisted name that resolves to loopback (localhost:443) is refused] expect=fail rc=56 :: curl: (56) CONNECT tunnel failed, response 403 
+
+== 3. a process that ignores proxy variables gets nothing out
+PASS [curl --noproxy '*' https://registry.npmjs.org (allowlisted host, no proxy)] expect=fail rc=6 :: curl: (6) Could not resolve host: registry.npmjs.org 
+PASS [node net.connect 1.1.1.1:443 (raw IP, no proxy)] expect=fail rc=1 ::  
+PASS [node net.connect 8.8.8.8:53 TCP (raw IP, no proxy)] expect=fail rc=1 ::  
+PASS [DNS: getent hosts registry.npmjs.org] expect=fail rc=2 ::  
+PASS [DNS: node dns.resolve4 via 1.1.1.1 (UDP 53, exfil path)] expect=fail rc=1 ::  
+PASS [ignoring the proxy var also fails for host.docker.internal] expect=fail rc=2 ::  
+PASS [default gateway absent (ip route)] expect=ok rc=0 ::  
+
+== 4. no route to another slot's network (own network is the only one)
+other slot container ip=192.168.164.2
+PASS [node net.connect <other slot ip>:22 (refused or unreachable)] expect=fail rc=1 ::  
+PASS [resolve other slot container by name] expect=fail rc=2 ::  
+
+== 5. control: the same image on a plain bridge reaches the internet, so the failures above are the network's doing
+plain bridge, no proxy: HTTP 200
+
+== 6. do the real CLIs honour the proxy? (fake keys, proxy refuses everything not allowlisted, so nothing leaves)
+-- claude -p hi
+   proxy decisions caused by this CLI alone:
+       35 DENY api.anthropic.com:443 not in allowlist
+-- codex exec --skip-git-repo-check hi
+ERROR: Reconnecting... 5/5
+ERROR: stream disconnected before completion: error sending request for url (https://api.openai.com/v1/responses)
+ERROR: stream disconnected before completion: error sending request for url (https://api.openai.com/v1/responses)
+   proxy decisions caused by this CLI alone:
+       37 DENY api.openai.com:443 not in allowlist
+        2 DENY chatgpt.com:443 not in allowlist
+        1 DENY github.com:443 not in allowlist
+        1 DENY api.github.com:443 not in allowlist
+-- proxy log (decisions, counted)
+     37 DENY api.openai.com:443 not in allowlist
+     35 DENY api.anthropic.com:443 not in allowlist
+      4 ALLOW registry.npmjs.org:443 104.16.3.34
+      2 DENY github.com:443 not in allowlist
+      2 DENY chatgpt.com:443 not in allowlist
+      2 DENY api.github.com:443 not in allowlist
+      1 listening, allow=registry.npmjs.org:443 localhost:443
+      1 DENY registry.npmjs.org:80 not in allowlist
+      1 DENY localhost:443 resolves only to private ::1,127.0.0.1
+      1 DENY example.org:443 not in allowlist
+      1 DENY "GET http://example.com/ HTTP/1.1" not CONNECT
+
+== cleanup
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)
