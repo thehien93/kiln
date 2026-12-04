@@ -1,4 +1,4 @@
-import { GitError, assertSha, runGit } from "../git/index.ts";
+import { GitError, assertAbsoluteDir, assertSha, runGit } from "../git/index.ts";
 import { PublishError } from "./errors.ts";
 
 export interface RemoteOptions {
@@ -7,10 +7,19 @@ export interface RemoteOptions {
   url: string;
   env?: Readonly<Record<string, string>> | undefined;
   timeoutMs?: number | undefined;
+  /** PEM bundle git should trust for https (a private CA); passed as http.sslCAInfo. */
+  caFile?: string | undefined;
   redact: (text: string) => string;
 }
 
 const NO_REDIRECTS = ["-c", "http.followRedirects=false"];
+
+/** Config common to every network call: no redirects, plus an optional CA file. */
+function netConfig(opts: RemoteOptions): string[] {
+  if (opts.caFile === undefined) return NO_REDIRECTS;
+  assertAbsoluteDir(opts.caFile, "CA file");
+  return [...NO_REDIRECTS, "-c", `http.sslCAInfo=${opts.caFile}`];
+}
 
 /** Turn a git failure into a PublishError whose text went through the redactor. */
 export function wrapGit(e: unknown, redact: (s: string) => string, what: string): never {
@@ -27,7 +36,7 @@ export function wrapGit(e: unknown, redact: (s: string) => string, what: string)
 export async function readRemoteHead(opts: RemoteOptions, ref: string): Promise<string | null> {
   let out: string;
   try {
-    const r = await runGit([...NO_REDIRECTS, "ls-remote", "--refs", "--", opts.url, ref], {
+    const r = await runGit([...netConfig(opts), "ls-remote", "--refs", "--", opts.url, ref], {
       gitDir: opts.gitDir,
       ...(opts.env ? { env: opts.env } : {}),
       ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
@@ -64,7 +73,7 @@ export async function pushWithLease(
   assertSha(sha, "push sha");
   if (lease !== null) assertSha(lease, "lease sha");
   const args = [
-    ...NO_REDIRECTS, "-c", "push.followTags=false",
+    ...netConfig(opts), "-c", "push.followTags=false",
     "push", "--porcelain", "--no-follow-tags", "--no-verify", "--recurse-submodules=no",
     `--force-with-lease=${ref}:${lease ?? ""}`,
     "--", opts.url, `${sha}:${ref}`,

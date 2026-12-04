@@ -27,6 +27,8 @@ export interface PushRequest {
   token?: string;
   maxFileBytes?: number;
   timeoutMs?: number;
+  /** Absolute path of a PEM CA bundle for a private https host. */
+  caFile?: string;
 }
 
 /**
@@ -70,7 +72,7 @@ export async function pushBranchHeld(
   await assertNoCiChange(req.engineGit, base, head);
 
   const remote: RemoteOptions = {
-    gitDir: req.engineGit, url, env: req.env, timeoutMs: req.timeoutMs,
+    gitDir: req.engineGit, url, env: req.env, timeoutMs: req.timeoutMs, caFile: req.caFile,
     redact: req.token ? makeTokenRedactor(req.token) : (s) => s,
   };
   const remoteHead = await readRemoteHead(remote, ref);
