@@ -73,6 +73,25 @@ function checkPermissions(p: Readonly<Record<string, PermissionLevel>>): Record<
   return out;
 }
 
+/**
+ * How long GitHub asks us to wait: `Retry-After` (seconds or a date), or, when
+ * `x-ratelimit-remaining` is 0, the time until `x-ratelimit-reset`. null when it
+ * says nothing, which also means a 403 is a refusal and not a rate limit.
+ */
+export function retryDelayMs(headers: Headers, now: Date): number | null {
+  const retry = headers.get("retry-after");
+  if (retry !== null) {
+    if (/^\d{1,9}$/.test(retry)) return Number(retry) * 1000;
+    const at = Date.parse(retry);
+    if (!Number.isNaN(at)) return Math.max(0, at - now.getTime());
+  }
+  const reset = headers.get("x-ratelimit-reset");
+  if (headers.get("x-ratelimit-remaining") === "0" && reset !== null && /^\d{1,12}$/.test(reset)) {
+    return Math.max(0, Number(reset) * 1000 - now.getTime());
+  }
+  return null;
+}
+
 function fail(code: PublishErrorCode, message: string, retryable = false): never {
   throw new PublishError(code, message, { retryable });
 }
@@ -165,9 +184,13 @@ export function createTokenProvider(opts: TokenProviderOptions): TokenProvider {
       if (status === 200 || status === 201) return parseAnswer(await readCapped(res), opts.clock(), opts.repository, permissions);
       await res.body?.cancel();
       if (status === 401) return fail("TOKEN_UNAUTHORIZED", "GitHub refused the app JWT (401): check the app id, key and clock");
+      const delay = retryDelayMs(res.headers, opts.clock());
+      if (status === 429 || (status === 403 && delay !== null)) {
+        throw new PublishError("RATE_LIMITED", `GitHub rate limit (${status})`, { retryable: true, details: { retryAfterMs: delay } });
+      }
       if (status === 403) return fail("TOKEN_FORBIDDEN", "GitHub refused the token request (403)");
       if (status === 404) return fail("TOKEN_NOT_FOUND", "installation not found (404)");
-      if (status === 429 || status >= 500) return fail("TOKEN_SERVER", `GitHub answered ${status}`, true);
+      if (status >= 500) return fail("TOKEN_SERVER", `GitHub answered ${status}`, true);
       return fail("TOKEN_MALFORMED", `unexpected status ${status}`);
     } catch (e) {
       if (e instanceof PublishError) throw e;

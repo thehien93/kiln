@@ -3,6 +3,7 @@
 // dead at one step so the parent can SIGKILL it there.
 import { writeFileSync } from "node:fs";
 import { Store } from "../store/index.ts";
+import { CLEAN } from "./fixtures/refs.ts";
 import { pushBranch, type PushStore } from "./push.ts";
 
 const [killAt, storePath, engineGit, remoteUrl, project, ref, head, base, marker] = process.argv.slice(2) as [
@@ -32,7 +33,7 @@ const wrapped: PushStore = {
 };
 
 const result = await pushBranch(wrapped, "task-1", {
-  project, engineGit, remoteUrl, ref, head, base, scan: () => [],
+  project, engineGit, remoteUrl, ref, head, base, scanner: CLEAN,
 });
 process.stdout.write(`${JSON.stringify(result)}\n`);
 store.close();

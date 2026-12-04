@@ -1,11 +1,13 @@
 import { assertAbsoluteDir, assertRemoteUrl, assertSha, hasCommit } from "../git/index.ts";
 import type { PushState, ReconcileOutcome, Store, TaskLock } from "../store/index.ts";
+import { gitAuthEnv, makeTokenRedactor } from "./auth-env.ts";
 import { assertNoCiChange } from "./ci-guard.ts";
-import { makeTokenRedactor } from "./auth-env.ts";
 import { PublishError } from "./errors.ts";
 import { pushWithLease, readRemoteHead, type RemoteOptions } from "./remote.ts";
 import { assertPushRef } from "./ref.ts";
-import { assertNoSecrets, type ScanFn } from "./secret-guard.ts";
+import type { ScanLimits, ScannerRef } from "./scan-pool.ts";
+import { assertNoSecrets } from "./secret-guard.ts";
+import type { TokenProvider } from "./token.ts";
 
 /** What the routine needs from the store; tests wrap these to stop a process at an exact step. */
 export type PushStore = Pick<Store, "reconcilePush" | "beginPush" | "promotePush" | "withTaskLock">;
@@ -18,14 +20,20 @@ export interface PushRequest {
   /** Full ref name, `refs/heads/kiln/<name>`. */
   ref: string;
   head: string;
-  /** The base branch tip in engine.git: what the CI guard and the scan compare against. */
+  /** The base branch tip in engine.git. Changes are measured from where the branch left it. */
   base: string;
-  scan: ScanFn;
-  /** Per-call git env, e.g. `gitAuthEnv(url, token)`. */
-  env?: Readonly<Record<string, string>>;
-  /** The token inside `env`, so every message can be scrubbed of it. */
-  token?: string;
+  /** The secret scanner, as a module the scan worker loads (see ScannerRef). */
+  scanner: ScannerRef;
+  scanLimits?: Partial<ScanLimits>;
   maxFileBytes?: number;
+  /** Static per-call git env, e.g. `gitAuthEnv(url, token)`, with the token in `token` for scrubbing. No retry on 401. */
+  env?: Readonly<Record<string, string>>;
+  token?: string;
+  /**
+   * Or a provider: the env is built from a fresh token, and an authentication
+   * failure invalidates the token and retries once with a new one.
+   */
+  tokenProvider?: TokenProvider;
   timeoutMs?: number;
   /** Absolute path of a PEM CA bundle for a private https host. */
   caFile?: string;
@@ -47,6 +55,26 @@ function checkAbort(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new PublishError("ABORTED", "the task lock was lost; push stopped");
 }
 
+/** Run one remote operation. With a provider, the first authentication failure gets one retry on a new token. */
+async function withRemote<T>(
+  req: PushRequest, url: string, op: (remote: RemoteOptions) => Promise<T>,
+): Promise<T> {
+  const common = { gitDir: req.engineGit, url, timeoutMs: req.timeoutMs, caFile: req.caFile };
+  const provider = req.tokenProvider;
+  if (!provider) {
+    return await op({ ...common, env: req.env, redact: req.token ? makeTokenRedactor(req.token) : (s) => s });
+  }
+  for (let attempt = 0; ; attempt++) {
+    const { token } = await provider.getToken();
+    try {
+      return await op({ ...common, env: gitAuthEnv(url, token), redact: makeTokenRedactor(token) });
+    } catch (e) {
+      if (!(e instanceof PublishError) || e.code !== "AUTH_FAILED" || attempt > 0) throw e;
+      provider.invalidate();
+    }
+  }
+}
+
 /**
  * The shared push routine, for a caller that already holds the task lock
  * (`store.withTaskLock`) and passes the lock's signal. Order: local checks,
@@ -64,6 +92,9 @@ export async function pushBranchHeld(
   if (typeof req.project !== "string" || req.project === "") {
     throw new PublishError("INVALID_ARGUMENT", "project must be a non-empty string");
   }
+  if (req.tokenProvider && (req.env || req.token)) {
+    throw new PublishError("INVALID_ARGUMENT", "give either env/token or tokenProvider, not both");
+  }
   if (!(await hasCommit(req.engineGit, head)) || !(await hasCommit(req.engineGit, base))) {
     throw new PublishError("INVALID_ARGUMENT", "head or base is not a commit in engine.git");
   }
@@ -71,11 +102,7 @@ export async function pushBranchHeld(
 
   await assertNoCiChange(req.engineGit, base, head);
 
-  const remote: RemoteOptions = {
-    gitDir: req.engineGit, url, env: req.env, timeoutMs: req.timeoutMs, caFile: req.caFile,
-    redact: req.token ? makeTokenRedactor(req.token) : (s) => s,
-  };
-  const remoteHead = await readRemoteHead(remote, ref);
+  const remoteHead = await withRemote(req, url, (r) => readRemoteHead(r, ref));
   const { outcome, state } = store.reconcilePush(req.project, ref, remoteHead);
   if (outcome === "foreign") return { status: "foreign", remoteHead, state };
   if (outcome === "missing") return { status: "missing", state };
@@ -84,15 +111,17 @@ export async function pushBranchHeld(
   // Commits the remote has were checked when they were pushed; scan what it lacks.
   const alreadyPushed = remoteHead !== null && (await hasCommit(req.engineGit, remoteHead)) ? [remoteHead] : [];
   await assertNoSecrets({
-    gitDir: req.engineGit, base, head, alreadyPushed, scan: req.scan,
+    gitDir: req.engineGit, base, head, alreadyPushed, scanner: req.scanner,
     ...(req.maxFileBytes !== undefined ? { maxFileBytes: req.maxFileBytes } : {}),
+    ...(req.scanLimits ? { limits: req.scanLimits } : {}),
+    ...(signal ? { signal } : {}),
   });
   checkAbort(signal);
 
   const pending = store.beginPush(req.project, ref, head);
-  const attempt = await pushWithLease(remote, ref, head, pending.lastPushedSha);
+  const attempt = await withRemote(req, url, (r) => pushWithLease(r, ref, head, pending.lastPushedSha));
   if (attempt.kind === "stale") {
-    const now = await readRemoteHead(remote, ref);
+    const now = await withRemote(req, url, (r) => readRemoteHead(r, ref));
     return { status: "lease_failed", remoteHead: now, state: pending };
   }
   if (attempt.kind === "rejected") {

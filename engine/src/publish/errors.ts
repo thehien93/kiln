@@ -9,6 +9,8 @@ export type PublishErrorCode =
   | "PUSH_REJECTED"
   | "PUSH_FAILED"
   | "ABORTED"
+  | "AUTH_FAILED"
+  | "RATE_LIMITED"
   | "TOKEN_CONFIG"
   | "TOKEN_UNAUTHORIZED"
   | "TOKEN_FORBIDDEN"

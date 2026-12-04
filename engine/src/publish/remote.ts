@@ -21,15 +21,29 @@ function netConfig(opts: RemoteOptions): string[] {
   return [...NO_REDIRECTS, "-c", `http.sslCAInfo=${opts.caFile}`];
 }
 
-/** Turn a git failure into a PublishError whose text went through the redactor. */
+const RATE_LIMIT_RE = /rate limit|returned error: 429|too many requests/i;
+const AUTH_RE = /returned error: (?:401|403|404)|authentication failed|could not read (?:username|password)|invalid (?:username or )?password|bad credentials|permission to .{1,200} denied|repository (?:'[^']{0,200}' )?not found|access denied/i;
+
+/**
+ * Turn a git failure into a PublishError whose text went through the redactor.
+ * Authentication and rate-limit answers get their own codes: the first is not
+ * retried with the same token, the second is retryable. git does not show
+ * response headers, so a rate limit seen through git carries no delay.
+ */
 export function wrapGit(e: unknown, redact: (s: string) => string, what: string): never {
-  if (e instanceof GitError) {
-    throw new PublishError("PUSH_FAILED", redact(`${what}: ${e.message}`).slice(0, 2000), {
-      details: { gitCode: e.code, exitCode: e.exitCode },
-      retryable: e.code === "TIMEOUT" || e.code === "GIT_FAILED",
-    });
+  if (!(e instanceof GitError)) throw e;
+  const message = redact(`${what}: ${e.message}`).slice(0, 2000);
+  const evidence = `${e.message}\n${e.stderr}`;
+  if (RATE_LIMIT_RE.test(evidence)) {
+    throw new PublishError("RATE_LIMITED", message, { details: { retryAfterMs: null }, retryable: true });
   }
-  throw e;
+  if (AUTH_RE.test(evidence)) {
+    throw new PublishError("AUTH_FAILED", message, { details: { gitCode: e.code }, retryable: false });
+  }
+  throw new PublishError("PUSH_FAILED", message, {
+    details: { gitCode: e.code, exitCode: e.exitCode },
+    retryable: e.code === "TIMEOUT" || e.code === "GIT_FAILED",
+  });
 }
 
 /** Head of one ref on the remote; null when the ref does not exist. Exact name match only. */

@@ -9,7 +9,10 @@ const CI_DIRS: readonly string[] = [
   ".circleci",
   ".buildkite",
   ".azure-pipelines",
+  "azure-pipelines",
   ".azuredevops",
+  ".woodpecker",
+  ".semaphore",
   ".gitlab",
   ".jenkins",
 ];
@@ -27,6 +30,10 @@ const CI_BASENAMES: readonly RegExp[] = [
   /^buildkite\.ya?ml$/,
   /^jenkinsfile(\..*)?$/,
   /^\.drone\.(ya?ml|star|jsonnet)$/,
+  /^\.?appveyor\.ya?ml$/,
+  /^\.cirrus\.(ya?ml|star)$/,
+  /^cloudbuild(\..*)?\.(ya?ml|json)$/,
+  /^\.woodpecker\.ya?ml$/,
 ];
 
 function matches(lower: string): boolean {

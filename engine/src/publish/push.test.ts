@@ -1,13 +1,14 @@
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { runGit } from "../git/index.ts";
 import { Store } from "../store/index.ts";
+import { CLEAN, MARKER, scanner } from "./fixtures/refs.ts";
 import { PublishError } from "./errors.ts";
 import { pushBranch, type PushRequest, type PushResult, type PushStore } from "./push.ts";
 
@@ -41,7 +42,7 @@ async function fixture(): Promise<Fx> {
   const store = Store.open(storePath, { clock: () => new Date() });
   stores.push(store);
   const req = (head: string, over: Partial<PushRequest> = {}): PushRequest => ({
-    project: PROJECT, engineGit: git, remoteUrl: remote, ref: REF, head, base, scan: () => [], ...over,
+    project: PROJECT, engineGit: git, remoteUrl: remote, ref: REF, head, base, scanner: CLEAN, ...over,
   });
   return { git, remote, base, store, storePath, req };
 }
@@ -289,25 +290,21 @@ describe("guards run before anything leaves the machine", () => {
     const fx = await fixture();
     const wip = await commitFiles(fx.git, { ...TREE, "k.txt": "KILNFAKESECRET_Q7Z1X9\n" }, { parent: fx.base });
     const head = await commitFiles(fx.git, TREE, { parent: wip, date: "2026-02-02T00:00:00Z" });
-    const scan = (text: string) => (text.includes("KILNFAKESECRET_") ? [{ rule: "fake", line: 1 }] : []);
-    await assert.rejects(pushBranch(fx.store, "t", fx.req(head, { scan })), (e: unknown) => e instanceof PublishError && e.code === "SECRET_FOUND");
+    await assert.rejects(pushBranch(fx.store, "t", fx.req(head, { scanner: MARKER })), (e: unknown) => e instanceof PublishError && e.code === "SECRET_FOUND");
     await untouched(fx);
   });
 
   test("commits already on the remote are not scanned again", async () => {
     const fx = await fixture();
-    const scanned: string[] = [];
-    const scan = (text: string): unknown[] => {
-      scanned.push(text);
-      return [];
-    };
+    const log = (n: number): string => join(fx.git, "..", `scan-${n}.log`);
+    const calls = (n: number): string[] => readFileSync(log(n), "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")[0]!);
     const h1 = await work(fx, 1);
-    await pushBranch(fx.store, "t", fx.req(h1, { scan }));
-    const n = scanned.length;
-    assert.ok(n > 0);
+    await pushBranch(fx.store, "t", fx.req(h1, { scanner: scanner("markerScan", { logFile: log(1) }) }));
     const h2 = await work(fx, 2, h1);
-    await pushBranch(fx.store, "t", fx.req(h2, { scan }));
-    assert.equal(scanned.length - n, 1, "only the new commit's added text");
+    await pushBranch(fx.store, "t", fx.req(h2, { scanner: scanner("markerScan", { logFile: log(2) }) }));
+    assert.equal(calls(1).filter((p) => p === "(commit message)").length, 1);
+    assert.equal(calls(2).filter((p) => p === "(commit message)").length, 1, "only the new commit's object");
+    assert.equal(calls(2).filter((p) => p === "src/a.ts").length >= 1, true);
   });
 });
 

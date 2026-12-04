@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { Store } from "../store/index.ts";
 import { gitAuthEnv, makeTokenRedactor, tokenOrigin } from "./auth-env.ts";
+import { CLEAN } from "./fixtures/refs.ts";
 import { PublishError } from "./errors.ts";
 import { pushBranch, type PushRequest } from "./push.ts";
 
@@ -123,7 +124,7 @@ describe("token reaches git only through the per-call env", () => {
     const head = await commitFiles(git, { a: "2" }, { parent: base });
     const store = Store.open(join(root, "s.sqlite"), { clock: () => new Date() });
     stores.push(store);
-    return { project: "p", engineGit: git, remoteUrl, ref: REF, head, base, scan: () => [], token: TOKEN, caFile, ...(env ? { env } : {}), store };
+    return { project: "p", engineGit: git, remoteUrl, ref: REF, head, base, scanner: CLEAN, token: TOKEN, caFile, ...(env ? { env } : {}), store };
   }
 
   test("git sends the scoped header; no argument carries the token; errors, stack and JSON carry no trace of it", async () => {
