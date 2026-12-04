@@ -3,7 +3,15 @@ import { ContextError } from "./errors.ts";
 
 // ANSI CSI/OSC sequences first, then single control characters, bidi overrides and zero-width characters.
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/g;
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g;
+// Also line and paragraph separators, soft hyphen, Mongolian vowel separator, Arabic letter mark and the tag
+// characters (invisible text). U+FE0F stays: it selects the emoji form. Built from numbers so that no invisible
+// character sits in this source file.
+const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
+  [0x00, 0x08], [0x0b, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c], [0x180e, 0x180e], [0x200b, 0x200f], [0x2028, 0x2029],
+  [0x202a, 0x202e], [0x2060, 0x2069], [0xfeff, 0xfeff], [0xe0000, 0xe007f],
+];
+const hex = (n: number): string => `\\u{${n.toString(16)}}`;
+const HIDDEN = new RegExp(`[${HIDDEN_RANGES.map(([a, b]) => `${hex(a)}-${hex(b)}`).join("")}]`, "gu");
 
 /** Text that is safe to place inside a fence: no control characters, no terminal escapes, LF line ends, well-formed UTF-16. */
 export function sanitize(text: string): string {

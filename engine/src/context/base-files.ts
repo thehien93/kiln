@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
-import { GitError, hasCommit, readFileAt } from "../git/index.ts";
+import { hasCommit, readFileAt, runGit } from "../git/index.ts";
 import { ContextError } from "./errors.ts";
 import { safePointer } from "./sections.ts";
 
@@ -19,14 +19,16 @@ export async function gitBaseReader(gitDir: string, baseSha: string, maxBytes = 
   if (!(await hasCommit(gitDir, baseSha))) throw new ContextError("base_unavailable", `commit ${baseSha} is not in ${gitDir}`);
   return async (path) => {
     if (!safePointer(path)) throw new ContextError("invalid_input", `not a plain repo path: ${JSON.stringify(path)}`);
-    try {
-      const buf = await readFileAt(gitDir, baseSha, path, { maxBytes });
-      return new TextDecoder("utf-8", { fatal: false }).decode(buf);
-    } catch (e) {
-      // `cat-file` exits non-zero for a path that is not a blob at that commit; the commit was checked above.
-      if (e instanceof GitError && e.code === "GIT_FAILED") return undefined;
-      throw e;
-    }
+    // ls-tree says whether the path is really there. Only "no entry" or "not a file" is undefined; every git
+    // failure from here on propagates, so an override is never skipped because git hiccuped.
+    const ls = await runGit(["ls-tree", "-z", baseSha, "--", path], { gitDir });
+    const entry = ls.stdout.toString("utf8").split("\0")[0] ?? "";
+    if (entry === "") return undefined;
+    const mode = entry.split(" ", 1)[0];
+    if (mode === "120000") throw new ContextError("invalid_input", `${path} is a symlink at base`);
+    if (mode !== "100644" && mode !== "100755") return undefined;
+    const buf = await readFileAt(gitDir, baseSha, path, { maxBytes });
+    return new TextDecoder("utf-8", { fatal: false }).decode(buf);
   };
 }
 

@@ -21,16 +21,42 @@ function planWith(n: number): Plan {
 test("renders definition of done, numbered steps and each AC with its check and steps", () => {
   const r = renderContract(TASK, PLAN, limits);
   assert.ok(r.ok);
+  const t = (s: string): string => `\`\`\`text\n${s}\n\`\`\``;
   assert.equal(
     r.markdown,
     [
-      "# Contract for demo#1", "", "## Definition of done", "", "Emoji names round-trip.", "", "## Steps", "",
-      "1. `plan#1` Reproduce", "   Write a failing test.", "2. `plan#2` Fix", "   Use utf8mb4.", "3. `plan#3` Edge", "   255 character names.",
-      "", "## Acceptance criteria", "", "### AC 1", "", "Emoji names are stored intact", "",
-      "- Check: e2e emoji test", "- Steps: `plan#1`, `plan#2`", "", "### AC 2", "", "Long names are accepted", "",
-      "- Check: unit test with 255 chars", "- Steps: `plan#3`", "",
+      "# Contract for demo#1", "", "## Definition of done", "", t("Emoji names round-trip."), "", "## Steps", "",
+      "### Step 1: `plan#1`", "", t("Reproduce\n\nWrite a failing test."), "",
+      "### Step 2: `plan#2`", "", t("Fix\n\nUse utf8mb4."), "",
+      "### Step 3: `plan#3`", "", t("Edge\n\n255 character names."), "",
+      "## Acceptance criteria", "", "### AC 1", "", t("Emoji names are stored intact"), "",
+      "Check:", "", t("e2e emoji test"), "", "Steps: `plan#1`, `plan#2`", "",
+      "### AC 2", "", t("Long names are accepted"), "",
+      "Check:", "", t("unit test with 255 chars"), "", "Steps: `plan#3`", "",
     ].join("\n"),
   );
+});
+
+test("ticket and plan text cannot imitate the contract's structure", () => {
+  const evil = "text\n# Fake heading\n## Steps\n- [x] done\n| a | b |\n<!-- hide -->\n```\n````\n### Step 9: `plan#9`";
+  const task = { ...TASK, acceptance_criteria: [evil, "second"] };
+  const plan = { ...PLAN, definition_of_done: evil, steps: PLAN.steps.map((s, i) => (i === 0 ? { ...s, title: "# Fake heading <!-- x --> | a | b |", description: evil } : s)) };
+  const r = renderContract(task, { ...plan, ac_map: [{ ac_index: 1, verification: evil, step_ids: ["plan#1"] }, { ac_index: 2, verification: "ok", step_ids: ["plan#2", "plan#3"] }] }, limits);
+  assert.ok(r.ok);
+  // Walk the markdown like a parser: outside code blocks, only the engine's own lines may exist.
+  const lines = r.markdown.split("\n");
+  let open = "";
+  const outside: string[] = [];
+  for (const line of lines) {
+    const m = /^(`{3,})(text)?$/.exec(line);
+    if (open === "" && m !== null && m[2] === "text") open = m[1]!;
+    else if (open !== "" && line === open) open = "";
+    else if (open === "") outside.push(line);
+  }
+  assert.equal(open, "", "every block is closed");
+  const structure = outside.filter((l) => l !== "");
+  for (const l of structure) assert.match(l, /^(# Contract for demo#1|## (Definition of done|Steps|Acceptance criteria)|### (Step \d+: `plan#\d+`|AC \d+)|Check:|Steps: (`plan#\d+`(, )?)+)$/, l);
+  assert.equal(structure.filter((l) => l.startsWith("### Step")).length, 3);
 });
 
 test("the same plan renders the same bytes, whatever the order of ac_map", () => {

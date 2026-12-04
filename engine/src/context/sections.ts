@@ -1,10 +1,28 @@
 import type { Handoff, VerifyResult } from "../contract/index.ts";
+import type { Progress } from "../dossier/index.ts";
 import { clip, sanitize } from "./fence.ts";
 
 export type NumberedHandoff = { number: number; handoff: Handoff };
 
 /** Per-field limits for text that came from agents, in code points. Clipping is reported, never silent. */
 export const LIMITS = Object.freeze({ learnedField: 600, handoffField: 4000, verifySummary: 1500, lesson: 4000 });
+
+/** Most entries of each list that are considered at all, newest first. What is beyond is counted in the report. */
+export const CAPS = Object.freeze({ deadEnds: 100, decisions: 100, lessons: 50, pointers: 100, droppedPointers: 50 });
+
+/** Progress as JSON with a fixed key order, so the bytes never depend on how the object was built. */
+export function progressJson(p: Progress): string {
+  return JSON.stringify(
+    {
+      task_id: p.task_id,
+      steps: p.steps.map((s) => (s.status === "done" ? { id: s.id, status: s.status, sha: s.sha, run_id: s.run_id } : { id: s.id, status: s.status })),
+      rejected: p.rejected.map((r) => ({ sha: r.sha, step: r.step, reason: r.reason })),
+      head_verify: p.head_verify === null ? null : { sha: p.head_verify.sha, passed: p.head_verify.passed },
+    },
+    null,
+    2,
+  );
+}
 
 const norm = (s: string): string => sanitize(s).normalize("NFC").replace(/\s+/g, " ").trim();
 const pad = (n: number): string => String(n).padStart(3, "0");
@@ -15,31 +33,34 @@ const pad = (n: number): string => String(n).padStart(3, "0");
  * decisions first, then the oldest entries. Each entry is one JSON line: JSON escaping keeps free text on a
  * single line.
  */
-export function mergeLearned(handoffs: readonly NumberedHandoff[], truncated: Set<string>): string[] {
+export function mergeLearned(handoffs: readonly NumberedHandoff[], truncated: Set<string>): { entries: string[]; omitted: number } {
   const newestFirst = [...handoffs].sort((a, b) => b.number - a.number);
   const seen = new Set<string>();
   const deadEnds: string[] = [];
   const decisions: string[] = [];
+  let omitted = 0;
   const field = (s: string): string => {
     const c = clip(sanitize(s).trim(), LIMITS.learnedField);
     if (c.clipped) truncated.add("learned");
     return c.text;
   };
+  const add = (list: string[], cap: number, key: string, make: () => string): void => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (list.length >= cap) omitted++;
+    else list.push(make());
+  };
   for (const { number, handoff } of newestFirst) {
     for (const d of handoff.dead_ends) {
-      const key = `d\0${norm(d.tried)}\0${norm(d.why_failed)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      deadEnds.push(JSON.stringify({ from: pad(number), dead_end: { tried: field(d.tried), why_failed: field(d.why_failed) } }));
+      add(deadEnds, CAPS.deadEnds, `d\0${norm(d.tried)}\0${norm(d.why_failed)}`, () =>
+        JSON.stringify({ from: pad(number), dead_end: { tried: field(d.tried), why_failed: field(d.why_failed) } }));
     }
     for (const d of handoff.decisions) {
-      const key = `c\0${norm(d.what)}\0${norm(d.why)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      decisions.push(JSON.stringify({ from: pad(number), decision: { what: field(d.what), why: field(d.why) } }));
+      add(decisions, CAPS.decisions, `c\0${norm(d.what)}\0${norm(d.why)}`, () =>
+        JSON.stringify({ from: pad(number), decision: { what: field(d.what), why: field(d.why) } }));
     }
   }
-  return [...deadEnds, ...decisions];
+  return { entries: [...deadEnds, ...decisions], omitted };
 }
 
 /**
@@ -80,9 +101,12 @@ export function renderHandoff(h: Handoff, omit: readonly (typeof HANDOFF_KEYS)[n
   return JSON.stringify(out, null, 2);
 }
 
-const POINTER = /^[\p{L}\p{N}._\-/]+$/u;
+const SEGMENT = /^[\p{L}\p{N}._-]+(?: [\p{L}\p{N}._-]+)*$/u;
 
-/** A repo-relative path made only of letters, digits and `._-/`: no `..`, no leading slash, no spaces. */
+/**
+ * A one-line repo-relative path: segments of letters, digits and `._-`, with single spaces between words
+ * (`docs/My Index.md`). No `.` or `..` segment, no leading slash, no empty, leading or trailing-space segment.
+ */
 export function safePointer(p: string): boolean {
-  return p.length > 0 && p.length <= 200 && POINTER.test(p) && !p.startsWith("/") && !p.split("/").some((s) => s === ".." || s === "");
+  return p.length > 0 && p.length <= 200 && p.split("/").every((s) => s !== "." && s !== ".." && SEGMENT.test(s));
 }

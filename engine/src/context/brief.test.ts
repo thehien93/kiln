@@ -57,13 +57,13 @@ test("dead_ends and decisions are merged across handoffs and duplicates dropped"
 
 test("over budget: cut from item 7 up to 4 in whole entries, items 1 to 3 stay, and the brief says so", () => {
   const many = Array.from({ length: 40 }, (_, i) => `docs/p${i}.md`);
-  const deads = Array.from({ length: 40 }, (_, i) => ({ tried: `idea ${i} ${"x".repeat(200)}`, why_failed: "no" }));
+  const deads = Array.from({ length: 40 }, (_, i) => ({ tried: `idea ${i} ${"word ".repeat(40)}`, why_failed: "no" }));
   const i = input({
     handoffs: [{ number: 1, handoff: handoff("r-0001", { context_pointers: many, dead_ends: deads }) }],
     lastVerify: { passed: false, tiers: [{ tier: "V1", status: "fail", summary: "boom" }] },
     lessons: Array.from({ length: 5 }, (_, n) => ({ path: `brain/lessons/${n}.md`, text: "lesson ".repeat(150) })),
   });
-  const full = ok(i);
+  const full = ok({ ...i, budgetTokens: 100000 });
   assert.deepEqual(full.report.cut, []);
   const required = full.report.requiredTokens;
 
@@ -85,7 +85,7 @@ test("over budget: cut from item 7 up to 4 in whole entries, items 1 to 3 stay, 
 test("whole entries only: every kept dead end is complete", () => {
   const deads = Array.from({ length: 30 }, (_, i) => ({ tried: `idea ${i}`, why_failed: "reason" }));
   const i = input({ handoffs: [{ number: 1, handoff: handoff("r-0001", { dead_ends: deads }) }] });
-  const r = ok({ ...i, budgetTokens: ok(i).report.requiredTokens + 200 });
+  const r = ok({ ...i, budgetTokens: ok(i).report.requiredTokens + 500 });
   const learned = blocks(r.text).find((b) => b.label === "learned")!;
   for (const l of learned.body.split("\n")) assert.doesNotThrow(() => JSON.parse(l));
   assert.ok(learned.body.split("\n").length < 30);
