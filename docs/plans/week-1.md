@@ -36,7 +36,7 @@ Each module belongs to one issue. Other issues use its exported functions and do
 6. 15
 7. 16
 
-At most three implementers at once. A PR is merged after tests pass and a different agent accepts it.
+At most five implementers at once. A PR is merged after tests pass and a different agent accepts it.
 
 ## Only the owner can do
 - Create and install the GitHub App on the trial repo (§7.2).
