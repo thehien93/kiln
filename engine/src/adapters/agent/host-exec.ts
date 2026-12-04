@@ -22,12 +22,11 @@ export function createHostExec(options: HostExecOptions = {}): ExecFn {
       stdio: ["pipe", "pipe", "pipe"],
     });
     const exit = new Promise<ExecExit>((resolve) => {
-      child.once("error", (err) => resolve({ code: null, signal: null, startError: `${err.name}: ${(err as NodeJS.ErrnoException).code ?? err.message}` }));
+      child.on("error", (err) => resolve({ code: null, signal: null, startError: `${err.name}: ${(err as NodeJS.ErrnoException).code ?? err.message}` }));
       child.once("exit", (code, signal) => resolve({ code, signal }));
     });
-    child.stdin.on("error", () => {
-      // The process may exit before reading its prompt.
-    });
+    // EPIPE when the process exits before reading its prompt, and errors after the end of a stream: never uncaught.
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on("error", () => {});
     child.stdin.end(request.stdin);
     const handle: ExecHandle = {
       stdout: child.stdout,

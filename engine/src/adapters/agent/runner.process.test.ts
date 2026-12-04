@@ -36,11 +36,33 @@ const codex = (budget: "none" | "priced" = "none") =>
 
 async function go(runner: AgentRunner, events: string, fake: Record<string, string> = {}, over: Partial<RunInput> = {}): Promise<RunResult> {
   const s = scratch();
+  const record = join(s.dir, "pid-record.json");
+  let timer: NodeJS.Timeout | undefined;
   try {
-    const env = { FAKE_EVENTS: events.startsWith("/") ? events : fixture(events), ...fake };
-    return await runner.run(makeInput(s.dir, env, over));
+    const env = { FAKE_EVENTS: events.startsWith("/") ? events : fixture(events), FAKE_RECORD: record, ...fake };
+    // Own deadline: if a run never settles (for example SIGKILL is never sent) the test fails cleanly and the
+    // child it left behind is killed, instead of the whole suite hanging.
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`run did not settle within ${GO_DEADLINE_MS} ms`)), GO_DEADLINE_MS);
+    });
+    return await Promise.race([runner.run(makeInput(s.dir, env, over)), deadline]);
+  } catch (err) {
+    killLeftover(record);
+    throw err;
   } finally {
+    if (timer !== undefined) clearTimeout(timer);
     s.cleanup();
+  }
+}
+
+const GO_DEADLINE_MS = 15_000;
+
+/** Only called after the deadline hit, when the child is known to still be around. */
+function killLeftover(record: string): void {
+  try {
+    process.kill(readRecord(record).pid, "SIGKILL");
+  } catch {
+    // never started, or already gone
   }
 }
 
@@ -216,6 +238,17 @@ test("a process that lingers after its final event is killed but the run still f
   assert.equal(r.exitReason, "finished");
   assert.equal(r.killed, true);
   assert.equal(r.signal, "SIGKILL");
+});
+
+test("a process that exits without reading its huge prompt (EPIPE on stdin) is a result, not an uncaught error", async () => {
+  const exec = (await import("./host-exec.ts")).createHostExec({ resolve: () => [process.execPath, "-e", "process.exit(0)"] });
+  const s = scratch();
+  try {
+    const r = await createClaudeRunner({ exec, ...FAST }).run(makeInput(s.dir, {}, { brief: "x".repeat(8 * 1024 * 1024) }));
+    assert.equal(r.exitReason, "cli_start_failed");
+  } finally {
+    s.cleanup();
+  }
 });
 
 test("the key is masked raw and as base64, and echoed prompt text cannot flood any field of the result", async () => {

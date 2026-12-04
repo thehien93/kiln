@@ -46,6 +46,10 @@ class Script {
   #exit!: (e: ExecExit) => void;
   readonly exited = new Promise<ExecExit>((r) => (this.#exit = r));
   readonly dieOn: "SIGTERM" | "SIGKILL" | "never";
+  /** How kill() misbehaves, per signal: it throws, or returns a rejected promise. */
+  failKill: Partial<Record<"SIGTERM" | "SIGKILL", "throw" | "reject">> = {};
+  failExit = false;
+  failStdout = false;
   constructor(dieOn: "SIGTERM" | "SIGKILL" | "never") {
     this.dieOn = dieOn;
   }
@@ -65,6 +69,7 @@ class Script {
   readonly exec: ExecFn = async () => {
     const self = this;
     async function* stdout(): AsyncGenerator<Uint8Array> {
+      if (self.failStdout) throw new Error("stdout broke");
       for (;;) {
         const chunk = self.#queue.shift();
         if (chunk !== undefined) yield chunk;
@@ -76,13 +81,16 @@ class Script {
     const handle: ExecHandle = {
       stdout: stdout(),
       stderr: stderr(),
-      exit: this.exited,
+      exit: this.failExit ? Promise.reject(new Error("exit broke")) : this.exited,
       kill: (signal) => {
         this.kills.push(signal);
         if (this.dieOn === signal) {
           this.end();
           this.#exit({ code: null, signal });
         }
+        const how = this.failKill[signal];
+        if (how === "throw") throw new Error("kill broke");
+        if (how === "reject") return Promise.reject(new Error("kill broke")) as unknown as void;
       },
     };
     return handle;
@@ -170,4 +178,90 @@ test("a final event ends the countdowns: no stall or timeout fires after it", as
   const r = await run;
   assert.deepEqual(script.kills, []);
   assert.equal(r.exitReason, "output_invalid", "the final event carried no valid handoff");
+});
+
+test("a kill() that throws or rejects is a warning: escalation goes on and the run still settles", async () => {
+  for (const how of ["throw", "reject"] as const) {
+    const clock = new FakeClock();
+    const script = new Script("SIGKILL");
+    script.failKill = { SIGTERM: how };
+    const run = start(script, clock);
+    await clock.tick(1000);
+    await clock.tick(100);
+    const r = await run;
+    assert.deepEqual(script.kills, ["SIGTERM", "SIGKILL"], how);
+    assert.equal(r.exitReason, "stalled");
+    assert.equal(r.exitConfirmed, true);
+    assert.ok(r.warnings.some((w) => /kill\(SIGTERM\) failed/.test(w)), how);
+  }
+  const clock = new FakeClock();
+  const script = new Script("never");
+  script.failKill = { SIGTERM: "throw", SIGKILL: "reject" };
+  const run = start(script, clock);
+  await clock.tick(1000);
+  await clock.tick(200);
+  const r = await run;
+  assert.equal(r.exitConfirmed, false);
+  assert.equal(r.warnings.filter((w) => /failed/.test(w)).length, 2);
+});
+
+test("a process whose exit promise rejects or whose stdout throws still settles", async () => {
+  const clock = new FakeClock();
+  const broken = new Script("SIGTERM");
+  broken.failExit = true;
+  const first = start(broken, clock);
+  await clock.tick(150); // the open stdout is given the kill grace before the run settles
+  const r = await first;
+  assert.equal(r.exitReason, "cli_start_failed");
+
+  const clock2 = new FakeClock();
+  const half = new Script("SIGTERM");
+  half.failStdout = true;
+  const run = start(half, clock2);
+  await clock2.tick(10);
+  half.exit(1);
+  const r2 = await run;
+  assert.ok(["cli_start_failed", "output_invalid", "api_error"].includes(r2.exitReason));
+});
+
+test("an exec that never resolves ends at timeoutMs as cli_start_failed, and a late handle is killed", async () => {
+  const clock = new FakeClock();
+  const late = new Script("SIGKILL");
+  let resolveExec!: (h: ExecHandle) => void;
+  const exec: ExecFn = () => new Promise<ExecHandle>((r) => (resolveExec = r));
+  const runner = createClaudeRunner({ exec, clock, killGraceMs: 100, readFile: () => "{}" });
+  const run = runner.run(makeInput("/work", {}, { timeoutMs: 5000, stallTimeoutMs: 1000 }));
+  await clock.tick(4999);
+  await clock.tick(1);
+  const r = await run;
+  assert.equal(r.exitReason, "cli_start_failed");
+  assert.match(r.detail ?? "", /start hung/);
+  resolveExec(await late.exec({ argv: [], env: {}, stdin: "" }));
+  await clock.tick(0);
+  assert.deepEqual(late.kills, ["SIGTERM"]);
+  await clock.tick(100);
+  assert.deepEqual(late.kills, ["SIGTERM", "SIGKILL"], "no orphan is left");
+});
+
+test("an abort while exec is still pending ends the run as aborted", async () => {
+  const clock = new FakeClock();
+  const ac = new AbortController();
+  const runner = createClaudeRunner({ exec: () => new Promise<ExecHandle>(() => {}), clock, killGraceMs: 100, readFile: () => "{}" });
+  const run = runner.run(makeInput("/work", {}, { signal: ac.signal }));
+  await clock.tick(10);
+  ac.abort();
+  assert.equal((await run).exitReason, "aborted");
+});
+
+test("an exec that throws synchronously or rejects is cli_start_failed", async () => {
+  const sync: ExecFn = () => {
+    throw new Error("sync boom");
+  };
+  const async: ExecFn = () => Promise.reject(new Error("async boom"));
+  for (const exec of [sync, async]) {
+    const runner = createClaudeRunner({ exec, clock: new FakeClock(), readFile: () => "{}" });
+    const r = await runner.run(makeInput("/work", {}));
+    assert.equal(r.exitReason, "cli_start_failed");
+    assert.match(r.detail ?? "", /boom/);
+  }
 });

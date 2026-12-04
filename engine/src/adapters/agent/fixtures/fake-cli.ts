@@ -19,7 +19,7 @@ process.stdin.on("end", () => void main());
 
 async function main(): Promise<void> {
   if (env.FAKE_RECORD !== undefined) {
-    writeFileSync(env.FAKE_RECORD, JSON.stringify({ argv: process.argv.slice(2), stdin, envNames: Object.keys(env).sort() }));
+    writeFileSync(env.FAKE_RECORD, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), stdin, envNames: Object.keys(env).sort() }));
   }
   if (after === "ignoreterm") process.on("SIGTERM", () => {});
   if (env.FAKE_STDERR !== undefined) process.stderr.write(env.FAKE_STDERR + "\n");

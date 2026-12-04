@@ -39,8 +39,8 @@ export function makeInput(cwd: string, env: Record<string, string>, over: Partia
   };
 }
 
-export function readRecord(path: string): { argv: string[]; stdin: string; envNames: string[] } {
-  return JSON.parse(readFileSync(path, "utf8")) as { argv: string[]; stdin: string; envNames: string[] };
+export function readRecord(path: string): { pid: number; argv: string[]; stdin: string; envNames: string[] } {
+  return JSON.parse(readFileSync(path, "utf8")) as { pid: number; argv: string[]; stdin: string; envNames: string[] };
 }
 
 let derivedDir: string | undefined;

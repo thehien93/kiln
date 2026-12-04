@@ -80,7 +80,7 @@ function decideFinal(sup: Supervised, ctx: OutcomeContext, warnings: string[]): 
 }
 
 export function buildResult(sup: Supervised, ctx: OutcomeContext): RunResult {
-  const warnings: string[] = [];
+  const warnings: string[] = [...sup.warnings];
   let d: Decision;
   if (sup.startError !== undefined) d = { exitReason: "cli_start_failed", detail: sup.startError };
   else if (sup.stop !== undefined) {

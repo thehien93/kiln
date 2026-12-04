@@ -50,6 +50,8 @@ export type Supervised = {
   killed: boolean;
   exitConfirmed: boolean;
   durationMs: number;
+  /** Things that went wrong around the process without ending the run (a kill call that threw). */
+  warnings: string[];
 };
 
 function add(a: Tokens | undefined, b: Tokens): Tokens {
@@ -85,6 +87,7 @@ class Supervision {
       killed: false,
       exitConfirmed: false,
       durationMs: 0,
+      warnings: [],
     };
   }
 
@@ -98,7 +101,8 @@ class Supervision {
 
     const stdoutDone = this.#readStdout();
     const stderrDone = this.#readStderr();
-    const exited = this.#h.exit.then(async (exit) => {
+    const exitSafe = this.#h.exit.catch((): ExecExit => ({ code: null, signal: null, startError: "the exit promise of the process rejected" }));
+    const exited = exitSafe.then(async (exit) => {
       // A descendant may keep the pipes open after the process died: do not wait for them forever.
       await this.#within(Promise.all([stdoutDone, stderrDone]), this.#p.killGraceMs);
       return exit;
@@ -155,11 +159,16 @@ class Supervision {
     this.out.killed = true;
     const { clock, killGraceMs } = this.#p;
     for (const t of [this.#stallTimer, this.#timeoutTimer]) if (t !== undefined) clock.clearTimeout(t);
-    this.#h.kill("SIGTERM");
+    this.#kill("SIGTERM");
     this.#killTimer = clock.setTimeout(() => {
-      this.#h.kill("SIGKILL");
+      this.#kill("SIGKILL");
       this.#killTimer = clock.setTimeout(() => this.#giveUp?.(), killGraceMs);
     }, killGraceMs);
+  }
+
+  /** A kill that throws or rejects must not stop the escalation or crash the engine. */
+  #kill(signal: "SIGTERM" | "SIGKILL"): void {
+    killGuarded(this.#h, signal, (w) => this.out.warnings.push(this.#p.redact(w)));
   }
 
   async #readStdout(): Promise<void> {
@@ -172,13 +181,21 @@ class Supervision {
           else this.#stop("too_large", `output exceeded ${this.#p.maxStreamBytes} bytes`);
           return;
         }
-        for (const item of splitter.push(chunk)) this.#item(item);
+        for (const item of splitter.push(chunk)) this.#safeItem(item);
       }
     } catch (err) {
       this.#note("invalid", "stdout", `stdout stream failed: ${err instanceof Error ? err.name : "error"}`);
     }
     const rest = splitter.end();
-    if (rest !== undefined) this.#item(rest);
+    if (rest !== undefined) this.#safeItem(rest);
+  }
+
+  #safeItem(item: LineItem): void {
+    try {
+      this.#item(item);
+    } catch {
+      this.out.invalid.malformed += 1; // a parser that throws on a strange event must not end the run
+    }
   }
 
   async #readStderr(): Promise<void> {
@@ -267,27 +284,80 @@ class Supervision {
   }
 }
 
-/** Start the process and watch it until it is gone. Never throws. */
-export async function supervise(p: SuperviseParams): Promise<Supervised> {
-  let handle: ExecHandle;
+function killGuarded(h: ExecHandle, signal: "SIGTERM" | "SIGKILL", warn: (w: string) => void): void {
+  const fail = (err: unknown) => warn(`kill(${signal}) failed: ${err instanceof Error ? err.name : "error"}`.slice(0, 200));
   try {
-    handle = await p.exec(p.request);
+    const r = h.kill(signal) as unknown;
+    if (typeof (r as { then?: unknown } | undefined)?.then === "function") (r as Promise<unknown>).then(undefined, fail);
   } catch (err) {
-    const name = err instanceof Error ? err.name : "error";
-    const message = err instanceof Error ? err.message : "";
-    return {
-      startError: p.redact(`exec failed (${name}): ${message}`.slice(0, 300)),
-      events: [],
-      eventCount: 0,
-      invalid: { oversized: 0, invalidUtf8: 0, malformed: 0, truncated: 0 },
-      linesAfterFinal: 0,
-      retryEvents: 0,
-      sandboxUnavailable: false,
-      stderr: "",
-      killed: false,
-      exitConfirmed: false,
-      durationMs: 0,
-    };
+    fail(err);
   }
-  return new Supervision(p, handle).run();
+}
+
+function emptyResult(p: SuperviseParams): Supervised {
+  return {
+    events: [],
+    eventCount: 0,
+    invalid: { oversized: 0, invalidUtf8: 0, malformed: 0, truncated: 0 },
+    linesAfterFinal: 0,
+    retryEvents: 0,
+    sandboxUnavailable: false,
+    stderr: "",
+    killed: false,
+    exitConfirmed: false,
+    durationMs: 0,
+    warnings: [],
+  };
+}
+
+type Started = { handle: ExecHandle } | { error: unknown } | { gaveUp: StopReason };
+
+/**
+ * Wait for exec, but not forever: a hung `docker exec` must not outlive timeoutMs or the engine's abort. A handle
+ * that arrives after we gave up is killed so no orphan stays behind.
+ */
+async function start(p: SuperviseParams): Promise<Started> {
+  const { clock, signal } = p;
+  const pending = Promise.resolve().then(() => p.exec(p.request));
+  let timer: unknown;
+  let onAbort: (() => void) | undefined;
+  const limit = new Promise<Started>((resolve) => {
+    timer = clock.setTimeout(
+      () => resolve({ gaveUp: { reason: "timed_out", detail: `starting the process did not finish within ${p.timeoutMs} ms (the start hung)` } }),
+      p.timeoutMs,
+    );
+    onAbort = () => resolve({ gaveUp: { reason: "aborted", detail: "the engine aborted the run while the process was starting" } });
+    if (signal?.aborted === true) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  const result = await Promise.race([pending.then((handle): Started => ({ handle }), (error: unknown): Started => ({ error })), limit]);
+  clock.clearTimeout(timer);
+  if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  if ("gaveUp" in result) {
+    void pending.then(
+      (h) => {
+        killGuarded(h, "SIGTERM", () => {});
+        clock.setTimeout(() => killGuarded(h, "SIGKILL", () => {}), p.killGraceMs);
+      },
+      () => {},
+    );
+  }
+  return result;
+}
+
+/** Start the process and watch it until it is gone. Never throws and always settles. */
+export async function supervise(p: SuperviseParams): Promise<Supervised> {
+  const started = await start(p);
+  if ("handle" in started) return new Supervision(p, started.handle).run();
+  const out = emptyResult(p);
+  if ("gaveUp" in started) {
+    if (started.gaveUp.reason === "aborted") out.stop = started.gaveUp;
+    else out.startError = started.gaveUp.detail;
+    return out;
+  }
+  const err = started.error;
+  const name = err instanceof Error ? err.name : "error";
+  const message = err instanceof Error ? err.message : "";
+  out.startError = p.redact(`exec failed (${name}): ${message}`.slice(0, 300));
+  return out;
 }

@@ -43,7 +43,7 @@ function validate(input: RunInput): void {
 function tools(flag: string, values: readonly string[] | undefined): string[] {
   if (values === undefined || values.length === 0) return [];
   for (const v of values) {
-    if (v.includes(",") && !/\(.*\)/.test(v)) throw new AgentInputError(`${flag} entries must not contain commas`);
+    if (v.replace(/\([^)]*\)/g, "").includes(",")) throw new AgentInputError(`${flag} entries must not contain a comma outside parentheses`);
   }
   // `--flag=value` as one token: these options are variadic and would swallow later arguments otherwise.
   return [`${flag}=${values.join(",")}`];

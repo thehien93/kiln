@@ -109,6 +109,14 @@ test("variadic tool options are one token so they cannot swallow later arguments
   assert.ok(!argv.includes("--allowedTools"));
 });
 
+test("tool entries may contain commas only inside parentheses", () => {
+  assert.doesNotThrow(() => buildClaudeArgv(input({ allowedTools: ["Bash(git log a,b)"] }), "claude", readSchema));
+  for (const bad of ["Read,Bash(x)", "Read,Edit", "Bash(x),Read"]) {
+    assert.throws(() => buildClaudeArgv(input({ allowedTools: [bad] }), "claude", readSchema), AgentInputError, bad);
+    assert.throws(() => buildClaudeArgv(input({ disallowedTools: [bad] }), "claude", readSchema), AgentInputError, bad);
+  }
+});
+
 test("bad values are refused with a typed error", () => {
   for (const over of [{ budgetUsd: 0 }, { budgetUsd: Number.NaN }, { timeoutMs: 0 }, { timeoutMs: 1.5 }, { model: "" }, { model: "-m" }]) {
     assert.throws(() => buildClaudeArgv(input(over), "claude", readSchema), AgentInputError, JSON.stringify(over));
