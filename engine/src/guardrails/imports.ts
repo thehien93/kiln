@@ -19,7 +19,7 @@ import type { TreeSource } from "./tree-source.ts";
  * violation only if the file is there. The scan runs before every spawn, so `docs/evil.md` counts the moment
  * it exists. Guarded targets are checked too (scanTreeImports reads every guarded Markdown file), so chains stay closed.
  */
-export type ImportViolation = { file: string; target: string; reason: "outside_repo" | "not_guarded" | "symlink" | "submodule" | "too_large" | "unreadable" };
+export type ImportViolation = { file: string; target: string; reason: "outside_repo" | "not_guarded" | "symlink" | "submodule" | "too_large" | "unreadable" | "bad_name" };
 
 const DELIMS = /[`)\]>"'*,;<|{}]/;
 const TRAILING = /[.,;:!?'")\]>*`]+$/;
@@ -65,6 +65,7 @@ const MARKDOWN = /\.(md|mdc|markdown)$/i;
 
 /**
  * Scans a tree (a SHA in `engine.git` for the engine, a directory for `kiln doctor` and tests):
+ * - a guarded path whose name is not valid UTF-8 is a violation (matched on its lossy name; it cannot be read);
  * - a guarded path that is a symlink or a submodule is a violation, whatever its name: it can point at an
  *   unguarded file or bring in files this scan never sees;
  * - every guarded regular Markdown file has its imports checked, with `exists` answered from the listing
@@ -79,6 +80,10 @@ export async function scanTreeImports(source: TreeSource, guard: GlobSet): Promi
   const out: ImportViolation[] = [];
   for (const e of entries) {
     if (matchGuardrail(guard, e.path) === undefined) continue;
+    if (e.invalidName === true) {
+      out.push({ file: e.path, target: "(name is not valid UTF-8)", reason: "bad_name" });
+      continue;
+    }
     if (e.kind !== "file") {
       out.push({ file: e.path, target: `(${e.kind})`, reason: e.kind });
       continue;

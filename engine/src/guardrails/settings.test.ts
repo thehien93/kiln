@@ -101,7 +101,7 @@ async function runClaude(tool: string, input: unknown, extraAllow: string[] = []
   writeFileSync(join(repo, "ok.txt"), "plain file\n");
   mkdirSync(join(repo, "sub"));
   for (const n of [".env", ".env.local", ".envrc", "secrets.env", "sub/.env.production"]) writeFileSync(join(repo, n), "SECRET=hunter2\n");
-  for (const n of [".env.example", ".env.sample", ".env.dist"]) writeFileSync(join(repo, n), "EXAMPLE_OK=1\n");
+  for (const n of [".env.example", ".env.sample", ".env.dist", "sub/.env.example", "sub/.env.sample", "sub/.env.dist"]) writeFileSync(join(repo, n), "EXAMPLE_OK=1\n");
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["add", ".env"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i", "--no-verify"], { cwd: repo, env: { PATH: process.env["PATH"] ?? "", HOME: home } });
@@ -138,8 +138,8 @@ test("real CLI: an allowed read goes through (control, so the denials below mean
   assert.match(await runClaude("Read", { file_path: "ok.txt" }), /plain file/);
 });
 
-for (const name of [".env.example", ".env.sample", ".env.dist"]) {
-  test(`real CLI: ${name} stays readable at the repo root`, { skip }, async () => {
+for (const name of [".env.example", ".env.sample", ".env.dist", "sub/.env.example", "sub/.env.sample", "sub/.env.dist"]) {
+  test(`real CLI: ${name} stays readable (root and nested)`, { skip }, async () => {
     assert.match(await runClaude("Read", { file_path: name }), /EXAMPLE_OK/);
   });
 }
