@@ -51,12 +51,15 @@ const sh = async (script: string): Promise<string> => {
   assert.equal(r.exitCode, 0, r.stderr.toString());
   return r.stdout.toString("utf8");
 };
+const MIRROR_HASH = "find /mirror.git -type f | sort | xargs sha256sum | sha256sum";
+let mirrorBefore = "";
 const G = "git --git-dir=/work/.git --work-tree=/work -c core.hooksPath=/dev/null -c core.fsmonitor=false -c user.name=agent -c user.email=a@example.invalid";
 const refsOf = async (): Promise<string> =>
   (await runGit(["for-each-ref", "--format=%(objectname) %(refname)"], { gitDir: project.engineGit })).stdout.toString();
 
 describe("one real slot, two uids", () => {
   test("clone: the workspace is exactly the assigned SHA; hostile content is inert", async () => {
+    mirrorBefore = (await sh(MIRROR_HASH)).trim();
     const uid = Number((await sh("id -u")).trim());
     assert.notEqual(uid, process.getuid?.(), "container and host run as different uids");
     const got = await cloneWorkspace(project, slot.runner, { sha: base, base: "main", branch: "kiln/t1" });
@@ -113,7 +116,8 @@ describe("one real slot, two uids", () => {
 
     // The agent corrupts an object that the bundle needs.
     await sh(`${G} checkout -q -f -B kiln/t1 ${base} && echo y > /work/v.txt && ${G} add -A && ${G} commit -q -m v`);
-    await sh("f=$(find /work/.git/objects -type f -path '*/??/*' -newer /work/v.txt | head -1); chmod u+w \"$f\"; echo garbage > \"$f\"");
+    const blob = (await sh(`${G} rev-parse HEAD:v.txt`)).trim();
+    await sh(`f=/work/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}; test -f "$f" && chmod u+w "$f" && echo garbage > "$f"`);
     const corrupt = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: "refs/kiln/incoming/corrupt" })
       .then(() => undefined, (e: unknown) => e);
     assert.ok(corrupt instanceof TransferError && corrupt.kind === "policy", String(corrupt));
@@ -122,8 +126,9 @@ describe("one real slot, two uids", () => {
     assert.equal(after, before, "refs of engine.git are unchanged by every rejection");
   });
 
-  test("I2 still holds after all this: the mirror is unchanged and read-only", async () => {
+  test("I2 still holds after all this: the mirror is read-only and its files are the same as the host's", async () => {
     const r = await execInContainer(slot.runner, { args: ["sh", "-c", "touch /mirror.git/x"] });
     assert.notEqual(r.exitCode, 0);
+    assert.equal((await sh(MIRROR_HASH)).trim(), mirrorBefore, "mirror.git is byte for byte what it was before the clone");
   });
 });

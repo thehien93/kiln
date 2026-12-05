@@ -156,6 +156,16 @@ describe("verifyWorkspace reads the result without trusting the repo", () => {
     const ws = await fresh();
     await appendFile(join(ws, ".git", "config"), `[core]\n\tworktree = /etc\n`);
     await assert.rejects(check(ws), policy(/core\.worktree/));
+    const ws2 = await fresh();
+    await writeFile(join(f.dir, "inc.cfg"), "[core]\n\tfsmonitor = true\n");
+    await appendFile(join(ws2, ".git", "config"), `[include]\n\tpath = ${join(f.dir, "inc.cfg")}\n`);
+    await assert.rejects(check(ws2), policy(/include\.path/));
+  });
+
+  test("a .git that is a file with a gitdir line is refused", async () => {
+    const ws = await emptyWs();
+    await writeFile(join(ws, ".git"), "gitdir: /somewhere/else\n");
+    await assert.rejects(check(ws), policy(/\.git is not a real directory/));
   });
 
   test("a .git that is a file (gitlink) or a symlink is refused", async () => {
@@ -176,6 +186,14 @@ describe("verifyWorkspace reads the result without trusting the repo", () => {
     await writeFile(join(ws, "untracked"), "u");
     await assert.rejects(check(ws), policy(/working tree/));
   });
+});
+
+test("a docker failure shown as a non-zero exit is infrastructure, not content", async () => {
+  const daemon = { exec: () => Promise.resolve({ exitCode: 1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("Error response from daemon: container x is not running"), timedOut: false, truncated: false }) };
+  const err = await verifyWorkspace(daemon, { sha: f.base, branch: null, workDir: "/work" }).then(() => undefined, (e: unknown) => e);
+  assert.ok(err instanceof TransferError);
+  assert.equal(err.code, "EXEC_FAILED");
+  assert.equal(err.kind, "infrastructure");
 });
 
 test("a failing runner is reported as an infrastructure error", async () => {

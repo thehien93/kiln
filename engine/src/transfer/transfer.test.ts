@@ -78,6 +78,16 @@ describe("transferCommits from a workspace", () => {
     const work = await workRepo(f, "w5");
     const e = await reject(run(work, { ref: "refs/heads/kiln/nope" }), "BUNDLE_CREATE_FAILED");
     assert.equal(e.kind, "policy");
+    const tree = await wgit(work, ["rev-parse", `${f.base}^{tree}`]);
+    await mkdir(join(work, ".git", "refs", "heads", "kiln"), { recursive: true });
+    await writeFile(join(work, ".git", "refs", "heads", "kiln", "tree"), `${tree}\n`);
+    assert.equal((await reject(run(work, { ref: "refs/heads/kiln/tree" }), "BUNDLE_CREATE_FAILED")).kind, "policy");
+  });
+
+  test("a docker failure shown as a non-zero exit is infrastructure, so it is retried and not blocked", async () => {
+    const daemon = { exec: () => Promise.resolve({ exitCode: 1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("Error response from daemon: container x is not running"), timedOut: false, truncated: false }) };
+    const e = await reject(exportBundle(daemon, { ref: REF, assignedSha: f.base, tmpDir }), "EXEC_FAILED");
+    assert.equal(e.kind, "infrastructure");
   });
 
   test("an agent that wrote .git (replace ref, alternates, bad config) cannot change what is accepted", async () => {

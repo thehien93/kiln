@@ -50,8 +50,15 @@ export function gitCmdBare(args: readonly string[]): string[] {
   return [...out, ...args];
 }
 
+// execInContainer reports a failure of docker itself (container stopped, daemon error) as a non-zero exit
+// code, which looks like a failure of the command. Every command therefore starts by writing a marker to
+// stderr from /bin/sh (on the read-only root filesystem, so the agent cannot change it): no marker means
+// the command never started, which is infrastructure, not hostile content.
+const MARKER = "kiln-exec\n";
+const WRAP = `printf '${MARKER.replace("\n", "\\n")}' >&2; exec "$@"`;
+
 export async function execOn(runner: Runner, opts: ExecOptions, timeoutMs: number): Promise<ExecResult> {
-  const o: ExecOptions = { timeoutMs, ...opts, env: { ...GIT_ENV, ...opts.env } };
+  const o: ExecOptions = { timeoutMs, ...opts, args: ["sh", "-c", WRAP, "sh", ...opts.args], env: { ...GIT_ENV, ...opts.env } };
   let r: ExecResult;
   try {
     r = "exec" in runner ? await runner.exec(o) : await execInContainer(runner, o);
@@ -60,7 +67,13 @@ export async function execOn(runner: Runner, opts: ExecOptions, timeoutMs: numbe
     throw e;
   }
   if (r.timedOut) throw new TransferError("EXEC_TIMEOUT", `command ${opts.args[0] ?? ""} timed out after ${timeoutMs} ms`);
-  return r;
+  const started = r.stderr.length >= MARKER.length && r.stderr.toString("latin1", 0, MARKER.length) === MARKER;
+  // A cut-off stream kills the client, and the collector drops stderr after that: no marker is expected then.
+  if (r.truncated) return r;
+  if (!started) throw new TransferError("EXEC_FAILED", `the command did not start in the runner: ${brief(r.stderr)}`);
+  if (r.exitCode === null) throw new TransferError("EXEC_FAILED", "the command was killed from outside");
+  if (r.exitCode === 126 || r.exitCode === 127) throw new TransferError("EXEC_FAILED", `the runner cannot run ${opts.args[0] ?? "the command"}`);
+  return { ...r, stderr: r.stderr.subarray(MARKER.length) };
 }
 
 /** First bytes of stderr, printable ASCII only: the text comes from a container the agent controls. */
