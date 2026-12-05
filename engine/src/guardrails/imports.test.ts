@@ -51,3 +51,9 @@ test("e-mail addresses and word-attached @ are not tokens", () => {
   assert.deepEqual(importTokens("me@example.com and a@b"), []);
   assert.deepEqual(importTokens("(@docs/d.md) `@docs/e.md` @@x"), ["docs/d.md)", "docs/e.md`", "@x"]); // raw; checkImports also tries the cut forms
 });
+
+test("an @ attached to a word, path or e-mail character is not a token", () => {
+  for (const prefix of ["me", "a.", "a-", "a/", "a+", "a%", "a_", "a@", "9"]) assert.deepEqual(importTokens(`${prefix}@docs/x.md`), [], prefix);
+  for (const prefix of ["", " ", "(", "`", "[", "\n", "*", ">"]) assert.deepEqual(importTokens(`${prefix}@docs/x.md`), ["docs/x.md"], JSON.stringify(prefix));
+  assert.deepEqual(reasons("CLAUDE.md", "mail me@docs/evil.md", "docs/evil.md"), []);
+});
