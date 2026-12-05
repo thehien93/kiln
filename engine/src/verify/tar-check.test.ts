@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ExportRejectedError } from "./errors.ts";
-import { checkTar } from "./tar-check.ts";
+import { checkTar, tarFailureIsContent } from "./tar-check.ts";
 import { header, pax, tar } from "./test-tar.ts";
 import type { Member } from "./test-tar.ts";
 
@@ -67,4 +67,26 @@ test("a corrupt header, a binary size field and a truncated stream are refused",
 
 test("directory names with a trailing slash are fine, and unknown pax keys are ignored", () => {
   assert.equal(checkTar(tar([pax({ comment: "abc", mtime: "1.5" }), { name: "dir/", type: "5" }]), LIMITS).entries, 1);
+});
+
+test("a path component over 255 bytes is refused (it cannot be created), also in bytes not characters", () => {
+  rejects([pax({ path: `dir/${"a".repeat(256)}` }), { name: "x", content: "" }], /longer than 255/);
+  rejects([pax({ path: `${"é".repeat(128)}` }), { name: "x", content: "" }], /longer than 255/);
+  assert.equal(checkTar(tar([pax({ path: `dir/${"a".repeat(255)}` }), { name: "x", content: "" }]), LIMITS).entries, 1);
+});
+
+test("a pax size overrides the header size: it is counted, limited and checked against the stream", () => {
+  const sized = (size: number, content: string): Buffer => tar([pax({ size: String(size) }), { name: "f", content, size: 0 }]);
+  assert.deepEqual(checkTar(sized(5, "hello"), LIMITS), { entries: 1, bytes: 5 });
+  assert.throws(() => checkTar(sized(2000, "x"), LIMITS), /more than 1000 bytes/);
+  assert.throws(() => checkTar(sized(50_000, "x"), { ...LIMITS, maxBytes: 100_000 }), /truncated/);
+  assert.throws(() => checkTar(tar([pax({ size: "12x" }), { name: "f", content: "" }]), LIMITS), /bad pax size/);
+});
+
+test("tar failures: only tar's own complaint about a member is the head's fault", () => {
+  assert.equal(tarFailureIsContent(2, "tar: a/b: Cannot open: File name too long\ntar: Exiting with failure status due to previous errors\n"), true);
+  for (const [code, text] of [[2, "tar: x: Cannot write: No space left on device\n"], [2, "tar: x: Cannot write: Input/output error\n"], [2, "tar: x: Cannot open: Disk quota exceeded\n"],
+    [137, "tar: a: Cannot open\n"], [126, "OCI runtime exec failed\n"], [2, ""], [null, "tar: a: Cannot open\n"], [1, "tar: a: file changed\n"]] as const) {
+    assert.equal(tarFailureIsContent(code, text), false, `${code} ${text}`);
+  }
 });

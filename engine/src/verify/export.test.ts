@@ -48,11 +48,11 @@ test("export-ignore and export-subst in any .gitattributes of the tree do not dr
   assert.equal(e.sha, sha);
 });
 
-test("the export has no .git, and info/attributes is the one line of the spec; openProjectRepos still accepts the repo", async () => {
+test("the export has no .git, and info/attributes is the neutralizing line; openProjectRepos still accepts the repo", async () => {
   const e = await exportTree(fx.project, fx.sha);
   assert.ok(!(await listTar(e.tar)).some((n) => n.split("/").includes(".git")));
   assert.equal(await readFile(join(fx.project.engineGit, "info", "attributes"), "utf8"), ATTRIBUTES);
-  assert.equal(ATTRIBUTES, "* -export-ignore -export-subst\n");
+  assert.match(ATTRIBUTES, /^\* -export-ignore -export-subst /);
   await openProjectRepos(fx.dir);
 });
 

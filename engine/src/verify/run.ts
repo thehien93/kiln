@@ -4,7 +4,7 @@ import { assertSha } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DEFAULT_LIMITS, checkLimits } from "../workspace/index.ts";
 import type { Limits, Slot } from "../workspace/index.ts";
-import { cleanupCtx } from "./docker-run.ts";
+import { assertIdFree, cleanupCtx } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 import { readEvidence } from "./evidence.ts";
 import type { Evidence } from "./evidence.ts";
@@ -13,7 +13,7 @@ import { exportTree } from "./export.ts";
 import type { Export, ExportOptions } from "./export.ts";
 import { ensureVerifyImage } from "./image.ts";
 import { assertVerifyId, commandArgv, normalizeWritablePaths } from "./input.ts";
-import { createVolumes, extractTree, prepareWritable, quiesceRunner, runInstall, runVerify } from "./steps.ts";
+import { assertKeeperRunning, createVolumes, extractTree, prepareWritable, quiesceRunner, runInstall, runVerify } from "./steps.ts";
 
 export interface VerifyOptions {
   slot: Slot;
@@ -139,14 +139,16 @@ function report(p: Plan, o: VerifyOptions, started: number, r: Partial<VerifyRep
 async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, exported: Export, started: number): Promise<VerifyReport> {
   const id = p.id;
   if (o.stopRunner ?? true) await step(id, "stop-runner", () => quiesceRunner(ctx));
-  const { volumes } = await step(id, "create-volumes", () => createVolumes(ctx, p.writable));
+  const { volumes, keeper } = await step(id, "create-volumes", () => createVolumes(ctx, p.writable));
   await step(id, "extract", () => extractTree(ctx, volumes, exported.tar));
   const install = await step(id, "install", () => runInstall(ctx, volumes, p.install, p.installMs));
   const inst = describe("install", install);
   const common = { oomKilled: install.oomKilled, logTail: install.logTail, exitCode: install.exitCode };
   if (inst.outcome !== "passed") return report(p, o, started, { ...common, outcome: inst.outcome, stage: "install", reason: inst.reason });
-  await step(id, "prepare-writable", () => prepareWritable(ctx, volumes));
+  const stuck = await step(id, "prepare-writable", () => prepareWritable(ctx, volumes));
+  if (stuck !== undefined) return report(p, o, started, { ...common, exitCode: null, outcome: "failed", stage: "install", reason: stuck });
   const main = await step(id, "verify", () => runVerify(ctx, volumes, { argv: p.verify, timeoutMs: p.verifyMs, network: o.verifyNeedsNetwork ?? false }));
+  await step(id, "evidence-keeper", () => assertKeeperRunning(ctx, keeper));
   const evidence = await step(id, "read-evidence", () => readEvidence(ctx, volumes.evidence));
   const v = vetoExitZero(describe("verify", main), evidence);
   const agrees = evidence.state === "valid" ? evidence.result.passed === (main.exitCode === 0) : undefined;
@@ -195,11 +197,13 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
   const bin = o.slot.runner.bin;
   const ctx: RunCtx = { id: p.id, slot: o.slot, bin, image: "", limits: o.limits, made: { containers: [], volumes: [] } };
   try {
+    await step(p.id, "check-id", () => assertIdFree(ctx));
     ctx.image = o.image ?? (await step(p.id, "image", () => ensureVerifyImage({ bin, labels: o.labels })));
     const result = await runSteps(ctx, o, p, exported, started);
     return { ...result, cleanupFailed: !(await cleanupCtx(ctx)) };
   } catch (e) {
     const cleaned = await cleanupCtx(ctx);
+    if (e instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: e.message, cleanupFailed: !cleaned });
     if (e instanceof VerifyInfraError) e.cleanupFailed = !cleaned;
     throw e;
   }

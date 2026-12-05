@@ -13,6 +13,8 @@ export interface TarSummary {
 
 const BLOCK = 512;
 const MAX_NAME = 4096;
+/** NAME_MAX of the file systems involved: a longer component cannot be created at all. */
+const MAX_COMPONENT = 255;
 
 function cstr(buf: Buffer, start: number, len: number): string {
   const slice = buf.subarray(start, start + len);
@@ -64,6 +66,7 @@ function checkName(name: string): string[] {
   if (name.includes("\0") || name.startsWith("/")) throw new ExportRejectedError(`tar: absolute or NUL path: ${shown}`);
   const parts = name.replace(/\/+$/, "").split("/");
   for (const p of parts) {
+    if (Buffer.byteLength(p) > MAX_COMPONENT) throw new ExportRejectedError(`tar: a path component is longer than ${MAX_COMPONENT} bytes: ${shown}`);
     if (p === "" || p === "." || p === "..") throw new ExportRejectedError(`tar: path with an empty, . or .. component: ${shown}`);
     if (p.toLowerCase() === ".git") throw new ExportRejectedError(`tar: path with a .git component: ${shown}`);
   }
@@ -145,4 +148,15 @@ export function checkTar(tar: Buffer, limits: TarLimits): TarSummary {
   }
   if (zeroBlocks < 2) throw new ExportRejectedError("tar: no end marker");
   return { entries: seen.size, bytes };
+}
+
+const HOST_FAULT = /no space left|disk quota|input\/output error|read-only file system|cannot allocate|cannot fork|cannot write|resource temporarily unavailable|too many open files/i;
+
+/**
+ * Did GNU tar fail because of a member (a name it cannot create, a type it cannot place) rather than
+ * because the host ran out of space or lost a process? Only tar's own fatal exit 2 with a complaint
+ * that is not one of the host faults counts as content; every other exit (docker, signal, timeout) is not.
+ */
+export function tarFailureIsContent(exitCode: number | null, stderr: string): boolean {
+  return exitCode === 2 && /^tar: /m.test(stderr) && !HOST_FAULT.test(stderr);
 }

@@ -8,9 +8,11 @@ import type { TarSummary } from "./tar-check.ts";
 
 /**
  * Written to engine.git/info/attributes, which outranks every .gitattributes in the tree (also the base's, for
- * example a `/tests export-ignore` convention): no file is dropped and none is rewritten by `export-subst`.
+ * example a `/tests export-ignore` convention): no file is dropped, and none is rewritten by `export-subst`,
+ * `text`/`eol`/`crlf` (line endings), `ident`, a `filter` or `working-tree-encoding`. The spec names the first two;
+ * the others are the same hole: `git archive` converts blobs like a checkout, so the export must be the blob byte for byte.
  */
-export const ATTRIBUTES = "* -export-ignore -export-subst\n";
+export const ATTRIBUTES = "* -export-ignore -export-subst -text -crlf -eol -ident -filter -working-tree-encoding\n";
 
 export const EXPORT_LIMITS = { maxBytes: 512 * 1024 * 1024, maxEntries: 200_000 } as const;
 

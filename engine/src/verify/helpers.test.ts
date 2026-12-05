@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -12,7 +12,7 @@ const PREPARE = join(VERIFY_IMAGE_DIR, "kiln-prepare.mjs");
 const READER = join(VERIFY_IMAGE_DIR, "kiln-read-evidence.mjs");
 let dir: string;
 before(() => { dir = mkdtempSync(join(tmpdir(), "kiln-helpers-")); });
-after(() => { rmSync(dir, { recursive: true, force: true }); });
+after(() => { spawnSync("chmod", ["-R", "u+rwx", dir]); spawnSync("rm", ["-rf", dir]); });
 
 const read = (d: string, max = 1000): { status: number | null; out: string } => {
   const r = spawnSync(process.execPath, [READER, d, "verify.json", String(max)], { encoding: "utf8", timeout: 10_000 });
@@ -73,6 +73,29 @@ test("prepare: empties each writable path, creates it, and replaces a symlink or
   assert.ok(lstatSync(join(root, "afile", "inner")).isDirectory());
   assert.equal(readFileSync(join(outside, "keep.txt"), "utf8"), "must survive", "a symlink target is never touched");
   assert.deepEqual(readdirSync(outside), ["keep.txt"]);
+});
+
+test("prepare: directories an install made unwritable (mode 500, 555) are emptied anyway", () => {
+  const root = fresh("modes");
+  mkdirSync(join(root, "test-results", "sub"), { recursive: true });
+  writeFileSync(join(root, "test-results", "sub", "f"), "x");
+  chmodSync(join(root, "test-results", "sub"), 0o500);
+  chmodSync(join(root, "test-results"), 0o500);
+  mkdirSync(join(root, "node_modules", "pkg"), { recursive: true });
+  chmodSync(join(root, "node_modules"), 0o555);
+  const r = spawnSync(process.execPath, [PREPARE, root, "test-results", "node_modules/.cache"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(readdirSync(join(root, "test-results")), []);
+  assert.ok(lstatSync(join(root, "node_modules", ".cache")).isDirectory());
+});
+
+test("prepare: a tree that cannot be emptied is exit 3 with a reason, not a crash", () => {
+  const root = fresh("deep");
+  const script = `const fs=require("fs");process.chdir(process.argv[1]);fs.mkdirSync("test-results");process.chdir("test-results");for(let i=0;i<40;i++){const n="d".repeat(200);fs.mkdirSync(n);process.chdir(n)}`;
+  assert.equal(spawnSync(process.execPath, ["-e", script, root]).status, 0);
+  const r = spawnSync(process.execPath, [PREPARE, root, "test-results"], { encoding: "utf8" });
+  assert.equal(r.status, 3);
+  assert.match(r.stderr, /cannot empty or create "test-results"/);
 });
 
 test("prepare: absolute paths and .. are refused and nothing outside is created", () => {

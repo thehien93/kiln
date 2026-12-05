@@ -1,5 +1,8 @@
 import { RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Mount } from "../workspace/index.ts";
+import { docker } from "../workspace/docker-cli.ts";
+import { ExportRejectedError } from "./errors.ts";
+import { tarFailureIsContent } from "./tar-check.ts";
 import { makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 
@@ -57,7 +60,11 @@ export async function extractTree(ctx: RunCtx, vols: Volumes, tar: Buffer): Prom
   await startContainer(box);
   const r = await execInContainer(box, { args: ["tar", "-x", "-f", "-", "-C", "/checkout", "--no-same-owner", "--no-same-permissions"], stdin: tar, timeoutMs: 10 * 60_000, maxOutputBytes: 64 * 1024 });
   await removeContainer(ctx, box);
-  if (r.timedOut || r.exitCode !== 0) throw new Error(`tar extraction failed (exit ${r.exitCode}${r.timedOut ? ", timed out" : ""}): ${r.stderr.toString().slice(0, 500)}`);
+  if (r.timedOut || r.exitCode !== 0) {
+    const text = r.stderr.toString().slice(0, 500);
+    if (!r.timedOut && tarFailureIsContent(r.exitCode, text)) throw new ExportRejectedError(`tar could not extract the tree: ${text}`);
+    throw new Error(`tar extraction failed (exit ${r.exitCode}${r.timedOut ? ", timed out" : ""}): ${text}`);
+  }
 }
 
 /** Spec 7.4 step (1): `setup_install` with the egress allowlist (the slot network and its proxy) and a writable checkout. */
@@ -71,9 +78,13 @@ export async function runInstall(ctx: RunCtx, vols: Volumes, argv: readonly stri
   return r;
 }
 
-/** Spec 7.4 step (4): empty `writable_paths` and make each a real directory (a mount point). Failure is an infrastructure error. */
-export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<void> {
-  if (vols.writable.length === 0) return;
+/**
+ * Spec 7.4 step (4): empty `writable_paths` and make each a real directory (a mount point). Returns a reason
+ * when the install left something that cannot be emptied (a fail of the head); undefined when done. Any
+ * other failure of the helper is an infrastructure error (thrown).
+ */
+export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<string | undefined> {
+  if (vols.writable.length === 0) return undefined;
   const c = await makeContainer(ctx, "prepare", {
     network: "none", user: USER, workdir: "/checkout",
     mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }],
@@ -81,7 +92,15 @@ export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<void>
   });
   const r = await runMain(ctx, c, 120_000);
   await removeContainer(ctx, c);
+  if (!r.timedOut && r.exitCode === 3) return `the install left a tree in writable_paths that cannot be emptied: ${r.logTail.trim().slice(-300)}`;
   if (r.timedOut || r.exitCode !== 0) throw new Error(`preparing writable paths failed (exit ${r.exitCode}): ${r.logTail.slice(-300)}`);
+  return undefined;
+}
+
+/** The keeper holds the evidence tmpfs. If it is gone, so is the evidence: infrastructure, not a verdict. */
+export async function assertKeeperRunning(ctx: RunCtx, keeper: ContainerHandle): Promise<void> {
+  const state = await docker(["inspect", "--format", "{{.State.Running}}", keeper.id ?? keeper.name], { bin: ctx.bin });
+  if (state !== "true") throw new Error("the evidence keeper container is not running: the evidence volume is lost");
 }
 
 export interface VerifyRun {
