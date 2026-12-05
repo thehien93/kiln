@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { cleanup, commitFiles, entry, initBare, tmp } from "../git/test-helpers.ts";
 import { runGit } from "../git/index.ts";
-import { assertNoCiChange, ciPathsTouched, MAX_RANGE_COMMITS } from "./ci-guard.ts";
+import { commitTree } from "./fixtures/git-fx.ts";
+import { assertNoCiChange, MAX_RANGE_COMMITS } from "./ci-guard.ts";
 import { isCiPath } from "./ci-paths.ts";
 import { PublishError } from "./errors.ts";
 
@@ -80,17 +81,50 @@ describe("assertNoCiChange", () => {
     assert.deepEqual(await blockedPaths(git, base, head), [".github/workflows/x.yml"]);
   });
 
-  test("an evil merge whose diff against the first parent shows no CI file is blocked", async () => {
+  test("-m: a workflow that exists only in a merge commit (a later merge removes it) is blocked", async () => {
     const { git, base } = await repo();
-    const side = await commitFiles(git, { ...TREE, ".circleci": { "config.yml": "v: 2" } }, { parent: base });
+    const side = await commitFiles(git, { ...TREE, side: "1" }, { parent: base });
     const main2 = await commitFiles(git, { ...TREE, extra: "1" }, { parent: base, date: "2026-01-02T00:00:00Z" });
-    const tree = (await runGit(["rev-parse", `${main2}^{tree}`], { gitDir: git })).stdout.toString().trim();
-    const merge = (await runGit(
-      ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", tree, "-p", main2, "-p", side, "-m", "m"],
-      { gitDir: git },
-    )).stdout.toString().trim();
-    const hits = await ciPathsTouched(git, base, merge);
-    assert.ok(hits.includes(".circleci/config.yml"), `got ${hits.join(",")}`);
+    const evil = await commitTree(git, { ...TREE, extra: "1", ".circleci": { "config.yml": "v: 2" } }, [main2, side]);
+    const other = await commitFiles(git, { ...TREE, extra: "1" }, { parent: main2, date: "2026-01-05T00:00:00Z" });
+    const head = await commitTree(git, { ...TREE, extra: "1" }, [evil, other], { date: "2026-01-06T00:00:00Z" });
+    assert.deepEqual(await blockedPaths(git, base, head), [".circleci/config.yml"]);
+  });
+
+  test("--root: a workflow in the root commit of an unrelated history (later removed) is blocked", async () => {
+    const { git, base } = await repo();
+    const orphan = await commitTree(git, { ".github": { workflows: { "x.yml": "on: push" } } }, []);
+    const head = await commitTree(git, { clean: "1" }, [orphan], { date: "2026-01-04T00:00:00Z" });
+    assert.deepEqual(await blockedPaths(git, base, head), [".github/workflows/x.yml"]);
+  });
+
+  test("a gitlink at .github is blocked even when .gitmodules says ignore = all", async () => {
+    // A bare repo reads .gitmodules from the tree HEAD points at: main.
+    const root = await tmp();
+    dirs.push(root);
+    const git = await initBare(join(root, "engine.git"));
+    const gm = '[submodule ".github"]\n\tpath = .github\n\turl = ./x\n\tignore = all\n';
+    const tree = { ...TREE, ".gitmodules": gm };
+    const base = await commitFiles(git, tree, { branch: "main" });
+    const head = await commitFiles(git, { ...tree, ".github": entry("160000", "1".repeat(40)) }, { parent: base });
+    assert.deepEqual(await blockedPaths(git, base, head), [".github"]);
+  });
+
+  test("base moved on after the fork: its own workflow change does not block the branch", async () => {
+    const { git, base: fork } = await repo();
+    const baseTip = await commitFiles(git, { ...TREE, ".github": { workflows: { "x.yml": "on: push" } } }, { parent: fork, branch: "main", date: "2026-01-02T00:00:00Z" });
+    const head = await commitFiles(git, { ...TREE, mine: "1" }, { parent: fork, date: "2026-01-03T00:00:00Z" });
+    await assertNoCiChange(git, baseTip, head);
+  });
+
+  test("a branch that really contains base's workflow change through a merge stays blocked", async () => {
+    const { git, base: fork } = await repo();
+    const wf = { ...TREE, ".github": { workflows: { "x.yml": "on: push" } } };
+    const b1 = await commitFiles(git, wf, { parent: fork, date: "2026-01-02T00:00:00Z" });
+    const baseTip = await commitFiles(git, { ...wf, later: "1" }, { parent: b1, branch: "main", date: "2026-01-03T00:00:00Z" });
+    const mine = await commitFiles(git, { ...TREE, mine: "1" }, { parent: fork, date: "2026-01-04T00:00:00Z" });
+    const head = await commitTree(git, { ...wf, mine: "1" }, [mine, b1], { date: "2026-01-05T00:00:00Z" });
+    assert.deepEqual(await blockedPaths(git, baseTip, head), [".github/workflows/x.yml"]);
   });
 
   test("a symlink put in place of .github is blocked", async () => {
