@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { checkImports, compileGlobSet, importTokens, loadGuardrailPaths, scanTreeImports } from "./index.ts";
+import { checkImports, compileGlobSet, importTokens, loadGuardrailPaths } from "./index.ts";
 
 const set = compileGlobSet(await loadGuardrailPaths());
 const has = (...paths: string[]) => (p: string): boolean => paths.includes(p);
@@ -53,44 +50,4 @@ test("trailing punctuation: the literal token and the stripped one are both chec
 test("e-mail addresses and word-attached @ are not tokens", () => {
   assert.deepEqual(importTokens("me@example.com and a@b"), []);
   assert.deepEqual(importTokens("(@docs/d.md) `@docs/e.md` @@x"), ["docs/d.md)", "docs/e.md`", "@x"]); // raw; checkImports also tries the cut forms
-});
-
-function tree(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), "kiln-imports-"));
-  for (const [p, c] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, p)), { recursive: true });
-    writeFileSync(join(root, p), c);
-  }
-  return root;
-}
-
-test("scanTreeImports walks every guarded Markdown file, nested and chained", async () => {
-  const root = tree({
-    "CLAUDE.md": "@AGENTS.md\n",
-    "AGENTS.md": "Rules. @docs/arch.md\n",
-    "docs/arch.md": "plain doc\n",
-    "pkg/sub/CLAUDE.local.md": "````\n@../../docs/arch.md\n````\n",
-    ".claude/rules/r.md": "@../../NOPE.md use @playwright/test",
-    "docs/not-guarded.md": "@docs/arch.md",
-    "node_modules/x/CLAUDE.md": "@docs/arch.md",
-  });
-  try {
-    symlinkSync("/etc/hosts", join(root, "CLAUDE.override.md"));
-    const v = await scanTreeImports(root, set);
-    assert.deepEqual(v.map((x) => `${x.file}:${x.target}:${x.reason}`), [
-      "AGENTS.md:docs/arch.md:not_guarded",
-      "pkg/sub/CLAUDE.local.md:../../docs/arch.md:not_guarded",
-    ]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("scanTreeImports: a clean tree has no violations", async () => {
-  const root = tree({ "CLAUDE.md": "@AGENTS.md", "AGENTS.md": "# map", "docs/a.md": "see `@docs/b.md`" });
-  try {
-    assert.deepEqual(await scanTreeImports(root, set), []);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });

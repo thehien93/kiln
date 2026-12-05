@@ -1,7 +1,9 @@
-import { lstat, readdir, readFile } from "node:fs/promises";
 import { posix } from "node:path";
+import { GitError } from "../git/errors.ts";
 import { matchGuardrail } from "./match.ts";
 import type { GlobSet } from "./match.ts";
+import { ScanLimitError } from "./tree-source.ts";
+import type { TreeSource } from "./tree-source.ts";
 
 /**
  * Policy for `@path` imports (spike gap 1). Claude loads any file a CLAUDE.md imports, so an import target
@@ -17,7 +19,7 @@ import type { GlobSet } from "./match.ts";
  * violation only if the file is there. The scan runs before every spawn, so `docs/evil.md` counts the moment
  * it exists. Guarded targets are checked too (scanTreeImports reads every guarded Markdown file), so chains stay closed.
  */
-export type ImportViolation = { file: string; target: string; reason: "outside_repo" | "not_guarded" };
+export type ImportViolation = { file: string; target: string; reason: "outside_repo" | "not_guarded" | "symlink" | "submodule" | "too_large" | "unreadable" };
 
 const DELIMS = /[`)\]>"'*,;<|{}]/;
 const TRAILING = /[.,;:!?'")\]>*`]+$/;
@@ -60,39 +62,40 @@ export function checkImports(file: string, text: string, guard: GlobSet, exists:
 }
 
 const MARKDOWN = /\.(md|mdc|markdown)$/i;
-const SKIP_DIRS = new Set([".git", "node_modules"]);
-const MAX_MD_BYTES = 1024 * 1024;
 
 /**
- * Walks a checked-out tree (symlinks are never followed) and checks the imports of every guarded Markdown file.
- * `exists` is answered from the walk itself (case-insensitively, so a macOS checkout is not trusted to be
- * case-sensitive). `.git` and `node_modules` are skipped. A guarded Markdown file over 1 MiB is a violation of
- * its own: it cannot be checked.
+ * Scans a tree (a SHA in `engine.git` for the engine, a directory for `kiln doctor` and tests):
+ * - a guarded path that is a symlink or a submodule is a violation, whatever its name: it can point at an
+ *   unguarded file or bring in files this scan never sees;
+ * - every guarded regular Markdown file has its imports checked, with `exists` answered from the listing
+ *   (case-insensitive, so a macOS checkout is not trusted to be case-sensitive);
+ * - a guarded Markdown file that cannot be read, or is over the source's size limit, is a violation of its own.
+ * Results are sorted by path. Other errors from the source propagate: a scan that failed is not a clean scan.
  */
-export async function scanTreeImports(root: string, guard: GlobSet): Promise<ImportViolation[]> {
-  const files: { path: string; regular: boolean; size: number }[] = [];
-  const walk = async (rel: string): Promise<void> => {
-    for (const entry of await readdir(rel === "" ? root : `${root}/${rel}`, { withFileTypes: true })) {
-      const path = rel === "" ? entry.name : `${rel}/${entry.name}`;
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) await walk(path);
-      } else {
-        const st = await lstat(`${root}/${path}`);
-        files.push({ path, regular: st.isFile(), size: st.size });
-      }
-    }
-  };
-  await walk("");
-  const present = new Set(files.map((f) => f.path.toLowerCase()));
+export async function scanTreeImports(source: TreeSource, guard: GlobSet): Promise<ImportViolation[]> {
+  const entries = [...(await source.list())].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const present = new Set(entries.map((e) => e.path.toLowerCase()));
   const exists = (p: string): boolean => present.has(p.toLowerCase());
   const out: ImportViolation[] = [];
-  for (const f of files.sort((a, b) => (a.path < b.path ? -1 : 1))) {
-    if (!f.regular || !MARKDOWN.test(f.path) || matchGuardrail(guard, f.path) === undefined) continue;
-    if (f.size > MAX_MD_BYTES) {
-      out.push({ file: f.path, target: "(file too large to check)", reason: "not_guarded" });
+  for (const e of entries) {
+    if (matchGuardrail(guard, e.path) === undefined) continue;
+    if (e.kind !== "file") {
+      out.push({ file: e.path, target: `(${e.kind})`, reason: e.kind });
       continue;
     }
-    out.push(...checkImports(f.path, await readFile(`${root}/${f.path}`, "utf8"), guard, exists));
+    if (!MARKDOWN.test(e.path)) continue;
+    let buf: Buffer | undefined;
+    try {
+      buf = await source.read(e.path);
+    } catch (err) {
+      if ((err instanceof GitError && err.code === "OUTPUT_LIMIT") || err instanceof ScanLimitError) {
+        out.push({ file: e.path, target: "(file too large to check)", reason: "too_large" });
+        continue;
+      }
+      throw err;
+    }
+    if (buf === undefined) out.push({ file: e.path, target: "(unreadable)", reason: "unreadable" });
+    else out.push(...checkImports(e.path, buf.toString("utf8"), guard, exists));
   }
   return out;
 }

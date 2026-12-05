@@ -6,3 +6,5 @@ export { checkImports, importTokens, scanTreeImports } from "./imports.ts";
 export type { ImportViolation } from "./imports.ts";
 export { WORKER_SKILLS, workerHomeFiles } from "./home-files.ts";
 export type { HomeFile } from "./home-files.ts";
+export { DEFAULT_MAX_FILE_BYTES, ScanLimitError, dirTreeSource, gitTreeSource } from "./tree-source.ts";
+export type { TreeEntry, TreeSource } from "./tree-source.ts";
