@@ -72,6 +72,17 @@ const CASES: Record<string, { yes: string[]; no: string[] }> = {
   "**/.ruff.toml": { yes: [".ruff.toml", "a/.ruff.toml"], no: ["ruff.toml.bak"] },
   "**/setup.cfg": { yes: ["setup.cfg", "a/setup.cfg"], no: ["setup.py"] },
   "**/.flake8": { yes: [".flake8", "a/.flake8"], no: ["flake8"] },
+  "**/next.config.*": { yes: ["next.config.js", "apps/web/next.config.mjs"], no: ["next.js", "a/nextconfig.js"] },
+  "**/turbo.json": { yes: ["turbo.json", "apps/a/turbo.json"], no: ["turbo.jsonc.bak", "a/turbo.yml"] },
+  "**/nx.json": { yes: ["nx.json", "a/nx.json"], no: ["nx.yml", "a/lynx.json"] },
+  "**/.env.testing": { yes: [".env.testing", "a/.env.testing"], no: [".env.testing.bak", ".env.example"] },
+  "**/.env.test": { yes: [".env.test", "a/b/.env.test"], no: [".env.test.local", ".env.sample"] },
+  "**/phpunit.*.xml": { yes: ["phpunit.ci.xml", "a/phpunit.integration.xml"], no: ["phpunit.xml.bak", "phpunit.php"] },
+  "**/psalm-baseline.xml": { yes: ["psalm-baseline.xml", "a/psalm-baseline.xml"], no: ["psalm-baseline.json"] },
+  "**/ecs.php": { yes: ["ecs.php", "a/ecs.php"], no: ["ecs.phps", "secs.php"] },
+  "**/phpmd.xml*": { yes: ["phpmd.xml", "phpmd.xml.dist", "a/phpmd.xml"], no: ["phpmd.php"] },
+  "**/codeception.yml": { yes: ["codeception.yml", "a/codeception.yml"], no: ["codeception.yaml"] },
+  "**/.php-version": { yes: [".php-version", "a/.php-version"], no: ["php-version"] },
   "**/*.mk": { yes: ["rules.mk", "a/b/c.mk", "mk/x.MK"], no: ["a.mkx", "mk", "a/.mk.bak"] },
 };
 
@@ -149,7 +160,7 @@ test("manifest-fields loads, takes dependencies and resolution fields, and leave
   for (const k of ["dependencies", "devDependencies", "workspaces", "name", "version", "type", "main", "exports", "imports"]) assert.ok(pkg.includes(k), k);
   for (const k of ["scripts", "jest", "eslintConfig", "engines", "packageManager", "pnpm", "pnpm.patchedDependencies", "pnpm.onlyBuiltDependencies"]) assert.ok(!pkg.includes(k), k);
   for (const k of ["packages", "catalog", "catalogs", "overrides", "ignoredOptionalDependencies", "packageExtensions"]) assert.ok((f["pnpm-workspace.yaml"] ?? []).includes(k), k);
-  for (const k of ["pnpm.overrides", "pnpm.packageExtensions", "pnpm.ignoredOptionalDependencies"]) assert.ok(pkg.includes(k), k);
+  for (const k of ["pnpm.overrides", "pnpm.packageExtensions", "pnpm.ignoredOptionalDependencies", "pnpm.peerDependencyRules"]) assert.ok(pkg.includes(k), k);
   const composer = f["composer.json"] ?? [];
   for (const k of ["name", "type", "require", "require-dev", "conflict", "replace", "provide", "minimum-stability", "prefer-stable", "repositories", "autoload", "autoload-dev"]) assert.ok(composer.includes(k), k);
   for (const k of ["scripts", "config", "extra"]) assert.ok(!composer.includes(k), k);
