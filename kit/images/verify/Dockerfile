@@ -14,7 +14,8 @@ RUN apt-get update \
 
 RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \
  && mkdir -p /checkout /evidence /opt/kiln \
- && chown 10001:10001 /checkout
+ && chown 10001:10001 /checkout /evidence \
+ && chmod 0700 /evidence
 COPY kiln-prepare.mjs kiln-read-evidence.mjs /opt/kiln/
 
 USER 10001
