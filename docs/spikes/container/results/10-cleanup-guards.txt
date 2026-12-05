@@ -1,0 +1,13 @@
+$ SPIKE_ID= . lib.sh
+./lib.sh: line 3: SPIKE_ID: set SPIKE_ID=spike-<8 hex>
+exit=127
+$ SPIKE_ID=oops . lib.sh
+refusing: SPIKE_ID must look like spike-<8 hex>, got 'oops'
+exit=1
+$ valid id, then LABEL= ; cleanup_mine
+cleanup_mine: empty label, refusing
+cleanup_mine rc=1
+cleanup_mine: empty label, refusing
+cleanup_mine (bare prefix) rc=1
+[trap] cleaning label kiln.test= (exit status 0)
+cleanup_mine: empty label, refusing
