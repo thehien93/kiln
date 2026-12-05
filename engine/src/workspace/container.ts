@@ -60,7 +60,8 @@ export interface ContainerHandle {
   secrets: readonly string[];
 }
 
-function checkLimits(l: Limits): void {
+/** Throws InvalidSpecError for a limit that is zero, negative, unlimited or not a number. */
+export function checkLimits(l: Limits): void {
   const bad = (what: string): never => { throw new InvalidSpecError(`limit ${what} must be a positive finite value (no zero, negative or unlimited)`); };
   if (!/^[1-9][0-9]*[bkmg]?$/i.test(String(l.memory))) bad("memory");
   if (!Number.isInteger(l.pids) || l.pids < 1 || l.pids > 4_194_304) bad("pids");
