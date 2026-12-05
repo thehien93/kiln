@@ -19,7 +19,8 @@ const execArgv = (argv: readonly string[]): string[] => ["sh", "-c", 'exec "$0" 
 export interface Volumes {
   checkout: string;
   evidence: string;
-  writable: ReadonlyArray<{ path: string; volume: string }>;
+  /** Directories of the checkout volume that stay writable in the verify container. */
+  writable: readonly string[];
 }
 
 /** Spec 7.4: before the grading container, stop every process of the runner (the runner is left stopped). */
@@ -35,14 +36,12 @@ export async function quiesceRunner(ctx: RunCtx): Promise<void> {
 export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[]): Promise<{ volumes: Volumes; keeper: ContainerHandle }> {
   const checkout = await makeVolume(ctx, "checkout");
   const evidence = await makeVolume(ctx, "evidence", ["type=tmpfs", "device=tmpfs", `o=size=${EVIDENCE_SIZE_MB}m,uid=${RUNNER_UID},gid=${RUNNER_UID},mode=0700`]);
-  const writable: Array<{ path: string; volume: string }> = [];
-  for (const [i, path] of writablePaths.entries()) writable.push({ path, volume: await makeVolume(ctx, `w${i}`) });
   const keeper = await makeContainer(ctx, "keeper", {
     network: "none", user: USER, command: ["sleep", "infinity"],
     mounts: [{ type: "volume", source: evidence, target: EVIDENCE_DIR, readonly: true }],
   });
   await startContainer(keeper);
-  return { volumes: { checkout, evidence, writable }, keeper };
+  return { volumes: { checkout, evidence, writable: writablePaths }, keeper };
 }
 
 /**
@@ -78,7 +77,7 @@ export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<void>
   const c = await makeContainer(ctx, "prepare", {
     network: "none", user: USER, workdir: "/checkout",
     mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }],
-    command: ["node", "/opt/kiln/kiln-prepare.mjs", "/checkout", ...vols.writable.map((w) => w.path)],
+    command: ["node", "/opt/kiln/kiln-prepare.mjs", "/checkout", ...vols.writable],
   });
   const r = await runMain(ctx, c, 120_000);
   await removeContainer(ctx, c);
@@ -93,13 +92,13 @@ export interface VerifyRun {
 }
 
 /**
- * Spec 7.4 step (5): the checkout read-only except `writable_paths` (a fresh volume each), the evidence
+ * Spec 7.4 step (5): the checkout read-only except `writable_paths` (each mounted read-write from the same volume by subpath, so the owner stays the runner user), the evidence
  * volume, no network by default. The result is the exit code of the top-level process, nothing else.
  */
 export async function runVerify(ctx: RunCtx, vols: Volumes, run: VerifyRun): Promise<MainResult> {
   const mounts: Mount[] = [
     { type: "volume", source: vols.checkout, target: "/checkout", readonly: true },
-    ...vols.writable.map((w): Mount => ({ type: "volume", source: w.volume, target: `/checkout/${w.path}` })),
+    ...vols.writable.map((p): Mount => ({ type: "volume", source: vols.checkout, target: `/checkout/${p}`, subpath: p })),
     { type: "volume", source: vols.evidence, target: EVIDENCE_DIR },
   ];
   const c = await makeContainer(ctx, "verify", {

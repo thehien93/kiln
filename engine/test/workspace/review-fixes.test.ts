@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createSlot, destroySlot, proxyEnv } from "../../src/workspace/index.ts";
+import { createArgs, createSlot, destroySlot, proxyEnv } from "../../src/workspace/index.ts";
 import type { WorkspaceError } from "../../src/workspace/index.ts";
 
 // A docker that only logs and fails. Validation must come before any docker call, so the log stays empty.
@@ -63,4 +63,14 @@ test("proxyEnv puts noProxy entries after localhost and 127.0.0.1, in upper and 
   assert.equal(env["no_proxy"], env["NO_PROXY"]);
   assert.equal(env["HTTPS_PROXY"], "http://proxy:3128");
   assert.equal(proxyEnv()["NO_PROXY"], "localhost,127.0.0.1");
+});
+
+test("a volume mount can name a subpath (used by the verify container); bad subpaths are INVALID_SPEC", () => {
+  const spec = { name: "n", image: "i", labels: {}, network: "none" };
+  const args = createArgs({ ...spec, mounts: [{ type: "volume", source: "v1", target: "/a/b", subpath: "b/c", readonly: true }] }, false);
+  assert.ok(args.includes("type=volume,source=v1,target=/a/b,volume-subpath=b/c,readonly"));
+  for (const subpath of ["", "/abs", "../x", "a/../b", "a//b", "a,b", "a\nb"]) {
+    assert.throws(() => createArgs({ ...spec, mounts: [{ type: "volume", source: "v1", target: "/a", subpath }] }, false), (e: unknown) => (e as WorkspaceError).code === "INVALID_SPEC", subpath);
+  }
+  assert.throws(() => createArgs({ ...spec, mounts: [{ type: "bind", source: "/x", target: "/a", subpath: "b" }] }, false), (e: unknown) => (e as WorkspaceError).code === "INVALID_SPEC");
 });
