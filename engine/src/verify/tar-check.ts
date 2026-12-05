@@ -71,6 +71,39 @@ function checkName(name: string): string[] {
 }
 
 type Kind = "file" | "dir" | "link";
+type Pax = { path?: string; linkpath?: string; size?: number };
+
+interface Member {
+  kind: Kind;
+  path: string;
+  parts: string[];
+  size: number;
+}
+
+/** One ustar header, with the pax overrides that came before it. */
+function readMember(h: Buffer, flag: string, pax: Pax): Member {
+  const prefix = cstr(h, 345, 155);
+  const raw = pax.path ?? (prefix ? `${prefix}/${cstr(h, 0, 100)}` : cstr(h, 0, 100));
+  const link = pax.linkpath ?? cstr(h, 157, 100);
+  const kind: Kind | undefined = flag === "0" ? "file" : flag === "5" ? "dir" : flag === "2" ? "link" : undefined;
+  if (kind === undefined) throw new ExportRejectedError(`tar: member type ${JSON.stringify(flag)} is not allowed (${JSON.stringify(raw.slice(0, 80))})`);
+  const parts = checkName(raw);
+  const path = parts.join("/");
+  if (kind === "link" && (link.length === 0 || link.length > MAX_NAME || link.includes("\0"))) {
+    throw new ExportRejectedError(`tar: symlink target is not acceptable: ${JSON.stringify(path.slice(0, 80))}`);
+  }
+  return { kind, path, parts, size: kind === "file" ? (pax.size ?? octal(h, 124, 12, "size")) : 0 };
+}
+
+/** No duplicates, and nothing below a symlink or a file: later members could not be placed where the checks assumed. */
+function register(seen: Map<string, Kind>, m: Member): void {
+  if (seen.has(m.path)) throw new ExportRejectedError(`tar: duplicate path ${JSON.stringify(m.path.slice(0, 80))}`);
+  for (let i = 1; i < m.parts.length; i++) {
+    const parent = seen.get(m.parts.slice(0, i).join("/"));
+    if (parent === "link" || parent === "file") throw new ExportRejectedError(`tar: ${JSON.stringify(m.path.slice(0, 80))} is below a ${parent}`);
+  }
+  seen.set(m.path, m.kind);
+}
 
 /**
  * Read-only check of the tar stream `git archive` made, before any container sees it. Nothing is extracted.
@@ -81,9 +114,8 @@ type Kind = "file" | "dir" | "link";
 export function checkTar(tar: Buffer, limits: TarLimits): TarSummary {
   const seen = new Map<string, Kind>();
   let pos = 0;
-  let entries = 0;
   let bytes = 0;
-  let pax: { path?: string; linkpath?: string; size?: number } = {};
+  let pax: Pax = {};
   let zeroBlocks = 0;
   while (pos + BLOCK <= tar.length) {
     const h = tar.subarray(pos, pos + BLOCK);
@@ -95,40 +127,22 @@ export function checkTar(tar: Buffer, limits: TarLimits): TarSummary {
     zeroBlocks = 0;
     if (!checksumOk(h)) throw new ExportRejectedError("tar: header checksum mismatch");
     const flag = String.fromCharCode(h[156] === 0 ? 0x30 : h[156]!);
-    let size = octal(h, 124, 12, "size");
     if (flag === "x" || flag === "g") {
+      const size = octal(h, 124, 12, "size");
       if (size > 1024 * 1024 || pos + size > tar.length) throw new ExportRejectedError("tar: pax header is too large");
-      const data = tar.subarray(pos, pos + size);
-      if (flag === "x") pax = parsePax(data);
+      if (flag === "x") pax = parsePax(tar.subarray(pos, pos + size));
       pos += Math.ceil(size / BLOCK) * BLOCK;
       continue;
     }
-    const prefix = cstr(h, 345, 155);
-    const raw = pax.path ?? (prefix ? `${prefix}/${cstr(h, 0, 100)}` : cstr(h, 0, 100));
-    const link = pax.linkpath ?? cstr(h, 157, 100);
-    if (pax.size !== undefined) size = pax.size;
+    const m = readMember(h, flag, pax);
     pax = {};
-    const kind: Kind | undefined = flag === "0" ? "file" : flag === "5" ? "dir" : flag === "2" ? "link" : undefined;
-    if (kind === undefined) throw new ExportRejectedError(`tar: member type ${JSON.stringify(flag)} is not allowed (${JSON.stringify(raw.slice(0, 80))})`);
-    const parts = checkName(raw);
-    const path = parts.join("/");
-    if (seen.has(path)) throw new ExportRejectedError(`tar: duplicate path ${JSON.stringify(path.slice(0, 80))}`);
-    for (let i = 1; i < parts.length; i++) {
-      const parent = seen.get(parts.slice(0, i).join("/"));
-      if (parent === "link" || parent === "file") throw new ExportRejectedError(`tar: ${JSON.stringify(path.slice(0, 80))} is below a ${parent}`);
-    }
-    if (kind === "link" && (link.length === 0 || link.length > MAX_NAME || link.includes("\0"))) {
-      throw new ExportRejectedError(`tar: symlink target is not acceptable: ${JSON.stringify(path.slice(0, 80))}`);
-    }
-    if (kind !== "file") size = 0;
-    seen.set(path, kind);
-    entries++;
-    bytes += size;
-    if (entries > limits.maxEntries) throw new ExportRejectedError(`tar: more than ${limits.maxEntries} entries`);
+    register(seen, m);
+    bytes += m.size;
+    if (seen.size > limits.maxEntries) throw new ExportRejectedError(`tar: more than ${limits.maxEntries} entries`);
     if (bytes > limits.maxBytes) throw new ExportRejectedError(`tar: more than ${limits.maxBytes} bytes of file content`);
-    if (pos + size > tar.length) throw new ExportRejectedError("tar: truncated member");
-    pos += Math.ceil(size / BLOCK) * BLOCK;
+    if (pos + m.size > tar.length) throw new ExportRejectedError("tar: truncated member");
+    pos += Math.ceil(m.size / BLOCK) * BLOCK;
   }
   if (zeroBlocks < 2) throw new ExportRejectedError("tar: no end marker");
-  return { entries, bytes };
+  return { entries: seen.size, bytes };
 }

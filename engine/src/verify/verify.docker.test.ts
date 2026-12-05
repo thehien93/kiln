@@ -4,8 +4,8 @@ import { loadVerifyResult } from "../contract/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
 import { execInContainer, startContainer } from "../workspace/index.ts";
 import { leftovers } from "../../test/workspace/docker-helpers.ts";
-import { CANARY, setupVerifyEnv } from "./docker-kit.ts";
-import type { VerifyEnv } from "./docker-kit.ts";
+import { CANARY, setupVerifyEnv } from "./test-docker.ts";
+import type { VerifyEnv } from "./test-docker.ts";
 import { cleanupVerify } from "./docker-run.ts";
 import { VerifyInfraError } from "./errors.ts";
 import type { VerifyOptions, VerifyReport } from "./run.ts";
@@ -27,6 +27,8 @@ async function grade(name: string, body: string, arg = "", over: Partial<VerifyO
 const remaining = async (id: string): Promise<string[]> => (await leftovers(e.t.id)).filter((l) => l.includes(id));
 const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`])) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`]));
 const PASS_ALL = JSON.stringify({ passed: true, tiers: [{ tier: "V1", status: "pass" }, { tier: "V2", status: "pass" }, { tier: "V3", status: "pass" }, { tier: "V4", status: "pass" }] });
+/** What an honest custom verify script ends with: a passing verify.json, then exit 0. */
+const OK_EXIT = `printf '%s' '${PASS_ALL}' > "$KILN_EVIDENCE_DIR/verify.json"\nexit 0\n`;
 const FAIL_V3 = JSON.stringify({ passed: false, tiers: [{ tier: "V3", status: "fail", summary: "real failure" }] });
 
 describe("the result is the exit code of verify", () => {
@@ -73,10 +75,19 @@ describe("the result is the exit code of verify", () => {
     assert.equal(r.evidenceAgrees, false, "the daemon's forged pass is in the file, and it still disagrees with the exit code");
   });
 
-  test("exit 0 is a pass even when verify.json says failed: the exit code decides, the disagreement is reported", async () => {
+  test("exit 0 with a verify.json that says failed is a fail: evidence can veto a pass, never grant one", async () => {
     const r = await grade("zero", `printf '%s' '${FAIL_V3}' > "$KILN_EVIDENCE_DIR/verify.json"\nexit 0\n`);
+    assert.equal(r.outcome, "failed");
+    assert.equal(r.vetoed, true);
+    assert.equal(r.exitCode, 0);
+    assert.equal(r.briefResult!.tiers[0]!.summary, "real failure");
+  });
+
+  test("exit 0 with a valid passing verify.json from a custom script is a pass", async () => {
+    const r = await grade("honest", OK_EXIT);
     assert.equal(r.outcome, "passed");
-    assert.equal(r.evidenceAgrees, false);
+    assert.equal(r.vetoed, false);
+    assert.equal(r.evidenceAgrees, true);
   });
 });
 
@@ -91,11 +102,13 @@ describe("evidence is data: a bad file means no usable evidence, never a pass an
     ["missing", "true"],
   ];
   for (const [mode, cmd] of modes) {
-    test(`${mode}: exit 1 is failed, exit 0 is the exit code's pass; the evidence is unusable either way`, async () => {
+    test(`${mode}: the evidence is unusable, so exit 0 does not pass${mode === "symlink" || mode === "fifo" ? " and exit 1 fails" : ""}`, async () => {
       const t0 = Date.now();
-      for (const code of [1, 0]) {
+      for (const code of mode === "symlink" || mode === "fifo" ? [1, 0] : [0]) {
         const r = await grade(`ev-${mode}`, `${cmd}\nexit ${code}\n`);
-        assert.equal(r.outcome, code === 0 ? "passed" : "failed", `${mode} exit ${code}`);
+        assert.equal(r.outcome, "failed", `${mode} exit ${code}`);
+        assert.equal(r.passed, false);
+        assert.equal(r.vetoed, code === 0);
         assert.equal(r.evidence.state, "unusable", mode);
         assert.ok(!JSON.stringify(r).includes("root:"), "no byte of a file behind the link reaches the engine");
         if (mode === "symlink") assert.match((r.evidence as { reason: string }).reason, /not a regular file/);
@@ -141,8 +154,9 @@ describe("hostile project content", () => {
         "test -z \"$(ls -A /checkout/test-results | grep -v '^a$')\" || exit 1",
         "size=$(df -Pk \"$KILN_EVIDENCE_DIR\" | tail -1 | tr -s ' ' | cut -d' ' -f2); test \"$size\" -le 16384 || exit 1",
         "dd if=/dev/zero of=\"$KILN_EVIDENCE_DIR/fill\" bs=1M count=64 2>/dev/null; test \"$(wc -c < \"$KILN_EVIDENCE_DIR/fill\")\" -le 16777216 || exit 1",
-        "exit 0",
-      ].join("\n") + "\n");
+        "rm -f \"$KILN_EVIDENCE_DIR/fill\"",
+        OK_EXIT,
+      ].join("\n"));
       assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
     } finally { delete process.env["GITHUB_TOKEN"]; }
   });
@@ -163,7 +177,7 @@ describe("hostile project content", () => {
     const sha = await e.fixture.commit({
       "test-results/committed.txt": "x\n",
       "scripts/inst.sh": "mkdir -p test-results node_modules/.cache\necho stale > test-results/stale.txt\necho c > node_modules/.cache/c\n( sleep 2; echo late > test-results/late.txt ) &\nexit 0\n",
-      "scripts/empty.sh": "e() { test -z \"$(ls -A test-results)\" && test -z \"$(ls -A node_modules/.cache)\" && test -z \"$(ls -A coverage)\"; }\ne || exit 1\nsleep 3\ne || exit 1\nexit 0\n",
+      "scripts/empty.sh": `e() { test -z \"$(ls -A test-results)\" && test -z \"$(ls -A node_modules/.cache)\" && test -z \"$(ls -A coverage)\"; }\ne || exit 1\nsleep 3\ne || exit 1\n${OK_EXIT}`,
     });
     const r = await e.run({ sha, commands: { setupInstall: "sh scripts/inst.sh", verify: "sh scripts/empty.sh" } });
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
@@ -179,7 +193,7 @@ describe("install and network", () => {
       "test -z \"$ANTHROPIC_API_KEY\" || exit 1",
       "exit 0",
     ].join("\n") + "\n";
-    const sha = await e.fixture.commit({ "scripts/inst.sh": install, "scripts/net.sh": "ls /sys/class/net | grep -vx lo && exit 1\ntest -z \"$HTTPS_PROXY\" || exit 1\nexit 0\n", "scripts/netp.sh": "test -e /sys/class/net/eth0 || exit 1\ntest \"$HTTPS_PROXY\" = http://proxy:3128 || exit 1\nexit 0\n" });
+    const sha = await e.fixture.commit({ "scripts/inst.sh": install, "scripts/net.sh": `ls /sys/class/net | grep -vx lo && exit 1\ntest -z "$HTTPS_PROXY" || exit 1\n${OK_EXIT}`, "scripts/netp.sh": `test -e /sys/class/net/eth0 || exit 1\ntest "$HTTPS_PROXY" = http://proxy:3128 || exit 1\n${OK_EXIT}` });
     const none = await e.run({ sha, commands: { setupInstall: "sh scripts/inst.sh", verify: "sh scripts/net.sh" } });
     assert.equal(none.outcome, "passed", `${none.reason}\n${none.logTail}`);
     const net = await e.run({ sha, verifyNeedsNetwork: true, commands: { setupInstall: "true", verify: "sh scripts/netp.sh" } });

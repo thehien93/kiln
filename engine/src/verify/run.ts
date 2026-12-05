@@ -56,10 +56,12 @@ export interface VerifyReport {
   /** One line for people and logs. */
   reason: string;
   /**
-   * What verify.json held. It never changes `outcome`: `valid` with `agrees: false` means a forged or
-   * stale file; `unusable` means missing, a symlink, FIFO, directory, too large or invalid.
+   * What verify.json held. It can never turn a failure into a pass. `unusable` means missing, a symlink,
+   * FIFO, directory, too large or invalid; with exit 0 that vetoes the pass (see `vetoed`).
    */
   evidence: Evidence | { state: "not_collected" };
+  /** True when `verify` exited 0 but the outcome is `failed` because the evidence is missing, unusable or says failed. */
+  vetoed: boolean;
   /** Whether valid evidence matches the exit code; undefined when there is none. */
   evidenceAgrees?: boolean;
   /** For the brief (spec 5.3 item 5), set for a failure: the evidence when valid and failing, else an engine-written failing result. */
@@ -129,7 +131,7 @@ function report(p: Plan, o: VerifyOptions, started: number, r: Partial<VerifyRep
   const evidence = r.evidence ?? { state: "not_collected" };
   const passed = r.outcome === "passed";
   return {
-    passed, sha: o.sha, verifyId: p.id, exitCode: null, oomKilled: false, logTail: "", cleanupFailed: false, ...r, evidence,
+    passed, sha: o.sha, verifyId: p.id, exitCode: null, oomKilled: false, logTail: "", cleanupFailed: false, vetoed: false, ...r, evidence,
     briefResult: brief(passed, r.reason, evidence), durationMs: Date.now() - started,
   };
 }
@@ -146,19 +148,34 @@ async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, exported: Export
   await step(id, "prepare-writable", () => prepareWritable(ctx, volumes));
   const main = await step(id, "verify", () => runVerify(ctx, volumes, { argv: p.verify, timeoutMs: p.verifyMs, network: o.verifyNeedsNetwork ?? false }));
   const evidence = await step(id, "read-evidence", () => readEvidence(ctx, volumes.evidence));
-  const v = describe("verify", main);
+  const v = vetoExitZero(describe("verify", main), evidence);
   const agrees = evidence.state === "valid" ? evidence.result.passed === (main.exitCode === 0) : undefined;
   return report(p, o, started, {
     outcome: v.outcome, stage: "verify", reason: v.reason, exitCode: main.exitCode, oomKilled: main.oomKilled, logTail: main.logTail,
-    evidence, ...(agrees === undefined ? {} : { evidenceAgrees: agrees }),
+    evidence, vetoed: v.vetoed, ...(agrees === undefined ? {} : { evidenceAgrees: agrees }),
   });
+}
+
+type Verdict = { outcome: VerifyOutcome; reason: string };
+
+/**
+ * Exit 0 passes only with valid evidence that also says passed. The kit's scripts/verify exits 0 only after
+ * it wrote and read back a passing verify.json (its header: "a missing verify.json is a failure to the
+ * engine"), so an honest run always has both; exit 0 without them means a replaced script or tampering.
+ * Evidence can only turn a pass into a fail, never the other way: a non-zero exit stays a fail whatever the file says.
+ */
+function vetoExitZero(v: Verdict, evidence: Evidence): Verdict & { vetoed: boolean } {
+  if (v.outcome !== "passed" || (evidence.state === "valid" && evidence.result.passed)) return { ...v, vetoed: false };
+  const why = evidence.state === "unusable" ? evidence.reason : "verify.json says passed is false";
+  return { outcome: "failed", reason: `verify exited 0 but ${why}`, vetoed: true };
 }
 
 /**
  * Grade a clean export of one head (spec 5.5, 7.4): export exactly `sha` without .git, install in one
  * container (egress allowlist), remove it, empty writable_paths, then run `verify` in a new container with
  * the checkout read-only except writable_paths and no network. The outcome is the exit code of the
- * top-level process of `verify`; verify.json is read afterwards through a helper container and never changes it.
+ * top-level process of `verify`: only exit 0 can pass, and only with valid evidence that agrees (see vetoExitZero).
+ * verify.json is read afterwards through a helper container.
  *
  * Resolves with `passed`, `failed` or `timed_out` (a failure). Rejects with VerifyInfraError when the
  * infrastructure failed (docker, image, container start): that says nothing about the head. Rejects with

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ExportRejectedError } from "./errors.ts";
 import { checkTar } from "./tar-check.ts";
-import { header, pax, tar } from "./tar-fixture.ts";
-import type { Member } from "./tar-fixture.ts";
+import { header, pax, tar } from "./test-tar.ts";
+import type { Member } from "./test-tar.ts";
 
 const LIMITS = { maxBytes: 1000, maxEntries: 20 };
 const rejects = (members: readonly (Member | Buffer)[], re: RegExp, limits = LIMITS): void =>
