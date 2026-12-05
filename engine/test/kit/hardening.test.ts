@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { lintDocs } from "../../../kit/templates/.kiln/lib/docs-lint.mjs";
 import { fingerprint, parseAllow, redactPath, scanText, scanTree } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
 import type { Project } from "./helpers.ts";
@@ -267,8 +269,12 @@ test("URLs with a password are found; placeholders and variables are not", () =>
 });
 
 test("the repo's own files and the templates give no finding (false positives)", () => {
-  const repo = new URL("../../../", import.meta.url).pathname;
-  assert.deepEqual(scanTree(repo, { skip: ["node_modules"] }).findings, []);
+  // Tracked files only: a checkout can also hold worktrees, package stores and other untracked files.
+  const repo = fileURLToPath(new URL("../../../", import.meta.url));
+  const listed = execFileSync("git", ["ls-files", "-z"], { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+  const files = listed.split("\0").filter((f) => f !== "" && existsSync(join(repo, f)));
+  assert.ok(files.includes("kit/templates/.kiln/lib/secret-scan.mjs"), "the file list is real");
+  assert.deepEqual(files.flatMap((f) => scanText(readFileSync(join(repo, f), "utf8"), { path: f })), []);
 });
 
 test("an allow file may pin the new rules too", () => {
