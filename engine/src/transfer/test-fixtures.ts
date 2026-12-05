@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createProjectRepos, runGit } from "../git/index.ts";
@@ -37,7 +38,7 @@ export async function workRepo(f: Fixture, name = "work", sha = f.base): Promise
   return dir;
 }
 
-export async function commitIn(dir: string, file: string, content: string | Buffer, msg = "change"): Promise<string> {
+export async function commitIn(dir: string, file: string, content: string | Buffer, msg = `change ${randomBytes(6).toString("hex")}`): Promise<string> {
   await mkdir(join(dir, file, ".."), { recursive: true });
   await writeFile(join(dir, file), content);
   await wgit(dir, ["add", "-A"]);
