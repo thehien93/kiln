@@ -4,7 +4,23 @@ import { readFileAt, runGit } from "../git/index.ts";
 import { assertSha } from "../git/validate.ts";
 
 /** What a path in the tree is. Symlinks and submodules are never followed or read. */
-export type TreeEntry = { path: string; kind: "file" | "symlink" | "submodule" };
+export type TreeEntry = {
+  path: string;
+  kind: "file" | "symlink" | "submodule";
+  /** The name is not valid UTF-8; `path` is the lossy decoding (U+FFFD) and the file cannot be opened by it. */
+  invalidName?: true;
+};
+
+const STRICT = new TextDecoder("utf-8", { fatal: true });
+const LOSSY = new TextDecoder("utf-8", { fatal: false });
+
+function decodeName(raw: Uint8Array): { path: string; invalid: boolean } {
+  try {
+    return { path: STRICT.decode(raw), invalid: false };
+  } catch {
+    return { path: LOSSY.decode(raw), invalid: true };
+  }
+}
 
 /**
  * Where a scan reads from. The engine never reads a workspace from the host (spec 7.4 I7): its source is a SHA
@@ -35,15 +51,20 @@ export function gitTreeSource(gitDir: string, sha: string, opts: { maxFileBytes?
   const list = async (): Promise<TreeEntry[]> => {
     const r = await runGit(["ls-tree", "-r", "-z", "--full-tree", sha], { gitDir, maxOutputBytes: MAX_LISTING_BYTES });
     const entries: TreeEntry[] = [];
-    for (const rec of r.stdout.toString("utf8").split("\0")) {
-      if (rec === "") continue;
-      const tab = rec.indexOf("\t");
-      const mode = rec.slice(0, rec.indexOf(" "));
-      if (tab < 0) throw new GitError("GIT_FAILED", `unexpected ls-tree record: ${rec.slice(0, 80)}`);
+    const buf = r.stdout;
+    for (let start = 0; start < buf.length; ) {
+      let end = buf.indexOf(0, start);
+      if (end < 0) end = buf.length;
+      const rec = buf.subarray(start, end);
+      start = end + 1;
+      const tab = rec.indexOf(9);
+      if (tab < 0) throw new GitError("GIT_FAILED", "unexpected ls-tree record");
+      const mode = rec.subarray(0, rec.indexOf(32)).toString("latin1");
       const kind = mode === "120000" ? "symlink" : mode === "160000" ? "submodule" : "file";
-      entries.push({ path: rec.slice(tab + 1), kind });
+      const name = decodeName(rec.subarray(tab + 1));
+      entries.push({ path: name.path, kind, ...(name.invalid ? { invalidName: true as const } : {}) });
     }
-    listed = new Map(entries.map((e) => [e.path, e.kind]));
+    listed = new Map(entries.filter((e) => e.invalidName !== true).map((e) => [e.path, e.kind]));
     return entries;
   };
   return {
@@ -67,11 +88,15 @@ export function dirTreeSource(root: string, opts: { maxFileBytes?: number } = {}
     async list() {
       const out: TreeEntry[] = [];
       const walk = async (rel: string): Promise<void> => {
-        for (const e of await readdir(rel === "" ? root : `${root}/${rel}`, { withFileTypes: true })) {
-          const path = rel === "" ? e.name : `${rel}/${e.name}`;
-          if (e.isSymbolicLink()) out.push({ path, kind: "symlink" });
+        for (const e of await readdir(rel === "" ? root : `${root}/${rel}`, { withFileTypes: true, encoding: "buffer" })) {
+          const name = decodeName(e.name);
+          const path = rel === "" ? name.path : `${rel}/${name.path}`;
+          if (name.invalid) {
+            // Cannot be opened by its decoded name, and a directory cannot be walked: report it, do not descend.
+            out.push({ path, kind: e.isSymbolicLink() ? "symlink" : "file", invalidName: true });
+          } else if (e.isSymbolicLink()) out.push({ path, kind: "symlink" });
           else if (e.isDirectory()) {
-            if (!SKIP.has(e.name)) await walk(path);
+            if (!SKIP.has(name.path)) await walk(path);
           } else if (e.isFile()) out.push({ path, kind: "file" });
         }
       };

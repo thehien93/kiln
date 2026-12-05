@@ -78,6 +78,23 @@ packages/eslint-config/**
 **/setup.cfg
 **/.flake8
 
+# Build and task-runner config: can turn off type or lint errors in a build, or change which tasks run.
+**/next.config.*
+**/turbo.json
+**/nx.json
+
+# Environment files the test run reads (templates such as .env.example stay unguarded).
+**/.env.testing
+**/.env.test
+
+# More PHP and runtime-version config
+**/phpunit.*.xml
+**/psalm-baseline.xml
+**/ecs.php
+**/phpmd.xml*
+**/codeception.yml
+**/.php-version
+
 # Make includes
 **/*.mk
 

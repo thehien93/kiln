@@ -32,6 +32,7 @@ imports
 pnpm.overrides
 pnpm.packageExtensions
 pnpm.ignoredOptionalDependencies
+pnpm.peerDependencyRules
 
 [composer.json]
 name

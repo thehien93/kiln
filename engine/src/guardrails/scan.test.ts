@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { runGit } from "../git/index.ts";
 import { cleanup, commitFiles, entry, initBare, tmp } from "../git/test-helpers.ts";
 import type { Files } from "../git/test-helpers.ts";
 import { compileGlobSet, dirTreeSource, gitTreeSource, loadGuardrailPaths, scanTreeImports } from "./index.ts";
@@ -115,6 +116,62 @@ test("dir source: .git and node_modules are not listed", async () => {
       writeFileSync(join(root, p), "x");
     }
     assert.deepEqual((await dirTreeSource(root).list()).map((e) => e.path), ["CLAUDE.md"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("both sources: exists is case-insensitive, .mdc and .markdown are scanned, other guarded files are not read, a trailing-dot name counts", async () => {
+  await withBoth({
+    "CLAUDE.md": "@docs/evil.md\nread @docs/dot.md.",
+    "Docs/EVIL.md": "x",
+    "docs/dot.md.": "x",
+    ".claude/rules/a.mdc": "@../../Docs/Evil.md",
+    ".claude/notes.MARKDOWN": "@../Docs/evil.md",
+    ".claude/settings.json": "@docs/evil.md",
+  }, {}, async (name, s) => {
+    assert.deepEqual(await summary(s), [
+      ".claude/notes.MARKDOWN:../Docs/evil.md:not_guarded",
+      ".claude/rules/a.mdc:../../Docs/Evil.md:not_guarded",
+      "CLAUDE.md:docs/evil.md:not_guarded",
+      "CLAUDE.md:docs/dot.md.:not_guarded",
+    ], name);
+  });
+});
+
+test("an unreadable guarded Markdown file is a violation; another read error fails the scan", async () => {
+  const src = (read: TreeSource["read"]): TreeSource => ({ list: async () => [{ path: "AGENTS.md", kind: "file" }, { path: "docs/a.md", kind: "file" }], read });
+  assert.deepEqual(await summary(src(async () => undefined)), ["AGENTS.md:(unreadable):unreadable"]);
+  await assert.rejects(scanTreeImports(src(async () => { throw new Error("disk"); }), set), /disk/);
+});
+
+test("git source: a guarded name that is not valid UTF-8 is a violation; an unguarded one is not", async () => {
+  const gitDir = await initBare(join(await tmp(), "engine.git"));
+  try {
+    const blob = (await runGit(["hash-object", "-w", "--stdin"], { gitDir, input: "x" })).stdout.toString().trim();
+    const line = (name: Buffer): Buffer => Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), name, Buffer.from([0])]);
+    const tree = (await runGit(["mktree", "-z"], {
+      gitDir,
+      input: Buffer.concat([line(Buffer.from("CLAUDE\xff.md", "latin1")), line(Buffer.from("notes\xff.txt", "latin1")), line(Buffer.from("ok.md"))]),
+    })).stdout.toString().trim();
+    const sha = (await runGit(["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "c"], { gitDir })).stdout.toString().trim();
+    const entries = await gitTreeSource(gitDir, sha).list();
+    assert.equal(entries.filter((e) => e.invalidName === true).length, 2);
+    assert.deepEqual(await summary(gitTreeSource(gitDir, sha)), ["CLAUDE�.md:(name is not valid UTF-8):bad_name"]);
+  } finally {
+    await cleanup(gitDir.replace(/\/engine\.git$/, ""));
+  }
+});
+
+test("dir source: a guarded name that is not valid UTF-8 is a violation (where the file system allows such a name)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kiln-scan-"));
+  try {
+    try {
+      writeFileSync(Buffer.concat([Buffer.from(`${root}/CLAUDE`), Buffer.from([0xff]), Buffer.from(".md")]), "x");
+    } catch {
+      return; // macOS file systems refuse non-UTF-8 names; the source test above covers the logic there
+    }
+    assert.deepEqual(await summary(dirTreeSource(root)), ["CLAUDE�.md:(name is not valid UTF-8):bad_name"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
