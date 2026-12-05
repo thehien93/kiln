@@ -11,3 +11,4 @@ export type { ReceiveOptions, ReceivedBundle, NewCommit, SweepOptions, SweepResu
 export { transferCommits } from "./transfer.ts";
 export type { TransferOptions, TransferResult } from "./transfer.ts";
 export type { Runner, ExecFn } from "./runner.ts";
+export { execOn, gitCmd, gitCmdBare, brief, GIT_ENV } from "./runner.ts";
