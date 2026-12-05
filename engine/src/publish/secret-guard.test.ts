@@ -2,6 +2,7 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { runGit } from "../git/index.ts";
 import { commitTree, setConfig } from "./fixtures/git-fx.ts";
@@ -144,6 +145,27 @@ describe("what is scanned", () => {
     await blocked(scan(git, base, head, { scanner: scanner("markerScan", { logFile }) }));
     const seen = readFileSync(logFile, "utf8").split("\n").filter(Boolean).map((l) => l.split("\t").slice(0, -1).join("\t"));
     for (const n of names) assert.ok(seen.includes(n), `scanner never saw ${JSON.stringify(n)}`);
+  });
+});
+
+describe("the real kit scanner in the worker", () => {
+  const real = { modulePath: fileURLToPath(new URL("../../../kit/templates/.kiln/lib/secret-scan.mjs", import.meta.url)), exportName: "scanText" };
+  // Built at run time: a literal here would be a finding for the repo's own scan of tracked files.
+  const aws = ["AKIA", "ABCDEFGH", "12345678"].join("");
+
+  test("finds a secret in added lines, reports rule and line, never the text", async () => {
+    const { git, base } = await repo();
+    const head = await commitFiles(git, { ...BASE_TREE, "cfg.txt": `a=1\nkey=${aws}\n` }, { parent: base });
+    const e = await blocked(scan(git, base, head, { scanner: real }));
+    assert.equal(e.code, "SECRET_FOUND");
+    assert.deepEqual(findings(e)[0], { commit: head, path: "cfg.txt", rule: "aws-access-key-id", line: 2, kind: "added" });
+    assert.equal([e.message, e.stack ?? "", JSON.stringify(e.details)].join("\n").includes(aws), false);
+  });
+
+  test("a clean push passes, and a secret already in the same file in base does not block (same fingerprint)", async () => {
+    const { git, base } = await repo({ ...BASE_TREE, "old.txt": `key=${aws}\n` });
+    const head = await commitFiles(git, { ...BASE_TREE, "old.txt": `key=${aws}\nplain line\n`, "new.txt": "ok\n" }, { parent: base });
+    await scan(git, base, head, { scanner: real });
   });
 });
 
@@ -329,7 +351,7 @@ describe("each git flag has a test that goes red without it", () => {
     assert.deepEqual(findings(e)[0], { commit: head, path: "q.cfg", rule: "fake-rule", line: 3, kind: "added" });
   });
 
-  test("diff pins: a repo config of diff.noprefix=true does not hide the added lines", async () => {
+  test("repo diff config (diff.noprefix) does not hide the added lines (regression: plumbing ignores it)", async () => {
     const { git, base } = await repo();
     await setConfig(git, "diff.noprefix", "true");
     const head = await commitFiles(git, { ...BASE_TREE, "k.txt": `${MARK}\n` }, { parent: base });
@@ -337,10 +359,11 @@ describe("each git flag has a test that goes red without it", () => {
     assert.equal(findings(e)[0]!.kind, "added");
   });
 
-  test("diff pins: diff.mnemonicPrefix and a custom srcPrefix do not hide them either", async () => {
+  test("repo diff config (mnemonicPrefix, srcPrefix, quotePath=false) does not hide them either", async () => {
     const { git, base } = await repo();
     await setConfig(git, "diff.mnemonicPrefix", "true");
     await setConfig(git, "diff.srcPrefix", "SRC/");
+    await setConfig(git, "core.quotePath", "false");
     const head = await commitFiles(git, { ...BASE_TREE, "k.txt": `${MARK}\n` }, { parent: base });
     assert.equal(findings(await blocked(scan(git, base, head)))[0]!.kind, "added");
   });

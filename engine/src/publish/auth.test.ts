@@ -10,6 +10,7 @@ import { Store } from "../store/index.ts";
 import { gitAuthEnv, makeTokenRedactor, tokenOrigin } from "./auth-env.ts";
 import { CLEAN } from "./fixtures/refs.ts";
 import { PublishError } from "./errors.ts";
+import type { TokenProvider } from "./token.ts";
 import { pushBranch, type PushRequest } from "./push.ts";
 
 // Not a real token shape: the scanner and push protection must have nothing to find in this file.
@@ -58,12 +59,23 @@ interface Fake {
 }
 
 /** A "git server" that answers every advertisement with a protocol error that quotes the secrets back. */
-async function fakeGit(echo: string, redirectTo?: string): Promise<Fake> {
+interface Gate {
+  /** Answer with `status` unless this returns true for the Authorization header. */
+  accept: (authorization: string | undefined) => boolean;
+  status: number;
+}
+
+async function fakeGit(echo: string, redirectTo?: string, gate?: Gate): Promise<Fake> {
   const requests: Fake["requests"] = [];
   const server = createServer({ key: keyPem, cert: certPem }, (req, res) => {
     requests.push({ url: req.url ?? "", authorization: req.headers["authorization"] });
     if (redirectTo) {
       res.writeHead(302, { location: `${redirectTo}${req.url}`, connection: "close" });
+      res.end();
+      return;
+    }
+    if (gate && !gate.accept(req.headers["authorization"])) {
+      res.writeHead(gate.status, { connection: "close" });
       res.end();
       return;
     }
@@ -180,5 +192,95 @@ describe("token reaches git only through the per-call env", () => {
     await assert.rejects(pushBranch(req.store, "t", req), (e: unknown) => e instanceof PublishError);
     assert.ok(elsewhere.requests.length >= 1);
     for (const r of elsewhere.requests) assert.equal(r.authorization, undefined);
+  });
+});
+
+describe("authentication and rate-limit answers from the remote", () => {
+  const stage = async (url: string): Promise<PushRequest & { store: Store }> => {
+    const root = await tmp();
+    dirs.push(root);
+    const git = await initBare(join(root, "engine.git"));
+    const base = await commitFiles(git, { a: "1" }, { branch: "main" });
+    const head = await commitFiles(git, { a: "2" }, { parent: base });
+    const store = Store.open(join(root, "s.sqlite"), { clock: () => new Date() });
+    stores.push(store);
+    return { project: "p", engineGit: git, remoteUrl: url, ref: REF, head, base, scanner: CLEAN, caFile, store };
+  };
+  const never = { accept: () => false };
+
+  for (const status of [401, 403, 404]) {
+    test(`HTTP ${status} is AUTH_FAILED and not retryable`, async () => {
+      const fake = await fakeGit("x", undefined, { ...never, status });
+      const req = await stage(fake.url);
+      const e = await pushBranch(req.store, "t", req).catch((x: unknown) => x);
+      assert.ok(e instanceof PublishError, String(e));
+      assert.equal(e.code, "AUTH_FAILED");
+      assert.equal(e.retryable, false);
+    });
+  }
+
+  test("HTTP 429 is RATE_LIMITED and retryable", async () => {
+    const fake = await fakeGit("x", undefined, { ...never, status: 429 });
+    const req = await stage(fake.url);
+    const e = await pushBranch(req.store, "t", req).catch((x: unknown) => x);
+    assert.ok(e instanceof PublishError, String(e));
+    assert.equal(e.code, "RATE_LIMITED");
+    assert.equal(e.retryable, true);
+  });
+
+  function rotating(tokens: string[]): { provider: TokenProvider; calls: () => number; invalidated: () => number } {
+    let i = 0;
+    let calls = 0;
+    let inv = 0;
+    return {
+      provider: {
+        getToken: async () => {
+          calls++;
+          return { token: tokens[Math.min(i, tokens.length - 1)]!, expiresAt: new Date(Date.now() + 3_600_000) };
+        },
+        invalidate: () => {
+          inv++;
+          i++;
+        },
+      },
+      calls: () => calls,
+      invalidated: () => inv,
+    };
+  }
+  const good = "KILNFAKETOKEN_good00000000000000000000000000000";
+  const stale = "KILNFAKETOKEN_stale0000000000000000000000000000";
+  const basic = (t: string): string => `Basic ${Buffer.from(`x-access-token:${t}`).toString("base64")}`;
+
+  test("a refused token is invalidated and the call is retried once with a new one", async () => {
+    const fake = await fakeGit("remote said no", undefined, { accept: (a) => a === basic(good), status: 401 });
+    const req = await stage(fake.url);
+    const r = rotating([stale, good]);
+    const e = await pushBranch(req.store, "t", { ...req, tokenProvider: r.provider }).catch((x: unknown) => x);
+    assert.ok(e instanceof PublishError, String(e));
+    assert.equal(e.code, "PUSH_FAILED", "got past authentication; the fake server's own protocol error is what is left");
+    assert.deepEqual(fake.requests.map((q) => q.authorization).filter((a, i, all) => all.indexOf(a) === i), [basic(stale), basic(good)]);
+    assert.equal(r.calls(), 2);
+    assert.equal(r.invalidated(), 1);
+  });
+
+  test("a token that stays refused is tried twice, invalidated, and then AUTH_FAILED, not retryable", async () => {
+    const fake = await fakeGit("x", undefined, { ...never, status: 401 });
+    const req = await stage(fake.url);
+    const r = rotating([stale, "KILNFAKETOKEN_other0000000000000000000000000000"]);
+    const e = await pushBranch(req.store, "t", { ...req, tokenProvider: r.provider }).catch((x: unknown) => x);
+    assert.ok(e instanceof PublishError, String(e));
+    assert.equal(e.code, "AUTH_FAILED");
+    assert.equal(e.retryable, false);
+    assert.equal(r.calls(), 2);
+    assert.equal(r.invalidated(), 2);
+  });
+
+  test("env/token and a provider together are refused", async () => {
+    const req = await stage("https://127.0.0.1:1/x.git");
+    const r = rotating([good]);
+    await assert.rejects(
+      pushBranch(req.store, "t", { ...req, env: gitAuthEnv("https://127.0.0.1:1/x.git", good), tokenProvider: r.provider }),
+      (e: unknown) => e instanceof PublishError && e.code === "INVALID_ARGUMENT",
+    );
   });
 });

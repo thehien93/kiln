@@ -69,8 +69,9 @@ async function withRemote<T>(
     try {
       return await op({ ...common, env: gitAuthEnv(url, token), redact: makeTokenRedactor(token) });
     } catch (e) {
-      if (!(e instanceof PublishError) || e.code !== "AUTH_FAILED" || attempt > 0) throw e;
-      provider.invalidate();
+      if (!(e instanceof PublishError) || e.code !== "AUTH_FAILED") throw e;
+      provider.invalidate(); // the next call must not start from the token that was just refused
+      if (attempt > 0) throw e;
     }
   }
 }

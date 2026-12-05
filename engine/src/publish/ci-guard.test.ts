@@ -1,5 +1,6 @@
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { cleanup, commitFiles, entry, initBare, tmp } from "../git/test-helpers.ts";
 import { runGit } from "../git/index.ts";
@@ -91,23 +92,30 @@ describe("assertNoCiChange", () => {
     assert.deepEqual(await blockedPaths(git, base, head), [".circleci/config.yml"]);
   });
 
-  test("--root: a workflow in the root commit of an unrelated history (later removed) is blocked", async () => {
+  test("--root: a workflow in the root commit of an unrelated history, still there at head, is blocked", async () => {
     const { git, base } = await repo();
     const orphan = await commitTree(git, { ".github": { workflows: { "x.yml": "on: push" } } }, []);
-    const head = await commitTree(git, { clean: "1" }, [orphan], { date: "2026-01-04T00:00:00Z" });
+    const head = await commitTree(git, { ".github": { workflows: { "x.yml": "on: push" } }, clean: "1" }, [orphan], { date: "2026-01-04T00:00:00Z" });
     assert.deepEqual(await blockedPaths(git, base, head), [".github/workflows/x.yml"]);
   });
 
   test("a gitlink at .github is blocked even when .gitmodules says ignore = all", async () => {
-    // A bare repo reads .gitmodules from the tree HEAD points at: main.
-    const root = await tmp();
-    dirs.push(root);
-    const git = await initBare(join(root, "engine.git"));
-    const gm = '[submodule ".github"]\n\tpath = .github\n\turl = ./x\n\tignore = all\n';
-    const tree = { ...TREE, ".gitmodules": gm };
-    const base = await commitFiles(git, tree, { branch: "main" });
-    const head = await commitFiles(git, { ...tree, ".github": entry("160000", "1".repeat(40)) }, { parent: base });
-    assert.deepEqual(await blockedPaths(git, base, head), [".github"]);
+    // A non-bare repo, as in the review probe: .gitmodules is in the work tree.
+    const dir = await tmp();
+    dirs.push(dir);
+    const id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    const sh = async (...args: string[]): Promise<string> => (await runGit([...id, ...args], { cwd: dir })).stdout.toString().trim();
+    await sh("init", "-q", "--initial-branch=main");
+    await writeFile(join(dir, "README"), "x");
+    await sh("add", "-A");
+    await sh("commit", "-q", "-m", "base");
+    const base = await sh("rev-parse", "HEAD");
+    await writeFile(join(dir, ".gitmodules"), '[submodule ".github"]\n\tpath = .github\n\turl = ./x\n\tignore = all\n');
+    await sh("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},.github`);
+    await sh("add", ".gitmodules");
+    await sh("commit", "-q", "-m", "evil");
+    const head = await sh("rev-parse", "HEAD");
+    assert.deepEqual(await blockedPaths(join(dir, ".git"), base, head), [".github"]);
   });
 
   test("base moved on after the fork: its own workflow change does not block the branch", async () => {

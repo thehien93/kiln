@@ -4,21 +4,17 @@
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-// Config that changes the diff text or its default format. `diff.noprefix=true`
-// in a repo's own config would otherwise strip the `a/` that the parser needs.
-const DIFF_PINS: readonly string[] = [
-  "diff.noprefix=false", "diff.mnemonicPrefix=false", "diff.srcPrefix=a/", "diff.dstPrefix=b/",
-  "diff.suppressBlankEmpty=false", "diff.renames=false", "diff.context=0", "diff.interHunkContext=0",
-  "diff.algorithm=myers", "diff.ignoreSubmodules=none", "diff.submodule=short", "diff.relative=false",
-  "core.quotePath=true", "color.ui=false", "color.diff=false",
-].flatMap((kv) => ["-c", kv]);
+// No `-c diff.*` pins: diff-tree is plumbing, and git ignores the porcelain diff
+// settings (diff.noprefix, diff.mnemonicPrefix, diff.context, diff.renames ...) for
+// it. Tests with those set in the repo, and with all of them removed from this
+// file, still pass; the options below are the ones that do change the output.
 
 /**
- * Global options, placed before the subcommand. Attributes come from the empty
+ * Global option, placed before the subcommand. Attributes come from the empty
  * tree: a bare repo reads them from the tree HEAD points at, which can be
  * PR-controlled (`-diff` there would turn added text into "Binary files differ").
  */
-export const PINNED_GLOBAL: readonly string[] = [...DIFF_PINS, `--attr-source=${EMPTY_TREE}`];
+export const PINNED_GLOBAL: readonly string[] = [`--attr-source=${EMPTY_TREE}`];
 
 /**
  * Subcommand options. `--ignore-submodules=none` is on the command line because

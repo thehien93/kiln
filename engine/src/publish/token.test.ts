@@ -157,7 +157,7 @@ describe("token provider", () => {
     [401, "TOKEN_UNAUTHORIZED", false],
     [403, "TOKEN_FORBIDDEN", false],
     [404, "TOKEN_NOT_FOUND", false],
-    [429, "TOKEN_SERVER", true],
+    [429, "RATE_LIMITED", true],
     [500, "TOKEN_SERVER", true],
     [503, "TOKEN_SERVER", true],
     [418, "TOKEN_MALFORMED", false],
@@ -171,6 +171,37 @@ describe("token provider", () => {
       assertClean(e);
     });
   }
+
+  function replyWith(status: number, headers: Record<string, string>): void {
+    handler = (_req, res) => {
+      res.writeHead(status, { "content-type": "application/json", connection: "close", ...headers });
+      res.end("{}");
+    };
+  }
+
+  test("a 403 with Retry-After is a retryable rate limit that carries the delay", async () => {
+    replyWith(403, { "retry-after": "30" });
+    const e = await codeOf(provider().getToken());
+    assert.equal(e.code, "RATE_LIMITED");
+    assert.equal(e.retryable, true);
+    assert.equal(e.details["retryAfterMs"], 30_000);
+  });
+
+  test("a 403 with an exhausted x-ratelimit budget waits until its reset (injected clock)", async () => {
+    replyWith(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(now.getTime() / 1000) + 120) });
+    const e = await codeOf(provider().getToken());
+    assert.equal(e.code, "RATE_LIMITED");
+    assert.equal(e.details["retryAfterMs"], 120_000);
+  });
+
+  test("a 429 without any header is retryable with an unknown delay; a plain 403 is not retryable", async () => {
+    replyWith(429, {});
+    const rl = await codeOf(provider().getToken());
+    assert.deepEqual([rl.code, rl.retryable, rl.details["retryAfterMs"]], ["RATE_LIMITED", true, null]);
+    replyWith(403, { "x-ratelimit-remaining": "4999" });
+    const forbidden = await codeOf(provider().getToken());
+    assert.deepEqual([forbidden.code, forbidden.retryable], ["TOKEN_FORBIDDEN", false]);
+  });
 
   const malformed: [string, string][] = [
     ["not json", "<html>"],
