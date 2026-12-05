@@ -22,7 +22,7 @@ import type { ContractIssue } from "./errors.ts";
 
 const MAX_BRACE_EXPANSIONS = 64;
 
-function expandBraces(glob: string): string[] {
+export function expandBraces(glob: string): string[] {
   const open = glob.indexOf("{");
   if (open === -1) return [glob];
   let depth = 0;
@@ -78,9 +78,9 @@ function segmentRegex(seg: string): RegExp {
   return new RegExp(`^${re}$`, "i");
 }
 
-type Compiled = { segments: string[]; matchers: (RegExp | null)[] }; // null = `**`
+export type Compiled = { segments: string[]; matchers: (RegExp | null)[] }; // null = `**`
 
-function compile(glob: string): Compiled {
+export function compile(glob: string): Compiled {
   const segments = glob.split("/").filter((s) => s !== "" && s !== ".");
   return { segments, matchers: segments.map((s) => (s === "**" ? null : segmentRegex(s))) };
 }
@@ -105,7 +105,7 @@ function literalPrefix(g: Compiled): string[] {
   return out;
 }
 
-function overlaps(path: readonly string[], g: Compiled): boolean {
+export function overlaps(path: readonly string[], g: Compiled): boolean {
   const prefix = literalPrefix(g);
   if (path.length <= prefix.length && path.every((seg, i) => seg.toLowerCase() === prefix[i]?.toLowerCase())) return true;
   let states = closure(new Set([0]), g);
