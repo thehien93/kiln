@@ -1,2 +1,10 @@
 export { CheckpointError, isPolicyError } from "./errors.ts";
 export type { CheckpointErrorCode } from "./errors.ts";
+export { checkpointRun, readCommit, DEFAULT_IDENTITY } from "./checkpoint.ts";
+export type { CheckpointContext, CheckpointRequest, CheckpointResult, Stage } from "./checkpoint.ts";
+export { buildCheckpoint, removeStaleLocks, DEFAULT_PATHS, DEFAULT_BUILD_LIMITS } from "./build.ts";
+export type { BuildPaths, BuildLimits, BuildRequest, BuiltCommit, Identity } from "./build.ts";
+export { buildMessage, parseTrailers, checkSteps, WIP_CRASH_STEP } from "./message.ts";
+export type { RestoreAction } from "./restore.ts";
+export { recordAssignment, readAssignment, ASSIGNED_EVENT, CHECKPOINT_EVENT } from "./assignment.ts";
+export type { Assignment, CheckpointRecord } from "./assignment.ts";
