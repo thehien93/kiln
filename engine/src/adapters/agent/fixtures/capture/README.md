@@ -27,7 +27,7 @@ Do not run it with your real HOME or a real key.
 S=$(mktemp -d); W=$S/work; mkdir $W; H=$S/home; mkdir $H
 node claude-mock.mjs 18701 429 $S/req.jsonl &            # modes: success text badso err400 429 529 401 404 ctx
 echo "implement the thing" | env -i PATH="$PATH" HOME=$H ANTHROPIC_BASE_URL=http://127.0.0.1:18701 \
-  ANTHROPIC_API_KEY=sk-ant-FAKEKEY1234567890abcdef CLAUDE_CODE_MAX_RETRIES=2 \
+  ANTHROPIC_API_KEY=not-a-real-key CLAUDE_CODE_MAX_RETRIES=2 \
   claude -p --output-format stream-json --verbose --permission-mode dontAsk --setting-sources user \
   --strict-mcp-config --max-budget-usd 1.0000 --settings settings.json --json-schema="$(cat schema.json)" \
   --model claude-sonnet-4-5 > $S/raw.jsonl                # run from inside $W
