@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fingerprint, parseAllow, redactPath, scanText, scanTree, RULES } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
+import { fakeSecrets } from "./helpers.ts";
+
+const secrets = fakeSecrets();
+
+test("every rule finds its secret, and the finding never contains it", () => {
+  for (const [rule, secret] of Object.entries(secrets)) {
+    const findings = scanText(`first line\nkey = "${secret}"\n`, { path: "a.txt" });
+    assert.equal(findings.length, 1, rule);
+    const [f] = findings;
+    assert.equal(f?.rule, rule);
+    assert.equal(f?.line, 2);
+    assert.equal(f?.path, "a.txt");
+    assert.equal(f?.fingerprint, fingerprint(secret.trim()));
+    assert.ok(!JSON.stringify(f).includes(secret.slice(8)), `${rule} finding leaks the secret`);
+  }
+  assert.deepEqual(Object.keys(secrets).sort(), [...RULES].sort(), "a rule has no test");
+});
+
+test("clean text and near misses give no finding", () => {
+  const text = [
+    "const NPM_TOKEN = process.env.NPM_TOKEN;",
+    "ghp_tooshort",
+    "-----BEGIN PRIVATE KEY-----", // header without a body is a description, not a key
+    "AKIAshort",
+    "sk-ant-x",
+    "# 'gh' + 'p_' split literals are a known limit",
+  ].join("\n");
+  assert.deepEqual(scanText(text), []);
+});
+
+test("an allow entry pins one fingerprint at one path and nothing else", () => {
+  const secret = secrets["github-token"] as string;
+  const other = `ghp_${"Zy8xW7vU6tS5rQ4pN3mK2jH1gF0dCbAe9x7z".slice(0, 36)}`;
+  const allow = parseAllow(
+    JSON.stringify({
+      allow: [{ rule: "github-token", path: "tests/fixtures/**", fingerprint: fingerprint(secret), reason: "fake token in a fixture" }],
+    }),
+  );
+  assert.deepEqual(scanText(secret, { path: "tests/fixtures/a/b.txt", allow }), []);
+  assert.equal(scanText(secret, { path: "src/a.txt", allow }).length, 1, "another path");
+  assert.equal(scanText(other, { path: "tests/fixtures/a.txt", allow }).length, 1, "another secret");
+});
+
+test("a malformed allow file throws instead of allowing everything", () => {
+  const entry = { rule: "github-token", path: "a", fingerprint: "0123456789abcdef", reason: "x" };
+  assert.throws(() => parseAllow("{"), /not valid JSON/);
+  assert.throws(() => parseAllow("[]"), /must be an object/);
+  assert.throws(() => parseAllow(JSON.stringify({ allows: [] })), /exactly/);
+  assert.throws(() => parseAllow(JSON.stringify({ allow: [{ ...entry, rule: "nope" }] })), /rule/);
+  assert.throws(() => parseAllow(JSON.stringify({ allow: [{ ...entry, fingerprint: "*" }] })), /fingerprint/);
+  assert.throws(() => parseAllow(JSON.stringify({ allow: [{ ...entry, reason: " " }] })), /reason/);
+  assert.throws(() => parseAllow(JSON.stringify({ allow: [{ ...entry, extra: 1 }] })), /unknown key/);
+  assert.equal(parseAllow(JSON.stringify({ allow: [entry] })).length, 1);
+});
+
+test("scanTree walks without git, skips the root .git, skip paths and symlinks, reads binary files as latin1", () => {
+  const root = mkdtempSync(join(tmpdir(), "kiln scan "));
+  try {
+    const secret = secrets["aws-access-key-id"] as string;
+    mkdirSync(join(root, "src"));
+    mkdirSync(join(root, ".git"));
+    mkdirSync(join(root, "node_modules"));
+    writeFileSync(join(root, "src", "a.ts"), `const k = "${secret}";\n`);
+    writeFileSync(join(root, ".git", "config"), secret);
+    writeFileSync(join(root, "node_modules", "dep.js"), secret);
+    writeFileSync(join(root, "bin.dat"), Buffer.concat([Buffer.from([0]), Buffer.from(secret)]));
+    symlinkSync(join(root, "src", "a.ts"), join(root, "link.ts"));
+    const result = scanTree(root, { skip: ["node_modules/"] });
+    assert.deepEqual(
+      result.findings.map((f) => `${f.path}:${f.line}`).sort(),
+      ["bin.dat:1", "src/a.ts:1"],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

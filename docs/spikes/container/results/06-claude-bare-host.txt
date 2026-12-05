@@ -1,0 +1,33 @@
+image kiln-spike:host-spike-ca959560 claude=2.1.335 (Claude Code)
+  --append-system-prompt <prompt>       Add text to the end of the default
+  --bare                                Minimal mode: skip hooks (those defined
+                                        apiKeyHelper via --settings (OAuth and
+                                        (CLAUDE.md dirs), --mcp-config,
+  --mcp-config <configs...>             Load MCP servers from JSON files or
+                                        and --settings still apply; add
+                                        --strict-mcp-config to skip MCP servers
+  --setting-sources <sources>           Comma-separated list of setting sources
+  --settings <file-or-json>             Settings file or JSON string to load
+  --strict-mcp-config                   Only use MCP servers from --mcp-config,
+                                        default, except under --bare outside
+                                        --append-system-prompt included — sent,
+-- negative control: --bare, no env key, no helper -> must not authenticate
+exit=1 out: Not logged in · Please run /login
+requests that carried a key: 0
+-- test: --bare --settings(apiKeyHelper) --strict-mcp-config --mcp-config --append-system-prompt
+exit=1 out: API Error: 400 mock endpoint, no model behind it
+apiKeyHelper executed:            YES
+helper's key sent as x-api-key:   3 request(s)
+Kiln --mcp-config server spawned: YES
+repo .mcp.json server spawned:    NO (expect NO)
+MCP tool in model request:        3 request(s)
+--append-system-prompt in request: 3 request(s)
+repo CLAUDE.md in request:        0 request(s) (expect 0)
+== cleanup
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)

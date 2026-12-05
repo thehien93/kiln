@@ -1,0 +1,130 @@
+{
+  "title": "Kiln project contract",
+  "description": "Project Contract, .kiln/project.yaml (spec 2). Cross-field rules (model not default, evaluator differs from implementer, writable_paths vs guardrail globs) are enforced by engine/src/contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kiln", "id", "repo", "commands", "agents"],
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "command": { "type": "string", "minLength": 1 },
+    "trustMode": { "type": "string", "enum": ["supervised", "auto"] },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "model"],
+      "properties": {
+        "runtime": { "type": "string", "enum": ["claude", "codex"] },
+        "model": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "properties": {
+    "kiln": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+    "repo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "base_branch"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "remote": { "type": "string", "minLength": 1 },
+        "base_branch": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tracker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "query": { "type": "object" },
+        "states": { "type": "object", "additionalProperties": { "type": "string" } },
+        "secret_ref": { "type": "string", "pattern": "^env:[A-Za-z_][A-Za-z0-9_]{0,127}$" }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setup_install", "setup_generate", "verify"],
+      "properties": {
+        "setup": { "$ref": "#/$defs/command" },
+        "setup_install": { "$ref": "#/$defs/command" },
+        "setup_generate": { "$ref": "#/$defs/command" },
+        "start": { "$ref": "#/$defs/command" },
+        "healthcheck": { "$ref": "#/$defs/command" },
+        "verify": { "$ref": "#/$defs/command" },
+        "stop": { "$ref": "#/$defs/command" }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ports": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 65535 } },
+        "required_checks": { "$ref": "#/$defs/strings" },
+        "writable_paths": { "$ref": "#/$defs/strings" },
+        "dependency_paths": { "$ref": "#/$defs/strings" },
+        "services": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["implement"],
+      "properties": {
+        "implement": { "$ref": "#/$defs/agent" },
+        "evaluate": { "$ref": "#/$defs/agent" },
+        "plan": { "$ref": "#/$defs/agent" }
+      }
+    },
+    "risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "high": { "$ref": "#/$defs/strings" },
+        "medium": { "$ref": "#/$defs/strings" },
+        "max_low_diff_lines": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "max_runs": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "max_infra_retries": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "stage_timeout_min": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440 },
+        "run_budget_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+        "task_budget_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "max_merge_laps": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "setup_infra_retries": { "type": "integer", "minimum": 0, "maximum": 50 }
+      }
+    },
+    "trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "$ref": "#/$defs/trustMode" },
+        "by_type": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "feature": { "$ref": "#/$defs/trustMode" },
+            "bugfix": { "$ref": "#/$defs/trustMode" },
+            "test-only": { "$ref": "#/$defs/trustMode" },
+            "dep-patch": { "$ref": "#/$defs/trustMode" },
+            "refactor": { "$ref": "#/$defs/trustMode" },
+            "docs": { "$ref": "#/$defs/trustMode" },
+            "chore": { "$ref": "#/$defs/trustMode" }
+          }
+        }
+      }
+    },
+    "knowledge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "index": { "type": "string", "minLength": 1 } }
+    }
+  }
+}

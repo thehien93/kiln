@@ -1,0 +1,107 @@
+import { GitError } from "./errors.ts";
+
+type Env = Readonly<Record<string, string>> | undefined;
+
+// Per-call env is an allowlist: what a token push or a dated commit needs, nothing else.
+const ALLOWED_ENV = new Set([
+  "GIT_ASKPASS", "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT",
+  "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+  "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+]);
+const KILN_ENV_RE = /^KILN_[A-Z0-9_]+$/;
+const CONFIG_ENTRY_RE = /^GIT_CONFIG_(KEY|VALUE)_(\d+)$/;
+// The only config a caller may inject through GIT_CONFIG_KEY_n: an HTTP auth header.
+const EXTRA_HEADER_KEY_RE = /^http(\.[^\s=]+)?\.extraheader$/i;
+const MAX_CONFIG_ENTRIES = 8;
+const MIN_SECRET_LENGTH = 6;
+const MIN_DERIVED_LENGTH = 8;
+
+function invalid(message: string): GitError {
+  return new GitError("INVALID_ARGUMENT", message);
+}
+
+/** Throws unless every name is allowed. Only names are ever put in a message, never values. */
+export function checkExtraEnv(extra: Env): void {
+  if (!extra) return;
+  let count = 0;
+  const indexes = new Set<string>();
+  for (const [key, value] of Object.entries(extra)) {
+    if (typeof value !== "string" || value.includes("\0")) throw invalid(`invalid env value for ${key.slice(0, 40)}`);
+    const entry = CONFIG_ENTRY_RE.exec(key);
+    if (entry) {
+      indexes.add(entry[2]!);
+      if (entry[1] === "KEY" && !EXTRA_HEADER_KEY_RE.test(value)) {
+        throw invalid("GIT_CONFIG_KEY_n may only name an http extraHeader");
+      }
+    } else if (key === "GIT_CONFIG_COUNT") {
+      if (!/^\d+$/.test(value) || Number(value) > MAX_CONFIG_ENTRIES) throw invalid("invalid GIT_CONFIG_COUNT");
+      count = Number(value);
+    } else if (!ALLOWED_ENV.has(key) && !KILN_ENV_RE.test(key)) {
+      throw invalid(`env name not allowed: ${key.slice(0, 40)}`);
+    }
+  }
+  const pairs = Object.keys(extra).filter((k) => CONFIG_ENTRY_RE.test(k)).length;
+  if (pairs !== count * 2 || [...indexes].some((i) => Number(i) >= count)) {
+    throw invalid("GIT_CONFIG_COUNT does not match GIT_CONFIG_KEY_n/VALUE_n");
+  }
+}
+
+/** First non-option argument, skipping `-c <kv>` pairs. */
+export function subcommandOf(args: readonly string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-c") { i++; continue; }
+    if (!a.startsWith("-")) return a.slice(0, 40);
+  }
+  return "(none)";
+}
+
+function base64Chunks(secret: string): string[] {
+  const out: string[] = [];
+  const n = Buffer.byteLength(secret);
+  for (let off = 0; off < 3; off++) {
+    const full = Buffer.concat([Buffer.alloc(off), Buffer.from(secret)]).toString("base64");
+    // Keep only characters that depend on secret bytes alone, whatever surrounds them.
+    const chunk = full.slice(Math.ceil((8 * off) / 6), Math.floor((8 * (off + n)) / 6));
+    if (chunk.length >= MIN_DERIVED_LENGTH) out.push(chunk, chunk.replaceAll("+", "-").replaceAll("/", "_"));
+  }
+  return out;
+}
+
+const HEADER_VALUE_RE = /^[^:\s]+:\s*(Basic|Bearer|token)\s+(\S+)\s*$/i;
+
+/** The secrets inside one env value. A whole auth header also yields its credential and, for Basic, the decoded token. */
+function secretsIn(value: string): string[] {
+  const out = [value];
+  const header = HEADER_VALUE_RE.exec(value);
+  if (!header) return out;
+  const credential = header[2]!;
+  out.push(credential);
+  if (header[1]!.toLowerCase() === "basic") {
+    const decoded = Buffer.from(credential, "base64").toString("utf8");
+    out.push(decoded);
+    const colon = decoded.indexOf(":");
+    if (colon >= 0) out.push(decoded.slice(colon + 1));
+  }
+  return out;
+}
+
+/** Replaces each per-call env value, and its base64 and percent-encoded forms, with `***`. A header value also hides its bare token. */
+export function makeRedactor(extra: Env): (s: string) => string {
+  const forms = new Set<string>();
+  for (const v of Object.values(extra ?? {})) {
+    for (const secret of secretsIn(v)) {
+      if (secret.length < MIN_SECRET_LENGTH) continue;
+      forms.add(secret);
+      forms.add(encodeURIComponent(secret));
+      forms.add(encodeURIComponent(secret).toLowerCase());
+      for (const c of base64Chunks(secret)) forms.add(c);
+    }
+  }
+  const ordered = [...forms].filter((f) => f.length > 0).sort((a, b) => b.length - a.length);
+  return (text) => {
+    let out = text.replace(/(\w+:\/\/)[^/@\s]*@/g, "$1***@").replace(/\b(Basic|Bearer) [A-Za-z0-9+/=_-]+/gi, "$1 ***");
+    for (const f of ordered) out = out.split(f).join("***");
+    return out;
+  };
+}

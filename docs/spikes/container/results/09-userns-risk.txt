@@ -1,0 +1,26 @@
+wrote <repo>/docs/spikes/container/.seccomp-codex.json (adds unconditional ALLOW for unshare, setns, clone, clone3, mount, umount2, pivot_root)
+
+=== control: Docker default seccomp (unshare must be refused)
+uid=1001 caps before: CapEff:	0000000000000000
+unshare: unshare failed: Operation not permitted
+mirror unchanged from the container side
+
+=== relaxed profile (default + namespace syscalls), no caps
+uid=1001 caps before: CapEff:	0000000000000000
+inside own userns+mountns: uid=0 CapEff:	000001ffffffffff
+mount: /mirror.git: permission denied.
+mount: /: permission denied.
+sh: 5: cannot create /mirror.git/new: Read-only file system
+sh: 6: cannot create /etc/new: Read-only file system
+mount tmpfs on /mnt: allowed (private to that namespace)
+bind mount over /mirror.git inside namespace: allowed, but only that namespace sees it
+mirror unchanged from the container side
+
+== cleanup
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)

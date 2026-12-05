@@ -1,0 +1,25 @@
+kiln: 1
+id: replace-me
+repo: { path: ~/code/REPLACE-PROJECT, remote: github.com/REPLACE-OWNER/REPLACE-PROJECT, base_branch: main }
+
+commands:
+  setup: make -f Makefile setup
+  setup_install: make -f Makefile setup-install
+  setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
+  verify: scripts/verify
+  stop: make -f Makefile stop
+
+workspace:
+  ports: { app: 3000 }
+  required_checks: [ci/test]
+  writable_paths: [.cache, coverage, test-results]   # never a guardrail path: not .kiln, scripts or the Makefile
+  dependency_paths: [node_modules]
+
+# Replace both with real, explicit model ids. They must differ.
+agents:
+  implement: { runtime: codex, model: REPLACE-WITH-CODEX-MODEL-ID }
+  evaluate: { runtime: claude, model: REPLACE-WITH-CLAUDE-MODEL-ID }
+
+knowledge: { index: AGENTS.md }
