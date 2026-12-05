@@ -36,8 +36,8 @@ const withProject = (edit: (y: string) => string) => edit(projectYaml);
 test("spec 2 project.yaml example validates", () => {
   const p = loadProject(projectYaml);
   assert.equal(p.id, "wedding-invite");
-  assert.equal(p.commands.setup_install, "make setup-install");
-  assert.equal(p.commands.setup_generate, "make setup-generate");
+  assert.equal(p.commands.setup_install, "make -f Makefile setup-install");
+  assert.equal(p.commands.setup_generate, "make -f Makefile setup-generate");
   assert.equal(p.agents.evaluate?.runtime, "claude");
 });
 

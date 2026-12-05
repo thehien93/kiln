@@ -4,7 +4,7 @@ export { encodeSegment, runDirName, taskDirName } from "./names.ts";
 export { dossierPath, freezeContract, initDossier, openDossier, readPlan, readTask } from "./dossier.ts";
 export type { Dossier } from "./dossier.ts";
 export {
-  MAX_HANDOFF_BYTES, MAX_INVALID_RAW_BYTES, healJournal, listHandoffNumbers, readAllHandoffs, readHandoff, storeHandoff,
+  MAX_HANDOFF_BYTES, MAX_INVALID_PER_RUN, MAX_INVALID_RAW_BYTES, healJournal, listHandoffNumbers, readAllHandoffs, readHandoff, storeHandoff,
 } from "./handoffs.ts";
 export type { InvalidHandoff, StoreHandoffOptions, StoredHandoff } from "./handoffs.ts";
 export { readJournal } from "./journal.ts";

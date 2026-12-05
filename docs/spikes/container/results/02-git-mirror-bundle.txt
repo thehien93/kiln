@@ -1,0 +1,112 @@
+== host: build src repo, engine.git (host-owned), mirror.git (host-owned)
+host uid=501 mirror owner uid=501 base=86ac4d7f5c78e5fd03d2020e841fc2b0a500db0f
+mirror fingerprint before: 4f35f0b114e6e7b3       46 
+
+== A. who owns the mirror inside the container, and mount flags
+1001
+owner uid=1001 mode=755
+mac /mirror.git virtiofs ro,relatime 0 0
+[safe]
+	directory = /mirror.git
+
+== B. clone --no-local with safe.directory in /etc/gitconfig (the spec mechanism)
+Cloning into '/work/ws'...
+rc=0
+86ac4d7 c3
+9d73f2e c2
+1e4ce6f c1
+
+== C. negative controls: without /etc/gitconfig the clone must fail, and -c safe.directory must not rescue it
+Cloning into '/work/neg1'...
+rc=0 (expect non-zero)
+Cloning into '/work/neg2'...
+rc=0 (expect non-zero)
+rc=0 (expect non-zero)
+
+== C2. OrbStack remaps bind-mount ownership to the caller (see A), so C proves nothing there. Repeat with a mirror whose owner is really another uid (copied into a volume, chown 501, mounted ro)
+owner uid=501
+-- with /etc/gitconfig safe.directory (image default):
+rc=0 (expect 0)
+-- without system config:
+Cloning into '/tmp/n1'...
+fatal: detected dubious ownership in repository at '/mirror.git'
+To add an exception for this directory, call:
+
+	git config --global --add safe.directory /mirror.git
+fatal: Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.
+rc=128 (expect non-zero)
+-- without system config, -c safe.directory on the clone command line:
+Cloning into '/tmp/n2'...
+fatal: detected dubious ownership in repository at '/mirror.git'
+To add an exception for this directory, call:
+
+	git config --global --add safe.directory /mirror.git
+fatal: Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.
+rc=128 (expect non-zero)
+-- without system config, safe.directory via env GIT_CONFIG_COUNT (alternative to /etc/gitconfig):
+fatal: detected dubious ownership in repository at '/mirror.git'
+To add an exception for this directory, call:
+
+	git config --global --add safe.directory /mirror.git
+fatal: Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.
+rc=128
+
+== D. I2: nothing in the container can write mirror.git (as uid 1001 and as root)
+touch: cannot touch '/mirror.git/x': Read-only file system
+touch rc=1 (expect non-zero)
+fatal: update_ref failed for ref 'refs/heads/evil': cannot lock ref 'refs/heads/evil': Unable to create '/mirror.git/refs/heads/evil.lock': Read-only file system
+update-ref rc=128 (expect non-zero)
+error: remote unpack failed: unable to create temporary object directory
+To /mirror.git
+ ! [remote rejected] HEAD -> evil (unpacker error)
+error: failed to push some refs to '/mirror.git'
+push rc=1 (expect non-zero)
+touch: cannot touch '/mirror.git/x': Read-only file system
+root touch rc=1 (expect non-zero)
+mirror fingerprint after:  4f35f0b114e6e7b3       46 
+RESULT mirror unchanged: PASS
+
+== E. hostile .git/config: hook + fsmonitor must not run with the spec's flags; control proves they would run otherwise
+warning: Empty last update token.
+warning: Empty last update token.
+/tmp/fsm-ran
+/tmp/hook-ran
+(above: control, markers should exist)
+ls: cannot access '/tmp/hook-ran': No such file or directory
+ls: cannot access '/tmp/fsm-ran': No such file or directory
+(above: hardened, both should be 'No such file')
+
+== F. bundle over stdout: runner uid 1001 -> host uid 501, fetch into engine.git
+bundle rc=0 bytes=     839
+86ac4d7f5c78e5fd03d2020e841fc2b0a500db0f 
+The bundle uses this hash algorithm: sha1
+44fdd4a7974506c1aa67cce38f00242b6280516a refs/heads/kiln/t1
+fetch rc=0
+RESULT bundle round trip: PASS (44fdd4a7974506c1aa67cce38f00242b6280516a)
+I8 ancestry check on host: descendant of delivered SHA
+
+== G. second, different runner uid (2002) does the same against the same ro mirror, binary-safe over docker exec
+uid2002 bundle rc=0 bytes=  300503
+The bundle uses this hash algorithm: sha1
+fetch rc=0
+== H. foreign ref in a bundle is visible to the host (I8 check input): list-heads shows names
+44fdd4a7974506c1aa67cce38f00242b6280516a refs/heads/kiln/t1
+44fdd4a7974506c1aa67cce38f00242b6280516a refs/heads/evil-ref
+
+== cleanup
+--- docker ps -a --filter label=kiln.test=spike-ca959560
+--- docker volume ls --filter label=kiln.test=spike-ca959560
+--- docker network ls --filter label=kiln.test=spike-ca959560
+--- docker image ls --filter label=kiln.test=spike-ca959560
+kiln-spike:host-spike-ca959560
+kiln-spike:pinned-spike-ca959560
+[trap] cleaning label kiln.test=spike-ca959560 (exit status 0)

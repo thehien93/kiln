@@ -1,0 +1,8 @@
+#!/bin/sh
+# Kiln verify entry point (spec 2). The logic is in .kiln/lib/verify.mjs, which is a guardrail path
+# like this file. `exec` makes node the top-level process: its exit code is the verdict.
+case $0 in
+  */*) dir=${0%/*} ;;
+  *) dir=. ;;
+esac
+exec node "$dir/../.kiln/lib/verify.mjs" "$@"

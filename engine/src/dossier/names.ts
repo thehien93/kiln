@@ -1,11 +1,15 @@
 import { DossierError } from "./errors.ts";
 
+/** Evidence names starting like this belong to storeHandoff. They have their own limit and callers cannot use them. */
+export const INVALID_HANDOFF_PREFIX = "invalid-handoff-";
 export const TEMP_SUFFIX = ".kiln-tmp";
 export const MAX_TASK_ID_LENGTH = 120;
+/** Longest folder name safe-fs accepts. A task id is limited by its encoded name, which can be twice as long. */
+export const MAX_SEGMENT_LENGTH = 200;
 const TASK_ID = /^[a-z0-9][a-z0-9._-]*#[A-Za-z0-9._-]+(@v[0-9]+)?$/;
 const PROJECT_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SEGMENT = /^[A-Za-z0-9._+-]{1,200}$/;
+const SEGMENT = /^[A-Za-z0-9._+-]+$/;
 
 /**
  * Injective, lowercase-only encoding, so two different ids cannot collide even on a case-insensitive
@@ -28,7 +32,11 @@ export function taskDirName(taskId: string): string {
   if (taskId.length > MAX_TASK_ID_LENGTH || !TASK_ID.test(taskId)) {
     throw new DossierError("bad_name", `task id must look like <project>#<key>[@vN] and be at most ${MAX_TASK_ID_LENGTH} characters`);
   }
-  return encodeSegment(taskId);
+  const name = encodeSegment(taskId);
+  if (name.length > MAX_SEGMENT_LENGTH) {
+    throw new DossierError("bad_name", `task id is too long: its folder name would be ${name.length} characters, limit ${MAX_SEGMENT_LENGTH} (uppercase letters count twice)`);
+  }
+  return name;
 }
 
 export function checkProjectId(projectId: string): string {
@@ -44,16 +52,26 @@ export function runDirName(runId: string): string {
 
 /** A single path component the engine builds or accepts: never empty, `.`, `..` or containing a separator. */
 export function checkSegment(segment: string): string {
-  if (!SEGMENT.test(segment) || segment === "." || segment === "..") {
+  if (segment.length > MAX_SEGMENT_LENGTH || !SEGMENT.test(segment) || segment === "." || segment === "..") {
     throw new DossierError("bad_name", `not a safe file name: ${JSON.stringify(segment.slice(0, 80))}`);
   }
   return segment;
 }
 
+const OS_NOISE_NAMES = new Set([".DS_Store", ".localized", "Icon\r"]);
+
+/**
+ * Files the OS or Finder creates in a folder the owner merely opened. Callers pass only REGULAR files here:
+ * a symlink or directory with one of these names is still foreign and must stay visible.
+ */
+export function isOsNoiseName(name: string): boolean {
+  return OS_NOISE_NAMES.has(name) || name.startsWith("._");
+}
+
 /** A caller-chosen evidence file name. Hidden names are refused: they are reserved for temp files. */
 export function checkEvidenceName(name: string): string {
   checkSegment(name);
-  if (name.startsWith(".") || name.endsWith(TEMP_SUFFIX) || name.length > 100) {
+  if (name.startsWith(INVALID_HANDOFF_PREFIX) || name.startsWith(".") || name.endsWith(TEMP_SUFFIX) || name.length > 100) {
     throw new DossierError("bad_name", `not a usable evidence file name: ${JSON.stringify(name.slice(0, 80))}`);
   }
   return name;

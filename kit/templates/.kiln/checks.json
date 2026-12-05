@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "tiers": {
+    "V1": { "commands": [] },
+    "V2": { "commands": [] },
+    "V3": { "commands": [] },
+    "V4": { "commands": [] }
+  },
+  "dependency_paths": ["node_modules"],
+  "env_passthrough": []
+}

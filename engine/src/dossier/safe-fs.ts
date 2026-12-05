@@ -6,7 +6,7 @@ import {
 import type { Dirent } from "node:fs";
 import { join } from "node:path";
 import { DossierError } from "./errors.ts";
-import { TEMP_SUFFIX, checkSegment } from "./names.ts";
+import { TEMP_SUFFIX, checkSegment, isOsNoiseName } from "./names.ts";
 
 /**
  * File access under one dossier root that never follows a symlink: every component below the root is
@@ -217,7 +217,7 @@ export function listDir(root: string, segments: readonly string[]): Dirent[] {
     throw err;
   }
   try {
-    return readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.endsWith(TEMP_SUFFIX));
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.endsWith(TEMP_SUFFIX) && !(e.isFile() && isOsNoiseName(e.name)));
   } catch (err) {
     throw io("readdir", dir, err);
   }
