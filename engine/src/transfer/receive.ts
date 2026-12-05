@@ -264,8 +264,6 @@ async function publishTip(project: ProjectGit, scratch: string, tip: string, opt
 export interface SweepOptions {
   /** The private directory given to exportBundle and receiveBundle. */
   tmpDir: string;
-  /** Only remove leftovers older than this (default 0: everything). Use 0 only when no transfer is running, e.g. at engine start. */
-  olderThanMs?: number;
 }
 
 export interface SweepResult {
@@ -281,22 +279,21 @@ const TMP_PACK = /^(tmp_pack_|\.tmp-)/;
 /**
  * Clean up after a crash, under the project lock: quarantine refs, `kiln-recv-*` and `kiln-bundle-*`
  * directories (which can hold up to a bundle's worth of hostile data) in `tmpDir`, and temporary pack files
- * in engine.git.
+ * in engine.git. It removes EVERYTHING of that kind regardless of age, so call it only at engine start, when
+ * no transfer of this engine is running: a live receive directory would be deleted under it.
  */
 export async function sweepQuarantine(project: ProjectGit, opts: SweepOptions): Promise<SweepResult> {
   return await infra(() => withLock(project.lockPath, async () => {
     const out = await runGit(["for-each-ref", "--format=%(refname)", QUARANTINE_PREFIX], { gitDir: project.engineGit });
     const refs = out.stdout.toString("utf8").split("\n").filter(Boolean);
     for (const r of refs) await runGit(["update-ref", "-d", r], { gitDir: project.engineGit });
-    const older = opts.olderThanMs ?? 0;
-    const cutoff = older > 0 ? Date.now() - older : Infinity;
-    const dirs = await removeOld(opts.tmpDir, TMP_DIR, cutoff);
-    const packs = await removeOld(join(project.engineGit, "objects", "pack"), TMP_PACK, cutoff);
+    const dirs = await removeAll(opts.tmpDir, TMP_DIR);
+    const packs = await removeAll(join(project.engineGit, "objects", "pack"), TMP_PACK);
     return { refs: refs.length, dirs, packs };
   }));
 }
 
-async function removeOld(dir: string, name: RegExp, cutoff: number): Promise<number> {
+async function removeAll(dir: string, name: RegExp): Promise<number> {
   let names: string[];
   try {
     names = await readdir(dir);
@@ -308,8 +305,6 @@ async function removeOld(dir: string, name: RegExp, cutoff: number): Promise<num
   for (const entry of names) {
     if (!name.test(entry)) continue;
     const p = join(dir, entry);
-    const info = await lstat(p);
-    if (info.mtimeMs > cutoff) continue;
     await rm(p, { recursive: true, force: true });
     n++;
   }

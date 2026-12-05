@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { runGit } from "../git/index.ts";
@@ -289,16 +289,8 @@ test("sweepQuarantine removes quarantine refs, stale temp dirs and temp packs, a
   await mkdir(packDir, { recursive: true });
   await writeFile(join(packDir, "tmp_pack_abc123"), "partial");
   await writeFile(join(packDir, "pack-keep.idx"), "real");
-  await mkdir(join(tmpDir, "kiln-recv-fresh"));
-  const old = new Date(Date.now() - 3_600_000);
-  await utimes(join(tmpDir, "kiln-recv-dead"), old, old);
-  await utimes(join(tmpDir, "kiln-bundle-dead"), old, old);
-  await utimes(join(packDir, "tmp_pack_abc123"), old, old);
-  // Only stale leftovers while other transfers may run...
-  assert.deepEqual(await sweepQuarantine(f.project, { tmpDir, olderThanMs: 60_000 }), { refs: 1, dirs: 2, packs: 1 });
-  assert.ok((await readdir(tmpDir)).includes("kiln-recv-fresh"));
-  // ...and everything at engine start.
-  assert.deepEqual(await sweepQuarantine(f.project, { tmpDir }), { refs: 0, dirs: 1, packs: 0 });
+  assert.deepEqual(await sweepQuarantine(f.project, { tmpDir }), { refs: 1, dirs: 2, packs: 1 });
+  assert.deepEqual(await sweepQuarantine(f.project, { tmpDir }), { refs: 0, dirs: 0, packs: 0 });
   assert.deepEqual((await readdir(tmpDir)).sort(), ["keep-me"]);
   assert.ok((await readdir(packDir)).includes("pack-keep.idx"));
   const refs = (await runGit(["for-each-ref", "--format=%(refname)"], { gitDir: f.project.engineGit })).stdout.toString();
