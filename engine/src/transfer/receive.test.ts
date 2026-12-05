@@ -113,7 +113,7 @@ describe("a rejected bundle leaves engine.git unchanged", () => {
 
   test("a truncated file", async () => {
     const work = await workRepo(f, "trunc");
-    await commitIn(work, "big.bin", Buffer.alloc(20000, 7).map((_, i) => (i * 31) % 251));
+    await commitIn(work, "big.bin", Buffer.from(Array.from({ length: 20000 }, (_, i) => (i * 31) % 251)));
     const file = await makeBundle(f, work, "trunc.bundle");
     const size = (await stat(file)).size;
     for (const cut of [size - 1, Math.floor(size / 2), 30]) {

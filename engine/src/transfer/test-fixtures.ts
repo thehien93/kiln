@@ -1,8 +1,11 @@
+import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createProjectRepos, runGit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { commitFiles, tmp } from "../git/test-helpers.ts";
+import type { ExecOptions, ExecResult } from "../workspace/index.ts";
+import type { ExecFn } from "./runner.ts";
 
 export const REF = "refs/heads/kiln/t1";
 const IDENT = ["-c", "user.name=agent", "-c", "user.email=agent@example.invalid"];
@@ -57,4 +60,39 @@ export async function snapshot(f: Fixture): Promise<string> {
   const count = (await runGit(["count-objects", "-v"], { gitDir: g })).stdout.toString();
   const all = (await runGit(["cat-file", "--batch-all-objects", "--batch-check"], { gitDir: g })).stdout.toString();
   return `${refs}\n${count}\n${all}`;
+}
+
+/**
+ * A runner that runs the command on this machine instead of in a container: same argument array, same
+ * explicit env. Used by unit tests to cover the git checks with local repos; the docker tests cover the
+ * real path.
+ */
+export function localRunner(home: string): { exec: ExecFn } {
+  return {
+    exec: (o: ExecOptions) => new Promise<ExecResult>((resolve, reject) => {
+      const [cmd, ...rest] = o.args;
+      const env = { PATH: process.env["PATH"] ?? "", HOME: home, GIT_CONFIG_NOSYSTEM: "1", ...o.env };
+      const child = spawn(cmd!, rest, { env, cwd: o.cwd, stdio: ["ignore", "pipe", "pipe"] });
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      const limit = o.maxOutputBytes ?? 8 * 1024 * 1024;
+      let size = 0;
+      let truncated = false;
+      let timedOut = false;
+      const timer = o.timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, o.timeoutMs);
+      child.stdout.on("data", (c: Buffer) => {
+        if (truncated) return;
+        size += c.length;
+        if (size > limit) { truncated = true; child.kill("SIGKILL"); return; }
+        out.push(c);
+        o.onStdout?.(c);
+      });
+      child.stderr.on("data", (c: Buffer) => { err.push(c); });
+      child.once("error", reject);
+      child.once("close", (exitCode, signal) => {
+        if (timer) clearTimeout(timer);
+        resolve({ exitCode, signal, stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut, truncated });
+      });
+    }),
+  };
 }
