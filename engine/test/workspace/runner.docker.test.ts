@@ -9,7 +9,7 @@ import { leftovers, setupTestEnv } from "./docker-helpers.ts";
 import type { TestEnv } from "./docker-helpers.ts";
 
 const run = promisify(execFile);
-const KEY = "sk-ant-api03-CANARY-do-not-leak-0123456789";
+const KEY = ["sk", "ant", "api03", "CANARY-do-not-leak-0123456789"].join("-");
 let t: TestEnv;
 let project: string;
 

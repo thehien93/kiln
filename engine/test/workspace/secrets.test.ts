@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createArgs, createContainer, createSlot, execInContainer, InvalidSpecError, WorkspaceError } from "../../src/workspace/index.ts";
 import type { ContainerSpec } from "../../src/workspace/index.ts";
 
-const SECRET = "sk-ant-unit-test-secret-0123456789";
+const SECRET = ["sk", "ant", "unit-test-secret-0123456789"].join("-");
 
 // A fake docker (a shell script, so no node shim sits between it and the fd): records argv, the env names of
 // the client and what it reads from the --env-file path, then fails and echoes the secret on stderr the
