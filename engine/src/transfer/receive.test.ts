@@ -1,19 +1,22 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { readFile, stat, truncate, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { runGit } from "../git/index.ts";
 import { cleanup } from "../git/test-helpers.ts";
 import { TransferError, isPolicyError, receiveBundle, sweepQuarantine } from "./index.ts";
+import { withLock } from "../git/index.ts";
 import { REF, commitIn, makeBundle, makeFixture, snapshot, wgit, workRepo } from "./test-fixtures.ts";
 import type { Fixture } from "./test-fixtures.ts";
 
 const DEST = "refs/heads/kiln/t1";
 let f: Fixture;
-before(async () => { f = await makeFixture(); });
+before(async () => { f = await makeFixture(); tmpDir = join(f.dir, "private"); });
 after(async () => { await cleanup(f.dir); });
 
-const opts = (extra: object = {}) => ({ ref: REF, assignedSha: f.base, destRef: DEST, ...extra });
+let tmpDir: string;
+const opts = (extra: object = {}) => ({ ref: REF, assignedSha: f.base, destRef: DEST, expectedOldSha: null, tmpDir, ...extra });
 
 async function rejects(file: string, code: string, extra: object = {}): Promise<TransferError> {
   const before = await snapshot(f);
@@ -181,9 +184,123 @@ describe("a rejected bundle leaves engine.git unchanged", () => {
   });
 });
 
-test("sweepQuarantine removes leftovers of a crash and nothing else", async () => {
+describe("provenance: everything the bundle adds must be in its own pack", () => {
+  async function foreign(name: string): Promise<{ work: string; other: string }> {
+    const work = await workRepo(f, name);
+    const other = await commitIn(work, "secret.txt", `other task ${name}\n`);
+    await runGit(["fetch", "--quiet", "--", work, `${other}:refs/heads/kiln/other-${name}`], { gitDir: f.project.engineGit });
+    await wgit(work, ["checkout", "--quiet", "-B", "kiln/t1", f.base]);
+    return { work, other };
+  }
+
+  test("an empty pack that names a commit engine.git already has (another task's) as its tip", async () => {
+    const { other } = await foreign("empty");
+    const empty = Buffer.concat([Buffer.from("PACK"), Buffer.from([0, 0, 0, 2, 0, 0, 0, 0])]);
+    const pack = Buffer.concat([empty, createHash("sha1").update(empty).digest()]);
+    const file = join(f.dir, "empty-pack.bundle");
+    await writeFile(file, Buffer.concat([Buffer.from(`# v2 git bundle\n-${f.base} x\n${other} ${REF}\n\n`), pack]));
+    await rejects(file, "BUNDLE_OBJECTS_INVALID");
+  });
+
+  test("a new commit whose tree is another task's tree, left out of the pack", async () => {
+    const { work, other } = await foreign("tree");
+    const tree = await wgit(work, ["rev-parse", `${other}^{tree}`]);
+    const c = await wgit(work, ["commit-tree", tree, "-p", f.base, "-m", `reuse ${other}`]);
+    await wgit(work, ["update-ref", REF, c]);
+    // A pack of just the commit: its tree is left out because engine.git "already has" it.
+    const packed = await runGit(["--git-dir", join(work, ".git"), "pack-objects", "--stdout", "-q"], { cwd: work, input: `${c}\n` });
+    const file = join(f.dir, "tree.bundle");
+    await writeFile(file, Buffer.concat([Buffer.from(`# v2 git bundle\n-${f.base} x\n${c} ${REF}\n\n`), packed.stdout]));
+    const err = await rejects(file, "BUNDLE_OBJECTS_INVALID");
+    assert.match(err.message, /not in the bundle's pack/);
+  });
+
+  test("a merge with a foreign commit that the pack leaves out", async () => {
+    const { work, other } = await foreign("merge");
+    const mine = await commitIn(work, "mine.txt", "mine\n");
+    const tree = await wgit(work, ["rev-parse", `${mine}^{tree}`]);
+    const m = await wgit(work, ["commit-tree", tree, "-p", mine, "-p", other, "-m", "merge"]);
+    await wgit(work, ["update-ref", REF, m]);
+    const file = await makeBundle(f, work, "merge.bundle", { exclude: [f.base, other] });
+    await rejects(file, "BUNDLE_OBJECTS_INVALID");
+  });
+
+  test("a normal bundle whose blobs repeat old content still passes", async () => {
+    const work = await workRepo(f, "repeat");
+    await commitIn(work, "a2.txt", "one\n");
+    const got = await receiveBundle(f.project, await makeBundle(f, work, "repeat.bundle"), opts({ destRef: "refs/kiln/incoming/repeat" }));
+    assert.equal(got.commits.length, 1);
+    await runGit(["update-ref", "-d", "refs/kiln/incoming/repeat"], { gitDir: f.project.engineGit });
+  });
+});
+
+describe("errors are classified by who caused them", () => {
+  test("a timeout while git indexes the hostile pack is policy", async () => {
+    const work = await workRepo(f, "slow");
+    await commitIn(work, "s.txt", "s\n");
+    const file = await makeBundle(f, work, "slow.bundle");
+    const e = await rejects(file, "BUNDLE_PROCESSING_LIMIT", { limits: { timeoutMs: 1 } });
+    assert.equal(e.kind, "policy");
+  });
+
+  test("a lock timeout is an infrastructure TransferError, and nothing changes", async () => {
+    const work = await workRepo(f, "locked");
+    await commitIn(work, "l.txt", "l\n");
+    const file = await makeBundle(f, work, "locked.bundle");
+    const before = await snapshot(f);
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => { entered = r; });
+    const holder = withLock(f.project.lockPath, async () => { entered(); await held; });
+    await inside;
+    const err = await receiveBundle(f.project, file, opts({ limits: { lockTimeoutMs: 200 } })).then(() => undefined, (e: unknown) => e);
+    release();
+    await holder;
+    assert.ok(err instanceof TransferError);
+    assert.equal(err.code, "ENGINE_GIT_FAILED");
+    assert.equal(err.kind, "infrastructure");
+    assert.match(err.message, /LOCK_TIMEOUT/);
+    assert.equal(await snapshot(f), before);
+  });
+});
+
+test("expectedOldSha: a destRef that moved in between is refused and not changed", async () => {
+  const work = await workRepo(f, "moved");
+  await commitIn(work, "m.txt", "m\n");
+  const file = await makeBundle(f, work, "moved.bundle");
+  const dest = "refs/kiln/incoming/moved";
+  const first = await receiveBundle(f.project, file, opts({ destRef: dest }));
+  const err = await receiveBundle(f.project, file, opts({ destRef: dest })).then(() => undefined, (e: unknown) => e);
+  assert.ok(err instanceof TransferError && err.code === "DEST_REF_MOVED", String(err));
+  const now = (await runGit(["rev-parse", dest], { gitDir: f.project.engineGit })).stdout.toString().trim();
+  assert.equal(now, first.newSha);
+  await receiveBundle(f.project, file, opts({ destRef: dest, expectedOldSha: first.newSha }));
+  await runGit(["update-ref", "-d", dest], { gitDir: f.project.engineGit });
+});
+
+test("sweepQuarantine removes quarantine refs, stale temp dirs and temp packs, and nothing else", async () => {
   await runGit(["update-ref", "refs/kiln/quarantine/dead", f.base], { gitDir: f.project.engineGit });
-  assert.equal(await sweepQuarantine(f.project), 1);
-  const refs = (await runGit(["for-each-ref", "--format=%(refname)"], { gitDir: f.project.engineGit })).stdout.toString().trim();
-  assert.equal(refs, "refs/heads/main");
+  await mkdir(join(tmpDir, "kiln-recv-dead"), { recursive: true });
+  await writeFile(join(tmpDir, "kiln-recv-dead", "hostile.pack"), "x");
+  await mkdir(join(tmpDir, "kiln-bundle-dead"), { recursive: true });
+  await mkdir(join(tmpDir, "keep-me"), { recursive: true });
+  const packDir = join(f.project.engineGit, "objects", "pack");
+  await mkdir(packDir, { recursive: true });
+  await writeFile(join(packDir, "tmp_pack_abc123"), "partial");
+  await writeFile(join(packDir, "pack-keep.idx"), "real");
+  await mkdir(join(tmpDir, "kiln-recv-fresh"));
+  const old = new Date(Date.now() - 3_600_000);
+  await utimes(join(tmpDir, "kiln-recv-dead"), old, old);
+  await utimes(join(tmpDir, "kiln-bundle-dead"), old, old);
+  await utimes(join(packDir, "tmp_pack_abc123"), old, old);
+  // Only stale leftovers while other transfers may run...
+  assert.deepEqual(await sweepQuarantine(f.project, { tmpDir, olderThanMs: 60_000 }), { refs: 1, dirs: 2, packs: 1 });
+  assert.ok((await readdir(tmpDir)).includes("kiln-recv-fresh"));
+  // ...and everything at engine start.
+  assert.deepEqual(await sweepQuarantine(f.project, { tmpDir }), { refs: 0, dirs: 1, packs: 0 });
+  assert.deepEqual((await readdir(tmpDir)).sort(), ["keep-me"]);
+  assert.ok((await readdir(packDir)).includes("pack-keep.idx"));
+  const refs = (await runGit(["for-each-ref", "--format=%(refname)"], { gitDir: f.project.engineGit })).stdout.toString();
+  assert.ok(!refs.includes("quarantine"));
 });

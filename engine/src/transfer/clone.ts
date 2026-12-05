@@ -67,6 +67,7 @@ export async function cloneWorkspace(project: ProjectGit, runner: Runner, opts: 
     await ensureInMirror(project, sha, { base: opts.base });
   } catch (e) {
     if (e instanceof GitError && e.code === "SHA_MISSING") throw new TransferError("SHA_NOT_IN_MIRROR", e.message);
+    if (e instanceof GitError && e.code !== "INVALID_ARGUMENT") throw new TransferError("ENGINE_GIT_FAILED", `${e.code}: ${e.message.slice(0, 300)}`);
     throw e;
   }
 
@@ -104,9 +105,12 @@ async function checkConfig(runner: Runner, workDir: string, timeoutMs: number): 
 }
 
 /**
- * Check that the workspace is a real `.git` directory at exactly `sha` with a clean tree, using only
- * command-line overrides (never the repo's config). Use it after a clone, and again after a crash before
- * trusting a workspace that is still there.
+ * Check that the workspace is a real `.git` directory at exactly `sha` with a tree that matches it, using
+ * only command-line overrides (never the repo's config). It proves the CHECKOUT after a clone. It does not
+ * prove that a workspace an agent has used is safe: ignored files, `info/exclude`, `skip-worktree` and
+ * `assume-unchanged` bits, an edited index and files outside the tree all hide from `git status`. For a
+ * reused workspace the engine rebuilds it (`cloneWorkspace` with `onNonEmpty: "wipe"`) or runs the scan
+ * that does not use git (spec 7.4 rule 2e). Do not take a clean `git status` as that proof.
  */
 export async function verifyWorkspace(
   runner: Runner, opts: { sha: string; branch: string | null; workDir?: string; timeoutMs?: number },

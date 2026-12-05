@@ -22,6 +22,7 @@ let slot: Slot;
 
 before(async () => {
   t = await setupTestEnv();
+  TMP = join(t.dir, "private");
   project = await createProjectRepos(join(t.dir, "project"));
   base = await commitFiles(project.engineGit, {
     "a.txt": "one\n",
@@ -51,6 +52,7 @@ const sh = async (script: string): Promise<string> => {
   assert.equal(r.exitCode, 0, r.stderr.toString());
   return r.stdout.toString("utf8");
 };
+let TMP = "";
 const MIRROR_HASH = "find /mirror.git -type f | sort | xargs sha256sum | sha256sum";
 let mirrorBefore = "";
 const G = "git --git-dir=/work/.git --work-tree=/work -c core.hooksPath=/dev/null -c core.fsmonitor=false -c user.name=agent -c user.email=a@example.invalid";
@@ -88,7 +90,7 @@ describe("one real slot, two uids", () => {
     await sh("echo three > /work/c.txt");
     await sh(`${G} add -A && ${G} commit -q -m second`);
     const tip = (await sh(`${G} rev-parse HEAD`)).trim();
-    const got = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: DEST, expectedOldSha: null });
+    const got = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: DEST, expectedOldSha: null, tmpDir: TMP });
     assert.equal(got.unchanged, false);
     assert.equal(got.newSha, tip);
     assert.equal(got.commits.length, 2);
@@ -96,21 +98,21 @@ describe("one real slot, two uids", () => {
     assert.equal(got.commits[1]?.sha, tip);
     assert.equal((await runGit(["rev-parse", DEST], { gitDir: project.engineGit })).stdout.toString().trim(), tip);
     // A second round with nothing new sends nothing.
-    const again = await transferCommits(project, slot.runner, { ref: REF, assignedSha: tip, destRef: DEST });
+    const again = await transferCommits(project, slot.runner, { ref: REF, assignedSha: tip, destRef: DEST, expectedOldSha: got.newSha, tmpDir: TMP });
     assert.equal(again.unchanged, true);
   });
 
   test("rejections through the real path leave engine.git unchanged and the runner usable", async () => {
     const before = await refsOf();
     // Too large: the stream is cut, the runner is killed and restarted by execInContainer.
-    const big = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: "refs/kiln/incoming/big", limits: { maxBundleBytes: 1000 } })
+    const big = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: "refs/kiln/incoming/big", expectedOldSha: null, tmpDir: TMP, limits: { maxBundleBytes: 1000 } })
       .then(() => undefined, (e: unknown) => e);
     assert.ok(big instanceof TransferError && big.code === "BUNDLE_TOO_LARGE" && big.kind === "policy", String(big));
     assert.equal((await sh("echo alive")).trim(), "alive");
 
     // The agent rewrites history to something unrelated.
     await sh(`${G} checkout -q --orphan other && echo x > /work/u.txt && ${G} add -A && ${G} commit -q -m unrelated && ${G} update-ref refs/heads/kiln/t1 HEAD`);
-    const orphan = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: "refs/kiln/incoming/orphan" })
+    const orphan = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: "refs/kiln/incoming/orphan", expectedOldSha: null, tmpDir: TMP })
       .then(() => undefined, (e: unknown) => e);
     assert.ok(orphan instanceof TransferError && orphan.code === "BUNDLE_NOT_DESCENDANT" && orphan.kind === "policy", String(orphan));
 
@@ -118,7 +120,7 @@ describe("one real slot, two uids", () => {
     await sh(`${G} checkout -q -f -B kiln/t1 ${base} && echo y > /work/v.txt && ${G} add -A && ${G} commit -q -m v`);
     const blob = (await sh(`${G} rev-parse HEAD:v.txt`)).trim();
     await sh(`f=/work/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}; test -f "$f" && chmod u+w "$f" && echo garbage > "$f"`);
-    const corrupt = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: "refs/kiln/incoming/corrupt" })
+    const corrupt = await transferCommits(project, slot.runner, { ref: REF, assignedSha: base, destRef: "refs/kiln/incoming/corrupt", expectedOldSha: null, tmpDir: TMP })
       .then(() => undefined, (e: unknown) => e);
     assert.ok(corrupt instanceof TransferError && corrupt.kind === "policy", String(corrupt));
 

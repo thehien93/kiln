@@ -12,6 +12,8 @@ export interface TransferLimits {
   maxCommits: number;
   /** Time limit for each exec in the container and each git call on the host. */
   timeoutMs: number;
+  /** How long to wait for the project git lock before failing with an infrastructure error. */
+  lockTimeoutMs: number;
 }
 
 export const DEFAULT_LIMITS: Readonly<TransferLimits> = {
@@ -20,6 +22,7 @@ export const DEFAULT_LIMITS: Readonly<TransferLimits> = {
   maxObjects: 200_000,
   maxCommits: 1000,
   timeoutMs: 120_000,
+  lockTimeoutMs: 120_000,
 };
 
 export interface BundleHeader {

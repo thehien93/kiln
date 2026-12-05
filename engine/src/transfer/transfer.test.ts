@@ -23,7 +23,7 @@ before(async () => {
 after(async () => { await cleanup(f.dir); });
 
 const run = (work: string, extra: object = {}) =>
-  transferCommits(f.project, runner, { ref: REF, assignedSha: f.base, destRef: "refs/kiln/incoming/t1", workDir: work, tmpDir, ...extra });
+  transferCommits(f.project, runner, { ref: REF, assignedSha: f.base, destRef: "refs/kiln/incoming/t1", expectedOldSha: null, workDir: work, tmpDir, ...extra });
 const reject = async (p: Promise<unknown>, code: string): Promise<TransferError> => {
   const e = await p.then(() => undefined, (x: unknown) => x);
   assert.ok(e instanceof TransferError, String(e));
@@ -88,6 +88,21 @@ describe("transferCommits from a workspace", () => {
     const daemon = { exec: () => Promise.resolve({ exitCode: 1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("Error response from daemon: container x is not running"), timedOut: false, truncated: false }) };
     const e = await reject(exportBundle(daemon, { ref: REF, assignedSha: f.base, tmpDir }), "EXEC_FAILED");
     assert.equal(e.kind, "infrastructure");
+  });
+
+  test("a killed runner (137) or a full disk during bundle create is infrastructure; a plain git failure is policy", async () => {
+    const fake = (exitCode: number, text: string) => ({
+      exec: (o: { args: readonly string[] }) => Promise.resolve({
+        exitCode: o.args.includes("rev-parse") ? 0 : exitCode, signal: null, truncated: false, timedOut: false,
+        stdout: o.args.includes("rev-parse") ? Buffer.from(`${"b".repeat(40)}\n`) : Buffer.alloc(0),
+        stderr: Buffer.from(`kiln-exec\n${text}`),
+      }),
+    });
+    const go = (r: ReturnType<typeof fake>) => exportBundle(r, { ref: REF, assignedSha: f.base, tmpDir });
+    assert.equal((await reject(go(fake(137, "")), "EXEC_FAILED")).kind, "infrastructure");
+    assert.equal((await reject(go(fake(128, "fatal: write error: No space left on device")), "EXEC_FAILED")).kind, "infrastructure");
+    assert.equal((await reject(go(fake(128, "fatal: bad object")), "BUNDLE_CREATE_FAILED")).kind, "policy");
+    assert.deepEqual(await readdir(tmpDir), [], "no temp file left");
   });
 
   test("an agent that wrote .git (replace ref, alternates, bad config) cannot change what is accepted", async () => {

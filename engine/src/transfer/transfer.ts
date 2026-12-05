@@ -22,10 +22,8 @@ export async function transferCommits(project: ProjectGit, runner: Runner, opts:
   try {
     if (out.path === null) return { newSha: out.tip, assignedSha: opts.assignedSha, destRef: opts.destRef, commits: [], unchanged: true };
     const got = await receiveBundle(project, out.path, {
-      ref: opts.ref, assignedSha: opts.assignedSha, destRef: opts.destRef,
-      ...(opts.expectedOldSha === undefined ? {} : { expectedOldSha: opts.expectedOldSha }),
+      ref: opts.ref, assignedSha: opts.assignedSha, destRef: opts.destRef, expectedOldSha: opts.expectedOldSha, tmpDir: opts.tmpDir,
       ...(opts.limits === undefined ? {} : { limits: opts.limits }),
-      ...(opts.tmpDir === undefined ? {} : { tmpDir: opts.tmpDir }),
     });
     return { ...got, unchanged: false };
   } finally {

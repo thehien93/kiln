@@ -7,7 +7,7 @@ export type { CloneOptions, WorkspaceHead } from "./clone.ts";
 export { exportBundle } from "./export.ts";
 export type { ExportOptions, ExportedBundle } from "./export.ts";
 export { receiveBundle, sweepQuarantine, QUARANTINE_PREFIX } from "./receive.ts";
-export type { ReceiveOptions, ReceivedBundle, NewCommit } from "./receive.ts";
+export type { ReceiveOptions, ReceivedBundle, NewCommit, SweepOptions, SweepResult } from "./receive.ts";
 export { transferCommits } from "./transfer.ts";
 export type { TransferOptions, TransferResult } from "./transfer.ts";
 export type { Runner, ExecFn } from "./runner.ts";

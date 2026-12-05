@@ -1,6 +1,5 @@
 import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertAbsoluteDir, assertRefName, assertSha } from "../git/index.ts";
 import { DEFAULT_LIMITS } from "./bundle.ts";
@@ -16,8 +15,8 @@ export interface ExportOptions {
   assignedSha: string;
   workDir?: string;
   limits?: Partial<TransferLimits>;
-  /** Private directory for the bundle file (default: the OS temp dir). Created 0700 when missing. */
-  tmpDir?: string;
+  /** Private directory for the bundle file (the engine gives one under `$KILN_HOME`). Created 0700 when missing; `sweepQuarantine` removes leftovers of a crash. */
+  tmpDir: string;
 }
 
 export interface ExportedBundle {
@@ -50,7 +49,7 @@ export async function exportBundle(runner: Runner, opts: ExportOptions): Promise
   if (rp.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(tip)) throw new TransferError("BUNDLE_CREATE_FAILED", `${opts.ref} is not a commit in the workspace`);
   if (tip === assigned) return { tip, path: null, bytes: 0, dispose: noop };
 
-  const base = opts.tmpDir ?? tmpdir();
+  const base = opts.tmpDir;
   let dir: string;
   let fd: number;
   const file = (d: string): string => join(d, "out.bundle");
