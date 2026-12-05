@@ -147,7 +147,10 @@ test("SIGTERM during a tier writes verify.json, kills the command and exits 143"
   assert.deepEqual(result.tiers.map((t) => `${t.tier}:${t.status}`), ["V1:pass", "V2:pass", "V3:fail", "V4:skipped"]);
   assert.match(result.tiers[2]?.summary ?? "", /SIGTERM/);
   const pid = Number(readFileSync(pidFile, "utf8"));
-  assert.throws(() => process.kill(pid, 0), "the command is still running");
+  // verify has exited, but the kernel may need a moment to reap the killed command.
+  const alive = (): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (let i = 0; i < 100 && alive(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(alive(), false, "the command is still running");
 }));
 
 test("an unusable evidence dir exits non-zero with a message", withProject((p) => {

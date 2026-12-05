@@ -34,7 +34,7 @@ echo "implement the thing" | env -i PATH="$PATH" HOME=$H ANTHROPIC_BASE_URL=http
 node sanitize.mjs $S/raw.jsonl ../claude-<version>-429.jsonl
 
 node codex-mock.mjs 18702 429 $S/creq.jsonl &            # modes: success 401 404 429 ctx
-echo "implement the thing" | env -i PATH="$PATH" HOME=$H CODEX_HOME=$H OPENAI_API_KEY=sk-FAKEKEY1234567890abcdef \
+echo "implement the thing" | env -i PATH="$PATH" HOME=$H CODEX_HOME=$H OPENAI_API_KEY=not-a-real-key \
   codex exec -C $W -s danger-full-access --skip-git-repo-check --json --output-schema schema.json \
   --ignore-user-config --ignore-rules -m gpt-5 \
   -c 'model_providers.mock={name="mock",base_url="http://127.0.0.1:18702/v1",env_key="OPENAI_API_KEY",wire_api="responses",request_max_retries=2,stream_max_retries=1}' \
