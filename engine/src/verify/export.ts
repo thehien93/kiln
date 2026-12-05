@@ -1,8 +1,8 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assertSha, hasCommit, runGit, withLock } from "../git/index.ts";
+import { GitError, assertSha, hasCommit, runGit, withLock } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
-import { VerifyInputError } from "./errors.ts";
+import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { checkTar } from "./tar-check.ts";
 import type { TarSummary } from "./tar-check.ts";
 
@@ -50,7 +50,12 @@ export async function exportTree(project: ProjectGit, sha: string, opts: ExportO
     if (!(await hasCommit(project.engineGit, sha))) throw new VerifyInputError(`commit ${sha} is not in engine.git`);
     await ensureAttributes(project);
   });
-  const r = await runGit(["archive", "--format=tar", sha], { gitDir: project.engineGit, maxOutputBytes: maxBytes + 64 * 1024 * 1024 });
+  const r = await runGit(["archive", "--format=tar", sha], { gitDir: project.engineGit, maxOutputBytes: maxBytes + 64 * 1024 * 1024 }).catch((e: unknown) => {
+    // git itself refuses a tree with a .git component or another invalid path: that is the head's fault, not the host's.
+    if (e instanceof GitError && e.code === "GIT_FAILED" && /invalid path/.test(e.stderr)) throw new ExportRejectedError(`git archive refused the tree: ${e.stderr.slice(0, 200)}`);
+    if (e instanceof GitError && e.code === "OUTPUT_LIMIT") throw new ExportRejectedError(`the export is larger than ${maxBytes} bytes`);
+    throw e;
+  });
   const summary = checkTar(r.stdout, { maxBytes, maxEntries: opts.maxEntries ?? EXPORT_LIMITS.maxEntries });
   return { sha, tar: r.stdout, summary };
 }

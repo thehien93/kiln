@@ -129,6 +129,6 @@ export function checkTar(tar: Buffer, limits: TarLimits): TarSummary {
     if (pos + size > tar.length) throw new ExportRejectedError("tar: truncated member");
     pos += Math.ceil(size / BLOCK) * BLOCK;
   }
-  if (zeroBlocks < 2 && pos < tar.length) throw new ExportRejectedError("tar: no end marker");
+  if (zeroBlocks < 2) throw new ExportRejectedError("tar: no end marker");
   return { entries, bytes };
 }
