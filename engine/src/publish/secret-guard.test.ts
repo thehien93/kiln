@@ -169,6 +169,75 @@ describe("the real kit scanner in the worker", () => {
   });
 });
 
+describe("text in other encodings", () => {
+  const text = `key=${MARK}\n`;
+  const u32 = (s: string, be: boolean): Buffer => {
+    const out = Buffer.alloc(s.length * 4);
+    [...s].forEach((ch, i) => (be ? out.writeUInt32BE(ch.codePointAt(0)!, i * 4) : out.writeUInt32LE(ch.codePointAt(0)!, i * 4)));
+    return out;
+  };
+  const cases: [string, Buffer][] = [
+    ["UTF-16LE with BOM", Buffer.from(`﻿${text}`, "utf16le")],
+    ["UTF-16BE with BOM", Buffer.from(`﻿${text}`, "utf16le").swap16()],
+    ["UTF-16LE without BOM", Buffer.from(text, "utf16le")],
+    ["UTF-16BE without BOM", Buffer.from(text, "utf16le").swap16()],
+    ["UTF-32LE", u32(text, false)],
+    ["UTF-32BE", u32(text, true)],
+  ];
+  for (const [name, bytes] of cases) {
+    test(`${name}: found in the added file and in its final text`, async () => {
+      const { git, base } = await repo();
+      const head = await commitFiles(git, { ...BASE_TREE, "enc.txt": bytes }, { parent: base });
+      const e = await blocked(scan(git, base, head));
+      assert.equal(e.code, "SECRET_FOUND");
+      assert.deepEqual([...new Set(findings(e).map((f) => f.kind))].sort(), ["added", "final"]);
+      assertNoLeak(e);
+    });
+  }
+
+  test("a multi-line secret built over commits in a UTF-16 file is found", async () => {
+    const pem = (body: string): Buffer => Buffer.from(`﻿-----BEGIN FAKE KEY-----\n${body}\n-----END FAKE KEY-----\n`, "utf16le");
+    const { git, base } = await repo();
+    const c1 = await commitFiles(git, { ...BASE_TREE, "k.pem": pem("short") }, { parent: base });
+    await scan(git, base, c1, { scanner: scanner("pemScan") });
+    const head = await commitFiles(git, { ...BASE_TREE, "k.pem": pem("a body that is long enough") }, { parent: c1, date: "2026-01-02T00:00:00Z" });
+    const e = await blocked(scan(git, base, head, { scanner: scanner("pemScan") }));
+    assert.ok(findings(e).some((f) => f.kind === "final"));
+  });
+
+  test("UTF-16 text that is clean passes, and one the base already had does not block the final scan", async () => {
+    const { git, base } = await repo({ ...BASE_TREE, "old.txt": Buffer.from(text, "utf16le") });
+    const head = await commitFiles(git, { ...BASE_TREE, "old.txt": Buffer.from(text, "utf16le"), "new.txt": "ok\n" }, { parent: base });
+    await scan(git, base, head); // untouched binary file: not in the diff at all
+  });
+});
+
+describe("scanner output and location", () => {
+  test("a scanner that returns a huge list neither overflows the stack nor lets the push through", async () => {
+    const { git, base } = await repo();
+    const head = await commitFiles(git, { ...BASE_TREE, "c.txt": "hello\n" }, { parent: base });
+    const e = await blocked(scan(git, base, head, { scanner: scanner("manyScan") }));
+    assert.equal(e.code, "SECRET_FOUND");
+    assert.ok((e.details["total"] as number) > 1000);
+    assert.deepEqual(e.details["findings"], []);
+  });
+
+  test("a reply forged by the scanner itself fails the push", async () => {
+    const { git, base } = await repo();
+    const head = await commitFiles(git, { ...BASE_TREE, "c.txt": "hello\n" }, { parent: base });
+    assert.equal((await blocked(scan(git, base, head, { scanner: scanner("forgeScan") }))).code, "SCANNER_FAILED");
+  });
+
+  test("a scanner module inside the project directory is refused", async () => {
+    const { git, base, root } = await repo();
+    const head = await commitFiles(git, { ...BASE_TREE, "c.txt": "hello\n" }, { parent: base });
+    const inside = { ...scanner("cleanScan"), modulePath: join(root, "scan.ts") };
+    const e = await blocked(scan(git, base, head, { scanner: inside }));
+    assert.equal(e.code, "INVALID_ARGUMENT");
+    assert.match(e.message, /engine's own copy/);
+  });
+});
+
 describe("binary and oversized content", () => {
   test("a binary file is scanned whole, as latin1", async () => {
     const { git, base } = await repo();

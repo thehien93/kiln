@@ -2,6 +2,7 @@
 // scanText(text, { path, allow? }). They run inside the scan worker.
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
+import { parentPort } from "node:worker_threads";
 
 // A made-up marker, not any real token shape.
 const MARK = "KILNFAKESECRET_";
@@ -65,6 +66,17 @@ export function hostileScan(text: string): unknown[] {
 export function memoryScan(): unknown[] {
   const keep: number[][] = [];
   for (;;) keep.push(new Array<number>(1_000_000).fill(1));
+}
+
+/** Posts a reply to the parent itself, for a request that was never made. */
+export function forgeScan(): unknown[] {
+  parentPort!.postMessage({ type: "result", id: 987654, findings: [] });
+  return [];
+}
+
+/** A list so long that spreading it into push() would overflow the stack. */
+export function manyScan(): unknown[] {
+  return Array.from({ length: 300_000 }, () => ({ rule: "r", line: 1 }));
 }
 
 export function notAFunction(): void {}

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { dirname, resolve, sep } from "node:path";
 import { GitError, assertAbsoluteDir, assertSha, runGit } from "../git/index.ts";
 import { layoutAdded, parseAddedFiles, type AddedFile } from "./diff-parse.ts";
 import { PINNED_DIFF_FLAGS, PINNED_GLOBAL } from "./diff-pins.ts";
@@ -6,12 +8,11 @@ import { PublishError, safePath } from "./errors.ts";
 import { readObjects } from "./git-objects.ts";
 import { commitsInRange, diffOrigin } from "./range.ts";
 import { rawChanges, type RawChange } from "./raw-diff.ts";
-import { DEFAULT_SCAN_LIMITS, ScanSession, type ScannerRef, type ScanLimits } from "./scan-pool.ts";
+import { DEFAULT_SCAN_LIMITS, ScanSession, assertScannerRef, type ScannerRef, type ScanLimits } from "./scan-pool.ts";
 
 export const DEFAULT_MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_BYTES = 64 * 1024 * 1024;
 const MAX_REPORTED = 20;
-const BINARY_SNIFF_BYTES = 8000;
 
 export type FindingKind = "added" | "final" | "name" | "message";
 
@@ -42,7 +43,8 @@ interface Hit extends SafeFinding {
   key: string;
 }
 
-const looksBinary = (b: Buffer): boolean => b.subarray(0, BINARY_SNIFF_BYTES).includes(0);
+// More findings than this in one push is a block on its own: the list is not kept.
+const MAX_FINDINGS = 1000;
 
 /** Copy only a rule name, a line number and a hex fingerprint out of an untrusted finding. */
 function toHit(raw: unknown, ctx: Omit<SafeFinding, "rule" | "line">): Hit {
@@ -108,12 +110,35 @@ interface Ctx {
   gitDir: string;
   maxBytes: number;
   signal: AbortSignal | undefined;
+  /** Findings the scanner has reported so far in this push. */
+  reported: number;
 }
 
 async function scanHits(c: Ctx, text: string, scanPath: string, ctx: Omit<SafeFinding, "rule" | "line">): Promise<Hit[]> {
   if (c.signal?.aborted) throw new PublishError("ABORTED", "the task lock was lost; scan stopped");
   const raw = await c.session.scan(text, scanPath);
+  c.reported += raw.length;
+  if (c.reported > MAX_FINDINGS) {
+    throw new PublishError("SECRET_FOUND", `push blocked: the scanner reported more than ${MAX_FINDINGS} findings (last in ${safePath(scanPath)})`, {
+      details: { total: c.reported, findings: [] },
+    });
+  }
   return raw.map((r) => toHit(r, ctx));
+}
+
+/**
+ * A file as the scanner should see it. Text is decoded as UTF-8. A file with a
+ * NUL byte is scanned twice: as latin1 (plain binary), and with its NUL bytes
+ * removed, which turns UTF-16 and UTF-32 of ASCII text, little or big endian,
+ * with or without a BOM, into the ASCII text itself. One rule covers them all.
+ */
+async function scanBlob(c: Ctx, buf: Buffer, path: string, ctx: Omit<SafeFinding, "rule" | "line">): Promise<Hit[]> {
+  if (!buf.includes(0)) return await scanHits(c, buf.toString("utf8"), path, ctx);
+  const raw = await scanHits(c, buf.toString("latin1"), path, ctx);
+  const stripped = Buffer.from(buf.filter((b) => b !== 0)).toString("latin1");
+  if (stripped === "") return raw;
+  const seen = new Set(raw.map((h) => h.key));
+  return [...raw, ...(await scanHits(c, stripped, path, ctx)).filter((h) => !seen.has(h.key))];
 }
 
 /** What each commit added, at real line numbers. A changed binary file is scanned whole. */
@@ -122,19 +147,25 @@ async function scanAdded(c: Ctx, files: AddedFile[], blobs: Map<string, Buffer>)
   // A merge commit reports its diff once per parent: scan the same added text once.
   const seen = new Set<string>();
   for (const f of files) {
-    let text: string;
+    const ctx = { commit: f.commit, path: safePath(f.path), kind: "added" as const };
+    let found: Hit[];
     if (f.binary) {
       if (f.newBlob === null) continue;
-      text = blobs.get(f.newBlob)!.toString("latin1");
+      const buf = blobs.get(f.newBlob)!;
+      const id = `${f.commit}\0${f.path}\0${f.newBlob}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      found = await scanBlob(c, buf, f.path, ctx);
     } else {
       if (f.addedBytes > c.maxBytes) throw unscannable(`added text over ${c.maxBytes} bytes`, f);
       if (f.added.size === 0) continue;
-      text = layoutAdded(f.added);
+      const text = layoutAdded(f.added);
+      const id = `${f.commit}\0${f.path}\0${createHash("sha256").update(text).digest("hex")}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      found = text === "" ? [] : await scanHits(c, text, f.path, ctx);
     }
-    const id = `${f.commit}\0${f.path}\0${createHash("sha256").update(text).digest("hex")}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    if (text !== "") hits.push(...(await scanHits(c, text, f.path, { commit: f.commit, path: safePath(f.path), kind: "added" })));
+    for (const h of found) hits.push(h);
   }
   return hits;
 }
@@ -144,15 +175,12 @@ async function scanFinal(c: Ctx, changes: RawChange[], blobs: Map<string, Buffer
   const hits: Hit[] = [];
   for (const ch of changes) {
     if (ch.newBlob === null) continue;
-    const now = blobs.get(ch.newBlob)!;
-    if (looksBinary(now)) continue; // scanned whole by scanAdded
     const ctx = { commit: null, path: safePath(ch.path), kind: "final" as const };
-    let found = await scanHits(c, now.toString("utf8"), ch.path, ctx);
+    let found = await scanBlob(c, blobs.get(ch.newBlob)!, ch.path, ctx);
     if (found.length > 0 && ch.oldBlob !== null) {
-      const old = blobs.get(ch.oldBlob)!;
-      if (!looksBinary(old)) found = newOnly(found, await scanHits(c, old.toString("utf8"), ch.path, ctx));
+      found = newOnly(found, await scanBlob(c, blobs.get(ch.oldBlob)!, ch.path, ctx));
     }
-    hits.push(...found);
+    for (const h of found) hits.push(h);
   }
   return hits;
 }
@@ -160,7 +188,7 @@ async function scanFinal(c: Ctx, changes: RawChange[], blobs: Map<string, Buffer
 async function scanNamesAndMessages(c: Ctx, paths: readonly string[], commits: readonly string[]): Promise<Hit[]> {
   const hits: Hit[] = [];
   for (const chunk of chunkLines([...new Set(paths)], c.maxBytes)) {
-    hits.push(...(await scanHits(c, chunk, "(file names)", { commit: null, path: "(file names)", kind: "name" })));
+    for (const h of await scanHits(c, chunk, "(file names)", { commit: null, path: "(file names)", kind: "name" })) hits.push(h);
   }
   const objects = await readObjects(commits, {
     gitDir: c.gitDir, maxEach: c.maxBytes, maxTotal: DEFAULT_SCAN_LIMITS.maxTotalBytes,
@@ -169,7 +197,7 @@ async function scanNamesAndMessages(c: Ctx, paths: readonly string[], commits: r
   for (const id of commits) {
     // The whole object: message, author and committer names and emails.
     const text = objects.get(id)!.toString("utf8");
-    hits.push(...(await scanHits(c, text, "(commit message)", { commit: id, path: "(commit message)", kind: "message" })));
+    for (const h of await scanHits(c, text, "(commit message)", { commit: id, path: "(commit message)", kind: "message" })) hits.push(h);
   }
   return hits;
 }
@@ -185,10 +213,31 @@ async function scanNamesAndMessages(c: Ctx, paths: readonly string[], commits: r
  * Anything that cannot be scanned (binary or text over `maxFileBytes`, a diff
  * over 64 MiB, a limit hit, a scanner that fails) blocks the push.
  */
+/** The scanner is executed code: it may not come from the project's own directory (engine.git, mirror.git and whatever sits beside them). */
+function assertScannerOutsideProject(repoDir: string, ref: ScannerRef): void {
+  // realpath of the nearest ancestor that exists, so a symlinked tmp dir or a missing file compares correctly.
+  const real = (p: string): string => {
+    const abs = resolve(p);
+    try {
+      return realpathSync(abs);
+    } catch {
+      const parent = dirname(abs);
+      return parent === abs ? abs : resolve(real(parent), abs.slice(parent.length + 1));
+    }
+  };
+  const project = real(dirname(repoDir));
+  const mod = real(ref.modulePath);
+  if (mod === project || mod.startsWith(project + sep)) {
+    throw new PublishError("INVALID_ARGUMENT", "scanner.modulePath must be the engine's own copy, not a file inside the project directory");
+  }
+}
+
 export async function assertNoSecrets(opts: SecretScanOptions): Promise<void> {
   assertAbsoluteDir(opts.gitDir, "git dir");
   assertSha(opts.base, "base sha");
   assertSha(opts.head, "head sha");
+  assertScannerRef(opts.scanner);
+  assertScannerOutsideProject(opts.gitDir, opts.scanner);
   const maxBytes = opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   const limits: ScanLimits = { ...DEFAULT_SCAN_LIMITS, ...opts.limits };
   const commits = await commitsInRange(opts.gitDir, opts.base, opts.head, opts.alreadyPushed ?? []);
@@ -211,12 +260,14 @@ export async function assertNoSecrets(opts: SecretScanOptions): Promise<void> {
   const session = await ScanSession.open(opts.scanner, limits, opts.signal);
   let hits: Hit[];
   try {
-    const c: Ctx = { session, gitDir: opts.gitDir, maxBytes, signal: opts.signal };
-    hits = [
-      ...(await scanAdded(c, added, blobs)),
-      ...(await scanFinal(c, changes, blobs)),
-      ...(await scanNamesAndMessages(c, [...added.map((f) => f.path), ...changes.map((ch) => ch.path)], commits)),
+    const c: Ctx = { session, gitDir: opts.gitDir, maxBytes, signal: opts.signal, reported: 0 };
+    hits = [];
+    const parts = [
+      await scanAdded(c, added, blobs),
+      await scanFinal(c, changes, blobs),
+      await scanNamesAndMessages(c, [...added.map((f) => f.path), ...changes.map((ch) => ch.path)], commits),
     ];
+    for (const part of parts) for (const h of part) hits.push(h);
   } finally {
     await session.close();
   }

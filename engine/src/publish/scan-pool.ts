@@ -6,6 +6,13 @@ import { PublishError } from "./errors.ts";
  * A scanner is named, not passed: a function cannot cross into a worker. The
  * export has the shape of `scanText(text, { path, allow? })` from the kit's
  * secret-scan.mjs and returns a list of findings with `rule` and `line`.
+ *
+ * SECURITY: `modulePath` must be the engine's own copy, taken from its own
+ * `kit/` directory. Never a file from a workspace, a clone or a branch: the
+ * module is executed (with the engine's file access) in the scan worker.
+ * `assertNoSecrets` refuses a path inside the project's directory (the one that
+ * holds engine.git), which is the most a path check can do without new
+ * parameters; passing the right file is the caller's job.
  */
 export interface ScannerRef {
   /** Absolute path of the module. */
@@ -44,6 +51,8 @@ type Reply =
   | { type: "garbage"; id: number };
 
 interface Waiter {
+  /** The only reply this wait takes; anything else, from code that can post to the parent itself, fails the scan. */
+  expects: (r: Reply) => boolean;
   accept: (r: Reply) => void;
   reject: (e: PublishError) => void;
   timer: NodeJS.Timeout;
@@ -94,7 +103,17 @@ export class ScanSession {
     // What the scanner prints could quote the text it scanned: read it and drop it.
     this.#worker.stdout.resume();
     this.#worker.stderr.resume();
-    this.#worker.on("message", (m: Reply) => this.#waiter?.accept(m));
+    this.#worker.on("message", (m: Reply) => {
+      if (this.#failure) return; // already condemned: whatever it says now is not an answer
+      const w = this.#waiter;
+      if (w?.expects(m)) {
+        w.accept(m);
+        return;
+      }
+      // A reply nobody asked for, or for another request: the scanner is not to be trusted any more.
+      this.#failure ??= block("SCANNER_FAILED", "the scanner answered out of turn");
+      void this.#worker.terminate();
+    });
     this.#worker.on("error", (e: Error & { code?: string }) => {
       this.#failure ??= e.code === "ERR_WORKER_OUT_OF_MEMORY"
         ? block("UNSCANNABLE", `the scanner ran out of memory (limit ${limits.memoryMb} MB)`)
@@ -122,7 +141,7 @@ export class ScanSession {
     assertScannerRef(ref);
     const s = new ScanSession(ref, limits, signal);
     try {
-      const first = await s.#wait(limits.totalTimeoutMs);
+      const first = await s.#wait(limits.totalTimeoutMs, (r) => r.type === "ready" || r.type === "init-failed");
       if (first.type !== "ready") throw block("SCANNER_FAILED", "the scanner module could not be loaded");
     } catch (e) {
       await s.close();
@@ -140,7 +159,7 @@ export class ScanSession {
   }
 
   /** Wait for one reply from the worker, or kill it when `ms` pass. */
-  #wait(ms: number): Promise<Reply> {
+  #wait(ms: number, expects: (r: Reply) => boolean): Promise<Reply> {
     if (this.#exited) return Promise.reject(this.#failure ?? block("SCANNER_FAILED", "the scanner exited"));
     return new Promise<Reply>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -148,6 +167,7 @@ export class ScanSession {
         void this.#worker.terminate();
       }, ms);
       this.#waiter = {
+        expects,
         timer,
         accept: (r) => {
           clearTimeout(timer);
@@ -166,7 +186,7 @@ export class ScanSession {
     if (this.#items > this.#limits.maxItems) throw block("UNSCANNABLE", `more than ${this.#limits.maxItems} items to scan`);
     if (this.#bytes > this.#limits.maxTotalBytes) throw block("UNSCANNABLE", `more than ${this.#limits.maxTotalBytes} bytes to scan`);
     const id = this.#nextId++;
-    const reply = this.#wait(this.#limits.fileTimeoutMs);
+    const reply = this.#wait(this.#limits.fileTimeoutMs, (r) => (r.type === "result" || r.type === "threw" || r.type === "garbage") && r.id === id);
     this.#worker.postMessage({ id, text, path });
     const r = await reply;
     if (r.type === "threw") throw block("SCANNER_FAILED", "the scanner threw");
