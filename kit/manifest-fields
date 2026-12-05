@@ -1,10 +1,11 @@
 # Manifest fields taken from HEAD when the grader tree is assembled (spec 7.3).
 # Every other field comes from BASE, because it can hold lint, test or tool config (`scripts`, `jest`,
 # `eslintConfig`, `[tool.ruff]`, ...). A manifest that does not exist at base keeps only these fields.
-# `[file]` starts a section named by the file's base name; one field name per line, top level only.
+# `[file]` starts a section named by the file's base name; one field name per line. A dotted name is a nested path: `pnpm.overrides` is the `overrides` key inside `pnpm`.
 # Why each field is here: it must agree with the head lockfile (dependencies and version constraints),
 # or it decides how modules resolve (type, main, exports, imports). Not here on purpose: `scripts`,
-# `engines`, `packageManager`, `bin`, `pnpm` (holds patchedDependencies), `husky`, `lint-staged`.
+# `engines`, `packageManager`, `bin`, the rest of `pnpm` (`patchedDependencies`, `onlyBuiltDependencies`),
+# composer `scripts`, `config` and `extra`, `husky`, `lint-staged`.
 
 [package.json]
 name
@@ -28,6 +29,23 @@ types
 typings
 exports
 imports
+pnpm.overrides
+pnpm.packageExtensions
+pnpm.ignoredOptionalDependencies
+
+[composer.json]
+name
+type
+require
+require-dev
+conflict
+replace
+provide
+minimum-stability
+prefer-stable
+repositories
+autoload
+autoload-dev
 
 [pnpm-workspace.yaml]
 packages

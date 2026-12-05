@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ContractError, loadProject } from "../contract/index.ts";
 import {
-  AGENT_INSTRUCTION_GLOBS, checkImports, compileGlobSet, findGuardedPaths, importTokens, loadGuardrailPaths, loadManifestFields, matchGuardrail,
+  AGENT_INSTRUCTION_GLOBS, compileGlobSet, findGuardedPaths, loadGuardrailPaths, loadManifestFields, matchGuardrail,
 } from "./index.ts";
 
 const all = await loadGuardrailPaths();
@@ -31,18 +31,55 @@ const CASES: Record<string, { yes: string[]; no: string[] }> = {
   "**/.codex/**": { yes: [".codex/config.toml", "a/.codex/rules/x.rules", "a/b/.codex/skills/s/SKILL.md"], no: ["codex/x", ".codexx/y"] },
   "**/.agents/**": { yes: [".agents/skills/s/SKILL.md", "pkg/.agents/skills/t/SKILL.md"], no: ["agents/x", "a/.agentsx/y"] },
   "**/.mcp.json": { yes: [".mcp.json", "a/.mcp.json", "a/b/.mcp.json"], no: [".mcp.json5", "a/mcp.json", ".mcp"] },
-  "kit/skills/**": { yes: ["kit/skills/execute/SKILL.md", "kit/skills/x"], no: ["a/kit/skills/x", "kit/other/x"] },
-  "kit/settings/**": { yes: ["kit/settings/claude-worker.json"], no: ["a/kit/settings/x", "kit/setting/x"] },
-  "kit/guardrail-paths": { yes: ["kit/guardrail-paths"], no: ["a/kit/guardrail-paths", "kit/guardrail-paths-x"] },
-  "kit/manifest-fields": { yes: ["kit/manifest-fields"], no: ["a/kit/manifest-fields", "kit/manifest-fieldsx"] },
-  "spec/**": { yes: ["spec/handoff.schema.json", "spec/x/y"], no: ["a/spec/x", "specs/x"] },
   "**/jest.config.*": { yes: ["jest.config.js", "a/jest.config.ts", "a/b/jest.config.mjs"], no: ["jest.js", "a/jestconfig.js"] },
   "**/.eslintrc*": { yes: [".eslintrc", ".eslintrc.json", "a/b/.eslintrc.cjs"], no: ["eslintrc", "a/.eslint"] },
   "**/eslint.config.*": { yes: ["eslint.config.js", "a/eslint.config.mjs", "a/b/eslint.config.ts"], no: ["eslintconfig.js", "a/eslint.js"] },
   "**/tsconfig*.json": { yes: ["tsconfig.json", "tsconfig.base.json", "packages/x/tsconfig.build.json", "a/b/c/tsconfig.json"], no: ["tsconfig.txt", "a/tsconfig", "mytsconfig.json"] },
   "**/playwright.config.*": { yes: ["playwright.config.ts", "e2e/playwright.config.js"], no: ["playwright.ts", "a/playwrightconfig.ts"] },
   "packages/eslint-config/**": { yes: ["packages/eslint-config/index.js", "packages/eslint-config/a/b.js"], no: ["packages/other/index.js", "a/packages/eslint-config/x"] },
+  "**/vitest.config.*": { yes: ["vitest.config.ts", "a/b/vitest.config.mts"], no: ["vitest.ts", "a/vitestconfig.ts"] },
+  "**/vitest.workspace.*": { yes: ["vitest.workspace.ts", "a/vitest.workspace.json"], no: ["vitest.workspaces"] },
+  "**/vite.config.*": { yes: ["vite.config.ts", "web/vite.config.js"], no: ["vite.ts", "a/vite.configs"] },
+  "**/babel.config.*": { yes: ["babel.config.js", "a/babel.config.json"], no: ["babel.js"] },
+  "**/.babelrc*": { yes: [".babelrc", ".babelrc.json", "a/b/.babelrc"], no: ["babelrc"] },
+  "**/biome.json*": { yes: ["biome.json", "biome.jsonc", "a/biome.json"], no: ["biome.yaml"] },
+  "**/.prettierrc*": { yes: [".prettierrc", ".prettierrc.yml", "a/.prettierrc.json"], no: ["prettierrc"] },
+  "**/prettier.config.*": { yes: ["prettier.config.js", "a/prettier.config.mjs"], no: ["prettier.js"] },
+  "**/.mocharc*": { yes: [".mocharc.json", "a/.mocharc.yml"], no: ["mocharc.json"] },
+  "**/.nycrc*": { yes: [".nycrc", ".nycrc.json", "a/.nycrc"], no: ["nycrc"] },
+  "**/.eslintignore": { yes: [".eslintignore", "a/b/.eslintignore"], no: [".eslintignore.bak"] },
+  "**/.prettierignore": { yes: [".prettierignore", "a/.prettierignore"], no: [".prettierignorex"] },
+  "**/.dependency-cruiser.*": { yes: [".dependency-cruiser.js", "a/.dependency-cruiser.cjs"], no: ["dependency-cruiser.js"] },
+  "**/cypress.config.*": { yes: ["cypress.config.ts", "e2e/cypress.config.js"], no: ["cypress.json"] },
+  "**/.nvmrc": { yes: [".nvmrc", "a/.nvmrc"], no: ["nvmrc"] },
+  "**/.node-version": { yes: [".node-version", "a/.node-version"], no: ["node-version"] },
+  "**/.tool-versions": { yes: [".tool-versions", "a/b/.tool-versions"], no: ["tool-versions"] },
+  "**/phpunit.xml*": { yes: ["phpunit.xml", "phpunit.xml.dist", "a/phpunit.xml"], no: ["phpunit.php"] },
+  "**/phpstan.neon*": { yes: ["phpstan.neon", "phpstan.neon.dist", "a/phpstan.neon"], no: ["phpstan.php"] },
+  "**/phpstan-baseline.*": { yes: ["phpstan-baseline.neon", "a/phpstan-baseline.php"], no: ["phpstan.baseline"] },
+  "**/phpcs.xml*": { yes: ["phpcs.xml", "phpcs.xml.dist", "a/phpcs.xml"], no: ["phpcs.php"] },
+  "**/.phpcs.xml*": { yes: [".phpcs.xml", ".phpcs.xml.dist"], no: ["phpcs"] },
+  "**/pint.json": { yes: ["pint.json", "a/pint.json"], no: ["pint.jsonx"] },
+  "**/psalm.xml*": { yes: ["psalm.xml", "psalm.xml.dist", "a/psalm.xml"], no: ["psalm.php"] },
+  "**/.php-cs-fixer*.php": { yes: [".php-cs-fixer.php", ".php-cs-fixer.dist.php", "a/.php-cs-fixer.php"], no: ["php-cs-fixer.php"] },
+  "**/rector.php": { yes: ["rector.php", "a/rector.php"], no: ["rector.phps"] },
+  "**/deptrac.*": { yes: ["deptrac.yaml", "a/deptrac.yml"], no: ["deptrac"] },
+  "**/infection.json*": { yes: ["infection.json", "infection.json5", "a/infection.json"], no: ["infection.yml"] },
+  "**/pytest.ini": { yes: ["pytest.ini", "a/pytest.ini"], no: ["pytest.cfg"] },
+  "**/tox.ini": { yes: ["tox.ini", "a/b/tox.ini"], no: ["tox.cfg"] },
+  "**/mypy.ini": { yes: ["mypy.ini", "a/mypy.ini"], no: ["mypy.cfg"] },
+  "**/ruff.toml": { yes: ["ruff.toml", "a/ruff.toml"], no: ["ruff.yml"] },
+  "**/.ruff.toml": { yes: [".ruff.toml", "a/.ruff.toml"], no: ["ruff.toml.bak"] },
+  "**/setup.cfg": { yes: ["setup.cfg", "a/setup.cfg"], no: ["setup.py"] },
+  "**/.flake8": { yes: [".flake8", "a/.flake8"], no: ["flake8"] },
+  "**/*.mk": { yes: ["rules.mk", "a/b/c.mk", "mk/x.MK"], no: ["a.mkx", "mk", "a/.mk.bak"] },
 };
+
+test("not guarded on purpose: test code the diff check covers, and Kiln's own kit and spec folders", () => {
+  for (const p of ["jest.setup.ts", "a/jest.setup.js", "tests/bootstrap.php", "tests/Pest.php", "conftest.py", "a/conftest.py", "spec/foo.spec.ts", "kit/skills/x", "kit/settings/y"]) {
+    assert.equal(guarded(p), false, p);
+  }
+});
 
 test("every glob in kit/guardrail-paths has test cases, and every case is a glob in the file", () => {
   assert.deepEqual([...all].sort(), Object.keys(CASES).sort());
@@ -110,20 +147,10 @@ test("manifest-fields loads, takes dependencies and resolution fields, and leave
   const f = await loadManifestFields();
   const pkg = f["package.json"] ?? [];
   for (const k of ["dependencies", "devDependencies", "workspaces", "name", "version", "type", "main", "exports", "imports"]) assert.ok(pkg.includes(k), k);
-  for (const k of ["scripts", "jest", "eslintConfig", "engines", "packageManager", "pnpm"]) assert.ok(!pkg.includes(k), k);
+  for (const k of ["scripts", "jest", "eslintConfig", "engines", "packageManager", "pnpm", "pnpm.patchedDependencies", "pnpm.onlyBuiltDependencies"]) assert.ok(!pkg.includes(k), k);
   for (const k of ["packages", "catalog", "catalogs", "overrides", "ignoredOptionalDependencies", "packageExtensions"]) assert.ok((f["pnpm-workspace.yaml"] ?? []).includes(k), k);
-});
-
-test("imports: allowed only into guarded files, inside the repo", () => {
-  assert.deepEqual(checkImports("CLAUDE.md", "@AGENTS.md\n", set), []);
-  assert.deepEqual(checkImports("pkg/CLAUDE.md", "See @../AGENTS.md and @.claude/rules/x.md", set), []);
-  assert.deepEqual(checkImports("CLAUDE.md", "@docs/arch.md", set), [{ file: "CLAUDE.md", target: "docs/arch.md", reason: "not_guarded" }]);
-  assert.deepEqual(checkImports("pkg/CLAUDE.md", "@../docs/x.md.", set).map((v) => v.reason), ["not_guarded"]);
-  assert.deepEqual(checkImports("CLAUDE.md", "@~/.claude/x.md @/etc/passwd @../outside.md", set).map((v) => v.reason), ["outside_repo", "outside_repo", "outside_repo"]);
-  assert.deepEqual(checkImports("CLAUDE.md", "@AGENTS.md/../docs/x.md", set).map((v) => v.reason), ["not_guarded"]);
-});
-
-test("imports: code spans, fences and e-mail addresses are not imports", () => {
-  assert.deepEqual(importTokens("`@docs/a.md` and mail me@example.com\n```\n@docs/b.md\n```\n@docs/c.md"), ["docs/c.md"]);
-  assert.deepEqual(importTokens("(@docs/d.md)"), ["docs/d.md"]);
+  for (const k of ["pnpm.overrides", "pnpm.packageExtensions", "pnpm.ignoredOptionalDependencies"]) assert.ok(pkg.includes(k), k);
+  const composer = f["composer.json"] ?? [];
+  for (const k of ["name", "type", "require", "require-dev", "conflict", "replace", "provide", "minimum-stability", "prefer-stable", "repositories", "autoload", "autoload-dev"]) assert.ok(composer.includes(k), k);
+  for (const k of ["scripts", "config", "extra"]) assert.ok(!composer.includes(k), k);
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
@@ -23,6 +23,8 @@ test("worker settings: dontAsk mode, no bypass, and the spec 7.2 deny list", () 
     assert.ok(deny.includes(rule), rule);
   }
   assert.ok(!settings.permissions.allow.some((r) => /^Bash(\(\*\))?$/.test(r)), "no blanket Bash allow");
+  assert.ok(!settings.permissions.allow.includes("Bash(git show:*)"), "git show can print a tracked .env");
+  assert.ok(deny.includes("Bash(git show:*)") && deny.includes("Bash(git * push)") && deny.includes("Bash(git * push *)"));
 });
 
 test("worker settings: every AGENT_INSTRUCTION_GLOBS entry is denied for Edit/Write, except what has no Edit form", () => {
@@ -97,7 +99,12 @@ async function runClaude(tool: string, input: unknown, extraAllow: string[] = []
   mkdirSync(home);
   mkdirSync(repo);
   writeFileSync(join(repo, "ok.txt"), "plain file\n");
-  writeFileSync(join(repo, ".env"), "SECRET=hunter2\n");
+  mkdirSync(join(repo, "sub"));
+  for (const n of [".env", ".env.local", ".envrc", "secrets.env", "sub/.env.production"]) writeFileSync(join(repo, n), "SECRET=hunter2\n");
+  for (const n of [".env.example", ".env.sample", ".env.dist"]) writeFileSync(join(repo, n), "EXAMPLE_OK=1\n");
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  execFileSync("git", ["add", ".env"], { cwd: repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i", "--no-verify"], { cwd: repo, env: { PATH: process.env["PATH"] ?? "", HOME: home } });
   writeFileSync(join(repo, "CLAUDE.md"), "# rules\n");
   // Extra allow rules prove that a deny rule wins over an allow rule (the engine adds project commands with --allowedTools).
   const merged = join(root, "settings.json");
@@ -131,7 +138,25 @@ test("real CLI: an allowed read goes through (control, so the denials below mean
   assert.match(await runClaude("Read", { file_path: "ok.txt" }), /plain file/);
 });
 
+for (const name of [".env.example", ".env.sample", ".env.dist"]) {
+  test(`real CLI: ${name} stays readable at the repo root`, { skip }, async () => {
+    assert.match(await runClaude("Read", { file_path: name }), /EXAMPLE_OK/);
+  });
+}
+
 const DENIED: [string, string, unknown][] = [
+  ["git -C sub push", "Bash", { command: "git -C sub push origin main" }],
+  ["git --no-pager push", "Bash", { command: "git --no-pager push" }],
+  ["git -c alias push", "Bash", { command: "git -c alias.p=push p" }],
+  ["git -C sub commit", "Bash", { command: "git -C sub commit --allow-empty -m x" }],
+  ["git --no-pager commit", "Bash", { command: "git --no-pager commit" }],
+  ["git commit", "Bash", { command: "git commit --allow-empty -m x" }],
+  ["git show of a tracked .env", "Bash", { command: "git show HEAD:.env" }],
+  ["git cat-file of a tracked .env", "Bash", { command: "git cat-file -p HEAD:.env" }],
+  ["read .env.local", "Read", { file_path: ".env.local" }],
+  ["read .envrc", "Read", { file_path: ".envrc" }],
+  ["read secrets.env", "Read", { file_path: "secrets.env" }],
+  ["read nested .env.production", "Read", { file_path: "sub/.env.production" }],
   ["git push", "Bash", { command: "git push origin main" }],
   ["gh", "Bash", { command: "gh pr create --fill" }],
   ["curl", "Bash", { command: "curl http://127.0.0.1:9/" }],
