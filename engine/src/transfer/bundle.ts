@@ -90,6 +90,30 @@ function readSizeVarint(data: Buffer, at: number): { value: number; next: number
   }
 }
 
+/** Type, declared size and the offset where the zlib data starts (after a delta's base reference). */
+function readObjectHeader(buf: Buffer, at: number, end: number): { type: number; size: number; next: number } {
+  let p = at;
+  if (p >= end) throw malformed("pack is truncated");
+  let c = buf[p++]!;
+  const type = (c >> 4) & 7;
+  let size = c & 15;
+  let shift = 4;
+  while (c & 0x80) {
+    if (p >= end || shift > 42) throw malformed("bad object header");
+    c = buf[p++]!;
+    size += (c & 0x7f) * 2 ** shift;
+    shift += 7;
+  }
+  if (type === 6) {
+    do { if (p >= end) throw malformed("bad delta offset"); } while (buf[p++]! & 0x80);
+  } else if (type === 7) {
+    p += 20;
+  } else if (type < 1 || type > 4) {
+    throw malformed("unknown object type");
+  }
+  return { type, size, next: p };
+}
+
 /**
  * Walk the pack without trusting it: check the trailer checksum, and add up the size every object (and every
  * delta result) declares BEFORE inflating it, so a few KB of zlib or delta data cannot make us (or git) build
@@ -111,24 +135,9 @@ export function checkPack(buf: Buffer, offset: number, limits: Pick<TransferLimi
     if (declared > limits.maxExpandedBytes) throw new TransferError("BUNDLE_EXPANSION", `objects declare more than ${limits.maxExpandedBytes} bytes`);
   };
   for (let i = 0; i < count; i++) {
-    if (p >= end) throw malformed("pack is truncated");
-    let c = buf[p++]!;
-    const type = (c >> 4) & 7;
-    let size = c & 15;
-    let shift = 4;
-    while (c & 0x80) {
-      if (p >= end || shift > 42) throw malformed("bad object header");
-      c = buf[p++]!;
-      size += (c & 0x7f) * 2 ** shift;
-      shift += 7;
-    }
-    if (type === 6) {
-      do { if (p >= end) throw malformed("bad delta offset"); } while (buf[p++]! & 0x80);
-    } else if (type === 7) {
-      p += 20;
-    } else if (type < 1 || type > 4) {
-      throw malformed("unknown object type");
-    }
+    const h = readObjectHeader(buf, p, end);
+    const { type, size } = h;
+    p = h.next;
     addDeclared(size);
     let inflated: { buffer: Buffer; engine: { bytesWritten: number } };
     try {
