@@ -1,0 +1,144 @@
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AgentRunner, RunInput, RunResult } from "../adapters/agent/index.ts";
+import { WIP_CRASH_STEP, buildMessage } from "../checkpoint/index.ts";
+import type { CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
+import type { Handoff, Plan, Task } from "../contract/index.ts";
+import { resolveLimits } from "../contract/index.ts";
+import type { Project } from "../contract/index.ts";
+import { dirReader } from "../context/index.ts";
+import { freezeContract, initDossier } from "../dossier/index.ts";
+import { createProjectRepos, runGit } from "../git/index.ts";
+import type { ProjectGit } from "../git/index.ts";
+import { commitFiles } from "../git/test-helpers.ts";
+import { Store } from "../store/index.ts";
+import type { VerifyReport } from "../verify/index.ts";
+import type { PrepareResult, RunConfig, RunDeps, Workspace } from "./types.ts";
+import type { SwitchInfo } from "./switches.ts";
+
+export const KIT = fileURLToPath(new URL("../../../kit/", import.meta.url));
+export const SCHEMA = fileURLToPath(new URL("../../../spec/handoff.schema.json", import.meta.url));
+export const TASK_ID = "proj#1";
+export const REF = "refs/heads/kiln/proj-1";
+const NOW = new Date("2026-12-06T10:00:00Z");
+
+export const TASK: Task = {
+  task_id: TASK_ID, type: "feature", title: "T", objective: "O", acceptance_criteria: ["A one", "A two"],
+  verification: { required: ["V1"] }, readiness: "ready",
+};
+
+export function planWith(n: number): Plan {
+  const steps = Array.from({ length: n }, (_, i) => ({ id: `plan#${i + 1}`, title: `Step ${i + 1}`, description: "do it" }));
+  return {
+    task_id: TASK_ID, definition_of_done: "Done.", steps,
+    ac_map: [{ ac_index: 1, verification: "test", step_ids: [steps[0]!.id] }, { ac_index: 2, verification: "test", step_ids: [steps.at(-1)!.id] }],
+  };
+}
+
+export const PASS: VerifyReport = {
+  outcome: "passed", passed: true, sha: "", verifyId: "x", stage: "verify", exitCode: 0, oomKilled: false, reason: "verify exited 0",
+  evidence: { state: "valid", result: { passed: true, tiers: [{ tier: "V1", status: "pass" }] } } as VerifyReport["evidence"], vetoed: false,
+  briefResult: null, logTail: "", durationMs: 1, cleanupFailed: false,
+};
+export const FAIL: VerifyReport = {
+  ...PASS, outcome: "failed", passed: false, exitCode: 1, reason: "verify exited 1",
+  evidence: { state: "not_collected" }, briefResult: { passed: false, tiers: [{ tier: "V1", status: "fail", summary: "boom" }] },
+};
+
+export function handoffOf(input: RunInput, over: Partial<Handoff> = {}): Handoff {
+  return {
+    task_id: input.taskId, run_id: input.runId, stage: "implement", attempt: 1, agent: { runtime: "claude", model: "m" }, status: "partial",
+    summary: "did", completed_steps: [], next_steps: [], files_touched: [], decisions: [], dead_ends: [], notes: [], open_questions: [],
+    blocker: null, verify_ref: null, context_pointers: [], ...over,
+  };
+}
+
+export function resultOf(over: Partial<RunResult> & { handoff?: Handoff } = {}): RunResult {
+  return {
+    exitReason: "finished", events: [], eventCount: 1, invalidLines: { oversized: 0, invalidUtf8: 0, malformed: 0, truncated: 0 }, linesAfterFinal: 0,
+    retryEvents: 0, budgetEnforcement: "cli", exitCode: 0, signal: null, killed: false, exitConfirmed: true, stderrTail: "", warnings: [], durationMs: 5, ...over,
+  };
+}
+
+export type Script = (input: RunInput, n: number) => RunResult | Promise<RunResult>;
+
+export type Env = {
+  dir: string; home: string; git: ProjectGit; store: Store; base: string; deps: RunDeps;
+  calls: { prepare: string[]; agent: RunInput[]; checkpoints: CheckpointRequest[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
+  setSwitch(s: SwitchInfo | undefined): void;
+  /** What the fake `prepare` returns next (default ok). */
+  prepareResult: PrepareResult | undefined;
+  verifyScript: (sha: string, n: number) => VerifyReport | Promise<VerifyReport>;
+  script: Script;
+  /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
+  onPrepare: (() => void) | undefined;
+  pushStatus: "pushed" | "foreign";
+  startupReport: () => Awaited<ReturnType<RunDeps["startup"]>>;
+  close(): void;
+};
+
+export type Options = { steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
+
+function project(o: Options): Project {
+  return {
+    kiln: 1, id: "proj", repo: { path: "/x", base_branch: "main" },
+    commands: { setup: o.setup, setup_install: "make setup-install", setup_generate: "make setup-generate", verify: "scripts/verify" } as Project["commands"],
+    agents: { implement: { runtime: o.runtime ?? "claude", model: "model-x" } }, ...(o.limits === undefined ? {} : { limits: o.limits }),
+  };
+}
+
+/** A real engine.git, store and dossier; a fake workspace, agent and clock. The loop code under test is the real one. */
+export async function makeEnv(o: Options = {}): Promise<Env> {
+  const dir = mkdtempSync(join(tmpdir(), "kiln-run-"));
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  const git = await createProjectRepos(join(dir, "repos"));
+  const base = await commitFiles(git.engineGit, { "a.txt": "one\n" }, { branch: "main" });
+  const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => NOW });
+  const taskYaml = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
+  const { dossier } = initDossier(home, "proj", taskYaml);
+  freezeContract(dossier, planWith(o.steps ?? 5), "# contract\n");
+  const prj = project(o);
+  const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
+  const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
+  const e = {
+    dir, home, git, store, base, calls: { prepare: [], agent: [], checkpoints: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
+    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", close: () => store.close(),
+    setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
+    verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
+    startupReport: () => ({ outcomes: [], orphanSlots: [] }),
+  } as unknown as Env;
+  const workspace: Workspace = {
+    slot: { projectId: "proj", slotId: "s1" }, agentExec: () => { throw new Error("the fake agent does not use exec"); },
+    paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },
+    async prepare(i) {
+      e.calls.prepare.push(i.sha);
+      e.onPrepare?.();
+      return e.prepareResult ?? { ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] };
+    },
+    async checkpoint(req): Promise<CheckpointResult> {
+      e.calls.checkpoints.push(req);
+      const steps = req.handoff === null ? [WIP_CRASH_STEP] : req.handoff.completed_steps;
+      env.files[`f-${req.runId}`] = "x\n";
+      const head = await commitFiles(git.engineGit, env.files, { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
+      await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
+      const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const } : { status: "foreign" as const, remoteHead: null, state: { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null } };
+      return { head, assignedSha: req.assignedSha, reused: false, steps, restores: [], changed: [`f-${req.runId}`], push };
+    },
+    async verify(sha) {
+      e.calls.verify.push(sha);
+      return { ...(await e.verifyScript(sha, e.calls.verify.length)), sha };
+    },
+    async destroy() { e.calls.destroyed++; },
+  };
+  const agent = (): AgentRunner => ({ runtime: "claude", run: async (input) => { e.calls.agent.push(input); return await e.script(input, e.calls.agent.length); } });
+  e.deps = {
+    cfg, store, git, home, dossier, workspace, makeAgent: agent, hostSchemaPath: SCHEMA, agentEnv: { MODEL_KEY: "k-0123456789" },
+    baseReader: async () => undefined, kitReader: dirReader(join(KIT, "skills")), scanner: { modulePath: "/kit/scan.mjs", exportName: "scanText" },
+    activeSwitch: () => env.sw, sleep: async (ms) => { e.calls.sleeps.push(ms); }, now: () => 1_000_000, clock: () => NOW,
+    startup: async () => { e.calls.startup++; return e.startupReport(); }, tmpDir: join(dir, "tmp"),
+  };
+  return e;
+}
