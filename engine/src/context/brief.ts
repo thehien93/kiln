@@ -34,6 +34,8 @@ export type BriefInput = {
   lessons: readonly { path: string; text: string }[];
   /** `knowledge.index` of project.yaml. Every agent is told to read it: Claude with `--setting-sources user` loads no AGENTS.md. */
   knowledgeIndex: string | undefined;
+  /** K, from the same value the engine checks the plan against (`DEFAULT_STEPS_PER_RUN`). Rendered in item 1. */
+  stepsPerRun?: number;
   budgetTokens?: number;
 };
 
@@ -112,7 +114,7 @@ function prepare(input: BriefInput): { parts: Parts; report: Pick<BriefReport, "
     return { path: l.path, text: c.text };
   });
   const parts: Parts = {
-    runId: input.runId, stage: input.stage, attempt: input.attempt, baseSha: input.baseSha, skill: input.skill, index: input.knowledgeIndex,
+    runId: input.runId, stage: input.stage, attempt: input.attempt, baseSha: input.baseSha, skill: input.skill, index: input.knowledgeIndex, stepsPerRun: input.stepsPerRun,
     task: input.task, contractMd: input.contractMd, progress: input.progress, previousHandoffInvalid: input.previousHandoffInvalid === true,
     same: latest(input.stage), verdict: input.stage === "evaluate" ? null : latest("evaluate"),
     overview: verify?.overview ?? "", learned: learned.entries, verify: verify?.entries ?? [], lessons, pointers: p.pointers, truncated,

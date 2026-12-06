@@ -1,0 +1,91 @@
+import type { AgentRunner, ExecFn } from "../adapters/agent/index.ts";
+import type { CheckpointRequest, CheckpointResult, RecoveryReport } from "../checkpoint/index.ts";
+import type { ResolvedLimits, Project, Task } from "../contract/index.ts";
+import type { BaseReader } from "../context/index.ts";
+import type { Dossier } from "../dossier/index.ts";
+import type { ProjectGit } from "../git/index.ts";
+import type { Store } from "../store/index.ts";
+import type { VerifyReport } from "../verify/index.ts";
+import type { SwitchInfo } from "./switches.ts";
+
+/** What `kiln run` ended with. `done` means every plan step is done and the head passed verify (a person reviews the branch). */
+export type EndStatus = "done" | "blocked" | "paused" | "plan_unavailable";
+
+export type TaskEnd = {
+  status: EndStatus;
+  /** Stable machine reason: `max_runs`, `max_attempts`, `max_infra_retries`, `budget`, `env_error`, `policy`, ... */
+  reason: string;
+  detail: string;
+};
+
+export type RunConfig = {
+  project: Project;
+  task: Task;
+  limits: ResolvedLimits;
+  /** The SHA of the base branch the task starts from, and the one skills and project.yaml are read at (P10). */
+  baseSha: string;
+  /** `refs/heads/kiln/<name>` in engine.git, and the remote branch pushed. */
+  ref: string;
+  /** The remote the branch is pushed to (a path or https URL). */
+  remoteUrl: string;
+  /** Steps one run may finish (K): the brief says it and the plan was checked against it. */
+  stepsPerRun: number;
+  /** Where Kiln's own kit lives (skills, scanner). */
+  kitDir: string;
+};
+
+export type PrepareInput = {
+  /** The commit to check out: the task branch head, or the base SHA for the first run. */
+  sha: string;
+  base: string;
+  role: "implement";
+  runtime: "claude" | "codex";
+  /** `commands.setup`, run before spawn (spec 7.4 rule 2b). */
+  setup: string | undefined;
+};
+
+export type PrepareResult =
+  | { ok: true; steps: string[]; restored: string[] }
+  | { ok: false; kind: "setup_failed" | "guardrail"; detail: string; steps: string[] };
+
+/** Everything that touches the slot's containers, for one task. A fake replaces it in unit tests. */
+export interface Workspace {
+  /** Start the runner (verify leaves it stopped), clone at `sha`, then rule 2 steps a to f of spec 7.4. */
+  prepare(input: PrepareInput): Promise<PrepareResult>;
+  /** The slot this task runs in (named in the assignment record, so recovery after a crash can find it). */
+  readonly slot: { projectId: string; slotId: string };
+  /** Starts the agent CLI in the runner. */
+  readonly agentExec: ExecFn;
+  /** Where the agent finds the settings file and handoff schema inside the runner. */
+  readonly paths: { cwd: string; settings: string; schema: string; home: string; codexHome: string };
+  checkpoint(req: CheckpointRequest): Promise<CheckpointResult>;
+  verify(sha: string, verifyId: string): Promise<VerifyReport>;
+  destroy(): Promise<void>;
+}
+
+export type RunDeps = {
+  cfg: RunConfig;
+  store: Store;
+  git: ProjectGit;
+  home: string;
+  dossier: Dossier;
+  workspace: Workspace;
+  /** Builds the agent runner on the transport the loop gives it (the workspace's exec, tapped to record the stream). */
+  makeAgent: (exec: ExecFn) => AgentRunner;
+  /** Absolute path of the handoff schema on the host (Claude reads it there). */
+  hostSchemaPath: string;
+  /** Explicit env of the agent process (the model key). Never `process.env`. */
+  agentEnv: Readonly<Record<string, string>>;
+  baseReader: BaseReader;
+  kitReader: BaseReader;
+  scanner: { modulePath: string; exportName: string; allow?: unknown };
+  /** Spec 7.2: a set switch stops the next spawn. */
+  activeSwitch: () => SwitchInfo | undefined;
+  sleep: (ms: number) => Promise<void>;
+  /** Milliseconds, monotonic enough for deadlines. */
+  now: () => number;
+  clock: () => Date;
+  /** Engine start: sweepQuarantine, then recoverCrashedRuns (owner notes on PR #67 and #71). */
+  startup: () => Promise<RecoveryReport>;
+  tmpDir: string;
+};

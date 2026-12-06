@@ -1,0 +1,150 @@
+import type { RunResult } from "../adapters/agent/index.ts";
+import { buildCrashHandoff, diffStat, eventTail, journalTail, recordAssignment, storeCrashHandoff } from "../checkpoint/index.ts";
+import type { Assignment, CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
+import type { Handoff } from "../contract/index.ts";
+import { newlyDone, storeHandoff } from "../dossier/index.ts";
+import type { Progress } from "../dossier/index.ts";
+import type { PushResult } from "../publish/index.ts";
+import type { Run } from "../store/index.ts";
+import { StoreError } from "../store/index.ts";
+import { runAgent } from "./agent.ts";
+import { briefFor } from "./brief.ts";
+import { actionFor } from "./classify.ts";
+import { COST_EVENT } from "./limits.ts";
+import { classifyError, closeRun, recordEnd } from "./state.ts";
+import { countInfra, isComplete, progressAt, verifyCommit } from "./steps.ts";
+import type { RunDeps, TaskEnd } from "./types.ts";
+
+const RESULT_EVENT = "run.result";
+const label = (seq: number): string => `r-${String(seq).padStart(4, "0")}`;
+const block = (d: RunDeps, reason: string, detail: string): TaskEnd => recordEnd(d.store, d.cfg.task.task_id, { status: "blocked", reason, detail: detail.slice(0, 1000) });
+
+function previousHandoffInvalid(d: RunDeps): boolean {
+  const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === RESULT_EVENT).at(-1);
+  return last !== undefined && (last.payload as { handoffValid: boolean }).handoffValid === false;
+}
+
+/** Steps a to e of spec 7.4 rule 2 (the workspace port), then the second look at the kill switch just before the spawn. */
+async function prepareRun(d: RunDeps, head: string): Promise<TaskEnd | undefined> {
+  const { project, baseSha } = d.cfg;
+  const r = await d.workspace.prepare({ sha: head, base: baseSha, role: "implement", runtime: project.agents.implement.runtime, setup: project.commands.setup });
+  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
+  if (!r.ok) return block(d, r.kind === "setup_failed" ? "setup_failed" : "policy", r.detail);
+  const sw = d.activeSwitch();
+  return sw === undefined ? undefined : { status: "paused", reason: "kill_switch", detail: `${sw.name} set by ${sw.source} at ${sw.at}` };
+}
+
+function keepHandoff(d: RunDeps, run: Run, runLabel: string, result: RunResult): Handoff | null {
+  const text = result.handoff !== undefined ? JSON.stringify(result.handoff) : result.rawHandoff;
+  if (text === undefined) return null;
+  const stored = storeHandoff(d.dossier, text, { runId: runLabel });
+  if (!stored.valid) return null;
+  d.store.recordHandoff({ taskId: d.cfg.task.task_id, number: stored.number, runId: run.id, path: stored.path, checksum: stored.checksum });
+  return stored.handoff;
+}
+
+function pushProblem(push: PushResult): string | undefined {
+  return push.status === "foreign" || push.status === "missing" || push.status === "lease_failed"
+    ? `the push of the task branch ended as ${push.status}: someone else moved the branch, a person must decide`
+    : undefined;
+}
+
+type Settled = { cp: CheckpointResult; handoff: Handoff | null };
+
+async function checkpoint(d: RunDeps, run: Run, runLabel: string, head: string, handoff: Handoff | null): Promise<CheckpointResult> {
+  const req: CheckpointRequest = {
+    project: d.cfg.project.id, taskId: d.cfg.task.task_id, runId: runLabel, storeRunId: run.id, role: "implement", assignedSha: head, ref: d.cfg.ref,
+    handoff, push: { remoteUrl: d.cfg.remoteUrl, base: d.cfg.baseSha, scanner: d.scanner },
+  };
+  return await d.workspace.checkpoint(req);
+}
+
+async function crashHandoff(d: RunDeps, run: Run, a: Assignment, result: RunResult, cp: CheckpointResult): Promise<void> {
+  const reason = `${result.exitReason}${result.detail === undefined ? "" : `: ${result.detail}`}`;
+  const facts = {
+    taskId: d.cfg.task.task_id, assignment: a, reason, diffStat: await diffStat(d.git.engineGit, a.assignedSha, cp.head), changed: cp.changed,
+    journal: journalTail(d.dossier), verify: null, eventTail: eventTail(d.store, d.cfg.task.task_id, run.id), restores: cp.restores,
+    secrets: Object.values(d.agentEnv),
+  };
+  storeCrashHandoff(d.store, d.dossier, buildCrashHandoff(facts), run.id);
+}
+
+/** After a finished run: blocked and replan stop the task (owner decision on PR #56); done and partial are checked by verify and progress. */
+async function afterFinished(d: RunDeps, runLabel: string, prog: Progress, handoff: Handoff, head: string): Promise<TaskEnd | undefined> {
+  if (handoff.status === "blocked") return block(d, "handoff_blocked", handoff.blocker ?? handoff.summary);
+  if (handoff.status === "replan") return block(d, "replan", `the agent asks for a new plan: ${handoff.blocker ?? handoff.summary}`);
+  const end = await verifyCommit(d, head, runLabel);
+  if (end !== undefined) return recordEnd(d.store, d.cfg.task.task_id, end);
+  const next = await progressAt(d, head);
+  // Spec 4.2: a partial run with no new done step is an attempt. So is a "done" the engine cannot confirm.
+  if (!isComplete(next, head) && newlyDone(prog, next).length === 0) d.store.incrementCounter(d.cfg.task.task_id, "attempts");
+  return undefined;
+}
+
+async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: Progress, result: RunResult): Promise<TaskEnd | undefined> {
+  const id = d.cfg.task.task_id;
+  const runLabel = a.runLabel;
+  if (result.costUsd !== undefined) d.store.appendEvent({ taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: result.costUsd } });
+  const action = actionFor(result.exitReason);
+  if (action === "env") {
+    closeRun(d.store, run.id, result.exitReason);
+    return block(d, "env_error", `${result.exitReason}: ${result.detail ?? ""} (not retried: fix the environment)`);
+  }
+  const handoff = keepHandoff(d, run, runLabel, result);
+  d.store.appendEvent({ taskId: id, runId: run.id, type: RESULT_EVENT, payload: { label: runLabel, exitReason: result.exitReason, handoffValid: handoff !== null } });
+  const cp = await checkpoint(d, run, runLabel, head, handoff);
+  const stop = pushProblem(cp.push);
+  if (stop !== undefined) {
+    closeRun(d.store, run.id, "push_" + cp.push.status);
+    return block(d, `push_${cp.push.status}`, stop);
+  }
+  if (handoff === null) await crashHandoff(d, run, a, result, cp);
+  closeRun(d.store, run.id, result.exitReason);
+  if (action === "infra") return void (await countInfra(d, `agent run ${runLabel}: ${result.exitReason}`));
+  if (action === "attempt") return void d.store.incrementCounter(id, "attempts");
+  if (action === "policy") return block(d, "budget", `${result.exitReason}: ${result.detail ?? ""}`);
+  return await afterFinished(d, runLabel, prog, handoff!, cp.head);
+}
+
+async function execute(d: RunDeps, run: Run, head: string, prog: Progress, startedAt: number): Promise<TaskEnd | undefined> {
+  const t = d.store.getTask(d.cfg.task.task_id)!;
+  const runLabel = label(run.seq);
+  const a: Assignment = {
+    projectId: d.workspace.slot.projectId, slotId: d.workspace.slot.slotId, runLabel, role: "implement", attempt: t.attempts + 1,
+    agent: d.cfg.project.agents.implement, assignedSha: head, ref: d.cfg.ref,
+  };
+  recordAssignment(d.store, t.id, run.id, a);
+  const brief = await briefFor(d, { label: runLabel, attempt: a.attempt, previousHandoffInvalid: previousHandoffInvalid(d) }, prog);
+  const result = await runAgent(d, { runId: run.id, label: runLabel, brief, startedAt });
+  return await settle(d, run, a, head, prog, result);
+}
+
+function reserve(d: RunDeps): Run | TaskEnd {
+  try {
+    return d.store.reserveRun(d.cfg.task.task_id, "implement");
+  } catch (e) {
+    if (e instanceof StoreError && e.code === "MAX_RUNS_EXCEEDED") return block(d, "max_runs", e.message);
+    throw e;
+  }
+}
+
+/** One run of the loop: prepare the workspace, reserve the run, spawn, checkpoint, verify, count. Undefined: go on. */
+export async function performRun(d: RunDeps, head: string, prog: Progress): Promise<TaskEnd | undefined> {
+  const startedAt = d.now();
+  let run: Run | undefined;
+  try {
+    const stop = await prepareRun(d, head);
+    if (stop !== undefined) return stop;
+    const reserved = reserve(d);
+    if ("status" in reserved) return reserved;
+    run = reserved;
+    return await execute(d, run, head, prog, startedAt);
+  } catch (e) {
+    const f = classifyError(e);
+    if (run !== undefined) closeRun(d.store, run.id, `error-${f.kind}`);
+    if (f.kind === "bug") throw e;
+    if (f.kind === "policy") return block(d, "policy", f.message);
+    await countInfra(d, f.message);
+    return undefined;
+  }
+}
