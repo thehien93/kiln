@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ContractError, loadHandoff, loadPlan, loadProject, loadTask, loadVerifyResult } from "./index.ts";
 import type { Handoff, Plan } from "./index.ts";
+import { openSlot } from "../workspace/index.ts";
 
 const spec = readFileSync(new URL("../../../docs/specs/2026-11-30-kiln-design.md", import.meta.url), "utf8");
 
@@ -52,6 +53,26 @@ test("spec 5.2 handoff example validates once its placeholders are filled in", (
   const { handoff: h } = loadHandoff(raw);
   assert.equal(h.blocker, null);
   assert.equal(h.stage, "implement");
+});
+
+test("project.yaml: id follows the workspace slot id rule, so '.' and '_' are rejected at load", () => {
+  for (const bad of ["my.project", "my_project", "My-Project", "-lead", "a".repeat(42), "a b"]) {
+    const err = throwsContract(() => loadProject(withProject((y) => y.replace(/^id: .*$/m, `id: "${bad}"`))), "schema_invalid", "/id");
+    assert.ok(err.issues.some((i) => i.path.includes("/id") && /pattern/.test(i.message)), JSON.stringify(err.issues));
+  }
+  for (const good of ["wedding-invite", "a", "a".repeat(41), "0x-1"]) {
+    assert.equal(loadProject(withProject((y) => y.replace(/^id: .*$/m, `id: "${good}"`))).id, good);
+  }
+});
+
+test("project.yaml: id pattern accepts exactly what the workspace accepts as a project id", () => {
+  for (const id of ["wedding-invite", "a", "a".repeat(41), "a".repeat(42), "my.project", "my_project", "A", "-a", "a-"]) {
+    let schemaOk = true;
+    try { loadProject(withProject((y) => y.replace(/^id: .*$/m, `id: "${id}"`))); } catch { schemaOk = false; }
+    let slotOk = true;
+    try { openSlot(id, "s1"); } catch { slotOk = false; }
+    assert.equal(schemaOk, slotOk, `id ${JSON.stringify(id)}: contract=${schemaOk} workspace=${slotOk}`);
+  }
 });
 
 test("project.yaml: setup_install and setup_generate are required", () => {

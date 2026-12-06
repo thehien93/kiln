@@ -9,7 +9,7 @@ ARG PNPM_VERSION=10.30.0
 
 # No curl, ping or iproute2: nothing in the image needs a raw socket (spike: keep --cap-drop ALL).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates procps \
+ && apt-get install -y --no-install-recommends git ca-certificates procps make=4.3-4.1 \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g --no-fund --no-audit \
       @anthropic-ai/claude-code@${CLAUDE_VERSION} \
