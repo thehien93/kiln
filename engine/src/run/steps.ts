@@ -23,10 +23,14 @@ export async function countInfra(d: RunDeps, why: string): Promise<void> {
   await d.sleep(backoffMs(t.infra));
 }
 
+/** Engine-wide unique (the claim is per slot, and `cleanupVerify` matches by label): a hash of the task id, the sha and every counter that moves between two tries. */
+export function verifyId(taskId: string, sha: string, counters: { runs: number; infra: number; attempts: number }): string {
+  const h = createHash("sha256").update(taskId).digest("hex").slice(0, 10);
+  return `v${h}-${sha.slice(0, 8)}-${counters.runs}-${counters.infra}-${counters.attempts}`;
+}
+
 function verifyIdFor(d: RunDeps, sha: string): string {
-  const t = d.store.getTask(d.cfg.task.task_id)!;
-  const h = createHash("sha256").update(t.id).digest("hex").slice(0, 10);
-  return `v${h}-${sha.slice(0, 8)}-${t.runs}-${t.infra}-${t.attempts}`;
+  return verifyId(d.cfg.task.task_id, sha, d.store.getTask(d.cfg.task.task_id)!);
 }
 
 /**

@@ -19,6 +19,11 @@ function begin(d: RunDeps): TaskEnd | undefined {
 
 async function startup(d: RunDeps): Promise<TaskEnd | undefined> {
   const report = await d.startup();
+  // Spec 4.2: a crash while RUNNING is infra+1. Each run that recovery closed as crashed counts once.
+  for (const o of report.outcomes) {
+    if (o.taskId !== d.cfg.task.task_id || !["checkpointed", "already-checkpointed", "lost"].includes(o.action)) continue;
+    if (d.store.getTask(o.taskId) !== undefined) await countInfra(d, `run ${o.runId} was recovered after an engine crash (${o.action})`);
+  }
   const bad = report.outcomes.filter((o) => o.action === "failed");
   if (bad.length === 0) return undefined;
   const what = bad.map((o) => `${o.taskId} run ${o.runId}: ${classifyError(o.error).message}`).join("; ");

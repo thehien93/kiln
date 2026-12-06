@@ -85,12 +85,14 @@ async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: P
   const id = d.cfg.task.task_id;
   const runLabel = a.runLabel;
   if (result.costUsd !== undefined) d.store.appendEvent({ taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: result.costUsd } });
-  const action = actionFor(result.exitReason);
-  if (action === "env") {
+  const decided = actionFor(result.exitReason);
+  if (decided === "env") {
     closeRun(d.store, run.id, result.exitReason);
     return block(d, "env_error", `${result.exitReason}: ${result.detail ?? ""} (not retried: fix the environment)`);
   }
   const handoff = keepHandoff(d, run, runLabel, result);
+  // Finished, but no handoff the dossier accepts: output_invalid, one attempt, like the adapter's own reason.
+  const action = decided === "finished" && handoff === null ? "attempt" : decided;
   d.store.appendEvent({ taskId: id, runId: run.id, type: RESULT_EVENT, payload: { label: runLabel, exitReason: result.exitReason, handoffValid: handoff !== null } });
   const cp = await checkpoint(d, run, runLabel, head, handoff);
   const stop = pushProblem(cp.push);

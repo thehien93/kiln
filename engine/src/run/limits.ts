@@ -17,7 +17,11 @@ export function limitEnd(store: Pick<Store, "getTask" | "listEvents">, cfg: RunC
   const t = store.getTask(taskId);
   if (t === undefined) throw new Error(`task ${taskId} is not in the store`);
   if (t.attempts >= cfg.limits.max_attempts) return blocked("max_attempts", `${t.attempts} of ${cfg.limits.max_attempts} attempts used`);
-  if (t.infra >= cfg.limits.max_infra_retries) return blocked("max_infra_retries", `${t.infra} of ${cfg.limits.max_infra_retries} infrastructure retries used`);
+  if (t.infra >= cfg.limits.max_infra_retries) {
+    const last = store.listEvents(taskId).filter((e) => e.type === "run.infra").at(-1);
+    const why = last === undefined ? "unknown" : String((last.payload as { why?: unknown }).why ?? "unknown");
+    return blocked("max_infra_retries", `${t.infra} of ${cfg.limits.max_infra_retries} infrastructure retries used; last: ${why}`);
+  }
   const spent = spentUsd(store, taskId);
   if (spent >= cfg.limits.task_budget_usd) return blocked("budget", `spent ${spent.toFixed(4)} of ${cfg.limits.task_budget_usd} USD`);
   return undefined;

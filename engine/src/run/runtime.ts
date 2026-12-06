@@ -111,6 +111,10 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const runtime = cfg.project.agents.implement.runtime;
   const key = o.env[KEY_NAME[runtime]];
   if (key === undefined || key === "") throw new Error(`set ${KEY_NAME[runtime]}: the ${runtime} agent needs a spend-limited model key`);
+  // Codex has no budget flag. task_budget_usd is a hard control (spec 7.2), so without prices to compute the cost from tokens, refuse.
+  if (runtime === "codex" && o.codexPricing === undefined) {
+    throw new Error("the codex agent cannot be limited by --max-budget-usd, and task_budget_usd needs a cost: pass --codex-pricing <file> (inputPerMTok, cachedInputPerMTok, outputPerMTok)");
+  }
   const tmpDir = join(o.home, "tmp");
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   const store = Store.open(join(o.home, "kiln.sqlite"), { clock });
