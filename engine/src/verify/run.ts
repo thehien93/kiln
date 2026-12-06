@@ -4,7 +4,7 @@ import { assertSha } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DEFAULT_LIMITS, checkLimits } from "../workspace/index.ts";
 import type { Limits, Slot } from "../workspace/index.ts";
-import { assertIdFree, cleanupCtx } from "./docker-run.ts";
+import { claimId, cleanupCtx } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 import { readEvidence } from "./evidence.ts";
 import type { Evidence } from "./evidence.ts";
@@ -183,6 +183,8 @@ function vetoExitZero(v: Verdict, evidence: Evidence): Verdict & { vetoed: boole
  * infrastructure failed (docker, image, container start): that says nothing about the head. Rejects with
  * VerifyInputError / INVALID_SPEC for a bad argument, before anything is created. Everything the run
  * created carries kiln.verify=<verifyId> and the slot labels, and is removed before this returns.
+ *
+ * Known limits (details in index.ts): the checkout volume has no size quota, and the export tar is held in memory.
  */
 export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
   const p = plan(o);
@@ -197,8 +199,8 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
   const bin = o.slot.runner.bin;
   const ctx: RunCtx = { id: p.id, slot: o.slot, bin, image: "", limits: o.limits, made: { containers: [], volumes: [] } };
   try {
-    await step(p.id, "check-id", () => assertIdFree(ctx));
     ctx.image = o.image ?? (await step(p.id, "image", () => ensureVerifyImage({ bin, labels: o.labels })));
+    await step(p.id, "claim-id", () => claimId(ctx));
     const result = await runSteps(ctx, o, p, exported, started);
     return { ...result, cleanupFailed: !(await cleanupCtx(ctx)) };
   } catch (e) {

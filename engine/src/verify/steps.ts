@@ -93,6 +93,7 @@ export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<strin
   const r = await runMain(ctx, c, 120_000);
   await removeContainer(ctx, c);
   if (!r.timedOut && r.exitCode === 3) return `the install left a tree in writable_paths that cannot be emptied: ${r.logTail.trim().slice(-300)}`;
+  if (!r.timedOut && r.exitCode === 4) throw new Error(`preparing writable paths hit a host I/O error (infrastructure, not the head): ${r.logTail.trim().slice(-300)}`);
   if (r.timedOut || r.exitCode !== 0) throw new Error(`preparing writable paths failed (exit ${r.exitCode}): ${r.logTail.slice(-300)}`);
   return undefined;
 }
