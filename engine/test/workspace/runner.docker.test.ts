@@ -128,15 +128,28 @@ describe("one slot, read-only checks", () => {
   });
 
   test("the key is not in the process arguments of the host while the slot exists and commands run", async () => {
+    // The exec stays alive until enough host samples exist, so a loaded machine (slow `ps`) cannot starve the
+    // sampling: the sample count is a condition, not a function of how long the exec happened to run.
+    const MIN_SAMPLES = 6;
+    const marker = "kiln-ps-canary-wait";
+    const stop = "/tmp/kiln-ps-done";
     const seen: string[] = [];
-    const poll = setInterval(() => { void run("ps", ["-axww", "-o", "args"], { maxBuffer: 16 * 1024 * 1024 }).then((r) => seen.push(r.stdout)); }, 50);
-    await execInContainer(slot.runner, { args: ["sleep", "1"], env: { ANOTHER_KEY: "sk-exec-CANARY-9999" } });
-    clearInterval(poll);
-    await new Promise((r) => setTimeout(r, 200));
-    assert.ok(seen.length > 5);
+    const running = execInContainer(slot.runner, {
+      args: ["sh", "-c", `until [ -e ${stop} ]; do sleep 0.2; done # ${marker}`],
+      env: { ANOTHER_KEY: "sk-exec-CANARY-9999" },
+      timeoutMs: 120_000,
+    });
+    const deadline = Date.now() + 90_000;
+    while (seen.length < MIN_SAMPLES && Date.now() < deadline) {
+      seen.push((await run("ps", ["-axww", "-o", "args"], { maxBuffer: 16 * 1024 * 1024 })).stdout);
+    }
+    await sh(slot, `touch ${stop}`);
+    const result = await running;
+    assert.equal(result.timedOut, false);
+    assert.ok(seen.length >= MIN_SAMPLES, `only ${seen.length} host samples`);
     const all = seen.join("\n");
     assert.ok(!all.includes(KEY) && !all.includes("sk-exec-CANARY-9999"));
-    assert.ok(all.includes("sleep 1"), "control: the poll does see exec arguments");
+    assert.ok(all.includes(marker), "control: the poll does see exec arguments");
   });
 });
 
