@@ -36,6 +36,8 @@ export type DockerWorkspaceOptions = {
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
+  /** Test seam: the docker-backed functions. Default: the real ones. */
+  api?: Partial<{ createSlot: typeof createSlot; destroySlot: typeof destroySlot; verifyHead: typeof verifyHead }>;
 };
 
 /** The branch name in the workspace: the ref without `refs/heads/`. */
@@ -60,22 +62,19 @@ function port(slot: Slot): PrespawnPort {
 export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
   const { cfg, git } = o;
   const projectId = cfg.project.id;
+  const api = { createSlot, destroySlot, verifyHead, ...o.api };
   let slot: Slot | undefined;
   let guard: GlobSet | undefined;
-  const need = (): Slot => {
-    if (slot === undefined) throw new Error("the slot does not exist yet");
-    return slot;
-  };
   const ensure = async (): Promise<Slot> => {
     if (slot !== undefined) return slot;
-    await destroySlot(projectId, o.slotId);
-    slot = await createSlot({
+    await api.destroySlot(projectId, o.slotId);
+    slot = await api.createSlot({
       projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }),
     });
     return slot;
   };
-  const agentExec: ExecFn = (req) => containerExec(need().runner)(req);
+  const agentExec: ExecFn = async (req) => containerExec(await ensure().then((s) => s.runner))(req);
   return {
     slot: { projectId, slotId: o.slotId },
     agentExec,
@@ -92,18 +91,18 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
       });
     },
     async checkpoint(req: CheckpointRequest): Promise<CheckpointResult> {
-      return await checkpointRun({ project: git, store: o.store, runner: need().runner, clock: o.clock, tmpDir: o.tmpDir }, req);
+      return await checkpointRun({ project: git, store: o.store, runner: (await ensure()).runner, clock: o.clock, tmpDir: o.tmpDir }, req);
     },
     async verify(sha: string, verifyId: string): Promise<VerifyReport> {
       const { commands, workspace } = cfg.project;
-      return await verifyHead({
-        slot: need(), project: git, sha, verifyId, commands: { setupInstall: commands.setup_install, verify: commands.verify },
+      return await api.verifyHead({
+        slot: await ensure(), project: git, sha, verifyId, commands: { setupInstall: commands.setup_install, verify: commands.verify },
         writablePaths: workspace?.writable_paths ?? [], ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
         ...(o.labels === undefined ? {} : { labels: o.labels }),
       });
     },
     async destroy() {
-      if (slot !== undefined) await destroySlot(projectId, o.slotId);
+      if (slot !== undefined) await api.destroySlot(projectId, o.slotId);
       slot = undefined;
     },
   };
