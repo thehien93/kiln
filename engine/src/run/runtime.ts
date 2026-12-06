@@ -1,0 +1,142 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createClaudeRunner, createCodexRunner } from "../adapters/agent/index.ts";
+import type { AgentRunner, CodexPricing, ExecFn } from "../adapters/agent/index.ts";
+import { recoverCrashedRuns } from "../checkpoint/index.ts";
+import { loadProject, loadTask, resolveLimits, schemaPath } from "../contract/index.ts";
+import type { Project } from "../contract/index.ts";
+import { DEFAULT_STEPS_PER_RUN, dirReader, gitBaseReader } from "../context/index.ts";
+import { initDossier } from "../dossier/index.ts";
+import { createProjectRepos, fetchBase } from "../git/index.ts";
+import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
+import { createTokenProvider } from "../publish/index.ts";
+import type { TokenProvider } from "../publish/index.ts";
+import { Store } from "../store/index.ts";
+import { sweepQuarantine } from "../transfer/index.ts";
+import { dockerWorkspace } from "./docker-workspace.ts";
+import { freezePlan } from "./plan.ts";
+import { activeSwitch } from "./switches.ts";
+import type { RunConfig, RunDeps } from "./types.ts";
+
+export type RuntimeOptions = {
+  taskFile: string;
+  /** Where the product repo is fetched from: a path or an https URL. */
+  repo: string;
+  baseBranch: string;
+  home: string;
+  planFile?: string;
+  /** Names and values the engine may read (the model key, GitHub App settings). Never the whole process env. */
+  env: Readonly<Record<string, string | undefined>>;
+  allow?: readonly string[];
+  codexPricing?: CodexPricing;
+  slotId?: string;
+  labels?: Readonly<Record<string, string>>;
+  image?: string;
+  verifyImage?: string;
+  kitDir?: string;
+  clock?: () => Date;
+};
+
+export type Runtime = { deps: RunDeps; close(): void };
+
+const KEY_NAME = { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY" } as const;
+const API_HOST = { claude: "api.anthropic.com:443", codex: "api.openai.com:443" } as const;
+
+/** Where branches are pushed: the project's `repo.remote` as a URL, else the place the repo was fetched from. */
+export function remoteUrlOf(project: Project, repo: string): string {
+  const r = project.repo.remote;
+  if (r === undefined) return repo;
+  if (r.startsWith("/") || r.startsWith("file://") || r.startsWith("https://")) return r;
+  if (/^github\.com\/[\w.-]+\/[\w.-]+$/.test(r)) return `https://${r.replace(/\.git$/, "")}.git`;
+  throw new Error(`repo.remote ${JSON.stringify(r.slice(0, 80))} is not a path, an https URL or github.com/<owner>/<name>`);
+}
+
+function tokenProviderFor(env: RuntimeOptions["env"], remote: string, clock: () => Date): TokenProvider | undefined {
+  const [appId, keyFile, installationId] = [env["KILN_GITHUB_APP_ID"], env["KILN_GITHUB_APP_KEY_FILE"], env["KILN_GITHUB_INSTALLATION_ID"]];
+  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(remote);
+  if (m === null) return undefined;
+  if (appId === undefined || keyFile === undefined || installationId === undefined) {
+    throw new Error("the remote is on GitHub: set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE and KILN_GITHUB_INSTALLATION_ID");
+  }
+  return createTokenProvider({ appId, installationId, privateKey: readFileSync(keyFile, "utf8"), repository: m[1]!, clock });
+}
+
+function agentFactory(project: Project, pricing: CodexPricing | undefined): (exec: ExecFn) => AgentRunner {
+  const spec = project.agents.implement;
+  if (spec.runtime === "claude") return (exec) => createClaudeRunner({ exec });
+  // The container is the sandbox for Codex (spec 7.2); without prices its spend is bounded by the timeout only.
+  return (exec) => createCodexRunner({ exec, sandbox: "danger-full-access", budget: pricing === undefined ? { kind: "unenforced" } : { kind: "usage-pricing", pricing } });
+}
+
+async function config(o: RuntimeOptions, baseSha: string, reader: Awaited<ReturnType<typeof gitBaseReader>>, taskYaml: string): Promise<RunConfig> {
+  const task = loadTask(taskYaml);
+  const text = await reader(".kiln/project.yaml");
+  if (text === undefined) throw new Error(`.kiln/project.yaml does not exist at ${o.baseBranch} (${baseSha.slice(0, 8)})`);
+  const project = loadProject(text, { guardrailGlobs: await loadGuardrailPaths(o.kitDir ?? KIT_DIR) });
+  if (project.repo.base_branch !== o.baseBranch) throw new Error(`project.yaml says base_branch ${project.repo.base_branch}, the run was given ${o.baseBranch}`);
+  if (!task.task_id.startsWith(`${project.id}#`)) throw new Error(`task_id ${task.task_id} must start with the project id and #: ${project.id}#`);
+  const name = task.task_id.replace(/[^A-Za-z0-9._-]/g, "-");
+  return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/kiln/${name}`, remoteUrl: remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
+}
+
+/** Repos, base SHA, and the project and task read at it. */
+async function load(o: RuntimeOptions) {
+  mkdirSync(o.home, { recursive: true, mode: 0o700 });
+  const taskYaml = readFileSync(o.taskFile, "utf8");
+  const projectId = loadTask(taskYaml).task_id.split("#")[0]!;
+  const git = await createProjectRepos(join(o.home, "projects", projectId, "repos"));
+  const baseSha = await fetchBase(git, { url: o.repo, base: o.baseBranch });
+  const baseReader = await gitBaseReader(git.engineGit, baseSha);
+  return { git, baseSha, baseReader, taskYaml, cfg: await config(o, baseSha, baseReader, taskYaml) };
+}
+
+/** The scanner is Kiln's own copy in `kit/`, never a file of the product repo; its allow list is read at base. */
+async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof gitBaseReader>>): Promise<RunDeps["scanner"]> {
+  const raw = await baseReader(".kiln/secret-allow.json");
+  const allow = raw === undefined ? [] : (JSON.parse(raw) as { allow?: unknown }).allow ?? [];
+  return { modulePath: join(kitDir, "templates/.kiln/lib/secret-scan.mjs"), exportName: "scanText", allow };
+}
+
+/** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
+export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
+  const clock = o.clock ?? (() => new Date());
+  const kitDir = o.kitDir ?? KIT_DIR;
+  const { git, baseSha, baseReader, cfg, taskYaml } = await load(o);
+  const { dossier } = initDossier(o.home, cfg.project.id, taskYaml);
+  if (o.planFile !== undefined) {
+    const r = freezePlan(dossier, cfg.task, readFileSync(o.planFile), cfg.limits, cfg.stepsPerRun);
+    if (!r.ok) throw new Error(`the plan was refused: ${r.rejections.map((x) => x.message).join(" ")}`);
+  }
+  const runtime = cfg.project.agents.implement.runtime;
+  const key = o.env[KEY_NAME[runtime]];
+  if (key === undefined || key === "") throw new Error(`set ${KEY_NAME[runtime]}: the ${runtime} agent needs a spend-limited model key`);
+  // Codex has no budget flag. task_budget_usd is a hard control (spec 7.2), so without prices to compute the cost from tokens, refuse.
+  if (runtime === "codex" && o.codexPricing === undefined) {
+    throw new Error("the codex agent cannot be limited by --max-budget-usd, and task_budget_usd needs a cost: pass --codex-pricing <file> (inputPerMTok, cachedInputPerMTok, outputPerMTok)");
+  }
+  const tmpDir = join(o.home, "tmp");
+  mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+  const store = Store.open(join(o.home, "kiln.sqlite"), { clock });
+  const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
+  const scanner = await scannerFor(kitDir, baseReader);
+  const workspace = dockerWorkspace({
+    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
+  });
+  const agentEnv = { [KEY_NAME[runtime]]: key };
+  const deps: RunDeps = {
+    cfg, store, git, home: o.home, dossier, workspace, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")),
+    agentEnv, baseReader, kitReader: dirReader(join(kitDir, "skills")), scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }),
+    activeSwitch: () => activeSwitch(o.home, cfg.project.id), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
+    startup: async () => {
+      await sweepQuarantine(git, { tmpDir });
+      return await recoverCrashedRuns({
+        project: git, store, clock, tmpDir, home: o.home, secrets: Object.values(agentEnv),
+        pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
+        ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
+      });
+    },
+  };
+  return { deps, close: () => store.close() };
+}
