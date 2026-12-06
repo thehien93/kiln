@@ -26,8 +26,8 @@ function previousHandoffInvalid(d: RunDeps): boolean {
 
 /** Steps a to e of spec 7.4 rule 2 (the workspace port), then the second look at the kill switch just before the spawn. */
 async function prepareRun(d: RunDeps, head: string): Promise<TaskEnd | undefined> {
-  const { project, baseSha } = d.cfg;
-  const r = await d.workspace.prepare({ sha: head, base: baseSha, role: "implement", runtime: project.agents.implement.runtime, setup: project.commands.setup });
+  const { project } = d.cfg;
+  const r = await d.workspace.prepare({ sha: head, base: project.repo.base_branch, role: "implement", runtime: project.agents.implement.runtime, setup: project.commands.setup });
   d.store.appendEvent({ taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
   if (!r.ok) return block(d, r.kind === "setup_failed" ? "setup_failed" : "policy", r.detail);
   const sw = d.activeSwitch();
@@ -54,7 +54,7 @@ type Settled = { cp: CheckpointResult; handoff: Handoff | null };
 async function checkpoint(d: RunDeps, run: Run, runLabel: string, head: string, handoff: Handoff | null): Promise<CheckpointResult> {
   const req: CheckpointRequest = {
     project: d.cfg.project.id, taskId: d.cfg.task.task_id, runId: runLabel, storeRunId: run.id, role: "implement", assignedSha: head, ref: d.cfg.ref,
-    handoff, push: { remoteUrl: d.cfg.remoteUrl, base: d.cfg.baseSha, scanner: d.scanner },
+    handoff, push: { remoteUrl: d.cfg.remoteUrl, base: d.cfg.baseSha, scanner: d.scanner, ...(d.tokenProvider === undefined ? {} : { tokenProvider: d.tokenProvider }) },
   };
   return await d.workspace.checkpoint(req);
 }

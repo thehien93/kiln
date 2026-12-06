@@ -72,5 +72,5 @@ export async function prespawn(box: PrespawnPort, i: PrespawnInput): Promise<Pre
     const what = scan.violations.slice(0, 5).map((v) => `${v.file} -> ${v.target} (${v.reason})`).join("; ");
     return { ok: false, kind: "guardrail", detail: `instruction files import unguarded files: ${what}`, steps };
   }
-  return { ok: true, steps, restored: [...scan.restored, ...scan.removed] };
+  return { ok: true, steps, restored: [...scan.restored, ...scan.removed].sort() };
 }

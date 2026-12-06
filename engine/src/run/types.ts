@@ -4,6 +4,7 @@ import type { ResolvedLimits, Project, Task } from "../contract/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { Dossier } from "../dossier/index.ts";
 import type { ProjectGit } from "../git/index.ts";
+import type { TokenProvider } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
 import type { SwitchInfo } from "./switches.ts";
@@ -37,6 +38,7 @@ export type RunConfig = {
 export type PrepareInput = {
   /** The commit to check out: the task branch head, or the base SHA for the first run. */
   sha: string;
+  /** The base BRANCH name (the mirror is published again from it when it lacks `sha`). */
   base: string;
   role: "implement";
   runtime: "claude" | "codex";
@@ -79,6 +81,8 @@ export type RunDeps = {
   baseReader: BaseReader;
   kitReader: BaseReader;
   scanner: { modulePath: string; exportName: string; allow?: unknown };
+  /** Present for an https remote (the GitHub App token provider). A local remote needs none. */
+  tokenProvider?: TokenProvider;
   /** Spec 7.2: a set switch stops the next spawn. */
   activeSwitch: () => SwitchInfo | undefined;
   sleep: (ms: number) => Promise<void>;

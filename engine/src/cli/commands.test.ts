@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { activeSwitch } from "../run/switches.ts";
+import { handoffOf, makeEnv, resultOf } from "../run/test-kit.ts";
+import type { Env } from "../run/test-kit.ts";
+import { runCli } from "./commands.ts";
+import type { CliContext } from "./commands.ts";
+
+const NOW = new Date("2026-12-06T10:00:00Z");
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const c of cleanup.splice(0)) c(); });
+
+function cli(over: Partial<CliContext> = {}): { out: string[]; err: string[]; run: (...a: string[]) => Promise<number>; home: string } {
+  const home = mkdtempSync(join(tmpdir(), "kiln-cli-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const out: string[] = [];
+  const err: string[] = [];
+  const ctx: CliContext = { env: {}, cwd: "/nowhere", clock: () => NOW, ...over };
+  return { out, err, home, run: (...a) => runCli(a, { stdout: (s) => void out.push(s), stderr: (s) => void err.push(s) }, ctx) };
+}
+
+async function withEnv(setup: (e: Env) => void): Promise<{ c: ReturnType<typeof cli>; e: Env; opened: unknown[] }> {
+  const e = await makeEnv({ steps: 1 });
+  cleanup.push(() => e.close());
+  setup(e);
+  const opened: unknown[] = [];
+  const c = cli({ open: async (o) => { opened.push(o); return { deps: e.deps, close: () => undefined }; } });
+  return { c, e, opened };
+}
+
+test("kiln pause sets the flag and kiln resume removes it, for one project or all", async () => {
+  const c = cli();
+  assert.equal(await c.run("pause", "--home", c.home), 0);
+  assert.ok(activeSwitch(c.home, "any"));
+  assert.equal(await c.run("resume", "--home", c.home), 0);
+  assert.equal(activeSwitch(c.home, "any"), undefined);
+  assert.equal(await c.run("pause", "--project", "p1", "--home", c.home), 0);
+  assert.equal(activeSwitch(c.home, "p2"), undefined);
+  assert.ok(activeSwitch(c.home, "p1"));
+  assert.match(c.out.join(""), /paused \(pause\.p1\)/);
+});
+
+test("kiln resume with nothing set says so and succeeds", async () => {
+  const c = cli();
+  assert.equal(await c.run("resume", "--home", c.home), 0);
+  assert.match(c.out.join(""), /no pause flag was set/);
+});
+
+test("bad usage exits 2 and says what was wrong", async () => {
+  const c = cli();
+  assert.equal(await c.run("run"), 2);
+  assert.equal(await c.run("run", "a.yaml", "b.yaml"), 2);
+  assert.equal(await c.run("run", "a.yaml", "--nope"), 2);
+  assert.equal(await c.run("pause", "extra"), 2);
+  assert.match(c.err.join(""), /expected exactly one task\.yaml/);
+});
+
+test("kiln run maps the end of the task to an exit code and one line of output", async () => {
+  const done = await withEnv((e) => { e.script = (i) => resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1"], status: "done" }) }); });
+  assert.equal(await done.c.run("run", "task.yaml", "--repo", "/r", "--base", "main", "--plan", "p.json", "--allow", "x.example:443"), 0);
+  assert.match(done.c.out.join(""), /^kiln: done: complete/);
+  const o = done.opened[0] as { taskFile: string; repo: string; planFile: string; allow: string[] };
+  assert.deepEqual([o.taskFile, o.repo, o.planFile, o.allow], ["task.yaml", "/r", "p.json", ["x.example:443"]]);
+
+  const blocked = await withEnv((e) => { e.script = () => resultOf({ exitReason: "config_error", detail: "unknown model" }); });
+  assert.equal(await blocked.c.run("run", "task.yaml"), 4);
+  assert.match(blocked.c.out.join(""), /blocked: env_error/);
+
+  const paused = await withEnv((e) => e.setSwitch({ name: "pause", source: "kiln pause", at: "t" }));
+  assert.equal(await paused.c.run("run", "task.yaml"), 3);
+});
+
+test("kiln run without a contract exits 5 and names --plan", async () => {
+  const { c, e } = await withEnv(() => undefined);
+  rmSync(`${e.deps.dossier.root}/plan.json`);
+  assert.equal(await c.run("run", "task.yaml"), 5);
+  assert.match(c.out.join(""), /--plan/);
+});
+
+test("an error while opening the runtime is reported on stderr with exit 1", async () => {
+  const c = cli({ open: async () => { throw new Error("set ANTHROPIC_API_KEY"); } });
+  assert.equal(await c.run("run", "task.yaml"), 1);
+  assert.match(c.err.join(""), /kiln run: set ANTHROPIC_API_KEY/);
+});
+
+test("the real binary: pause and resume work, and help lists the commands", async () => {
+  const main = fileURLToPath(new URL("../main.ts", import.meta.url));
+  const home = mkdtempSync(join(tmpdir(), "kiln-bin-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const kiln = (...args: string[]): Promise<{ code: number; stdout: string }> => new Promise((resolve) => {
+    execFile(process.execPath, [main, ...args], { env: {} }, (err, stdout) => resolve({ code: err === null ? 0 : (err.code as number), stdout }));
+  });
+  assert.equal((await kiln("pause", "--home", home)).code, 0);
+  assert.ok(existsSync(join(home, "kill-switch", "pause")));
+  assert.equal((await kiln("resume", "--home", home)).code, 0);
+  assert.ok(!existsSync(join(home, "kill-switch", "pause")));
+  assert.match((await kiln("--help")).stdout, /run <task\.yaml>[\s\S]*pause[\s\S]*resume/);
+});

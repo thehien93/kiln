@@ -34,6 +34,8 @@ export function closeRun(store: Store, runId: number, outcome: string): void {
   if (store.getRun(runId)?.endedAt === null) store.finishRun(runId, outcome);
 }
 
+const BUG_CODES = new Set<string>(["INVALID_ARGUMENT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "TASK_EXISTS", "SCHEMA_TOO_NEW"]);
+
 export type Failure = { kind: "policy" | "infra" | "bug"; message: string };
 
 /**
@@ -47,6 +49,6 @@ export function classifyError(e: unknown): Failure {
   if (isPolicyError(e)) return { kind: "policy", message };
   const code = (e as { code?: unknown } | null)?.code;
   const bug = e instanceof AgentInputError || e instanceof TypeError || e instanceof RangeError || code === "ERR_ASSERTION"
-    || (e instanceof StoreError && e.code !== "BUSY");
+    || (e instanceof StoreError && BUG_CODES.has(e.code));
   return { kind: bug ? "bug" : "infra", message };
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { run } from "./entry.ts";
+import { runCli } from "./cli/commands.ts";
 
-process.exitCode = run(process.argv.slice(2), {
+process.exitCode = await runCli(process.argv.slice(2), {
   stdout: (s) => process.stdout.write(s),
   stderr: (s) => process.stderr.write(s),
-});
+}, { env: process.env, cwd: process.cwd(), clock: () => new Date() });
