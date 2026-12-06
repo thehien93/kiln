@@ -5,9 +5,12 @@
 // itself, never its target) and replaced by a directory; this process owns what it removes, so it gives
 // itself write permission first. Never follows a symlink.
 // Exit codes: 0 done, 2 bad usage, 3 the tree made it impossible to empty or create a path (a fail of the
-// head, not of the host), 1 anything else.
+// head: only the errors listed in HEAD_FAULT), 4 a host I/O error (EIO, EROFS, ENOSPC, ... anything not
+// listed: infrastructure, not a verdict), 1 anything else.
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+
+const HEAD_FAULT = new Set(["EACCES", "EPERM", "ENAMETOOLONG", "ENOTEMPTY", "ELOOP", "ENOTDIR", "EISDIR", "EEXIST", "EBUSY", "EMLINK"]);
 
 const [root, ...paths] = process.argv.slice(2);
 if (!root || paths.length === 0) {
@@ -71,7 +74,8 @@ for (const rel of paths) {
   try {
     prepare(rel);
   } catch (error) {
+    const head = HEAD_FAULT.has(error.code);
     process.stderr.write(`cannot empty or create ${JSON.stringify(rel)}: ${error.code ?? error.message}\n`);
-    process.exit(3);
+    process.exit(head ? 3 : 4);
   }
 }

@@ -1,4 +1,4 @@
-import { createContainer, startContainer } from "../workspace/index.ts";
+import { DockerCommandError, createContainer, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, ContainerSpec, Limits, Slot } from "../workspace/index.ts";
 import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { VerifyInputError } from "./errors.ts";
@@ -11,6 +11,8 @@ export interface RunCtx {
   image: string;
   limits?: Partial<Limits>;
   made: { containers: string[]; volumes: string[] };
+  /** Timeout of the `docker events` query after a failed exit; default 20 s. Tests shorten it. */
+  eventsTimeoutMs?: number;
 }
 
 export interface MainResult {
@@ -84,22 +86,25 @@ export async function runMain(ctx: RunCtx, c: ContainerHandle, timeoutMs: number
     exitCode = Number(code);
   }
   const oom = (await docker(["inspect", "--format", "{{.State.OOMKilled}}", c.name], { bin: ctx.bin })) === "true";
-  if ((exitCode === 137 || exitCode === 143) && !oom && (await killedFromOutside(ctx, c, startedSec))) {
+  if (exitCode !== null && exitCode !== 0 && !oom && (await killedFromOutside(ctx, c, startedSec))) {
     throw new Error(`container ${c.name} was killed from outside (exit ${exitCode}, not an out-of-memory kill, not by this engine)`);
   }
   return { exitCode, timedOut: w.timedOut, oomKilled: oom, logTail: await logTail(ctx, c) };
 }
 
 /**
- * Exit 137 or 143 without OOM has two causes: a process of the code under test killed itself or its parent
- * (the top-level process is a child of the init process, so it can be killed from inside; that is a fail),
- * or someone outside sent the signal through the docker API (`docker kill`, `docker stop`: an infrastructure
- * fault). The docker event stream tells them apart: only the second leaves a `kill` event for the container.
- * This engine sends one only on a timeout, which is handled before this check.
+ * A non-zero exit without OOM has two kinds of cause: the code under test ended itself (an exit code, or a
+ * signal it sent to itself or its parent: the top-level process is a child of the init process, so it can
+ * be killed from inside; that is a fail), or someone outside sent a signal through the docker API
+ * (`docker kill`, `docker stop`, any signal: 129 for HUP, 137, 143 ...: an infrastructure fault). The docker
+ * event stream tells them apart: only the second leaves a `kill` event for the container, and the head has
+ * no docker socket to create one. This engine sends one only on a timeout, which is handled before this
+ * check. A query that times out or fails says nothing about the answer, so it throws.
  */
 async function killedFromOutside(ctx: RunCtx, c: ContainerHandle, sinceSec: number): Promise<boolean> {
-  const r = await runDocker(["events", "--since", String(sinceSec), "--until", String(Math.floor(Date.now() / 1000) + 1), "--filter", `container=${c.id ?? c.name}`, "--filter", "event=kill", "--format", "{{.Action}}"], { bin: ctx.bin, timeoutMs: 20_000, maxOutputBytes: 64 * 1024 });
-  if (r.exitCode !== 0 && !r.timedOut) throw new Error(`docker events failed: ${r.stderr.toString().slice(0, 200)}`);
+  const r = await runDocker(["events", "--since", String(sinceSec), "--until", String(Math.floor(Date.now() / 1000) + 1), "--filter", `container=${c.id ?? c.name}`, "--filter", "event=kill", "--format", "{{.Action}}"], { bin: ctx.bin, timeoutMs: ctx.eventsTimeoutMs ?? 20_000, maxOutputBytes: 64 * 1024 });
+  if (r.timedOut) throw new Error(`docker events for ${c.name} timed out: cannot tell whether it was killed from outside`);
+  if (r.exitCode !== 0) throw new Error(`docker events failed: ${r.stderr.toString().slice(0, 200)}`);
   return r.stdout.toString().includes("kill");
 }
 
@@ -130,12 +135,22 @@ export async function cleanupVerify(verifyId: string, opts: { bin?: string } = {
 }
 
 /**
- * A caller-chosen verifyId that already has containers or volumes (a run still going, or leftovers of a
- * crash) is refused before anything is created or shared: `docker volume create` of an existing name would
- * succeed and hand the new run the old run's checkout.
+ * Claim a caller-chosen verifyId atomically. Docker refuses to create a second container with the same
+ * name, so creating the (never started) `claim` container is the claim: of two runs with one id exactly one
+ * gets it, the other is refused before it creates or shares anything. A volume cannot be the claim
+ * (`docker volume create` of an existing name succeeds and would hand the new run the old run's checkout)
+ * and a `docker ps` check before creating lets both through. Leftover volumes of a crashed run without a
+ * container are refused after the claim. The claim is in `ctx.made`, so cleanup removes it.
  */
-export async function assertIdFree(ctx: RunCtx): Promise<void> {
-  const f = ["--filter", `label=kiln.verify=${ctx.id}`];
-  const found = [...(await docker(["ps", "-aq", ...f], { bin: ctx.bin })).split("\n"), ...(await docker(["volume", "ls", "-q", ...f], { bin: ctx.bin })).split("\n")].filter(Boolean);
-  if (found.length > 0) throw new VerifyInputError(`verifyId ${ctx.id} already has resources (${found.length}); run cleanupVerify first or use another id`);
+export async function claimId(ctx: RunCtx): Promise<void> {
+  try {
+    await makeContainer(ctx, "claim", { network: "none", command: ["sleep", "infinity"] });
+  } catch (e) {
+    if (e instanceof DockerCommandError && /already in use|Conflict/i.test(e.stderr)) {
+      throw new VerifyInputError(`verifyId ${ctx.id} already has resources (a run still going, or leftovers of a crash); run cleanupVerify first or use another id`);
+    }
+    throw e;
+  }
+  const left = (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${ctx.id}`], { bin: ctx.bin })).split("\n").filter(Boolean);
+  if (left.length > 0) throw new VerifyInputError(`verifyId ${ctx.id} already has resources (${left.length} volumes); run cleanupVerify first or use another id`);
 }
