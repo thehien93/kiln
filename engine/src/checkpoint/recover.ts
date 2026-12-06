@@ -12,7 +12,7 @@ import { parseTrailers } from "./message.ts";
 import type { RestoreAction } from "./restore.ts";
 import { runGit } from "../git/index.ts";
 
-export interface RecoverContext extends Omit<CheckpointContext, "runner" | "kill" | "store"> {
+export interface RecoverContext extends Omit<CheckpointContext, "runner" | "store"> {
   store: Store;
   /** `$KILN_HOME`: the dossiers are under it. */
   home: string;
@@ -26,6 +26,7 @@ export interface RecoverContext extends Omit<CheckpointContext, "runner" | "kill
   secrets?: readonly string[];
   reason?: string;
   /** Test seams; default to the real docker-backed functions. */
+  runnerFor?: (a: Assignment) => CheckpointContext["runner"];
   slots?: { list: typeof listSlots; destroy: typeof destroySlot };
 }
 
@@ -96,7 +97,7 @@ async function recoverOne(
   let result: CheckpointResult | undefined;
   let action: RecoveryAction = "checkpointed";
   if (slot) {
-    const runner = openSlot(a.projectId, a.slotId, { ...(ctx.slotBin ? { bin: ctx.slotBin } : {}) }).runner;
+    const runner = ctx.runnerFor?.(a) ?? openSlot(a.projectId, a.slotId, { ...(ctx.slotBin ? { bin: ctx.slotBin } : {}) }).runner;
     result = await checkpointRun({ ...ctx, runner }, req);
   } else {
     result = await pushExisting(ctx, req, a);
