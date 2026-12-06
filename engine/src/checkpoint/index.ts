@@ -8,3 +8,8 @@ export { buildMessage, parseTrailers, checkSteps, WIP_CRASH_STEP } from "./messa
 export type { RestoreAction } from "./restore.ts";
 export { recordAssignment, readAssignment, ASSIGNED_EVENT, CHECKPOINT_EVENT } from "./assignment.ts";
 export type { Assignment, CheckpointRecord } from "./assignment.ts";
+export { buildCrashHandoff, storeCrashHandoff, diffStat, journalTail, eventTail, AGENT_EVENT } from "./crash-handoff.ts";
+export type { CrashFacts } from "./crash-handoff.ts";
+export { recoverCrashedRuns } from "./recover.ts";
+export type { RecoverContext, RecoveryAction, RecoveryOutcome, RecoveryReport } from "./recover.ts";
+export { pushHead } from "./checkpoint.ts";

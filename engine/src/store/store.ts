@@ -181,6 +181,11 @@ export class Store {
     return this.#call(() => (this.#db.prepare("SELECT * FROM runs WHERE task_id = ? ORDER BY seq").all(taskId) as Row[]).map(toRun));
   }
 
+  /** Runs that were reserved and not finished, oldest first. Recovery after an engine crash starts here. */
+  listOpenRuns(): Run[] {
+    return this.#call(() => (this.#db.prepare("SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id").all() as Row[]).map(toRun));
+  }
+
   finishRun(runId: number, outcome: string): Run {
     requireText("outcome", outcome);
     return this.#tx(() => {

@@ -157,9 +157,14 @@ export async function checkpointRun(ctx: CheckpointContext, req: CheckpointReque
   }
 
   const changed = await changedPaths(gitDir, req.assignedSha, head);
-  const pushReq: PushRequest = { ...req.push, project: req.project, engineGit: gitDir, ref: req.ref, head };
-  const push = req.lockHeld
+  const push = await pushHead(ctx, req, head);
+  return { head, assignedSha: req.assignedSha, reused, steps, restores, changed, push };
+}
+
+/** Push `head` of `req.ref` with the shared routine, under the task lock (taken here unless the caller holds it). */
+export async function pushHead(ctx: Pick<CheckpointContext, "project" | "store">, req: CheckpointRequest, head: string): Promise<PushResult> {
+  const pushReq: PushRequest = { ...req.push, project: req.project, engineGit: ctx.project.engineGit, ref: req.ref, head };
+  return req.lockHeld
     ? await pushBranchHeld(ctx.store, req.lockHeld.signal, pushReq)
     : await pushBranch(ctx.store, req.taskId, pushReq);
-  return { head, assignedSha: req.assignedSha, reused, steps, restores, changed, push };
 }
