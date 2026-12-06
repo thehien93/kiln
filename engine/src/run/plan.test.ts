@@ -69,3 +69,15 @@ test("tapExec passes the bytes through unchanged and reports every line, also a 
   assert.equal(Buffer.concat(seen).toString(), '{"a":1}\n{"b":2}');
   assert.deepEqual(lines, ['{"a":1}', '{"b":2}']);
 });
+
+test("HOME files: a project override of a skill at base replaces the kit copy, so HOME matches the brief", async () => {
+  const { homeFilesFor } = await import("./home.ts");
+  const { KIT } = await import("./test-kit.ts");
+  const base = async (p: string): Promise<string | undefined> => (p === ".kiln/skills/execute/SKILL.md" ? "project override\n" : undefined);
+  const files = await homeFilesFor("claude", base, KIT);
+  assert.equal(files.find((f) => f.path === ".claude/skills/execute/SKILL.md")?.content, "project override\n");
+  assert.notEqual(files.find((f) => f.path === ".claude/skills/plan/SKILL.md")?.content, "project override\n");
+  assert.ok(files.some((f) => f.path === ".claude/settings.json") && files.some((f) => f.path === "handoff.schema.json"));
+  const codex = await homeFilesFor("codex", base, KIT);
+  assert.equal(codex.find((f) => f.path === "skills/execute/SKILL.md")?.content, "project override\n");
+});

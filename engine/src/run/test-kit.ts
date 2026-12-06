@@ -75,6 +75,8 @@ export type Env = {
   /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
   onPrepare: (() => void) | undefined;
   pushStatus: "pushed" | "foreign";
+  /** H8a restores the fake checkpoint reports. */
+  restores: { path: string; action: "restored" | "removed"; reason: "instruction-file" }[];
   startupReport: () => Awaited<ReturnType<RunDeps["startup"]>>;
   close(): void;
 };
@@ -86,6 +88,33 @@ function project(o: Options): Project {
     kiln: 1, id: "proj", repo: { path: "/x", base_branch: "main" },
     commands: { setup: o.setup, setup_install: "make setup-install", setup_generate: "make setup-generate", verify: "scripts/verify" } as Project["commands"],
     agents: { implement: { runtime: o.runtime ?? "claude", model: "model-x" } }, ...(o.limits === undefined ? {} : { limits: o.limits }),
+  };
+}
+
+/** A workspace that makes real commits in engine.git instead of running containers. */
+function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, string> }): Workspace {
+  return {
+    slot: { projectId: "proj", slotId: "s1" }, agentExec: () => { throw new Error("the fake agent does not use exec"); },
+    paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },
+    async prepare(i) {
+      e.calls.prepare.push(i.sha);
+      e.onPrepare?.();
+      return e.prepareResult ?? { ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] };
+    },
+    async checkpoint(req): Promise<CheckpointResult> {
+      e.calls.checkpoints.push(req);
+      const steps = req.handoff === null ? [WIP_CRASH_STEP] : req.handoff.completed_steps;
+      env.files[`f-${req.runId}`] = "x\n";
+      const head = await commitFiles(git.engineGit, env.files, { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
+      await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
+      const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const } : { status: "foreign" as const, remoteHead: null, state: { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null } };
+      return { head, assignedSha: req.assignedSha, reused: false, steps, restores: e.restores, changed: [`f-${req.runId}`], push };
+    },
+    async verify(sha) {
+      e.calls.verify.push(sha);
+      return { ...(await e.verifyScript(sha, e.calls.verify.length)), sha };
+    },
+    async destroy() { e.calls.destroyed++; },
   };
 }
 
@@ -105,34 +134,12 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
   const e = {
     dir, home, git, store, base, calls: { prepare: [], agent: [], checkpoints: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
-    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", close: () => store.close(),
+    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
   } as unknown as Env;
-  const workspace: Workspace = {
-    slot: { projectId: "proj", slotId: "s1" }, agentExec: () => { throw new Error("the fake agent does not use exec"); },
-    paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },
-    async prepare(i) {
-      e.calls.prepare.push(i.sha);
-      e.onPrepare?.();
-      return e.prepareResult ?? { ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] };
-    },
-    async checkpoint(req): Promise<CheckpointResult> {
-      e.calls.checkpoints.push(req);
-      const steps = req.handoff === null ? [WIP_CRASH_STEP] : req.handoff.completed_steps;
-      env.files[`f-${req.runId}`] = "x\n";
-      const head = await commitFiles(git.engineGit, env.files, { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
-      await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
-      const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const } : { status: "foreign" as const, remoteHead: null, state: { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null } };
-      return { head, assignedSha: req.assignedSha, reused: false, steps, restores: [], changed: [`f-${req.runId}`], push };
-    },
-    async verify(sha) {
-      e.calls.verify.push(sha);
-      return { ...(await e.verifyScript(sha, e.calls.verify.length)), sha };
-    },
-    async destroy() { e.calls.destroyed++; },
-  };
+  const workspace = fakeWorkspace(e, git, env);
   const agent = (): AgentRunner => ({ runtime: "claude", run: async (input) => { e.calls.agent.push(input); return await e.script(input, e.calls.agent.length); } });
   e.deps = {
     cfg, store, git, home, dossier, workspace, makeAgent: agent, hostSchemaPath: SCHEMA, agentEnv: { MODEL_KEY: "k-0123456789" },

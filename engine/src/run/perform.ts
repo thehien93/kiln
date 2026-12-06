@@ -2,7 +2,7 @@ import type { RunResult } from "../adapters/agent/index.ts";
 import { buildCrashHandoff, diffStat, eventTail, journalTail, recordAssignment, storeCrashHandoff } from "../checkpoint/index.ts";
 import type { Assignment, CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
 import type { Handoff } from "../contract/index.ts";
-import { newlyDone, storeHandoff } from "../dossier/index.ts";
+import { newlyDone, storeEvidence, storeHandoff } from "../dossier/index.ts";
 import type { Progress } from "../dossier/index.ts";
 import type { PushResult } from "../publish/index.ts";
 import type { Run } from "../store/index.ts";
@@ -98,6 +98,7 @@ async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: P
     closeRun(d.store, run.id, "push_" + cp.push.status);
     return block(d, `push_${cp.push.status}`, stop);
   }
+  if (cp.restores.length > 0) storeEvidence(d.dossier, runLabel, "h8a-restores.json", `${JSON.stringify(cp.restores, null, 2)}\n`);
   if (handoff === null) await crashHandoff(d, run, a, result, cp);
   closeRun(d.store, run.id, result.exitReason);
   if (action === "infra") return void (await countInfra(d, `agent run ${runLabel}: ${result.exitReason}`));

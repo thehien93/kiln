@@ -80,17 +80,29 @@ async function config(o: RuntimeOptions, baseSha: string, reader: Awaited<Return
   return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/kiln/${name}`, remoteUrl: remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
 }
 
-/** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
-export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
-  const clock = o.clock ?? (() => new Date());
-  const kitDir = o.kitDir ?? KIT_DIR;
+/** Repos, base SHA, and the project and task read at it. */
+async function load(o: RuntimeOptions) {
   mkdirSync(o.home, { recursive: true, mode: 0o700 });
   const taskYaml = readFileSync(o.taskFile, "utf8");
   const projectId = loadTask(taskYaml).task_id.split("#")[0]!;
   const git = await createProjectRepos(join(o.home, "projects", projectId, "repos"));
   const baseSha = await fetchBase(git, { url: o.repo, base: o.baseBranch });
   const baseReader = await gitBaseReader(git.engineGit, baseSha);
-  const cfg = await config(o, baseSha, baseReader, taskYaml);
+  return { git, baseSha, baseReader, taskYaml, cfg: await config(o, baseSha, baseReader, taskYaml) };
+}
+
+/** The scanner is Kiln's own copy in `kit/`, never a file of the product repo; its allow list is read at base. */
+async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof gitBaseReader>>): Promise<RunDeps["scanner"]> {
+  const raw = await baseReader(".kiln/secret-allow.json");
+  const allow = raw === undefined ? [] : (JSON.parse(raw) as { allow?: unknown }).allow ?? [];
+  return { modulePath: join(kitDir, "templates/.kiln/lib/secret-scan.mjs"), exportName: "scanText", allow };
+}
+
+/** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
+export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
+  const clock = o.clock ?? (() => new Date());
+  const kitDir = o.kitDir ?? KIT_DIR;
+  const { git, baseSha, baseReader, cfg, taskYaml } = await load(o);
   const { dossier } = initDossier(o.home, cfg.project.id, taskYaml);
   if (o.planFile !== undefined) {
     const r = freezePlan(dossier, cfg.task, readFileSync(o.planFile), cfg.limits, cfg.stepsPerRun);
@@ -103,8 +115,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   const store = Store.open(join(o.home, "kiln.sqlite"), { clock });
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
-  const allowRaw = await baseReader(".kiln/secret-allow.json");
-  const scanner = { modulePath: join(kitDir, "templates/.kiln/lib/secret-scan.mjs"), exportName: "scanText", allow: allowRaw === undefined ? [] : (JSON.parse(allowRaw) as { allow?: unknown }).allow ?? [] };
+  const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
     cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),

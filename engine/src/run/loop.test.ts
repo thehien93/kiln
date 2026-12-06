@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, test } from "node:test";
 import { AGENT_EVENT, readAssignment } from "../checkpoint/index.ts";
 import { runGit } from "../git/index.ts";
@@ -79,6 +80,15 @@ describe("a task over several runs", () => {
     };
     await runTask(e.deps);
     assert.equal((seen as { assignedSha: string }).assignedSha, e.base);
+  });
+
+  test("instruction files the checkpoint put back (H8a) are recorded as evidence of the run", async () => {
+    const e = await env({ steps: 1 });
+    e.restores = [{ path: "AGENTS.override.md", action: "removed", reason: "instruction-file" }];
+    e.script = doing(["plan#1"]);
+    await runTask(e.deps);
+    const file = `${e.deps.dossier.root}/evidence/run-r-0001/h8a-restores.json`;
+    assert.match(readFileSync(file, "utf8"), /AGENTS\.override\.md/);
   });
 
   test("the cost of a run is recorded", async () => {
