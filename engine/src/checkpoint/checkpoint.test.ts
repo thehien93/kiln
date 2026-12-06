@@ -7,7 +7,7 @@ import type { Handoff } from "../contract/index.ts";
 import { runGit } from "../git/index.ts";
 import { cleanup } from "../git/test-helpers.ts";
 import { CheckpointError, checkpointRun, isPolicyError } from "./index.ts";
-import { REF, RUN, TASK, listTree, makeFx, put, show, wgit } from "./test-fixtures.ts";
+import { BASE_FILES, REF, RUN, TASK, listTree, makeFx, put, show, wgit } from "./test-fixtures.ts";
 import type { Fx } from "./test-fixtures.ts";
 
 const dirs: string[] = [];
@@ -161,6 +161,30 @@ describe("checkpoint commit", () => {
     assert.equal(await remoteHead(f), null);
   });
 
+  test("the size guard counts only what git would add: a big ignored file is fine and stays out; an un-ignored one is refused", async () => {
+    const f = await fx({ ...BASE_FILES, ".gitignore": "node_modules/\n" });
+    await put(f.work, "node_modules/native/big.node", Buffer.alloc(5000));
+    await put(f.work, "src/b.ts", "two\n");
+    const res = await checkpointRun({ ...f.ctx, buildLimits: { maxFileBytes: 1000 } }, f.req());
+    assert.deepEqual((await listTree(f.project.engineGit, res.head)).filter((p) => p.includes("node_modules")), []);
+    assert.equal(await show(f.project.engineGit, res.head, "src/b.ts"), "two\n");
+  });
+
+  test("a tracked file that grew over the limit is refused too", async () => {
+    const f = await fx();
+    await put(f.work, "README.md", Buffer.alloc(5000));
+    await assert.rejects(checkpointRun({ ...f.ctx, buildLimits: { maxFileBytes: 1000 } }, f.req()), (e) => e instanceof CheckpointError && e.code === "WORKSPACE_TOO_LARGE");
+  });
+
+  test("a path the guardrail matcher cannot judge is dropped with its own reason, not as an instruction file", async () => {
+    const f = await fx();
+    await put(f.work, "a\\b.txt", "x\n");
+    await put(f.work, "src/ok.ts", "ok\n");
+    const res = await checkpointRun(f.ctx, f.req());
+    assert.deepEqual(res.restores, [{ path: "a\\b.txt", action: "removed", reason: "unsafe-path" }]);
+    assert.deepEqual(res.changed, ["src/ok.ts"]);
+  });
+
   test("an unreadable file makes git add fail: policy error", async () => {
     if (process.getuid?.() === 0) return;
     const f = await fx();
@@ -185,6 +209,14 @@ describe("request checks", () => {
       await assert.rejects(checkpointRun(f.ctx, f.req({ handoff: handoff({ completed_steps: [bad] }) })), (e) => e instanceof CheckpointError && e.code === "BAD_STEP_ID");
     }
     assert.equal(f.killed.length, 0);
+  });
+
+  test("a run that declared no step has no Kiln-Step trailer", async () => {
+    const f = await fx();
+    const res = await checkpointRun(f.ctx, f.req({ handoff: handoff({ completed_steps: [] }) }));
+    const raw = await message(f, res.head);
+    assert.ok(!raw.includes("Kiln-Step"));
+    assert.match(raw, new RegExp(`Kiln-Run: ${RUN}\n$`));
   });
 
   test("a handoff of another run is refused", async () => {

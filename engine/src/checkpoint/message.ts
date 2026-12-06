@@ -33,6 +33,7 @@ export function buildMessage(m: CheckpointMessage): string {
   if (!RUN.test(m.runId)) throw new CheckpointError("BAD_REQUEST", "run id has an unexpected shape");
   const steps = checkSteps(m.steps);
   const lines = [`kiln: checkpoint ${m.runId}`, "", `Kiln-Task: ${m.taskId}`, `Kiln-Run: ${m.runId}`];
+  // Spec 5.5: the trailer lists the steps declared done. A run that declared none has no Kiln-Step line.
   if (steps.length > 0) lines.push(`Kiln-Step: ${steps.join(", ")}`);
   return `${lines.join("\n")}\n`;
 }

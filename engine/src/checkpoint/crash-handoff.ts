@@ -27,7 +27,7 @@ export interface CrashFacts {
   verify: VerifyResult | null;
   eventTail: string;
   /** H8a: instruction files that were put back or removed. */
-  restores: readonly { path: string; action: string }[];
+  restores: readonly { path: string; action: string; reason?: string }[];
   /** Values to scrub from the stream tail (model keys). */
   secrets?: readonly string[];
 }
@@ -56,7 +56,7 @@ export function buildCrashHandoff(f: CrashFacts): Handoff {
     `event stream tail:\n${cap(scrub(f.eventTail, f.secrets)) || "(none recorded)"}`,
   ];
   if (f.restores.length > 0) {
-    notes.push(`H8a: instruction files not kept (restored to the parent version or removed): ${f.restores.map((r) => `${r.action} ${r.path}`).join("; ")}`.slice(0, MAX_NOTE));
+    notes.push(`paths not kept (put back to the parent version or removed; reason in brackets): ${f.restores.map((r) => `${r.action} ${r.path}${r.reason ? ` [${r.reason}]` : ""}`).join("; ")}`.slice(0, MAX_NOTE));
   }
   return {
     task_id: f.taskId, run_id: a.runLabel, stage: a.role, attempt: Math.min(Math.max(a.attempt, 1), 100), agent: a.agent,

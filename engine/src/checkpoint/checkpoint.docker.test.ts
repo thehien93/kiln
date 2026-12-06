@@ -159,6 +159,14 @@ describe("checkpoint in a real runner", () => {
     assert.equal(await tip(s.ref), null);
   });
 
+  test("a big file under an ignored path is not a problem and stays out of the tree", async () => {
+    const s = await begin();
+    await sh("mkdir -p /work/ignored && head -c 300000 /dev/zero > /work/ignored/big.node && echo s > /work/s.txt");
+    const res = await checkpointRun({ ...ctx(), buildLimits: { maxFileBytes: 100_000 } }, req(s));
+    assert.equal((await g(["ls-tree", "-r", "--name-only", res.head])).stdout.toString().includes("ignored"), false);
+    assert.equal(await blob(res.head, "s.txt"), "s\n");
+  });
+
   test("engine killed after the commit, before the bundle: recovery rebuilds exactly one commit", async () => {
     const s = await begin();
     await sh("echo w > /work/w.txt");

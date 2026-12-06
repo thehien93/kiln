@@ -5,7 +5,7 @@ import { after, describe, test } from "node:test";
 import { initDossier, readAllHandoffs } from "../dossier/index.ts";
 import { runGit } from "../git/index.ts";
 import { cleanup } from "../git/test-helpers.ts";
-import { CLEAN } from "../publish/fixtures/refs.ts";
+import { CLEAN, MARKER } from "../publish/fixtures/refs.ts";
 import type { SlotInfo } from "../workspace/index.ts";
 import { AGENT_EVENT, recordAssignment, recoverCrashedRuns } from "./index.ts";
 import type { Assignment, RecoverContext } from "./index.ts";
@@ -98,6 +98,36 @@ describe("recovery", () => {
     assert.equal(r.fx.store.listOpenRuns().length, 0);
     assert.equal(readAllHandoffs(dossierOf(r)).length, 1);
     assert.equal(r.fx.store.listHandoffs(TASK).length, 1);
+  });
+
+  test("a secret in the WIP commit: failed with SECRET_FOUND, nothing pushed, slot kept, run open, a rerun stays stable", async () => {
+    const r = await setup();
+    await put(r.fx.work, "src/leak.ts", `const v = "${["KILNFAKE", "SECRET_Q7Z1X9"].join("")}";\n`);
+    const ctx = { ...r.ctx, pushFor: () => ({ remoteUrl: r.fx.remote, base: r.fx.base, scanner: MARKER }) };
+    const first = await recoverCrashedRuns(ctx);
+    const o = first.outcomes[0];
+    assert.equal(o?.action, "failed");
+    assert.equal((o?.error as { code?: string }).code, "SECRET_FOUND");
+    const head = (await runGit(["rev-parse", REF], { gitDir: r.fx.project.engineGit })).stdout.toString().trim();
+    const remote = await runGit(["rev-parse", "--verify", "--quiet", REF], { gitDir: r.fx.remote, okExitCodes: [1] });
+    assert.equal(remote.exitCode, 1, "nothing was pushed");
+    assert.deepEqual(r.destroyed, []);
+    assert.equal(r.fx.store.listOpenRuns().length, 1);
+    const again = await recoverCrashedRuns(ctx);
+    assert.equal(again.outcomes[0]?.action, "failed");
+    assert.equal((await runGit(["rev-parse", REF], { gitDir: r.fx.project.engineGit })).stdout.toString().trim(), head, "same commit, no second one");
+    assert.equal(r.fx.store.listOpenRuns().length, 1);
+    assert.equal(r.fx.store.getPushState("proj", REF).pendingPushSha, null);
+  });
+
+  test("the run.checkpoint event keeps at most 50 restores and their count", async () => {
+    const r = await setup();
+    for (let i = 0; i < 60; i++) await put(r.fx.work, `d${i}/CLAUDE.md`, "x\n");
+    await recoverCrashedRuns(r.ctx);
+    const e = r.fx.store.listEvents(TASK).find((x) => x.type === "run.checkpoint");
+    const p = e?.payload as { restores: unknown[]; restoresTotal: number };
+    assert.equal(p.restores.length, 50);
+    assert.equal(p.restoresTotal, 60);
   });
 
   test("rebase runs are discarded without a commit", async () => {

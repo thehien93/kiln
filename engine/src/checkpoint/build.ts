@@ -100,9 +100,24 @@ export async function removeStaleLocks(r: Runner, dir: string, timeoutMs: number
   if (res.exitCode !== 0 && res.exitCode !== 1) throw new CheckpointError("SCRATCH_FAILED", `removing lock files failed: ${brief(res.stderr)}`);
 }
 
-async function assertSizes(run: Run, p: BuildPaths, max: number): Promise<void> {
-  const r = await run(["find", p.workDir, "-xdev", "-path", `${p.workDir}/.git`, "-prune", "-o", "-type", "f", "-size", `+${max}c`, "-print", "-quit"]);
-  if (r.exitCode === 0 && r.stdout.length > 0) throw new CheckpointError("WORKSPACE_TOO_LARGE", `the workspace holds a file over ${max} bytes`);
+type GitFn = (what: string, args: readonly string[], more?: Parameters<Run>[1]) => Promise<Buffer>;
+
+/**
+ * Size guard on exactly the files `git add -A` would read: untracked files that are not ignored, and tracked
+ * files that differ from the parent. Ignored trees (node_modules, caches) do not count. Every exit code is
+ * checked: a failed listing or measurement throws.
+ */
+async function assertSizes(run: Run, max: number, listing: { max: number }, git: GitFn): Promise<void> {
+  const untracked = await git("ls-files others", ["ls-files", "-z", "--others", "--exclude-standard"], listing);
+  const changed = await git("diff-files", ["diff-files", "--name-only", "-z", "--diff-filter=MT"], listing);
+  const names = [...untracked.toString("latin1").split("\0"), ...changed.toString("latin1").split("\0")].filter((n) => n !== "");
+  if (names.length === 0) return;
+  const stdin = Buffer.from(names.map((n) => `./${n}\0`).join(""), "latin1");
+  if (!Number.isSafeInteger(max) || max < 0) throw new CheckpointError("BAD_REQUEST", "maxFileBytes must be a non-negative integer");
+  // xargs appends the paths; the script puts them in front of find's expression.
+  const r = await run(["xargs", "-0", "-r", "sh", "-c", `find "$@" -type f -size +${max}c -print -quit`, "sh"], { stdin });
+  if (r.exitCode !== 0) throw new CheckpointError("SCRATCH_FAILED", `measuring file sizes failed: ${brief(r.stderr)}`);
+  if (r.stdout.length > 0) throw new CheckpointError("WORKSPACE_TOO_LARGE", `the workspace holds a file to be committed over ${max} bytes`);
 }
 
 /**
@@ -129,7 +144,7 @@ export async function buildCheckpoint(r: Runner, req: BuildRequest): Promise<Bui
   if (have.exitCode !== 0) throw new TransferError("SHA_NOT_IN_MIRROR", `commit ${parent} is not in the mirror`);
 
   await git("read-tree", ["read-tree", parent]);
-  await assertSizes(run, p, limits.maxFileBytes);
+  await assertSizes(run, limits.maxFileBytes, listing, git);
   const add = await run(gitArgs(p, ["add", "-A", "--", "."]));
   if (add.exitCode !== 0) throw new CheckpointError("WORKSPACE_ADD_FAILED", `git add failed: ${brief(add.stderr)}`);
 

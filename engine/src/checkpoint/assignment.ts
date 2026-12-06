@@ -55,8 +55,12 @@ export function readAssignment(store: EventStore, taskId: string, runId: number)
   return a;
 }
 
+export const MAX_RECORDED_RESTORES = 50;
+
+/** The event is kept forever: at most the first 50 restores, plus how many there were. */
 export function recordCheckpoint(store: EventStore, taskId: string, runId: number | undefined, r: CheckpointRecord): void {
-  store.appendEvent({ taskId, ...(runId === undefined ? {} : { runId }), type: CHECKPOINT_EVENT, payload: r });
+  const payload = { commit: r.commit, restores: r.restores.slice(0, MAX_RECORDED_RESTORES), restoresTotal: r.restores.length };
+  store.appendEvent({ taskId, ...(runId === undefined ? {} : { runId }), type: CHECKPOINT_EVENT, payload });
 }
 
 export function readCheckpointRecord(store: EventStore, taskId: string, commit: string): CheckpointRecord | undefined {

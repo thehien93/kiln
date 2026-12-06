@@ -11,7 +11,7 @@ export interface IndexEntry {
 export interface RestoreAction {
   path: string;
   action: "restored" | "removed";
-  reason: "instruction-file" | "gitlink";
+  reason: "instruction-file" | "unsafe-path" | "gitlink";
 }
 
 const GLOBS = compileGlobSet(AGENT_INSTRUCTION_GLOBS);
@@ -36,10 +36,15 @@ export function parseLsTree(buf: Buffer): IndexEntry[] {
 
 /** A path the matcher cannot judge (backslash, `..`) counts as guarded: never treat it as unguarded. */
 export function isInstructionPath(path: string): boolean {
+  return classifyPath(path) !== undefined;
+}
+
+/** "instruction": matches AGENT_INSTRUCTION_GLOBS. "unsafe": the matcher cannot judge it (fail closed, own reason). */
+export function classifyPath(path: string): "instruction" | "unsafe" | undefined {
   try {
-    return matchGuardrail(GLOBS, path) !== undefined;
+    return matchGuardrail(GLOBS, path) !== undefined ? "instruction" : undefined;
   } catch {
-    return true;
+    return "unsafe";
   }
 }
 
@@ -64,11 +69,12 @@ export function planRestore(index: readonly IndexEntry[], parent: readonly Index
   for (const path of paths) {
     const have = idx.get(path);
     const want = par.get(path);
-    const guarded = isInstructionPath(path);
+    const kind = classifyPath(path);
+    const guarded = kind !== undefined;
     const nested = have !== undefined && have.mode === "160000" && (want === undefined || want.sha !== have.sha || want.mode !== have.mode);
     if (!guarded && !nested) continue;
     if (have?.mode === want?.mode && have?.sha === want?.sha) continue;
-    const reason = guarded ? "instruction-file" : "gitlink";
+    const reason = kind === "instruction" ? "instruction-file" : kind === "unsafe" ? "unsafe-path" : "gitlink";
     if (have !== undefined) removes.push(path);
     if (want !== undefined) {
       sets.push(want);
