@@ -98,6 +98,19 @@ test("prepare: a tree that cannot be emptied is exit 3 with a reason, not a cras
   assert.match(r.stderr, /cannot empty or create "test-results"/);
 });
 
+test("prepare: a host I/O error (EIO, EROFS, ENOSPC) is exit 4, infrastructure; a fault of the tree stays exit 3", () => {
+  const root = fresh("hostio");
+  const preload = join(dir, "inject.cjs");
+  writeFileSync(preload, 'const fs=require("node:fs");fs.mkdirSync=()=>{const e=new Error("injected");e.code=process.env.KILN_TEST_ERRNO;throw e};require("node:module").syncBuiltinESMExports();');
+  const run = (code: string) => spawnSync(process.execPath, ["--require", preload, PREPARE, root, "test-results"], { encoding: "utf8", env: { KILN_TEST_ERRNO: code } });
+  for (const code of ["EIO", "EROFS", "ENOSPC"]) {
+    const r = run(code);
+    assert.equal(r.status, 4, code);
+    assert.match(r.stderr, new RegExp(code));
+  }
+  assert.equal(run("EACCES").status, 3);
+});
+
 test("prepare: absolute paths and .. are refused and nothing outside is created", () => {
   const root = fresh("prep2");
   for (const bad of ["/abs", "../up", "a/../../b"]) assert.equal(spawnSync(process.execPath, [PREPARE, root, bad]).status, 2, bad);

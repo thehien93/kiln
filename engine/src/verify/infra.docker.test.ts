@@ -23,10 +23,10 @@ const PASS_ALL = JSON.stringify({ passed: true, tiers: [{ tier: "V1", status: "p
 const OK_EXIT = `printf '%s' '${PASS_ALL}' > "$KILN_EVIDENCE_DIR/verify.json"\nexit 0\n`;
 
 /** Wait for the container of `role` in run `id` to be running, then `docker kill` it, as an outside actor would. */
-async function killWhenRunning(id: string, role: string): Promise<void> {
+async function killWhenRunning(id: string, role: string, signal = "KILL"): Promise<void> {
   for (let i = 0; i < 600; i++) {
     const found = (await docker(["ps", "-q", "--filter", `label=kiln.verify=${id}`, "--filter", `label=kiln.role=verify-${role}`])).trim();
-    if (found) { await docker(["kill", found]); return; }
+    if (found) { await docker(["kill", "--signal", signal, found]); return; }
     await sleep(50);
   }
   throw new Error(`no running ${role} container for ${id}`);
@@ -44,6 +44,14 @@ describe("faults of the infrastructure are thrown, never graded as a fail", () =
     const run = e.run({ sha, verifyId: id, commands: { setupInstall: "true", verify: "sh scripts/long.sh" } });
     await killWhenRunning(id, "verify");
     await expectInfra(run, id, /killed from outside/);
+  });
+
+  test("verify container sent HUP from outside (exit 129) is infrastructure too", async () => {
+    const id = "infra-hup-verify";
+    const sha = await e.withScript("longhup", "sleep 60\n");
+    const run = e.run({ sha, verifyId: id, commands: { setupInstall: "true", verify: "sh scripts/longhup.sh" } });
+    await killWhenRunning(id, "verify", "HUP");
+    await expectInfra(run, id, /killed from outside \(exit 129/);
   });
 
   test("install container killed from outside mid-run", async () => {
@@ -104,6 +112,20 @@ describe("hostile names and ids", () => {
     assert.equal(r.outcome, "failed");
     assert.equal(r.stage, "export");
     assert.match(r.reason, /longer than 255/);
+  });
+
+  test("two runs started together with one verifyId: exactly one runs, the other is refused and the first is not disturbed", async () => {
+    const id = "race-id-0001";
+    const sha = await e.withScript("racer", `sleep 3\n${OK_EXIT}`);
+    const o = { sha, verifyId: id, commands: { setupInstall: "true", verify: "sh scripts/racer.sh" } };
+    const results = await Promise.allSettled([e.run(o), e.run(o)]);
+    const ok = results.filter((r) => r.status === "fulfilled");
+    const refused = results.filter((r) => r.status === "rejected");
+    assert.equal(ok.length, 1);
+    assert.equal(refused.length, 1);
+    assert.ok((refused[0] as PromiseRejectedResult).reason instanceof VerifyInputError);
+    assert.equal((ok[0] as PromiseFulfilledResult<VerifyReport>).value.outcome, "passed");
+    assert.equal(await labelled(id), "");
   });
 
   test("a verifyId that already has resources is refused before anything is shared, and its resources are untouched", async () => {
