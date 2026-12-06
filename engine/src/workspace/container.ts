@@ -12,6 +12,8 @@ export interface Mount {
   source: string;
   target: string;
   readonly?: boolean;
+  /** Volumes only: mount this directory of the volume instead of its root (docker 26 or later). Relative, no `..`. */
+  subpath?: string;
 }
 export interface TmpfsMount {
   target: string;
@@ -60,7 +62,8 @@ export interface ContainerHandle {
   secrets: readonly string[];
 }
 
-function checkLimits(l: Limits): void {
+/** Throws InvalidSpecError for a limit that is zero, negative, unlimited or not a number. */
+export function checkLimits(l: Limits): void {
   const bad = (what: string): never => { throw new InvalidSpecError(`limit ${what} must be a positive finite value (no zero, negative or unlimited)`); };
   if (!/^[1-9][0-9]*[bkmg]?$/i.test(String(l.memory))) bad("memory");
   if (!Number.isInteger(l.pids) || l.pids < 1 || l.pids > 4_194_304) bad("pids");
@@ -77,6 +80,11 @@ function checkMount(m: Mount): void {
   } else if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(m.source)) {
     throw new InvalidSpecError(`volume name is not valid: ${JSON.stringify(m.source)}`);
   }
+  if (m.subpath !== undefined) {
+    const parts = m.subpath.split("/");
+    const bad = m.type !== "volume" || m.subpath === "" || m.subpath.startsWith("/") || BAD_PATH.test(m.subpath) || parts.some((p) => p === "" || p === "." || p === "..");
+    if (bad) throw new InvalidSpecError(`mount subpath must be a relative path inside a volume: ${JSON.stringify(m.subpath)}`);
+  }
 }
 
 export function createArgs(spec: ContainerSpec, hasEnv: boolean): string[] {
@@ -89,7 +97,7 @@ export function createArgs(spec: ContainerSpec, hasEnv: boolean): string[] {
   if (spec.networkAlias) args.push("--network-alias", spec.networkAlias);
   for (const [k, v] of Object.entries(spec.labels)) args.push("--label", `${k}=${v}`);
   for (const m of spec.mounts ?? []) {
-    args.push("--mount", `type=${m.type},source=${m.source},target=${m.target}${m.readonly ? ",readonly" : ""}`);
+    args.push("--mount", `type=${m.type},source=${m.source},target=${m.target}${m.subpath ? `,volume-subpath=${m.subpath}` : ""}${m.readonly ? ",readonly" : ""}`);
   }
   for (const t of spec.tmpfs ?? []) {
     const own = t.uid === undefined ? "" : `,uid=${t.uid},gid=${t.uid},mode=0700`;

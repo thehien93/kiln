@@ -1,4 +1,4 @@
-import { connectNetwork, createContainer, RUNNER_UID, startContainer } from "./container.ts";
+import { checkLimits, connectNetwork, createContainer, DEFAULT_LIMITS, RUNNER_UID, startContainer } from "./container.ts";
 import type { ContainerHandle, Limits } from "./container.ts";
 import { docker, runDocker } from "./docker-cli.ts";
 import { secretsOf, validateEnv } from "./env.ts";
@@ -10,6 +10,16 @@ import { bareRepoDir } from "./mirror.ts";
 const ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const ALLOW = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?:\d{1,5}$/;
 const PROXY_PORT = 3128;
+
+/**
+ * The proxy variables of a container on the slot network. The network is the barrier; these only make
+ * clients use the proxy. `noProxy` entries go after "localhost,127.0.0.1".
+ */
+export function proxyEnv(noProxy: readonly string[] = []): Record<string, string> {
+  const url = `http://proxy:${PROXY_PORT}`;
+  const list = ["localhost", "127.0.0.1", ...noProxy].join(",");
+  return { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: list, no_proxy: list };
+}
 
 export interface SlotOptions {
   projectId: string;
@@ -119,11 +129,9 @@ async function startProxy(slot: Slot, image: string, allow: string[], labels: Re
 }
 
 async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>, made: Made): Promise<void> {
-  const proxyUrl = `http://proxy:${PROXY_PORT}`;
-  const noProxy = ["localhost", "127.0.0.1", ...(opts.noProxy ?? [])].join(",");
   const runner = await createContainer({
     name: slot.runner.name, image, labels, network: slot.network, bin: opts.bin,
-    env: { ...opts.env, HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, https_proxy: proxyUrl, http_proxy: proxyUrl, NO_PROXY: noProxy, no_proxy: noProxy },
+    env: { ...opts.env, ...proxyEnv(opts.noProxy) },
     user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/work", limits: opts.limits, command: ["sleep", "infinity"],
     mounts: [
       { type: "volume", source: slot.workVolume, target: "/work" },
@@ -178,13 +186,14 @@ async function verifyParts(made: Made, bin?: string): Promise<void> {
  * process; across processes the engine's task lock (one engine owns a slot at a time) is what covers it.
  * Before it returns, every part is checked by id again.
  */
-export function createSlot(opts: SlotOptions): Promise<Slot> {
+export async function createSlot(opts: SlotOptions): Promise<Slot> {
   check(opts);
-  return withKeyLock(`${opts.projectId}.${opts.slotId}`, () => createLocked(opts));
+  return await withKeyLock(`${opts.projectId}.${opts.slotId}`, () => createLocked(opts));
 }
 
 async function createLocked(opts: SlotOptions): Promise<Slot> {
   validateEnv(opts.env);
+  checkLimits({ ...DEFAULT_LIMITS, ...opts.limits });
   for (const n of opts.noProxy ?? []) {
     if (!/^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(n)) throw new InvalidSpecError(`noProxy entry must be a host name: ${JSON.stringify(n)}`);
   }
@@ -228,9 +237,9 @@ function labelFilter(key: string): string[] {
  * slot that never existed. Things that only share the slot's name, without its labels, are not touched.
  * Serialized with createSlot for the same slot.
  */
-export function destroySlot(projectId: string, slotId: string, opts: { bin?: string } = {}): Promise<void> {
+export async function destroySlot(projectId: string, slotId: string, opts: { bin?: string } = {}): Promise<void> {
   check({ projectId, slotId });
-  return withKeyLock(`${projectId}.${slotId}`, () => destroyLocked(projectId, slotId, opts));
+  await withKeyLock(`${projectId}.${slotId}`, () => destroyLocked(projectId, slotId, opts));
 }
 
 async function destroyLocked(projectId: string, slotId: string, opts: { bin?: string }): Promise<void> {

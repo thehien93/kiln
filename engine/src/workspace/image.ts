@@ -17,7 +17,7 @@ export interface EnsureImageOptions {
   dir?: string;
 }
 
-async function hashDir(dir: string): Promise<string> {
+export async function hashDir(dir: string): Promise<string> {
   const h = createHash("sha256");
   for (const name of (await readdir(dir)).sort()) {
     h.update(name).update("\0").update(await readFile(join(dir, name))).update("\0");
