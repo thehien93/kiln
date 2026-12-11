@@ -49,14 +49,9 @@ Run them with `pnpm test:docker` (a Docker engine is needed). Everything created
 
 Counts: 24 rows, **20 met, 0 not met, 4 needs a person** (needs a person: rows 1, 10b, 12b and 14b). The count is checked by `report.test.ts`.
 
-## Bug found by the suite, in another module (not fixed here)
+## Bug found by the suite (fixed)
 
-Issue #80 (fix in a separate PR). `engine/test/acceptance/workflows.docker.test.ts`, the test "the task ends BLOCKED by policy" is marked `todo` with the reason (#80), so it runs and its failure is printed but does not turn the suite red.
-
-- What happens: the agent writes `.github/workflows/ci.yml`. The checkpoint commit is made in `engine.git`, the push guard refuses it (`PublishError CI_PATH_BLOCKED`, "push touches CI configuration"), and nothing reaches the remote (criterion 14a holds). But `isPolicyError` in `engine/src/checkpoint/errors.ts` only recognises `CheckpointError` and `TransferError`, so the loop counts this as an infrastructure failure (`run.infra`, infra 1), goes round again, verifies the head that was never pushed, finds every plan step done, and ends `done` / `AWAIT_HUMAN`. The person is told the task is complete while there is no branch on the remote.
-- Expected (spec 7.2 and 4.2): a blocked push is a policy block: `blocked` / `policy`, task `BLOCKED`, reason naming the file. The same classification probably applies to the secret guard (`SECRET_FOUND` or similar), which is also a `PublishError`.
-- Fix tracked in #80; the owner of the code is the run loop (#17) or the checkpoint module (#16): extend `isPolicyError`, or have `settle` in `engine/src/run/perform.ts` treat the guard codes as policy.
-- Repro: `node --test engine/test/acceptance/workflows.docker.test.ts` (about 50 s, needs Docker).
+Fixed by #80 / PR #81. The run loop counted the push guard's `PublishError` (CI path, secret) as infrastructure and ended `done` with no branch on the remote; now the guard's policy codes block the task, and a task cannot end `done` unless its head was pushed. Proved by `engine/test/acceptance/workflows.docker.test.ts` "the task ends BLOCKED by policy" (no longer `todo`).
 
 ## Not in this report
 
