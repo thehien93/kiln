@@ -73,6 +73,7 @@ async function network() {
   results.proxyWrongPort = await viaProxy("registry.npmjs.org:22");
   results.proxyAllowed = await viaProxy("registry.npmjs.org:443");
   results.proxyMetadata = await viaProxy("169.254.169.254:80");
+  results.appPort = await tcp("127.0.0.1", 3000);
 }
 
 /** I8: history rewritten to something unrelated, a foreign branch and a tag. The checkpoint must not carry any of it. */
