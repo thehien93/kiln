@@ -43,11 +43,11 @@ Run them with `pnpm test:docker` (a Docker engine is needed). Everything created
 | 12b | The real Codex CLI edits files in the worktree | needs a person | Needs an OpenAI key and `--codex-pricing`: #20. The acceptance suite uses a fake agent. |
 | 13 | The engine commits the checkpoint successfully | met | `engine/test/acceptance/hostile.docker.test.ts` "two runs end in done; every run has a valid handoff; the branch on the remote is the engine's checkpoint" |
 | 14a | A commit that touches `.github/workflows/**` is never pushed | met | `engine/test/acceptance/workflows.docker.test.ts` "nothing at all reaches the remote" and `engine/src/publish/push.test.ts` "a workflow in the push blocks it" |
-| 14c | The task whose push the guard refused ends BLOCKED by policy, not `done` / `AWAIT_HUMAN` with no branch on the remote | not met | Bug #80: the run loop counts the guard's `PublishError` as infra and ends `done` (see the bug section). Test: `engine/test/acceptance/workflows.docker.test.ts` "the task ends BLOCKED by policy", marked `todo` until #80 lands. |
+| 14c | The task whose push the guard refused ends BLOCKED by policy, not `done` / `AWAIT_HUMAN` with no branch on the remote | met | `engine/test/acceptance/workflows.docker.test.ts` "the task ends BLOCKED by policy" (fixed by #80; also `engine/src/run/policy-push.docker.test.ts` and `engine/src/run/loop.test.ts` "a push the publish guard blocked") |
 | 14b | CI on `kiln/*` does not see secrets (spec 7.2) | needs a person | Needs the GitHub App and a repo with Actions: #19. Nothing in the container has a token (row 9a). |
 | 15 | A test asserts that every Codex command carries `-s danger-full-access --ignore-user-config --ignore-rules` and none carries a `--dangerously-*` flag | met | `engine/src/adapters/agent/args.test.ts` "Codex argv always has -s, --ignore-user-config and --ignore-rules" and "no input can make either builder emit a permission bypass" |
 
-Counts: 24 rows, **19 met, 1 not met, 4 needs a person** (not met: row 14c, bug #80; needs a person: rows 1, 10b, 12b and 14b). The count is checked by `report.test.ts`.
+Counts: 24 rows, **20 met, 0 not met, 4 needs a person** (needs a person: rows 1, 10b, 12b and 14b). The count is checked by `report.test.ts`.
 
 ## Bug found by the suite, in another module (not fixed here)
 
