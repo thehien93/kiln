@@ -20,6 +20,14 @@ export type PublishErrorCode =
   | "TOKEN_TIMEOUT"
   | "TOKEN_NETWORK";
 
+/**
+ * Codes that mean the content of the push is what is wrong (the agent or the repo caused it): a retry cannot
+ * help, so the task is blocked. Every other code is infrastructure (network, auth, rate limit, scanner crash,
+ * lock loss) or an engine mistake (INVALID_ARGUMENT, REF_NOT_ALLOWED, TOKEN_CONFIG). New codes are infrastructure
+ * until they are listed here, which fails towards a bounded retry, never towards "done".
+ */
+export const POLICY_CODES: ReadonlySet<PublishErrorCode> = new Set<PublishErrorCode>(["CI_PATH_BLOCKED", "SECRET_FOUND", "UNSCANNABLE", "RANGE_TOO_LARGE"]);
+
 export interface PublishErrorInit {
   /** Safe facts for the caller: paths, commit ids, rule names. Never matched text, never a token. */
   details?: Readonly<Record<string, unknown>>;
@@ -35,6 +43,7 @@ export class PublishError extends Error {
   readonly code: PublishErrorCode;
   readonly details: Readonly<Record<string, unknown>>;
   readonly retryable: boolean;
+  readonly kind: "policy" | "infrastructure";
 
   constructor(code: PublishErrorCode, message: string, init: PublishErrorInit = {}) {
     super(message);
@@ -42,6 +51,7 @@ export class PublishError extends Error {
     this.code = code;
     this.details = init.details ?? {};
     this.retryable = init.retryable ?? false;
+    this.kind = POLICY_CODES.has(code) ? "policy" : "infrastructure";
   }
 }
 

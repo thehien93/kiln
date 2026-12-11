@@ -27,7 +27,8 @@ async function startup(d: RunDeps): Promise<TaskEnd | undefined> {
   const bad = report.outcomes.filter((o) => o.action === "failed");
   if (bad.length === 0) return undefined;
   const what = bad.map((o) => `${o.taskId} run ${o.runId}: ${classifyError(o.error).message}`).join("; ");
-  return { status: "blocked", reason: "recovery_failed", detail: `recovery of crashed runs failed, a person must look: ${what}`.slice(0, 1000) };
+  const reason = bad.every((o) => classifyError(o.error).kind === "policy") ? "policy" : "recovery_failed";
+  return { status: "blocked", reason, detail: `recovery of crashed runs failed, a person must look: ${what}`.slice(0, 1000) };
 }
 
 async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
@@ -41,8 +42,18 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
     return await guarded(d, async () => verifyCommit(d, head, "r-0000"));
   }
   const prog = await progressAt(d, head);
-  if (isComplete(prog, head)) return recordEnd(d.store, id, { status: "done", reason: "complete", detail: `every plan step is done and ${head.slice(0, 8)} passed verify` });
+  if (isComplete(prog, head)) return pushedEnd(d, head);
   return await performRun(d, head, prog);
+}
+
+/** Defence in depth (#80): a task is done only when the push of this head succeeded, whatever path led here. */
+function pushedEnd(d: RunDeps, head: string): TaskEnd {
+  const id = d.cfg.task.task_id;
+  const pushed = d.store.getPushState(d.cfg.project.id, d.cfg.ref).lastPushedSha;
+  if (head !== d.cfg.baseSha && pushed !== head) {
+    return recordEnd(d.store, id, { status: "blocked", reason: "head_not_pushed", detail: `${head.slice(0, 8)} passed verify but is not on the remote (last pushed: ${pushed?.slice(0, 8) ?? "nothing"}): a person must look` });
+  }
+  return recordEnd(d.store, id, { status: "done", reason: "complete", detail: `every plan step is done and ${head.slice(0, 8)} passed verify` });
 }
 
 /** An infrastructure failure outside a run (the verify of a commit) is counted and retried; policy blocks. */
