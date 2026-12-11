@@ -34,7 +34,7 @@ export type Options = {
   /** File name in this directory that becomes `tools/agent.mjs` in the product repo. */
   agent: string;
   /** Written to `tools/probe.json` in the repo: what the fake agent needs to know about the host (paths it must not reach). */
-  probe?: Record<string, unknown>;
+  probe?: (c: { dir: string; home: string; remote: string }) => Record<string, unknown>;
   /** `commands.healthcheck` of project.yaml. */
   healthcheck?: string;
   /** Test files the agent may need next to it. */
@@ -80,13 +80,13 @@ export async function setup(o: Options): Promise<Acceptance> {
   const verifyImage = await ensureVerifyImage({ tag: `kiln-verify-test:${t.id}`, labels: t.labels });
   const remote = await initBare(join(t.dir, "remote.git"));
   const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = true\nGENERATE_CMD = true\n`;
+  const home = join(t.dir, "kiln-home");
   const fixture = await buildFixture({
     ".kiln/project.yaml": projectYaml(remote, o.healthcheck), Makefile: makefile,
     "tools/agent.mjs": ["100755", read(o.agent)], "tools/agent-lib.mjs": read("agent-lib.mjs"),
-    "tools/probe.json": JSON.stringify(o.probe ?? {}), ...o.extra,
+    "tools/probe.json": JSON.stringify(o.probe?.({ dir: t.dir, home, remote }) ?? {}), ...o.extra,
   });
   await sh("chmod", ["-R", "a+rX", t.dir, fixture.dir]);
-  const home = join(t.dir, "kiln-home");
   mkdirSync(home, { recursive: true });
   await sh("chmod", ["a+rx", home]);
   writeFileSync(join(t.dir, "task.yaml"), TASK);
