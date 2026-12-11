@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const report = readFileSync(`${root}docs/acceptance/week-1.md`, "utf8");
 const rows = report.split("\n").filter((l) => /^\| \d+[a-z]? \|/.test(l)).map((l) => l.split("|").map((c) => c.trim()));
+const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A real title: `test("name`, `it("name`, `describe("name` in code (a comment does not count), or a markdown heading. */
+function hasTitle(text: string, file: string, name: string): boolean {
+  const re = file.endsWith(".md") ? new RegExp(`^#+\\s+${esc(name)}`, "m") : new RegExp(`^\\s*(?:test|it|describe)\\s*\\(\\s*["'\`]${esc(name)}`, "m");
+  return re.test(text);
+}
 const STATUS = ["met", "not met", "needs a person"];
 
 test("every exit criterion row has a status, and a met row names tests that exist", () => {
@@ -18,7 +24,7 @@ test("every exit criterion row has a status, and a met row names tests that exis
     assert.ok(pairs.length > 0, `row ${id}: a met row names at least one \`file\` "test name"`);
     for (const [, file, name] of pairs) {
       assert.ok(existsSync(`${root}${file}`), `row ${id}: ${file} does not exist`);
-      assert.ok(readFileSync(`${root}${file}`, "utf8").includes(name!), `row ${id}: ${file} has no test or heading starting "${name}"`);
+      assert.ok(hasTitle(readFileSync(`${root}${file}`, "utf8"), file!, name!), `row ${id}: ${file} has no test( / it( / describe( title or heading starting "${name}"`);
     }
   }
 });

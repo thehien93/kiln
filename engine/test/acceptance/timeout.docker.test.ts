@@ -39,9 +39,12 @@ before(async () => {
   rt.deps.workspace = {
     ...ws,
     async checkpoint(req: CheckpointRequest) {
-      const cp = await ws.checkpoint(req);
-      if (req.runId === "r-0001") after1 = await inspect(rt);
-      return cp;
+      // Looked at in a finally: the writer assertions below must run whatever the checkpoint or the loop did afterwards.
+      try {
+        return await ws.checkpoint(req);
+      } finally {
+        if (req.runId === "r-0001") after1 = await inspect(rt);
+      }
     },
   };
   end = await runTask(rt.deps);
