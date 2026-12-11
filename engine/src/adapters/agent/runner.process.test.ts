@@ -237,12 +237,16 @@ test("running past timeoutMs stops the run as timed_out even while events keep c
   assert.equal(r.exitReason, "timed_out");
 });
 
+// The stall timer starts at spawn, so it also counts the child's own start-up. With a short value a loaded machine
+// stalls the run before the first retry event exists, and the result is "stalled" instead of the infra error.
+const RETRY_STALL_MS = 2000;
+
 test("API retries are not progress: a CLI retrying against a blocked network stalls as an infra error", async () => {
-  const r = await go(claude(), CLAUDE_RETRIES, { FAKE_MODE: "retries" }, { stallTimeoutMs: 300, timeoutMs: 10_000 });
+  const r = await go(claude(), CLAUDE_RETRIES, { FAKE_MODE: "retries" }, { stallTimeoutMs: RETRY_STALL_MS, timeoutMs: 20_000 });
   assert.equal(r.exitReason, "api_error");
   assert.ok(r.retryEvents >= 3, `saw ${r.retryEvents} retries`);
   assert.match(r.detail ?? "", /kept retrying/);
-  const cx = await go(codex(), CODEX_RETRIES, { FAKE_AFTER: "hang" }, { stallTimeoutMs: 300 });
+  const cx = await go(codex(), CODEX_RETRIES, { FAKE_AFTER: "hang" }, { stallTimeoutMs: RETRY_STALL_MS });
   assert.equal(cx.exitReason, "rate_limited", "the captured Codex retry says 429 Too Many Requests");
 });
 
