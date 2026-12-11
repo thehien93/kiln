@@ -202,3 +202,11 @@ test("the report shows what the estimate and the budget were", () => {
   assert.equal(r.report.estimatedTokens, estimateTokens(r.text));
   assert.throws(() => buildBrief(input({ budgetTokens: 0 })), ContextError);
 });
+
+test("item 1 tells the agent K, the steps one run may finish; without K the line is absent", () => {
+  const withK = ok(input({ stepsPerRun: 3 })).text;
+  assert.match(withK, /finishes at most 3 plan steps \(K = 3\)/);
+  assert.ok(withK.indexOf("K = 3") < withK.indexOf("## 2."), "it is part of item 1");
+  assert.doesNotMatch(ok(input()).text, /K = /);
+  assert.notEqual(ok(input({ stepsPerRun: 5 })).text, withK);
+});

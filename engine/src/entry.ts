@@ -6,7 +6,11 @@ export type Io = {
 export const USAGE = `Usage: kiln <command> [options]
 
 Commands:
-  (none yet: run, pause and resume arrive with the run loop)
+  run <task.yaml>           Run one task to done, blocked or paused
+  pause [--project <id>]    Stop the next agent spawn
+  resume [--project <id>]   Remove the flags that "kiln pause" wrote
+
+Options for run: --repo <path|url> --base <branch> --plan <plan.json> --allow <host:port> --codex-pricing <file> --home <dir>
 
 Options:
   -h, --help  Show this help

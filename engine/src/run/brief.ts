@@ -1,0 +1,37 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildBrief, loadLessons, loadSkill } from "../context/index.ts";
+import { readAllHandoffs, storeBrief } from "../dossier/index.ts";
+import type { Progress } from "../dossier/index.ts";
+import { lastFailedVerify } from "./facts.ts";
+import type { RunDeps } from "./types.ts";
+
+export type BriefRequest = { label: string; attempt: number; previousHandoffInvalid: boolean };
+
+function contractMd(root: string): string | null {
+  try {
+    return readFileSync(join(root, "contract.md"), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+/**
+ * The brief of one implement run (spec 5.3), built from the dossier and from files read at the base SHA: the
+ * skill (project override, else Kiln's kit), never from the agent's branch. K comes from the same value the plan
+ * was checked against. Stored in the dossier for debugging. Throws when items 1 to 3 do not fit the budget.
+ */
+export async function briefFor(d: RunDeps, req: BriefRequest, progress: Progress | null): Promise<string> {
+  const skill = await loadSkill(d.baseReader, d.kitReader, "execute");
+  const lessons = await loadLessons(d.baseReader, []);
+  const r = buildBrief({
+    stage: "implement", runId: req.label, attempt: req.attempt, baseSha: d.cfg.baseSha, task: d.cfg.task,
+    contractMd: contractMd(d.dossier.root), progress, handoffs: readAllHandoffs(d.dossier),
+    previousHandoffInvalid: req.previousHandoffInvalid, lastVerify: lastFailedVerify(d.store, d.dossier.taskId),
+    skill: { path: skill.path, text: skill.text }, lessons, knowledgeIndex: d.cfg.project.knowledge?.index, stepsPerRun: d.cfg.stepsPerRun,
+  });
+  if (!r.ok) throw new Error(`brief does not fit: ${r.error.message}`);
+  storeBrief(d.dossier, req.label, r.text);
+  return r.text;
+}
