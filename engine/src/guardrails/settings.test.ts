@@ -103,7 +103,9 @@ async function spawnClaude(args: string[], opts: { cwd: string; env: Record<stri
         await exec(bin, args, opts);
         return;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        // ENOENT, or the launcher is there but its native binary is mid-replacement ("claude native binary not installed").
+        const e = err as NodeJS.ErrnoException & { stderr?: string };
+        if (e.code !== "ENOENT" && !/native binary not installed/.test(e.stderr ?? "")) throw err;
       }
     }
     if (Date.now() >= deadline) throw new CliGone(`the claude CLI was missing for ${CLI_BACK_DEADLINE_MS} ms (updated or removed mid-run)`);
