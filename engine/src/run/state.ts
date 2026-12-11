@@ -1,5 +1,5 @@
 import { AgentInputError } from "../adapters/agent/index.ts";
-import { isPolicyError } from "../checkpoint/index.ts";
+import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
 import { StoreError } from "../store/index.ts";
 import type { TaskEnd } from "./types.ts";
@@ -36,10 +36,10 @@ export function closeRun(store: Store, runId: number, outcome: string): void {
 
 const BUG_CODES = new Set<string>(["INVALID_ARGUMENT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "TASK_EXISTS", "SCHEMA_TOO_NEW"]);
 
-export type Failure = { kind: "policy" | "infra" | "bug"; message: string };
+export type Failure = { kind: "policy" | "config" | "infra" | "bug"; message: string };
 
 /**
- * Sorts an error thrown inside a run. Policy (hostile or corrupt content) blocks the task. A mistake of the
+ * Sorts an error thrown inside a run. Policy (hostile or corrupt content) and config (a wrong ref, argument or token setup of the engine) block the task, each with its own reason. A mistake of the
  * engine itself (wrong argument, failed assertion, store constraint) is a bug and propagates. Everything else
  * (docker, git, disk, verify infrastructure, a push that failed) is infrastructure: retried with backoff, and
  * bounded by `max_infra_retries`, so an agent that fakes such an error cannot make the loop retry forever.
@@ -47,6 +47,7 @@ export type Failure = { kind: "policy" | "infra" | "bug"; message: string };
 export function classifyError(e: unknown): Failure {
   const message = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 500) : String(e).slice(0, 500);
   if (isPolicyError(e)) return { kind: "policy", message };
+  if (isConfigError(e)) return { kind: "config", message };
   const code = (e as { code?: unknown } | null)?.code;
   const bug = e instanceof AgentInputError || e instanceof TypeError || e instanceof RangeError || code === "ERR_ASSERTION"
     || (e instanceof StoreError && BUG_CODES.has(e.code));

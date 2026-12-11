@@ -35,3 +35,8 @@ export class CheckpointError extends Error {
 export function isPolicyError(e: unknown): boolean {
   return (e instanceof CheckpointError || e instanceof TransferError || e instanceof PublishError) && e.kind === "policy";
 }
+
+/** True when the engine or its configuration is wrong (a bad ref, argument or token setup): block the task at once, do not retry. */
+export function isConfigError(e: unknown): boolean {
+  return e instanceof PublishError && e.kind === "config";
+}

@@ -4,7 +4,7 @@ import type { ResolvedLimits, Project, Task } from "../contract/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { Dossier } from "../dossier/index.ts";
 import type { ProjectGit } from "../git/index.ts";
-import type { TokenProvider } from "../publish/index.ts";
+import type { PushResult, TokenProvider } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
 import type { SwitchInfo } from "./switches.ts";
@@ -61,6 +61,8 @@ export interface Workspace {
   /** Where the agent finds the settings file and handoff schema inside the runner. */
   readonly paths: { cwd: string; settings: string; schema: string; home: string; codexHome: string };
   checkpoint(req: CheckpointRequest): Promise<CheckpointResult>;
+  /** Push a head that engine.git already holds (a checkpoint whose push failed or never ran): the shared push routine, no container needed. */
+  push(req: CheckpointRequest, head: string): Promise<PushResult>;
   verify(sha: string, verifyId: string): Promise<VerifyReport>;
   destroy(): Promise<void>;
 }
