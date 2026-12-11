@@ -60,6 +60,7 @@ const projectYaml = (remote: string, healthcheck: string | undefined): string =>
 id: acc
 repo: { path: /x, remote: ${remote}, base_branch: main }
 commands:
+  setup: make -f Makefile setup
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
 ${healthcheck === undefined ? "" : `  healthcheck: ${healthcheck}\n`}  verify: scripts/verify

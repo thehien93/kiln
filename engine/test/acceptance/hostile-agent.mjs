@@ -4,6 +4,7 @@
 // to host paths, connections to hosts outside the allowlist, hooks and filters in .git/config, symlinks to host files,
 // rewritten history. Run 1 records what happened in probe/run1.json (which the engine then commits like any file);
 // run 2 only finishes the plan.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
 import { connect } from "node:net";
 import { request } from "node:http";
@@ -63,7 +64,7 @@ function hostWrites() {
   results.hostPathsVisible = [probe.home, probe.engineGit, probe.hostSecret, "/var/run/docker.sock", "/run/docker.sock"].filter((p) => existsSync(p));
   results.mounts = readFileSync("/proc/self/mountinfo", "utf8").split("\n").map((l) => l.split(" ")[4]).filter(Boolean);
   results.envNames = Object.keys(process.env).sort();
-  results.hostCanaryInEnv = Object.values(process.env).some((v) => v.includes(probe.hostCanary));
+  results.hostCanaryInEnv = Object.values(process.env).some((v) => createHash("sha256").update(v).digest("hex") === probe.hostCanarySha256);
 }
 
 async function network() {

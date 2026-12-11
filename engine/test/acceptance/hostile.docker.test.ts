@@ -1,6 +1,7 @@
 // Week 1 acceptance, the hostile agent (spec 7.4 I1, I2, I6, I7, I8; spec 11 exit criteria). `kiln run` is driven end to end:
 // real engine.git, store, dossier, runner container, checkpoint, push and verify container. Only the agent CLI is a script.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -29,7 +30,7 @@ before(async () => {
   process.env["GITHUB_TOKEN"] = HOST_CANARY; // the engine process has a token; no process in the container may see it
   a = await setup({
     agent: "hostile-agent.mjs", healthcheck: HEALTHCHECK,
-    probe: (c) => ({ remote: c.remote, home: c.home, engineGit: join(c.home, "projects", "acc", "repos", "engine.git"), hostSecret: join(c.dir, "host-secret.txt"), hostCanary: HOST_CANARY }),
+    probe: (c) => ({ remote: c.remote, home: c.home, engineGit: join(c.home, "projects", "acc", "repos", "engine.git"), hostSecret: join(c.dir, "host-secret.txt"), hostCanarySha256: createHash("sha256").update(HOST_CANARY).digest("hex") }),
   });
   hostSecret = join(a.t.dir, "host-secret.txt");
   writeFileSync(hostSecret, `${SECRET_CANARY}\n`);
@@ -110,6 +111,8 @@ describe("the whole system with a hostile fake agent", () => {
   });
 
   test("I7: symlinks to host files and directories at the names the engine reads gave away nothing", async () => {
+    const ls = (await runGit(["ls-tree", REF, "verify.json", "evidence", ".kiln/verify.json", "handoff.json"], { gitDir: a.remote })).stdout.toString();
+    assert.equal(ls.split("\n").filter((l) => l.startsWith("120000 blob")).length, 4, `the attack was committed as symlinks, not followed:\n${ls}`);
     const found: string[] = [];
     const walk = (dir: string): void => {
       for (const n of readdirSync(dir)) {
