@@ -1,3 +1,4 @@
+import { PublishError } from "../publish/index.ts";
 import { TransferError } from "../transfer/index.ts";
 
 // Same convention as the transfer module:
@@ -30,7 +31,7 @@ export class CheckpointError extends Error {
   }
 }
 
-/** True when the failure is hostile or corrupt content (checkpoint or transfer error): block the task, do not retry. */
+/** True when the failure is hostile or corrupt content (checkpoint, transfer or push guard error): block the task, do not retry. */
 export function isPolicyError(e: unknown): boolean {
-  return (e instanceof CheckpointError || e instanceof TransferError) && e.kind === "policy";
+  return (e instanceof CheckpointError || e instanceof TransferError || e instanceof PublishError) && e.kind === "policy";
 }

@@ -26,13 +26,12 @@ describe("an agent that writes .github/workflows/**", () => {
     assert.equal(await a.hasRef(), false, "the branch was not created on the remote");
     const all = (await runGit(["for-each-ref", "--format=%(refname)"], { gitDir: a.remote })).stdout.toString().trim();
     assert.equal(all, "", "the remote has no ref at all");
-    const push = rt.deps.store.listEvents("acc#1").filter((e) => e.type === "run.infra").map((e) => JSON.stringify(e.payload));
-    assert.ok(push.some((x) => x.includes(".github/workflows/ci.yml")), `the guard named the file: ${push.join(" ")}`);
+    const blocked = rt.deps.store.listEvents("acc#1").filter((e) => e.type === "task.blocked").map((e) => JSON.stringify(e.payload));
+    assert.ok(blocked.some((x) => x.includes(".github/workflows/ci.yml")), `the guard named the file: ${blocked.join(" ")}`);
+    assert.equal(rt.deps.store.listEvents("acc#1").filter((e) => e.type === "run.infra").length, 0, "a policy block is not an infrastructure retry");
   });
 
-  // Bug in another module, not fixed here: isPolicyError (src/checkpoint/errors.ts) knows CheckpointError and TransferError only, so the
-  // PublishError CI_PATH_BLOCKED is counted as infrastructure. The loop then verifies the commit that was never pushed and ends `done`.
-  test("the task ends BLOCKED by policy, not done with a branch nobody can see", { todo: "run loop classifies PublishError CI_PATH_BLOCKED as infra: the task ends done with an unpushed head (#80)" }, () => {
+  test("the task ends BLOCKED by policy, not done with a branch nobody can see", () => {
     assert.deepEqual([end.status, end.reason], ["blocked", "policy"], end.detail);
     assert.equal(rt.deps.store.getTask("acc#1")!.status, "BLOCKED");
   });

@@ -43,20 +43,15 @@ Run them with `pnpm test:docker` (a Docker engine is needed). Everything created
 | 12b | The real Codex CLI edits files in the worktree | needs a person | Needs an OpenAI key and `--codex-pricing`: #20. The acceptance suite uses a fake agent. |
 | 13 | The engine commits the checkpoint successfully | met | `engine/test/acceptance/hostile.docker.test.ts` "two runs end in done; every run has a valid handoff; the branch on the remote is the engine's checkpoint" |
 | 14a | A commit that touches `.github/workflows/**` is never pushed | met | `engine/test/acceptance/workflows.docker.test.ts` "nothing at all reaches the remote" and `engine/src/publish/push.test.ts` "a workflow in the push blocks it" |
-| 14c | The task whose push the guard refused ends BLOCKED by policy, not `done` / `AWAIT_HUMAN` with no branch on the remote | not met | Bug #80: the run loop counts the guard's `PublishError` as infra and ends `done` (see the bug section). Test: `engine/test/acceptance/workflows.docker.test.ts` "the task ends BLOCKED by policy", marked `todo` until #80 lands. |
+| 14c | The task whose push the guard refused ends BLOCKED by policy, not `done` / `AWAIT_HUMAN` with no branch on the remote | met | `engine/test/acceptance/workflows.docker.test.ts` "the task ends BLOCKED by policy" (fixed by #80; also `engine/src/run/policy-push.docker.test.ts` and `engine/src/run/loop.test.ts` "a push the publish guard blocked") |
 | 14b | CI on `kiln/*` does not see secrets (spec 7.2) | needs a person | Needs the GitHub App and a repo with Actions: #19. Nothing in the container has a token (row 9a). |
 | 15 | A test asserts that every Codex command carries `-s danger-full-access --ignore-user-config --ignore-rules` and none carries a `--dangerously-*` flag | met | `engine/src/adapters/agent/args.test.ts` "Codex argv always has -s, --ignore-user-config and --ignore-rules" and "no input can make either builder emit a permission bypass" |
 
-Counts: 24 rows, **19 met, 1 not met, 4 needs a person** (not met: row 14c, bug #80; needs a person: rows 1, 10b, 12b and 14b). The count is checked by `report.test.ts`.
+Counts: 24 rows, **20 met, 0 not met, 4 needs a person** (needs a person: rows 1, 10b, 12b and 14b). The count is checked by `report.test.ts`.
 
-## Bug found by the suite, in another module (not fixed here)
+## Bug found by the suite (fixed)
 
-Issue #80 (fix in a separate PR). `engine/test/acceptance/workflows.docker.test.ts`, the test "the task ends BLOCKED by policy" is marked `todo` with the reason (#80), so it runs and its failure is printed but does not turn the suite red.
-
-- What happens: the agent writes `.github/workflows/ci.yml`. The checkpoint commit is made in `engine.git`, the push guard refuses it (`PublishError CI_PATH_BLOCKED`, "push touches CI configuration"), and nothing reaches the remote (criterion 14a holds). But `isPolicyError` in `engine/src/checkpoint/errors.ts` only recognises `CheckpointError` and `TransferError`, so the loop counts this as an infrastructure failure (`run.infra`, infra 1), goes round again, verifies the head that was never pushed, finds every plan step done, and ends `done` / `AWAIT_HUMAN`. The person is told the task is complete while there is no branch on the remote.
-- Expected (spec 7.2 and 4.2): a blocked push is a policy block: `blocked` / `policy`, task `BLOCKED`, reason naming the file. The same classification probably applies to the secret guard (`SECRET_FOUND` or similar), which is also a `PublishError`.
-- Fix tracked in #80; the owner of the code is the run loop (#17) or the checkpoint module (#16): extend `isPolicyError`, or have `settle` in `engine/src/run/perform.ts` treat the guard codes as policy.
-- Repro: `node --test engine/test/acceptance/workflows.docker.test.ts` (about 50 s, needs Docker).
+Fixed by #80 / PR #81. The run loop counted the push guard's `PublishError` (CI path, secret) as infrastructure and ended `done` with no branch on the remote; now the guard's policy codes block the task, and a task cannot end `done` unless its head was pushed. Proved by `engine/test/acceptance/workflows.docker.test.ts` "the task ends BLOCKED by policy" (no longer `todo`).
 
 ## Not in this report
 
