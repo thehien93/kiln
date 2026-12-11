@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, test } from "node:test";
 import { AGENT_EVENT, readAssignment } from "../checkpoint/index.ts";
 import { runGit } from "../git/index.ts";
+import { PublishError } from "../publish/index.ts";
 import { COST_EVENT } from "./limits.ts";
 import { runTask } from "./loop.ts";
 import { FAIL, REF, TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
@@ -220,6 +221,55 @@ describe("what the exit reason decides", () => {
     e.pushStatus = "foreign";
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "push_foreign"]);
+  });
+});
+
+describe("a push the publish guard blocked (#80)", () => {
+  for (const code of ["CI_PATH_BLOCKED", "SECRET_FOUND", "UNSCANNABLE", "RANGE_TOO_LARGE"] as const) {
+    test(`${code} blocks the task by policy: no infra count, no retry, never done`, async () => {
+      const e = await env({ steps: 1 });
+      e.script = doing(["plan#1"]);
+      e.pushError = new PublishError(code, "push blocked: test");
+      const end = await runTask(e.deps);
+      assert.deepEqual([end.status, end.reason], ["blocked", "policy"]);
+      assert.match(end.detail, new RegExp(`PublishError: push blocked`));
+      assert.equal(task(e).infra, 0);
+      assert.equal(task(e).status, "BLOCKED");
+      assert.equal(e.calls.agent.length, 1, "not retried");
+      assert.equal(e.calls.verify.length, 0, "a head that was never pushed is not graded");
+    });
+  }
+
+  test("a transient push error on the last run never ends done: the head is not on the remote, so a person decides", async () => {
+    const e = await env({ steps: 1 });
+    e.script = doing(["plan#1"]);
+    e.pushError = new PublishError("RATE_LIMITED", "slow down", { retryable: true });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "head_not_pushed"]);
+    assert.equal(task(e).status, "BLOCKED");
+    assert.equal(task(e).infra, 1, "counted as infrastructure");
+  });
+
+  test("done needs the push state to name the head", async () => {
+    const e = await env({ steps: 1 });
+    e.script = doing(["plan#1"]);
+    const orig = e.deps.workspace.checkpoint;
+    e.deps.workspace.checkpoint = async (req) => {
+      const r = await orig(req);
+      return { ...r, push: { status: "unchanged", head: r.head, reconcile: "clean" } };
+    };
+    // The checkpoint reports a push that the store never recorded.
+    e.pushStatus = "foreign";
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "head_not_pushed"]);
+  });
+
+  test("a recovery that failed on a policy error blocks with the policy reason", async () => {
+    const e = await env();
+    e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("SECRET_FOUND", "push blocked: 1 possible secret") }], orphanSlots: [] });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "policy"]);
+    assert.equal(e.calls.prepare.length, 0);
   });
 });
 

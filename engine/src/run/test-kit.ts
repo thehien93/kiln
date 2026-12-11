@@ -75,6 +75,8 @@ export type Env = {
   /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
   onPrepare: (() => void) | undefined;
   pushStatus: "pushed" | "foreign";
+  /** Thrown by the fake checkpoint after the commit is made and the ref moved, as the real push guard does (#80). */
+  pushError: Error | undefined;
   /** H8a restores the fake checkpoint reports. */
   restores: { path: string; action: "restored" | "removed"; reason: "instruction-file" }[];
   startupReport: () => Awaited<ReturnType<RunDeps["startup"]>>;
@@ -107,6 +109,11 @@ function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, str
       env.files[`f-${req.runId}`] = "x\n";
       const head = await commitFiles(git.engineGit, env.files, { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
       await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
+      if (e.pushError !== undefined) throw e.pushError;
+      if (e.pushStatus === "pushed") {
+        e.store.beginPush("proj", req.ref, head);
+        e.store.promotePush("proj", req.ref);
+      }
       const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const } : { status: "foreign" as const, remoteHead: null, state: { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null } };
       return { head, assignedSha: req.assignedSha, reused: false, steps, restores: e.restores, changed: [`f-${req.runId}`], push };
     },
@@ -134,7 +141,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
   const e = {
     dir, home, git, store, base, calls: { prepare: [], agent: [], checkpoints: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
-    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", restores: [], close: () => store.close(),
+    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
