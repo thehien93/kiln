@@ -1,4 +1,4 @@
-export { POLICY_CODES, PublishError } from "./errors.ts";
+export { CONFIG_CODES, POLICY_CODES, PublishError } from "./errors.ts";
 export type { PublishErrorCode, PublishErrorInit } from "./errors.ts";
 export { pushBranch, pushBranchHeld } from "./push.ts";
 export type { PushRequest, PushResult, PushStore } from "./push.ts";

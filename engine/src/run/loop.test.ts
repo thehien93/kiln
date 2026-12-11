@@ -240,14 +240,50 @@ describe("a push the publish guard blocked (#80)", () => {
     });
   }
 
-  test("a transient push error on the last run never ends done: the head is not on the remote, so a person decides", async () => {
+  test("a transient push error on the last run is pushed again from engine.git: no new agent run, then done", async () => {
     const e = await env({ steps: 1 });
     e.script = doing(["plan#1"]);
     e.pushError = new PublishError("RATE_LIMITED", "slow down", { retryable: true });
+    e.pushErrorCount = 1;
     const end = await runTask(e.deps);
-    assert.deepEqual([end.status, end.reason], ["blocked", "head_not_pushed"]);
-    assert.equal(task(e).status, "BLOCKED");
-    assert.equal(task(e).infra, 1, "counted as infrastructure");
+    assert.deepEqual([end.status, end.reason], ["done", "complete"]);
+    assert.equal(task(e).infra, 1, "the failed push is one infra retry");
+    assert.equal(e.calls.agent.length, 1, "the checkpointed head is pushed, not redone");
+    assert.deepEqual(e.calls.pushes, [await tip(e)]);
+    assert.equal(e.store.getPushState("proj", REF).lastPushedSha, await tip(e));
+  });
+
+  test("a push that keeps failing transiently ends blocked at max_infra_retries with the last reason, never done", async () => {
+    const e = await env({ steps: 1, limits: { max_infra_retries: 3 } });
+    e.script = doing(["plan#1"]);
+    e.pushError = new PublishError("RATE_LIMITED", "slow down", { retryable: true });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "max_infra_retries"]);
+    assert.match(end.detail, /RATE_LIMITED|slow down/);
+    assert.equal(task(e).infra, 3);
+    assert.equal(e.calls.pushes.length, 2, "one failed checkpoint push, then the two re-pushes");
+    assert.equal(e.calls.agent.length, 1);
+  });
+
+  test("a policy error on the re-push blocks at once, without another infra count", async () => {
+    const e = await env({ steps: 1 });
+    e.script = doing(["plan#1"]);
+    e.pushError = new PublishError("RATE_LIMITED", "slow down", { retryable: true });
+    e.pushErrorCount = 1;
+    e.deps.workspace.push = async () => { throw new PublishError("SECRET_FOUND", "push blocked: 1 possible secret"); };
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "policy"]);
+    assert.equal(task(e).infra, 1, "only the first transient failure");
+  });
+
+  test("a foreign remote found on the re-push blocks for a person", async () => {
+    const e = await env({ steps: 1 });
+    e.script = doing(["plan#1"]);
+    e.pushError = new PublishError("RATE_LIMITED", "slow down", { retryable: true });
+    e.pushErrorCount = 1;
+    e.deps.workspace.push = async () => ({ status: "foreign", remoteHead: null, state: { project: "proj", ref: REF, pendingPushSha: null, lastPushedSha: null } });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "push_foreign"]);
   });
 
   test("done needs the push state to name the head", async () => {
@@ -258,8 +294,9 @@ describe("a push the publish guard blocked (#80)", () => {
       const r = await orig(req);
       return { ...r, push: { status: "unchanged", head: r.head, reconcile: "clean" } };
     };
-    // The checkpoint reports a push that the store never recorded.
+    // The checkpoint and the re-push both report a push that the store never recorded.
     e.pushStatus = "foreign";
+    e.deps.workspace.push = async (_req, head) => ({ status: "unchanged", head, reconcile: "clean" });
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "head_not_pushed"]);
   });
@@ -270,6 +307,48 @@ describe("a push the publish guard blocked (#80)", () => {
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "policy"]);
     assert.equal(e.calls.prepare.length, 0);
+  });
+});
+
+describe("a push the engine configured wrongly (#82)", () => {
+  for (const code of ["REF_NOT_ALLOWED", "INVALID_ARGUMENT", "TOKEN_CONFIG"] as const) {
+    test(`${code} on the checkpoint blocks with reason config: no infra count, no retry`, async () => {
+      const e = await env({ steps: 1 });
+      e.script = doing(["plan#1"]);
+      e.pushError = new PublishError(code, "bad setup");
+      const end = await runTask(e.deps);
+      assert.deepEqual([end.status, end.reason], ["blocked", "config"]);
+      assert.match(end.detail, /PublishError: bad setup/);
+      assert.equal(task(e).infra, 0);
+      assert.equal(task(e).status, "BLOCKED");
+      assert.equal(e.calls.agent.length, 1, "not retried");
+    });
+
+    test(`${code} on the re-push blocks with reason config`, async () => {
+      const e = await env({ steps: 1 });
+      e.script = doing(["plan#1"]);
+      e.pushError = new PublishError("RATE_LIMITED", "slow down", { retryable: true });
+      e.pushErrorCount = 1;
+      e.deps.workspace.push = async () => { throw new PublishError(code, "bad setup"); };
+      const end = await runTask(e.deps);
+      assert.deepEqual([end.status, end.reason], ["blocked", "config"]);
+      assert.equal(task(e).infra, 1, "only the first transient failure");
+    });
+  }
+
+  test("a recovery that failed on a config error blocks with reason config", async () => {
+    const e = await env();
+    e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("TOKEN_CONFIG", "no key") }], orphanSlots: [] });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "config"]);
+    assert.equal(e.calls.prepare.length, 0);
+  });
+
+  test("a recovery that failed on a transient error stays recovery_failed", async () => {
+    const e = await env();
+    e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("RATE_LIMITED", "slow") }], orphanSlots: [] });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "recovery_failed"]);
   });
 });
 

@@ -1,9 +1,10 @@
-import { checkpointRun } from "../checkpoint/index.ts";
+import { checkpointRun, pushHead } from "../checkpoint/index.ts";
 import type { CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { compileGlobSet, gitTreeSource, loadGuardrailPaths } from "../guardrails/index.ts";
 import type { GlobSet } from "../guardrails/index.ts";
+import type { PushResult } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
 import { verifyHead } from "../verify/index.ts";
@@ -92,6 +93,9 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
     },
     async checkpoint(req: CheckpointRequest): Promise<CheckpointResult> {
       return await checkpointRun({ project: git, store: o.store, runner: (await ensure()).runner, clock: o.clock, tmpDir: o.tmpDir }, req);
+    },
+    async push(req: CheckpointRequest, head: string): Promise<PushResult> {
+      return await pushHead({ project: git, store: o.store }, req, head);
     },
     async verify(sha: string, verifyId: string): Promise<VerifyReport> {
       const { commands, workspace } = cfg.project;
