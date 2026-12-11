@@ -69,7 +69,8 @@ describe("the agent is killed by the stage timeout in the middle of a run", () =
     assert.equal(after1.writers, 0, "no writer process is left");
     assert.equal(after1.sizeLater, after1.sizeNow, "bg.log no longer grows");
     assert.ok(after1.sizeNow > 0, "the writer really ran before it was killed");
-    const wip = (await runGit(["log", "--reverse", "--format=%H", REF], { gitDir: a.remote })).stdout.toString().split("\n")[0]!;
+    const subjects = (await runGit(["log", "--format=%H %s", REF], { gitDir: a.remote })).stdout.toString();
+    const wip = /^([0-9a-f]{40}) kiln: checkpoint r-0001$/m.exec(subjects)![1]!;
     const committed = await a.show("bg.log", wip);
     assert.equal(createHash("sha256").update(committed).digest("hex"), after1.diskSha, "what the commit holds is what was on disk after it");
     assert.equal(await a.show("bg.log"), committed, "run 2 and its checkpoint did not see the writer either");
