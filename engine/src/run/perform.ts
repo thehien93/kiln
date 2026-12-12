@@ -16,8 +16,8 @@ import { countInfra, isComplete, progressAt, pushOptions, verifyCommit } from ".
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 const RESULT_EVENT = "run.result";
-const label = (seq: number): string => `r-${String(seq).padStart(4, "0")}`;
-const block = (d: RunDeps, reason: string, detail: string): TaskEnd => recordEnd(d.store, d.cfg.task.task_id, { status: "blocked", reason, detail: detail.slice(0, 1000) });
+export const label = (seq: number): string => `r-${String(seq).padStart(4, "0")}`;
+export const block = (d: RunDeps, reason: string, detail: string): TaskEnd => recordEnd(d.store, d.cfg.task.task_id, { status: "blocked", reason, detail: detail.slice(0, 1000) });
 
 function previousHandoffInvalid(d: RunDeps): boolean {
   const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === RESULT_EVENT).at(-1);
@@ -25,9 +25,9 @@ function previousHandoffInvalid(d: RunDeps): boolean {
 }
 
 /** Steps a to e of spec 7.4 rule 2 (the workspace port), then the second look at the kill switch just before the spawn. */
-async function prepareRun(d: RunDeps, head: string): Promise<TaskEnd | undefined> {
+export async function prepareRun(d: RunDeps, head: string, role: "implement" | "plan" = "implement"): Promise<TaskEnd | undefined> {
   const { project } = d.cfg;
-  const r = await d.workspace.prepare({ sha: head, base: project.repo.base_branch, role: "implement", runtime: project.agents.implement.runtime, setup: project.commands.setup });
+  const r = await d.workspace.prepare({ sha: head, base: project.repo.base_branch, role, runtime: project.agents.implement.runtime, setup: role === "plan" ? undefined : project.commands.setup });
   d.store.appendEvent({ taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
   if (!r.ok) return block(d, r.kind === "setup_failed" ? "setup_failed" : "policy", r.detail);
   const sw = d.activeSwitch();
@@ -122,9 +122,9 @@ async function execute(d: RunDeps, run: Run, head: string, prog: Progress, start
   return await settle(d, run, a, head, prog, result);
 }
 
-function reserve(d: RunDeps): Run | TaskEnd {
+export function reserve(d: RunDeps, role: "implement" | "plan" = "implement"): Run | TaskEnd {
   try {
-    return d.store.reserveRun(d.cfg.task.task_id, "implement");
+    return d.store.reserveRun(d.cfg.task.task_id, role);
   } catch (e) {
     if (e instanceof StoreError && e.code === "MAX_RUNS_EXCEEDED") return block(d, "max_runs", e.message);
     throw e;

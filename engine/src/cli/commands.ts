@@ -11,7 +11,7 @@ import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import { pause, resume } from "../run/switches.ts";
 import type { EndStatus } from "../run/types.ts";
 
-export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4, plan_unavailable: 5 };
+export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4 };
 const USAGE_ERROR = 2;
 const FAILED = 1;
 
@@ -27,7 +27,7 @@ export type CliContext = {
 export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked or paused
       --repo <path|url>      product repo to fetch (default: the current directory)
       --base <branch>        base branch (default: main)
-      --plan <plan.json>     freeze this plan as the contract (needed until a planner run exists)
+      --plan <plan.json>     freeze this plan as the contract (without it a planner run writes the plan)
       --allow <host:port>    extra egress allowlist entry (repeatable)
       --codex-pricing <file> JSON prices, to check the cost of a Codex run
       --home <dir>           KILN_HOME (default: $KILN_HOME or ~/.kiln)

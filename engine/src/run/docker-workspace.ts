@@ -12,7 +12,7 @@ import type { VerifyReport } from "../verify/index.ts";
 import { createSlot, destroySlot, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { containerExec } from "./agent-exec.ts";
-import { homeFilesFor, SCHEMA_FILE } from "./home.ts";
+import { homeFilesFor, PLAN_SCHEMA_FILE, SCHEMA_FILE } from "./home.ts";
 import { prespawn } from "./prespawn.ts";
 import type { PrespawnPort } from "./prespawn.ts";
 import type { RunConfig, Workspace } from "./types.ts";
@@ -79,7 +79,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
   return {
     slot: { projectId, slotId: o.slotId },
     agentExec,
-    paths: { cwd: WORK, settings: `${HOME}/.claude/settings.json`, schema: `${HOME}/${SCHEMA_FILE}`, home: HOME, codexHome: CODEX_HOME },
+    paths: { cwd: WORK, settings: `${HOME}/.claude/settings.json`, schema: `${HOME}/${SCHEMA_FILE}`, planSchema: `${HOME}/${PLAN_SCHEMA_FILE}`, home: HOME, codexHome: CODEX_HOME },
     async prepare(i) {
       const s = await ensure();
       await startContainer(s.runner); // verify leaves the runner stopped (owner note on PR #68)
@@ -90,6 +90,15 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
         workDir: WORK, homeRoot, homeFiles: await homeFilesFor(i.runtime, o.baseReader, cfg.kitDir),
         setup: i.setup, tree: gitTreeSource(git.engineGit, i.sha), guard,
       });
+    },
+    async changedFiles() {
+      const r = await execInContainer((await ensure()).runner, {
+        args: ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        cwd: WORK, env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }, timeoutMs: 60_000, maxOutputBytes: 1024 * 1024,
+      });
+      if (r.truncated) return ["(more than 1 MiB of changed paths)"];
+      if (r.timedOut || r.exitCode !== 0) throw new Error(`git status in the runner failed (exit ${r.exitCode})`);
+      return r.stdout.toString("utf8").split("\0").filter((e) => e !== "").map((e) => e.slice(3));
     },
     async checkpoint(req: CheckpointRequest): Promise<CheckpointResult> {
       return await checkpointRun({ project: git, store: o.store, runner: (await ensure()).runner, clock: o.clock, tmpDir: o.tmpDir }, req);

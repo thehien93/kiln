@@ -4,6 +4,7 @@ import { workerHomeFiles } from "../guardrails/index.ts";
 import type { HomeFile } from "../guardrails/index.ts";
 
 export const SCHEMA_FILE = "handoff.schema.json";
+export const PLAN_SCHEMA_FILE = "plan.schema.json";
 const SKILL = /^(?:\.claude\/)?skills\/([a-z][a-z0-9-]*)\/SKILL\.md$/;
 
 /**
@@ -20,5 +21,6 @@ export async function homeFilesFor(runtime: "claude" | "codex", base: BaseReader
     out.push(override === undefined ? f : { path: f.path, content: override });
   }
   out.push({ path: SCHEMA_FILE, content: `${JSON.stringify(readSchema("handoff"))}\n` });
+  out.push({ path: PLAN_SCHEMA_FILE, content: `${JSON.stringify(readSchema("plan"))}\n` });
   return out;
 }
