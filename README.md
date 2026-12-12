@@ -2,7 +2,7 @@
 
 Kiln là engine TypeScript chạy coding agent (Claude Code, Codex) trên ticket theo một quy trình xác định: ticket vào, agent implement trong container cách ly, engine tự verify, checkpoint và push. Mọi quyết định về state, retry, risk và merge là code; LLM chỉ làm phần cần phán đoán.
 
-> **Trạng thái:** đang làm tuần 1 (single agent harness). Các module nền đã xong; lệnh `kiln run`, `kiln pause`, `kiln resume` đang được làm ở issue #17. Chưa dùng được cho dự án thật.
+> **Trạng thái:** tuần 1 (single agent harness). `kiln run`, `kiln pause`, `kiln resume` đã chạy được với agent giả trong container thật; kết quả nghiệm thu ở [`docs/acceptance/week-1.md`](docs/acceptance/week-1.md). Chưa chạy ticket thật nào (issue #19, #20).
 
 ## Tài liệu
 
@@ -33,7 +33,7 @@ pnpm test:docker   # test *.docker.test.ts, cần Docker đang chạy
 pnpm kiln --help
 ```
 
-Nếu `pnpm` của bạn chạy trên Node cũ hơn 24 (ví dụ shim của volta), dùng `volta run --node 24.15.0 pnpm <lệnh>`.
+Kiểm `node --version` trước: phải từ 24 trở lên, kể cả khi bạn dùng công cụ quản lý phiên bản Node.
 
 Test Docker chỉ tạo và xoá tài nguyên có nhãn `kiln.test=<id>` hoặc `kiln.slot=<id>`, nên chạy được trên máy có container của dự án khác.
 
@@ -53,6 +53,8 @@ engine/src/
   guardrails/         glob bảo vệ, kiểm import, settings của worker
   publish/            push dùng chung, chặn sửa CI, quét secret trước push, token GitHub App
   verify/             verify trong container dùng một lần trên bản export sạch của head
+  run/                vòng chạy của `kiln run`: pre-spawn, giới hạn, kill switch
+  cli/                lệnh `run`, `pause`, `resume`
   checkpoint/         checkpoint commit, khôi phục file chỉ dẫn (H8a), crash handoff, phục hồi sau khi engine chết
 engine/test/          test cấp repo và test kit
 kit/                  bộ cài vào repo sản phẩm
