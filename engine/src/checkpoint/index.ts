@@ -1,4 +1,4 @@
-export { CheckpointError, isPolicyError } from "./errors.ts";
+export { CheckpointError, isConfigError, isPolicyError } from "./errors.ts";
 export type { CheckpointErrorCode } from "./errors.ts";
 export { checkpointRun, readCommit, DEFAULT_IDENTITY } from "./checkpoint.ts";
 export type { CheckpointContext, CheckpointRequest, CheckpointResult, Stage } from "./checkpoint.ts";

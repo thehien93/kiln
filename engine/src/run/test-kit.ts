@@ -66,7 +66,7 @@ export type Script = (input: RunInput, n: number) => RunResult | Promise<RunResu
 
 export type Env = {
   dir: string; home: string; git: ProjectGit; store: Store; base: string; deps: RunDeps;
-  calls: { prepare: string[]; agent: RunInput[]; checkpoints: CheckpointRequest[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
+  calls: { prepare: string[]; agent: RunInput[]; checkpoints: CheckpointRequest[]; pushes: string[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
   setSwitch(s: SwitchInfo | undefined): void;
   /** What the fake `prepare` returns next (default ok). */
   prepareResult: PrepareResult | undefined;
@@ -77,6 +77,8 @@ export type Env = {
   pushStatus: "pushed" | "foreign";
   /** Thrown by the fake checkpoint after the commit is made and the ref moved, as the real push guard does (#80). */
   pushError: Error | undefined;
+  /** How many pushes throw `pushError` before they work (default: all of them). */
+  pushErrorCount: number;
   /** H8a restores the fake checkpoint reports. */
   restores: { path: string; action: "restored" | "removed"; reason: "instruction-file" }[];
   startupReport: () => Awaited<ReturnType<RunDeps["startup"]>>;
@@ -91,6 +93,12 @@ function project(o: Options): Project {
     commands: { setup: o.setup, setup_install: "make setup-install", setup_generate: "make setup-generate", verify: "scripts/verify" } as Project["commands"],
     agents: { implement: { runtime: o.runtime ?? "claude", model: "model-x" } }, ...(o.limits === undefined ? {} : { limits: o.limits }),
   };
+}
+
+function failPush(e: Env): void {
+  if (e.pushError === undefined || e.pushErrorCount <= 0) return;
+  e.pushErrorCount--;
+  throw e.pushError;
 }
 
 /** A workspace that makes real commits in engine.git instead of running containers. */
@@ -109,13 +117,20 @@ function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, str
       env.files[`f-${req.runId}`] = "x\n";
       const head = await commitFiles(git.engineGit, env.files, { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
       await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
-      if (e.pushError !== undefined) throw e.pushError;
+      failPush(e);
       if (e.pushStatus === "pushed") {
         e.store.beginPush("proj", req.ref, head);
         e.store.promotePush("proj", req.ref);
       }
       const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const } : { status: "foreign" as const, remoteHead: null, state: { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null } };
       return { head, assignedSha: req.assignedSha, reused: false, steps, restores: e.restores, changed: [`f-${req.runId}`], push };
+    },
+    async push(req, head) {
+      e.calls.pushes.push(head);
+      failPush(e);
+      e.store.beginPush("proj", req.ref, head);
+      e.store.promotePush("proj", req.ref);
+      return { status: "pushed" as const, head, previous: null, reconcile: "clean" as const };
     },
     async verify(sha) {
       e.calls.verify.push(sha);
@@ -140,8 +155,8 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
   const e = {
-    dir, home, git, store, base, calls: { prepare: [], agent: [], checkpoints: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
-    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, restores: [], close: () => store.close(),
+    dir, home, git, store, base, calls: { prepare: [], agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
+    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),

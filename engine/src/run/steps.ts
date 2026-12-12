@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { CheckpointRequest } from "../checkpoint/index.ts";
 import { storeVerifyResult, writeProgress } from "../dossier/index.ts";
 import type { Progress } from "../dossier/index.ts";
 import { backoffMs } from "./classify.ts";
@@ -14,6 +15,11 @@ export async function progressAt(d: RunDeps, head: string): Promise<Progress> {
 
 export function isComplete(p: Progress, head: string): boolean {
   return p.steps.every((s) => s.status === "done") && p.head_verify?.passed === true && p.head_verify.sha === head;
+}
+
+/** The push settings of this task: the same for the checkpoint after a run and for the push of a head that is already checkpointed. */
+export function pushOptions(d: RunDeps): CheckpointRequest["push"] {
+  return { remoteUrl: d.cfg.remoteUrl, base: d.cfg.baseSha, scanner: d.scanner, ...(d.tokenProvider === undefined ? {} : { tokenProvider: d.tokenProvider }) };
 }
 
 /** Counts one infrastructure retry and waits the backoff of spec 4.3. */

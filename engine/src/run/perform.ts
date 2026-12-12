@@ -12,7 +12,7 @@ import { briefFor } from "./brief.ts";
 import { actionFor } from "./classify.ts";
 import { COST_EVENT } from "./limits.ts";
 import { classifyError, closeRun, recordEnd } from "./state.ts";
-import { countInfra, isComplete, progressAt, verifyCommit } from "./steps.ts";
+import { countInfra, isComplete, progressAt, pushOptions, verifyCommit } from "./steps.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 const RESULT_EVENT = "run.result";
@@ -43,7 +43,7 @@ function keepHandoff(d: RunDeps, run: Run, runLabel: string, result: RunResult):
   return stored.handoff;
 }
 
-function pushProblem(push: PushResult): string | undefined {
+export function pushProblem(push: PushResult): string | undefined {
   return push.status === "foreign" || push.status === "missing" || push.status === "lease_failed"
     ? `the push of the task branch ended as ${push.status}: someone else moved the branch, a person must decide`
     : undefined;
@@ -54,7 +54,7 @@ type Settled = { cp: CheckpointResult; handoff: Handoff | null };
 async function checkpoint(d: RunDeps, run: Run, runLabel: string, head: string, handoff: Handoff | null): Promise<CheckpointResult> {
   const req: CheckpointRequest = {
     project: d.cfg.project.id, taskId: d.cfg.task.task_id, runId: runLabel, storeRunId: run.id, role: "implement", assignedSha: head, ref: d.cfg.ref,
-    handoff, push: { remoteUrl: d.cfg.remoteUrl, base: d.cfg.baseSha, scanner: d.scanner, ...(d.tokenProvider === undefined ? {} : { tokenProvider: d.tokenProvider }) },
+    handoff, push: pushOptions(d),
   };
   return await d.workspace.checkpoint(req);
 }
@@ -146,7 +146,7 @@ export async function performRun(d: RunDeps, head: string, prog: Progress): Prom
     const f = classifyError(e);
     if (run !== undefined) closeRun(d.store, run.id, `error-${f.kind}`);
     if (f.kind === "bug") throw e;
-    if (f.kind === "policy") return block(d, "policy", f.message);
+    if (f.kind === "policy" || f.kind === "config") return block(d, f.kind, f.message);
     await countInfra(d, f.message);
     return undefined;
   }
