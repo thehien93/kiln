@@ -1,20 +1,17 @@
-import { readPlan } from "../dossier/index.ts";
 import { refTip, verifiedBySha } from "./facts.ts";
 import { limitEnd } from "./limits.ts";
 import { performRun, pushProblem } from "./perform.ts";
+import { hasPlan, planStage } from "./plan-stage.ts";
 import { classifyError, recordEnd, storedEnd } from "./state.ts";
 import { countInfra, isComplete, progressAt, pushOptions, verifyCommit } from "./steps.ts";
 import type { CheckpointRequest } from "../checkpoint/index.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
-
-const PLAN_MESSAGE = "the task has no frozen contract: pass `--plan <plan.json>` to `kiln run` (a planner run is not part of week 1)";
 
 function begin(d: RunDeps): TaskEnd | undefined {
   const id = d.cfg.task.task_id;
   if (d.store.getTask(id) === undefined) d.store.createTask({ id, project: d.cfg.project.id, maxRuns: d.cfg.limits.max_runs, status: "RUNNING" });
   const stored = storedEnd(d.store, id);
   if (stored !== undefined) return stored;
-  if (readPlan(d.dossier) === undefined) return { status: "plan_unavailable", reason: "plan_unavailable", detail: PLAN_MESSAGE };
   return undefined;
 }
 
@@ -39,6 +36,7 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
   if (sw !== undefined) return { status: "paused", reason: "kill_switch", detail: `${sw.name} set by ${sw.source} at ${sw.at}` };
   const lim = limitEnd(d.store, d.cfg, id);
   if (lim !== undefined) return recordEnd(d.store, id, lim);
+  if (!hasPlan(d)) return await planStage(d);
   const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
   if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id).has(head)) {
     return await guarded(d, async () => verifyCommit(d, head, "r-0000"));

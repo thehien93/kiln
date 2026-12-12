@@ -27,7 +27,7 @@ export type CliContext = {
 export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked or paused
       --repo <path|url>      product repo to fetch (default: the current directory)
       --base <branch>        base branch (default: main)
-      --plan <plan.json>     freeze this plan as the contract (needed until a planner run exists)
+      --plan <plan.json>     freeze this plan as the contract (without it a planner run writes the plan)
       --allow <host:port>    extra egress allowlist entry (repeatable)
       --codex-pricing <file> JSON prices, to check the cost of a Codex run
       --home <dir>           KILN_HOME (default: $KILN_HOME or ~/.kiln)

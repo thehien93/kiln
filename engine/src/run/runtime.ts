@@ -109,6 +109,10 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     if (!r.ok) throw new Error(`the plan was refused: ${r.rejections.map((x) => x.message).join(" ")}`);
   }
   const runtime = cfg.project.agents.implement.runtime;
+  // One runner, one HOME and one key serve both stages: the planner may use another model, not another runtime.
+  if (cfg.project.agents.plan !== undefined && cfg.project.agents.plan.runtime !== runtime) {
+    throw new Error(`agents.plan runtime ${cfg.project.agents.plan.runtime} differs from agents.implement ${runtime}: week 1 runs both on one runtime`);
+  }
   const key = o.env[KEY_NAME[runtime]];
   if (key === undefined || key === "") throw new Error(`set ${KEY_NAME[runtime]}: the ${runtime} agent needs a spend-limited model key`);
   // Codex has no budget flag. task_budget_usd is a hard control (spec 7.2), so without prices to compute the cost from tokens, refuse.
@@ -126,7 +130,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   });
   const agentEnv = { [KEY_NAME[runtime]]: key };
   const deps: RunDeps = {
-    cfg, store, git, home: o.home, dossier, workspace, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")),
+    cfg, store, git, home: o.home, dossier, workspace, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")), hostPlanSchemaPath: fileURLToPath(schemaPath("plan")),
     agentEnv, baseReader, kitReader: dirReader(join(kitDir, "skills")), scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }),
     activeSwitch: () => activeSwitch(o.home, cfg.project.id), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
     startup: async () => {
