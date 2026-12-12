@@ -57,6 +57,7 @@ type Plan = {
 };
 
 async function execute(input: RunInput, o: RunnerOptions, plan: Plan): Promise<RunResult> {
+  if (input.stage === "plan" && input.task === undefined) throw new AgentInputError("a plan run needs the task its plan is checked against");
   const stallMs = input.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
   if (!Number.isSafeInteger(stallMs) || stallMs < 1) throw new AgentInputError("stallTimeoutMs must be a positive integer");
   for (const [k, v] of Object.entries(input.env)) {
@@ -79,6 +80,8 @@ async function execute(input: RunInput, o: RunnerOptions, plan: Plan): Promise<R
     redact,
   });
   return buildResult(supervised, {
+    stage: input.stage,
+    task: input.task,
     taskId: input.taskId,
     runId: input.runId,
     budgetUsd: input.budgetUsd,

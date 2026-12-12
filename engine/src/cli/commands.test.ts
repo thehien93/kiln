@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { activeSwitch } from "../run/switches.ts";
-import { handoffOf, makeEnv, resultOf } from "../run/test-kit.ts";
+import { handoffOf, makeEnv, planWith, resultOf } from "../run/test-kit.ts";
 import type { Env } from "../run/test-kit.ts";
 import { runCli } from "./commands.ts";
 import type { CliContext } from "./commands.ts";
@@ -75,11 +75,13 @@ test("kiln run maps the end of the task to an exit code and one line of output",
   assert.equal(await paused.c.run("run", "task.yaml"), 3);
 });
 
-test("kiln run without a contract exits 5 and names --plan", async () => {
-  const { c, e } = await withEnv(() => undefined);
-  rmSync(`${e.deps.dossier.root}/plan.json`);
-  assert.equal(await c.run("run", "task.yaml"), 5);
-  assert.match(c.out.join(""), /--plan/);
+test("kiln run without a contract runs the planner first and exits 0 when the task is done", async () => {
+  const e = await makeEnv({ steps: 1, frozen: false });
+  cleanup.push(() => e.close());
+  e.script = (input) => input.stage === "plan" ? resultOf({ plan: planWith(1) }) : resultOf({ handoff: handoffOf(input, { completed_steps: ["plan#1"], status: "done" }) });
+  const c = cli({ open: async () => ({ deps: e.deps, close: () => undefined }) });
+  assert.equal(await c.run("run", "task.yaml"), 0);
+  assert.deepEqual(e.calls.agent.map((i) => i.stage), ["plan", "implement"]);
 });
 
 test("an error while opening the runtime is reported on stderr with exit 1", async () => {

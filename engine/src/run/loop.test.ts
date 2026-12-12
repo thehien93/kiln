@@ -458,18 +458,6 @@ describe("pause and restart", () => {
   });
 });
 
-describe("the contract", () => {
-  test("without a frozen contract the loop stops with plan_unavailable and names --plan", async () => {
-    const e = await env();
-    const { rmSync } = await import("node:fs");
-    rmSync(`${e.deps.dossier.root}/plan.json`);
-    const end = await runTask(e.deps);
-    assert.equal(end.status, "plan_unavailable");
-    assert.match(end.detail, /--plan/);
-    assert.equal(e.calls.agent.length, 0);
-  });
-});
-
 test("agent stream lines recorded as events carry the AGENT_EVENT type", () => {
   assert.equal(AGENT_EVENT, "agent.event");
 });

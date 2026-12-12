@@ -9,8 +9,9 @@ import type { RunDeps } from "./types.ts";
 /** Lines of one run recorded as `agent.event` (the tail of the stream is what a crash handoff needs). */
 export const MAX_EVENT_LINES = 20_000;
 const MAX_LINE_CHARS = 1000;
+const PLAN_DISALLOWED = ["Edit", "Write", "NotebookEdit"];
 
-export type AgentRequest = { runId: number; label: string; brief: string; startedAt: number };
+export type AgentRequest = { runId: number; label: string; brief: string; startedAt: number; stage?: "implement" | "plan" };
 
 /**
  * Time left for the CLI: the stage timeout minus what this run already used (clone, setup, scan, HOME), so a
@@ -34,16 +35,19 @@ function recorder(d: RunDeps, runId: number): (line: string) => void {
 /** Starts the agent with the brief on stdin, writing every stream line to the store while the run goes on. */
 export async function runAgent(d: RunDeps, req: AgentRequest): Promise<RunResult> {
   const { project, task, limits } = d.cfg;
-  const spec = project.agents.implement;
+  const plan = req.stage === "plan";
+  const spec = plan ? (project.agents.plan ?? project.agents.implement) : project.agents.implement;
   const ws = d.workspace.paths;
   const agent = d.makeAgent(tapExec(d.workspace.agentExec, recorder(d, req.runId)));
   const input: RunInput = {
-    cwd: ws.cwd, brief: req.brief, stage: "implement", model: spec.model, taskId: task.task_id, runId: req.label,
-    schemaPath: spec.runtime === "claude" ? d.hostSchemaPath : ws.schema, settingsPath: ws.settings,
+    cwd: ws.cwd, brief: req.brief, stage: plan ? "plan" : "implement", model: spec.model, taskId: task.task_id, runId: req.label,
+    schemaPath: spec.runtime === "claude" ? (plan ? d.hostPlanSchemaPath : d.hostSchemaPath) : (plan ? ws.planSchema : ws.schema), settingsPath: ws.settings,
+    ...(plan ? { task } : {}),
     budgetUsd: runBudgetUsd(d.store, d.cfg, task.task_id),
     timeoutMs: remainingMs(limits.stage_timeout_min, req.startedAt, d.now()),
     env: { ...d.agentEnv, HOME: ws.home, CODEX_HOME: ws.codexHome },
-    ...(spec.runtime === "claude" ? { allowedTools: allowedTools({ verify: project.commands.verify, ...(project.commands.setup === undefined ? {} : { setup: project.commands.setup }) }) } : {}),
+    // A planner only reads (the skill says so): no verify or setup command, and Edit and Write are denied on top of the kit settings that allow them.
+    ...(spec.runtime === "claude" ? plan ? { allowedTools: allowedTools(), disallowedTools: PLAN_DISALLOWED } : { allowedTools: allowedTools({ verify: project.commands.verify, ...(project.commands.setup === undefined ? {} : { setup: project.commands.setup }) }) } : {}),
   };
   return await agent.run(input);
 }

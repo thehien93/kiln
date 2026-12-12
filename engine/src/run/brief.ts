@@ -6,7 +6,7 @@ import type { Progress } from "../dossier/index.ts";
 import { lastFailedVerify } from "./facts.ts";
 import type { RunDeps } from "./types.ts";
 
-export type BriefRequest = { label: string; attempt: number; previousHandoffInvalid: boolean };
+export type BriefRequest = { label: string; attempt: number; previousHandoffInvalid: boolean; stage?: "implement" | "plan"; feedback?: string };
 
 function contractMd(root: string): string | null {
   try {
@@ -23,15 +23,18 @@ function contractMd(root: string): string | null {
  * was checked against. Stored in the dossier for debugging. Throws when items 1 to 3 do not fit the budget.
  */
 export async function briefFor(d: RunDeps, req: BriefRequest, progress: Progress | null): Promise<string> {
-  const skill = await loadSkill(d.baseReader, d.kitReader, "execute");
+  const plan = req.stage === "plan";
+  const skill = await loadSkill(d.baseReader, d.kitReader, plan ? "plan" : "execute");
   const lessons = await loadLessons(d.baseReader, []);
   const r = buildBrief({
-    stage: "implement", runId: req.label, attempt: req.attempt, baseSha: d.cfg.baseSha, task: d.cfg.task,
+    stage: plan ? "plan" : "implement", runId: req.label, attempt: req.attempt, baseSha: d.cfg.baseSha, task: d.cfg.task,
     contractMd: contractMd(d.dossier.root), progress, handoffs: readAllHandoffs(d.dossier),
     previousHandoffInvalid: req.previousHandoffInvalid, lastVerify: lastFailedVerify(d.store, d.dossier.taskId),
-    skill: { path: skill.path, text: skill.text }, lessons, knowledgeIndex: d.cfg.project.knowledge?.index, stepsPerRun: d.cfg.stepsPerRun,
+    skill: { path: skill.path, text: skill.text }, lessons, knowledgeIndex: d.cfg.project.knowledge?.index, stepsPerRun: plan ? undefined : d.cfg.stepsPerRun,
   });
   if (!r.ok) throw new Error(`brief does not fit: ${r.error.message}`);
-  storeBrief(d.dossier, req.label, r.text);
-  return r.text;
+  // The brief builder has no slot for engine feedback on an earlier plan, so it is appended after the budget fit (a few lines).
+  const text = req.feedback === undefined ? r.text : `${r.text}\n\n${req.feedback}\n`;
+  storeBrief(d.dossier, req.label, text);
+  return text;
 }

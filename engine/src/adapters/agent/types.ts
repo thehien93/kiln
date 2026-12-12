@@ -1,4 +1,4 @@
-import type { Handoff } from "../../contract/index.ts";
+import type { Handoff, Plan, Task } from "../../contract/index.ts";
 
 export type Stage = Handoff["stage"];
 
@@ -84,6 +84,8 @@ export type RunResult = {
   detail?: string;
   /** Present when exitReason is finished, and also when a valid handoff arrived before a budget stop. */
   handoff?: Handoff;
+  /** Stage `plan` only: the plan the planner returned, loaded with the contract module's plan loader (schema, size limit, task id). */
+  plan?: Plan;
   /**
    * The unparsed handoff text when it was missing or invalid. Secrets masked, at most 16 KiB.
    * The brief is not a secret (the engine stores it) but a CLI may echo it: every free-text field of the result is
@@ -91,6 +93,8 @@ export type RunResult = {
    * cannot flood logs.
    */
   rawHandoff?: string;
+  /** Stage `plan`: the unparsed final message when it was not a valid plan. Same masking and limit as `rawHandoff`. */
+  rawPlan?: string;
   /** Tail of the normalized stream (at most 200 events) for the crash handoff (spec 5.5). */
   events: AgentEvent[];
   eventCount: number;
@@ -129,6 +133,8 @@ export type RunInput = {
   settingsPath: string;
   /** Explicit environment for the process. Keys (model API key) go here and nowhere else. */
   env: Readonly<Record<string, string>>;
+  /** Stage `plan` only (required there): the task the plan is checked against, with `loadPlan`. */
+  task?: Task;
   /** Expected identity of the handoff (loadHandoff checks them). */
   taskId: string;
   runId: string;
