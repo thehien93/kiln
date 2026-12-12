@@ -15,7 +15,8 @@ Kiln is a deterministic TypeScript engine that runs coding agents on tickets.
 - `pnpm typecheck`
 - `pnpm test`: fast tests, no Docker and no network
 - `pnpm test:docker`: tests named `*.docker.test.ts`, which need a running Docker engine
-- On the owner's machine the volta `pnpm` shim runs on Node 22: use `volta run --node 24.15.0 pnpm <cmd>`.
+- Run `pnpm` directly; `node --version` must be 24 or newer.
+- Before heavy tests check `uptime`. Run test files one after another, never in parallel loops: an overloaded machine makes every agent's timing tests fail.
 
 ## Rules
 - Spec and code disagree: stop and report it. Do not silently pick one.
