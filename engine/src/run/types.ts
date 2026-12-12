@@ -10,7 +10,7 @@ import type { VerifyReport } from "../verify/index.ts";
 import type { SwitchInfo } from "./switches.ts";
 
 /** What `kiln run` ended with. `done` means every plan step is done and the head passed verify (a person reviews the branch). */
-export type EndStatus = "done" | "blocked" | "paused" | "plan_unavailable";
+export type EndStatus = "done" | "blocked" | "paused";
 
 export type TaskEnd = {
   status: EndStatus;
@@ -40,9 +40,9 @@ export type PrepareInput = {
   sha: string;
   /** The base BRANCH name (the mirror is published again from it when it lacks `sha`). */
   base: string;
-  role: "implement";
+  role: "implement" | "plan";
   runtime: "claude" | "codex";
-  /** `commands.setup`, run before spawn (spec 7.4 rule 2b). */
+  /** `commands.setup`, run before spawn (spec 7.4 rule 2b). Undefined for a plan run: the planner only reads. */
   setup: string | undefined;
 };
 
@@ -59,7 +59,13 @@ export interface Workspace {
   /** Starts the agent CLI in the runner. */
   readonly agentExec: ExecFn;
   /** Where the agent finds the settings file and handoff schema inside the runner. */
-  readonly paths: { cwd: string; settings: string; schema: string; home: string; codexHome: string };
+  readonly paths: { cwd: string; settings: string; schema: string; planSchema: string; home: string; codexHome: string };
+  /**
+   * Paths (at most a few hundred) that differ from the commit the workspace was made at: changed, added or deleted.
+   * Only a warning signal for a plan run (the workspace is untrusted, so the answer can be wrong); the plan stage
+   * never checkpoints, so nothing depends on it.
+   */
+  changedFiles(): Promise<string[]>;
   checkpoint(req: CheckpointRequest): Promise<CheckpointResult>;
   /** Push a head that engine.git already holds (a checkpoint whose push failed or never ran): the shared push routine, no container needed. */
   push(req: CheckpointRequest, head: string): Promise<PushResult>;
@@ -78,6 +84,8 @@ export type RunDeps = {
   makeAgent: (exec: ExecFn) => AgentRunner;
   /** Absolute path of the handoff schema on the host (Claude reads it there). */
   hostSchemaPath: string;
+  /** Same for the plan schema (a plan run). */
+  hostPlanSchemaPath: string;
   /** Explicit env of the agent process (the model key). Never `process.env`. */
   agentEnv: Readonly<Record<string, string>>;
   baseReader: BaseReader;

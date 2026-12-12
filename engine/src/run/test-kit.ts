@@ -20,6 +20,7 @@ import type { SwitchInfo } from "./switches.ts";
 
 export const KIT = fileURLToPath(new URL("../../../kit/", import.meta.url));
 export const SCHEMA = fileURLToPath(new URL("../../../spec/handoff.schema.json", import.meta.url));
+export const PLAN_SCHEMA = fileURLToPath(new URL("../../../spec/plan.schema.json", import.meta.url));
 export const TASK_ID = "proj#1";
 export const REF = "refs/heads/kiln/proj-1";
 const NOW = new Date("2026-12-06T10:00:00Z");
@@ -66,10 +67,14 @@ export type Script = (input: RunInput, n: number) => RunResult | Promise<RunResu
 
 export type Env = {
   dir: string; home: string; git: ProjectGit; store: Store; base: string; deps: RunDeps;
-  calls: { prepare: string[]; agent: RunInput[]; checkpoints: CheckpointRequest[]; pushes: string[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
+  calls: { prepare: string[]; prepareRoles: string[]; changedCalls: number; agent: RunInput[]; checkpoints: CheckpointRequest[]; pushes: string[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
   setSwitch(s: SwitchInfo | undefined): void;
   /** What the fake `prepare` returns next (default ok). */
   prepareResult: PrepareResult | undefined;
+  /** What the fake `changedFiles` reports for the workspace (a planner that wrote files). */
+  changed: string[];
+  /** When set, the fake `changedFiles` throws it (a planner that broke `.git`). */
+  changedError: Error | undefined;
   verifyScript: (sha: string, n: number) => VerifyReport | Promise<VerifyReport>;
   script: Script;
   /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
@@ -85,7 +90,7 @@ export type Env = {
   close(): void;
 };
 
-export type Options = { steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
+export type Options = { /** false: no frozen contract, so the loop runs the Plan stage. */ frozen?: boolean; steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
 
 function project(o: Options): Project {
   return {
@@ -105,12 +110,14 @@ function failPush(e: Env): void {
 function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, string> }): Workspace {
   return {
     slot: { projectId: "proj", slotId: "s1" }, agentExec: () => { throw new Error("the fake agent does not use exec"); },
-    paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },
+    paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", planSchema: "/home/kiln/plan.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },
     async prepare(i) {
       e.calls.prepare.push(i.sha);
+      e.calls.prepareRoles.push(i.role);
       e.onPrepare?.();
       return e.prepareResult ?? { ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] };
     },
+    async changedFiles() { e.calls.changedCalls++; if (e.changedError !== undefined) throw e.changedError; return e.changed; },
     async checkpoint(req): Promise<CheckpointResult> {
       e.calls.checkpoints.push(req);
       const steps = req.handoff === null ? [WIP_CRASH_STEP] : req.handoff.completed_steps;
@@ -150,13 +157,13 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => NOW });
   const taskYaml = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
   const { dossier } = initDossier(home, "proj", taskYaml);
-  freezeContract(dossier, planWith(o.steps ?? 5), "# contract\n");
+  if (o.frozen !== false) freezeContract(dossier, planWith(o.steps ?? 5), "# contract\n");
   const prj = project(o);
   const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
   const e = {
-    dir, home, git, store, base, calls: { prepare: [], agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
-    prepareResult: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
+    dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
+    prepareResult: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
@@ -164,7 +171,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const workspace = fakeWorkspace(e, git, env);
   const agent = (): AgentRunner => ({ runtime: "claude", run: async (input) => { e.calls.agent.push(input); return await e.script(input, e.calls.agent.length); } });
   e.deps = {
-    cfg, store, git, home, dossier, workspace, makeAgent: agent, hostSchemaPath: SCHEMA, agentEnv: { MODEL_KEY: "k-0123456789" },
+    cfg, store, git, home, dossier, workspace, makeAgent: agent, hostSchemaPath: SCHEMA, hostPlanSchemaPath: PLAN_SCHEMA, agentEnv: { MODEL_KEY: "k-0123456789" },
     baseReader: async () => undefined, kitReader: dirReader(join(KIT, "skills")), scanner: { modulePath: "/kit/scan.mjs", exportName: "scanText" },
     activeSwitch: () => env.sw, sleep: async (ms) => { e.calls.sleeps.push(ms); }, now: () => 1_000_000, clock: () => NOW,
     startup: async () => { e.calls.startup++; return e.startupReport(); }, tmpDir: join(dir, "tmp"),
