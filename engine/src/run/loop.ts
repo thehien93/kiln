@@ -101,7 +101,7 @@ async function guarded(d: RunDeps, fn: () => Promise<TaskEnd | undefined>): Prom
   }
 }
 
-/** `kiln run`: take the task from its current state to done, blocked, paused or a missing plan. */
+/** `kiln run`: take the task from its current state to done, blocked or paused. */
 export async function runTask(d: RunDeps): Promise<TaskEnd> {
   try {
     const failed = await startup(d);

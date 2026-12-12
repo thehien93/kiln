@@ -10,7 +10,7 @@ import type { VerifyReport } from "../verify/index.ts";
 import type { SwitchInfo } from "./switches.ts";
 
 /** What `kiln run` ended with. `done` means every plan step is done and the head passed verify (a person reviews the branch). */
-export type EndStatus = "done" | "blocked" | "paused" | "plan_unavailable";
+export type EndStatus = "done" | "blocked" | "paused";
 
 export type TaskEnd = {
   status: EndStatus;

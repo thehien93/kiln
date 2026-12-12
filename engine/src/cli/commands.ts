@@ -11,7 +11,7 @@ import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import { pause, resume } from "../run/switches.ts";
 import type { EndStatus } from "../run/types.ts";
 
-export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4, plan_unavailable: 5 };
+export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4 };
 const USAGE_ERROR = 2;
 const FAILED = 1;
 

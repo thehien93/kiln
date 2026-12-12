@@ -73,6 +73,8 @@ export type Env = {
   prepareResult: PrepareResult | undefined;
   /** What the fake `changedFiles` reports for the workspace (a planner that wrote files). */
   changed: string[];
+  /** When set, the fake `changedFiles` throws it (a planner that broke `.git`). */
+  changedError: Error | undefined;
   verifyScript: (sha: string, n: number) => VerifyReport | Promise<VerifyReport>;
   script: Script;
   /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
@@ -115,7 +117,7 @@ function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, str
       e.onPrepare?.();
       return e.prepareResult ?? { ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] };
     },
-    async changedFiles() { e.calls.changedCalls++; return e.changed; },
+    async changedFiles() { e.calls.changedCalls++; if (e.changedError !== undefined) throw e.changedError; return e.changed; },
     async checkpoint(req): Promise<CheckpointResult> {
       e.calls.checkpoints.push(req);
       const steps = req.handoff === null ? [WIP_CRASH_STEP] : req.handoff.completed_steps;
@@ -161,7 +163,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
   const e = {
     dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
-    prepareResult: undefined, changed: [], onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
+    prepareResult: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
