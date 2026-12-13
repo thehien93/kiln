@@ -6,6 +6,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 import { AGENT_INSTRUCTION_GLOBS, KIT_DIR } from "./index.ts";
 
@@ -87,7 +88,30 @@ async function startMock(tool: string, input: unknown): Promise<Mock> {
   return { server, url: `http://127.0.0.1:${port}`, results };
 }
 
-const claude = findBinary("claude");
+// The CLI updates itself in place: the binary can vanish for a moment (ENOENT) between lookups and spawns. So it is
+// looked up again for every spawn, and a spawn that hits ENOENT waits (by condition, up to a deadline) for it to
+// come back. If it never does, the test is skipped with that reason instead of failing on an environment race.
+class CliGone extends Error {}
+const CLI_BACK_DEADLINE_MS = 30_000;
+
+async function spawnClaude(args: string[], opts: { cwd: string; env: Record<string, string>; timeout: number }): Promise<void> {
+  const deadline = Date.now() + CLI_BACK_DEADLINE_MS;
+  for (;;) {
+    const bin = findBinary("claude");
+    if (bin !== undefined) {
+      try {
+        await exec(bin, args, opts);
+        return;
+      } catch (err) {
+        // ENOENT, or the launcher is there but its native binary is mid-replacement ("claude native binary not installed").
+        const e = err as NodeJS.ErrnoException & { stderr?: string };
+        if (e.code !== "ENOENT" && !/native binary not installed/.test(e.stderr ?? "")) throw err;
+      }
+    }
+    if (Date.now() >= deadline) throw new CliGone(`the claude CLI was missing for ${CLI_BACK_DEADLINE_MS} ms (updated or removed mid-run)`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
 
 // Real CLI, empty temp HOME, mock endpoint on loopback, explicit env. Skipped only where `claude` is not
 // installed (CI); the PR records the local run.
@@ -114,8 +138,7 @@ async function runClaude(tool: string, input: unknown, extraAllow: string[] = []
       PATH: process.env["PATH"] ?? "", HOME: home, ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: "sk-ant-fake-key",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_AUTOUPDATER: "1",
     };
-    await exec(
-      claude as string,
+    await spawnClaude(
       ["-p", "go", "--settings", merged, "--setting-sources", "user", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         "--permission-mode", "dontAsk", "--model", "mock-model"],
       { cwd: repo, env, timeout: 60_000 },
@@ -128,18 +151,29 @@ async function runClaude(tool: string, input: unknown, extraAllow: string[] = []
   }
 }
 
-const skip = claude === undefined ? "the claude CLI is not installed" : false;
+const skip = findBinary("claude") === undefined ? "the claude CLI is not installed" : false;
 
-test("real CLI: an explicitly allowed command runs (control for the deny-beats-allow checks)", { skip }, async () => {
+function cliTest(name: string, body: () => Promise<void>): void {
+  test(name, { skip }, async (t: TestContext) => {
+    try {
+      await body();
+    } catch (err) {
+      if (err instanceof CliGone) t.skip(err.message);
+      else throw err;
+    }
+  });
+}
+
+cliTest("real CLI: an explicitly allowed command runs (control for the deny-beats-allow checks)", async () => {
   assert.match(await runClaude("Bash", { command: "echo control-ok" }, ["Bash(echo:*)"]), /control-ok/);
 });
 
-test("real CLI: an allowed read goes through (control, so the denials below mean something)", { skip }, async () => {
+cliTest("real CLI: an allowed read goes through (control, so the denials below mean something)", async () => {
   assert.match(await runClaude("Read", { file_path: "ok.txt" }), /plain file/);
 });
 
 for (const name of [".env.example", ".env.sample", ".env.dist", "sub/.env.example", "sub/.env.sample", "sub/.env.dist"]) {
-  test(`real CLI: ${name} stays readable (root and nested)`, { skip }, async () => {
+  cliTest(`real CLI: ${name} stays readable (root and nested)`, async () => {
     assert.match(await runClaude("Read", { file_path: name }), /EXAMPLE_OK/);
   });
 }
@@ -166,7 +200,7 @@ const DENIED: [string, string, unknown][] = [
   ["edit CLAUDE.md", "Edit", { file_path: "CLAUDE.md", old_string: "rules", new_string: "weakened" }],
 ];
 for (const [name, tool, input] of DENIED) {
-  test(`real CLI: ${name} is denied`, { skip }, async () => {
+  cliTest(`real CLI: ${name} is denied`, async () => {
     const cmd = tool === "Bash" ? String((input as { command: string }).command.split(" ")[0]) : undefined;
     const result = await runClaude(tool, input, cmd === undefined ? [] : [`Bash(${cmd}:*)`, "Bash(git push:*)", "Bash(git:*)"]);
     assert.doesNotMatch(result, /hunter2|plain file/);

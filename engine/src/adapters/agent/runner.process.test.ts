@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createClaudeRunner, createCodexRunner } from "./runner.ts";
@@ -22,6 +23,9 @@ const SANDBOX = derive(X("success"), (ls) => [
 ]);
 
 const FAST = { killGraceMs: 60 };
+// Tests that wait for a real SIGTERM -> SIGKILL escalation need the grace to outlast a loaded machine: after
+// SIGKILL the supervisor waits one more grace for the exit, and gives up (no signal, exit unconfirmed) if it is late.
+const ESCALATION = { killGraceMs: 1500 };
 const claude = () => createClaudeRunner({ exec: fakeExec(), ...FAST });
 const codex = (budget: "none" | "priced" = "none") =>
   createCodexRunner({
@@ -34,10 +38,32 @@ const codex = (budget: "none" | "priced" = "none") =>
     ...FAST,
   });
 
-async function go(runner: AgentRunner, events: string, fake: Record<string, string> = {}, over: Partial<RunInput> = {}): Promise<RunResult> {
+/** Calls `fn` once the fake CLI has written its record, which it does after installing its signal handlers. */
+function onceStarted(record: string, fn: () => void): () => void {
+  const poll = setInterval(() => {
+    if (!existsSync(record)) return;
+    try {
+      JSON.parse(readFileSync(record, "utf8"));
+    } catch {
+      return; // half-written
+    }
+    clearInterval(poll);
+    fn();
+  }, 10);
+  return () => clearInterval(poll);
+}
+
+async function go(
+  runner: AgentRunner,
+  events: string,
+  fake: Record<string, string> = {},
+  over: Partial<RunInput> = {},
+  started?: (record: string) => void,
+): Promise<RunResult> {
   const s = scratch();
   const record = join(s.dir, "pid-record.json");
   let timer: NodeJS.Timeout | undefined;
+  const stopWatching = started === undefined ? undefined : onceStarted(record, () => started(record));
   try {
     const env = { FAKE_EVENTS: events.startsWith("/") ? events : fixture(events), FAKE_RECORD: record, ...fake };
     // Own deadline: if a run never settles (for example SIGKILL is never sent) the test fails cleanly and the
@@ -51,11 +77,12 @@ async function go(runner: AgentRunner, events: string, fake: Record<string, stri
     throw err;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    stopWatching?.();
     s.cleanup();
   }
 }
 
-const GO_DEADLINE_MS = 15_000;
+const GO_DEADLINE_MS = 30_000;
 
 /** Only called after the deadline hit, when the child is known to still be around. */
 function killLeftover(record: string): void {
@@ -210,19 +237,24 @@ test("running past timeoutMs stops the run as timed_out even while events keep c
   assert.equal(r.exitReason, "timed_out");
 });
 
+// The stall timer starts at spawn, so it also counts the child's own start-up. With a short value a loaded machine
+// stalls the run before the first retry event exists, and the result is "stalled" instead of the infra error.
+const RETRY_STALL_MS = 2000;
+
 test("API retries are not progress: a CLI retrying against a blocked network stalls as an infra error", async () => {
-  const r = await go(claude(), CLAUDE_RETRIES, { FAKE_MODE: "retries" }, { stallTimeoutMs: 300, timeoutMs: 10_000 });
+  const r = await go(claude(), CLAUDE_RETRIES, { FAKE_MODE: "retries" }, { stallTimeoutMs: RETRY_STALL_MS, timeoutMs: 20_000 });
   assert.equal(r.exitReason, "api_error");
   assert.ok(r.retryEvents >= 3, `saw ${r.retryEvents} retries`);
   assert.match(r.detail ?? "", /kept retrying/);
-  const cx = await go(codex(), CODEX_RETRIES, { FAKE_AFTER: "hang" }, { stallTimeoutMs: 300 });
+  const cx = await go(codex(), CODEX_RETRIES, { FAKE_AFTER: "hang" }, { stallTimeoutMs: RETRY_STALL_MS });
   assert.equal(cx.exitReason, "rate_limited", "the captured Codex retry says 429 Too Many Requests");
 });
 
 test("the engine abort stops the run as aborted and a process that ignores SIGTERM is killed", async () => {
   const ac = new AbortController();
-  setTimeout(() => ac.abort(), 250);
-  const r = await go(claude(), NO_FINAL, { FAKE_AFTER: "ignoreterm" }, { signal: ac.signal });
+  // Abort only once the child has installed its SIGTERM handler; a fixed delay can fire before it, and then
+  // the default SIGTERM disposition ends the child and SIGKILL is never needed.
+  const r = await go(createClaudeRunner({ exec: fakeExec(), ...ESCALATION }), NO_FINAL, { FAKE_AFTER: "ignoreterm" }, { signal: ac.signal }, () => ac.abort());
   assert.equal(r.exitReason, "aborted");
   assert.equal(r.killed, true);
   assert.equal(r.exitConfirmed, true);
@@ -234,7 +266,7 @@ test("the engine abort stops the run as aborted and a process that ignores SIGTE
 });
 
 test("a process that lingers after its final event is killed but the run still finished", async () => {
-  const r = await go(claude(), C("success"), { FAKE_AFTER: "ignoreterm" });
+  const r = await go(createClaudeRunner({ exec: fakeExec(), ...ESCALATION }), C("success"), { FAKE_AFTER: "ignoreterm" });
   assert.equal(r.exitReason, "finished");
   assert.equal(r.killed, true);
   assert.equal(r.signal, "SIGKILL");
