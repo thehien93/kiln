@@ -1,0 +1,38 @@
+# Review lessons
+
+Every finding a review raises becomes a rule here, so the next issue does not repeat it. **Following these rules is mandatory.**
+- The implementer reads this file before writing code. The PR body has a "Lessons" table with one row for each lesson: `applies` with the test or line that satisfies it, or `n/a` with a one-line reason.
+- The reviewer checks every `applies` row. A PR that breaks a lesson in this file is rejected, even when the lesson looks minor.
+- Every review finding, blocking or minor, ends with a proposed new lesson (see `.claude/agents/kiln-reviewer.md`). The orchestrator adds it here before the next issue is dispatched.
+- A lesson that can be checked by code becomes a test (for example `engine/test/ratchet/`), so it does not depend on someone remembering it.
+
+Lessons are never deleted or loosened. A lesson that turns out wrong is marked `superseded by Lnn`, with the owner's approval.
+
+## Guardrails (owner rule, absolute)
+- **G1. Never loosen a guardrail.** `kit/guardrail-paths`, `.kiln/guardrail-paths` and `AGENT_INSTRUCTION_GLOBS` only gain globs, never lose or narrow one. `kit/manifest-fields` only loses fields, never gains one (a field there comes from the PR's head). Never raise a limit, add an allowlist entry, skip a check, or turn a policy error into infra or success. Never edit the spec. The list in `engine/test/ratchet/` only grows. A change that needs loosening stops and is reported to the owner.
+- **G2. Never weaken a test.** Do not delete, skip, `.only`, `todo` or loosen an assertion to get green. Do not lower the test count of a file without saying why in the PR. A conditional skip is allowed only when a tool is genuinely absent, and it must give the reason (as `smoke.test.ts` does).
+- **G3. Prove each test with a mutation.** For each acceptance criterion, the PR names the mutation that turns its test red. The reviewer repeats at least one mutation per criterion.
+
+## From week 1 reviews
+| # | Rule | From |
+|---|---|---|
+| L1 | Every multi-step write has a test for a crash between the steps. Sequence numbers come from the highest number claimed, never from a count. | #59 (PR #56) |
+| L2 | A symlink, FIFO or unexpected file in a directory the engine reads is an explicit error, never skipped silently. | #59 |
+| L3 | Every untrusted input has a size and count limit, and one kind of data cannot use up another's budget (for example invalid handoffs vs evidence). | #59 |
+| L4 | Secret redaction covers encoded forms: bare token, base64, and a value that is a whole header. | #59 (PR #54) |
+| L5 | No check-then-create: create atomically (exclusive create, `mkdir`, a unique name) and handle the "already exists" error. | #70 (PR #68) |
+| L6 | A timeout or unknown answer from infrastructure (docker events, CLI, network) is an infra error. It is never read as "nothing happened" or as success. | #70 |
+| L7 | A host I/O error (EIO, EROFS, ENOSPC on the host) is infra, never a content failure of the code being graded. | #70 |
+| L8 | An identifier shared by several modules is validated by the strictest consumer's rule at the earliest point where it is read (project id vs slot id). | #76 |
+| L9 | An image contains every tool that the templates and spec commands call. A docker test runs the real template command inside that image. | #76 |
+| L10 | Tests wait on conditions, not on time or sample counts. Before merge, a timing-sensitive test passes 20 runs in a row while `pnpm test:docker` runs in parallel. | #78 |
+| L11 | Errors are classified by an explicit list of codes, never by message text. Every new error code is listed as policy, config or infra, and a test fails when a code is unclassified. | #80, #82 |
+| L12 | A terminal state is reached only when its observable effect is true (`done` needs a pushed head). Test the invariant itself, not only the happy path. | #80 |
+| L13 | Do not leave unreachable branches. Remove them, or comment why they are defensive. | #82 |
+| L14 | A check that bans a pattern scans whole-file text and is tested with the multi-line, aliased, computed and reformatted forms of the pattern, not only the one-line form. | PR #90 review |
+| L15 | A check that bans a pattern is also tested on legitimate code that looks like it (a `todo:` data key, the pattern inside a string or comment), so it never fires there. | PR #90 review |
+| L16 | A guardrail rule is worded the same way everywhere it appears (lessons, test comments, PR body), with the allowed direction of change stated for each list. | PR #90 review |
+| L17 | A pinned "never deleted" list pins the content of each item, not only its id. | PR #90 review |
+| L18 | The reviewer's guardrail diff paths list every guarded location of the repo; a test checks them against `.kiln/guardrail-paths`. | PR #90 review |
+| L19 | A check that bans a call pattern does not depend on the argument count or on the name the function is bound to. Test it with fewer arguments, import and `const` aliases, shorthand and computed keys, optional chaining, parenthesised and destructured members. | PR #90 second review |
+| L20 | A text scan that is not a parser lists what it cannot see, and the reviewer checks those by hand. For `engine/test/ratchet/weakened.ts`: whether a condition is true at run time, a test name or modifier built at run time (`test[name]`, `eval`), and test files with other extensions than `.test.{ts,mts,cts,js,mjs,cjs}`. | PR #90 second review |
