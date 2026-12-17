@@ -10,3 +10,5 @@ export { DB_IMAGE, DB_ALIAS, DB_PORT, TEMPLATE_DB, RUNNER_DB, createRunDatabase,
 export type { RunDatabase } from "./db.ts";
 export { portFor, slotPorts, PORT_STRIDE, RUNNER_LANE, GRADER_LANE, APP_ALIAS } from "./ports.ts";
 export { gradingEnv } from "./grading.ts";
+export { WORKSPACE_ERROR_CLASSES, classifyWorkspaceError } from "./error-classes.ts";
+export type { ErrorClass } from "./error-classes.ts";
