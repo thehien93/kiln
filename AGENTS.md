@@ -3,7 +3,7 @@
 Kiln is a deterministic TypeScript engine that runs coding agents on tickets.
 
 - Design spec (normative): `docs/specs/2026-11-30-kiln-design.md`. Read only the sections your issue names.
-- Week 1 plan, module ownership and build order: `docs/plans/week-1.md`.
+- Plan of the current week, module ownership and build order: `docs/plans/week-<n>.md` (the week is the issue's `week-<n>` label).
 
 ## Stack
 - Node >= 24, ESM, TypeScript run through Node's type stripping: no build step, no enums, no parameter properties, import paths end in `.ts`.
@@ -31,7 +31,7 @@ Kiln is a deterministic TypeScript engine that runs coding agents on tickets.
 The owner runs other projects' containers here. Create only resources labelled `kiln.test=<unique id>` or `kiln.slot=<id>`, and remove only those, by exact name or label. Never run `docker system prune`, `docker volume prune` or anything that touches unlabelled resources.
 
 ## Git
-- One issue, one branch `week-1/<issue>-<slug>`, one PR whose body has `Closes #<issue>` and the test output.
+- One issue, one branch `week-<n>/<issue>-<slug>`, one PR whose body has `Closes #<issue>` and the test output.
 - Merge gate: CI green on the exact head commit, and an accept from an agent that did not write the PR. GitHub cannot enforce this on the current plan (rulesets return 403), so whoever merges checks both and uses `gh pr merge --squash --match-head-commit <sha>`.
 - Two green PRs can break `main` together. If `main` changed since the branch's last CI run, merge `origin/main` into the branch and wait for CI on that commit before merging the PR.
 - Never write a literal that looks like a real key or token, also not in tests and docs: build it at run time. A test scans every tracked file.
