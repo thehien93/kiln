@@ -1,0 +1,7 @@
+# Guardrail paths of the Kiln repo itself, added to kit/guardrail-paths (spec 7.3: "cộng thêm theo dự án").
+# Same format: one glob per line, anchored at the repo root, case-insensitive. Only a person may loosen this file.
+# Kiln's spec, kit and review lessons decide how every product is graded, so a change here is a guardrail change.
+spec/**
+kit/**
+docs/lessons/**
+docs/specs/**
