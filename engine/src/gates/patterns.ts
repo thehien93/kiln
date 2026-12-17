@@ -36,8 +36,11 @@ export function isProsePath(path: string): boolean {
   return DOC_EXT.test(path);
 }
 
+/** Matched against code with comments and string contents blanked, so the word "skip" in a test name or a comment never counts. */
 export const SKIP_PATTERNS: readonly RegExp[] = [
-  /\.(?:skip|todo|fixme)\b/, // it.skip, describe.skip, test.todo, test.fixme, this.skip()
+  /\.(?:skip|todo|fixme)\b/, // it.skip, it?.skip, (it).skip, describe.skip, test.todo, test.fixme, this.skip(), also when `it` is on the previous line
+  /(?<![\w.$])(?<!function\s)(?:skip|todo|fixme)\s*\(/, // a bare call: `const { skip } = test; skip("x")`, `import { skip } from "node:test"`
+  /\{[^}]*\b(?:skip|todo|fixme)\b[^}]*\}\s*=\s*(?:it|test|describe|suite|context)\b/, // destructured alias
   /\b(?:xit|xtest|xdescribe|xcontext|xspecify)\s*\(/,
   /@pytest\.mark\.(?:skip|skipif|xfail)\b/,
   /\bpytest\.(?:skip|xfail)\s*\(/,
@@ -50,7 +53,16 @@ export const SKIP_PATTERNS: readonly RegExp[] = [
   /@(?:Disabled|Ignore)\b/,
 ];
 
-export const FOCUS_PATTERNS: readonly RegExp[] = [/\.only\b/, /\b(?:fit|fdescribe|fcontext)\s*\(/];
+export const FOCUS_PATTERNS: readonly RegExp[] = [
+  /\.only\b/,
+  /\{[^}]*\bonly\b[^}]*\}\s*=\s*(?:it|test|describe|suite|context)\b/,
+  /(?<![\w.$])(?<!function\s)only\s*\(/,
+  /\b(?:fit|fdescribe|fcontext)\s*\(/,
+];
+
+/** Matched against code with strings kept (comments removed): `test["skip"]`, `it?.["only"]`, `` it[`skip`] ``. */
+export const COMPUTED_SKIP_PATTERN = /\b(?:it|test|describe|suite|context)\s*(?:\?\.)?\[\s*(["'`])(?:skip|todo|fixme)\1\s*\]/;
+export const COMPUTED_FOCUS_PATTERN = /\b(?:it|test|describe|suite|context)\s*(?:\?\.)?\[\s*(["'`])only\1\s*\]/;
 
 export const SUPPRESSION_PATTERNS: readonly { kind: DiffFactKind; re: RegExp }[] = [
   { kind: "eslint_disable", re: /eslint-disable/ },

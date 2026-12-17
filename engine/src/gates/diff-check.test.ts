@@ -145,3 +145,68 @@ test("parsePatch and unquoteGitPath", () => {
     { path: "x", line: 4, text: "newer", side: "added" },
   ]);
 });
+
+const T = 'import { it, test, describe } from "node:test";\n';
+const from = (body: string): Promise<DiffFact[]> => facts({ "a.test.ts": T }, { "a.test.ts": T + body });
+
+test("L14/L19: skip and focus in multi-line, reformatted, aliased and computed forms are found", async () => {
+  const f = await from([
+    'it', '  .skip("a", () => {});',            // 2: it on the previous line
+    'test["skip"]("b", () => {});',            // 4: computed key
+    "test?.['skip']('c', () => {});",          // 5: optional chaining, computed
+    '(it).skip("d", () => {});',               // 6: parenthesised
+    "const { skip } = test;",                  // 7: destructured alias
+    'skip("e", () => {});',                    // 8: bare call of the alias
+    "const s = it.skip;",                      // 9: read into a value
+    'describe.only("f", () => {});',           // 10
+    "test[`only`]('g', () => {});",            // 11
+    "const { only: o } = describe;",           // 12
+    "xdescribe('h', () => {});",               // 13
+    "",
+  ].join("\n"));
+  const lines = f.map((x) => `${x.kind}:${x.line}`);
+  for (const want of ["test_skipped:3", "test_skipped:4", "test_skipped:5", "test_skipped:6", "test_skipped:7", "test_skipped:8", "test_skipped:9", "test_focused:10", "test_focused:11", "test_focused:12", "test_skipped:13"]) {
+    assert.ok(lines.includes(want), `${want} missing from ${lines.join(" ")}`);
+  }
+});
+
+test("L15: look-alikes are not facts: a skip in a name, a string, a comment or a data key", async () => {
+  const f = await from([
+    'it("should skip the step", () => {});',
+    'test("todo list renders", () => {});',
+    "// we do not skip anything; test.only is banned here",
+    "/* it.skip(x) is a comment */",
+    "const cfg = { todo: true, skip: false, only: 1 };",
+    'const key = config["skip"];',
+    "const s = `it.skip(x)\n  and test.only(y)`;",
+    "",
+  ].join("\n"));
+  assert.deepEqual(f, []);
+});
+
+test("L15: a suppression inside a string or a template literal is not a fact, in a comment it is", async () => {
+  const body = [
+    'const a = "// eslint-disable-next-line";',
+    "const b = '// @ts-ignore';",
+    "const c = `",
+    "  /* eslint-disable */",
+    "  // @ts-expect-error",
+    "`;",
+    "const d = 1; // eslint-disable-line no-undef",
+    "",
+  ].join("\n");
+  const f = await facts({ "src/a.ts": "const z = 0;\n" }, { "src/a.ts": `const z = 0;\n${body}` });
+  assert.deepEqual(summary(f), ["eslint_disable src/a.ts:8"]);
+});
+
+test("L14: block comments across lines, JSX comments and python strings are read correctly", async () => {
+  const ts = ["/*", " * why", " * eslint-disable no-console", " */", "const el = <div>{/* @ts-ignore */}</div>;", ""].join("\n");
+  const py = ['"""', "doc mentions # type: ignore", '"""', 'x = "# noqa"', "y = 1  # noqa: E501", ""].join("\n");
+  const f = await facts({ "x.txt": "" }, { "src/a.tsx": ts, "src/a.py": py });
+  assert.deepEqual(summary(f).sort(), ["eslint_disable src/a.tsx:3", "noqa src/a.py:5", "ts_ignore src/a.tsx:5"]);
+});
+
+test("a file kind the scanner does not know is matched as raw text: more facts, never fewer", async () => {
+  const f = await facts({ "x.txt": "" }, { "src/a.vue": "<!-- eslint-disable -->\n" });
+  assert.deepEqual(summary(f), ["eslint_disable src/a.vue:1"]);
+});

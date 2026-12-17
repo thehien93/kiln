@@ -136,3 +136,44 @@ test("node_modules, symlinks and unrelated files are not scanned; an oversized a
   const { violations } = checkArch(p.root, parseRules(JSON.stringify(rules)));
   assert.deepEqual(violations.map((v) => v.rule), ["(unchecked)"]);
 }));
+
+const edges = (path: string, text: string): string[] => importsOf(path, text).map((i) => i.specifier);
+
+test("L14/L19: imports written over several lines, with comments, or through require variants are all read", () => {
+  const text = [
+    "import {", "  a,", "  b, // it's here", "} from", '  "m1";',
+    "import /* don't */ x from 'm2';",
+    "export * as ns from \"m3\";",
+    'const c = require.call(null, "m4");',
+    'const d = require?.("m5");',
+    'const e = (0, require)("m6");',
+    'const f = createRequire(import.meta.url)("m7");',
+    "const g = await import(`m8`);",
+    'const h = import.meta.resolve("m9");',
+    'const i = Reflect.apply(require, null, ["m10"]);',
+    "import type { T } from 'm11';",
+    "",
+  ].join("\n");
+  assert.deepEqual(edges("a.ts", text).sort(), ["m1", "m10", "m11", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"].sort());
+});
+
+test("L15: a commented-out import is not an import, a computed one is not listed", () => {
+  const text = ['// import x from "no1";', '/* import y from "no2"; */', 'import z from "yes";', "const w = require(name);", "const v = import(`${a}/x`);", ""].join("\n");
+  assert.deepEqual(edges("a.ts", text), ["yes"]);
+});
+
+test("L21: require read into a value cannot be checked and fails V2, and an empty value in the rules is refused", withProject((p) => {
+  write(p, "src/domain/a.ts", 'const r = require;\nr("../infra/db");\n');
+  assert.deepEqual(checkArch(p.root, parseRules(JSON.stringify(RULES))).violations.map((v) => v.rule), ["(unchecked)"]);
+  for (const rules of [
+    { version: 1, rules: [{ name: "", from: "a/**", forbid: "b/**" }] },
+    { version: 1, rules: [{ name: "x", from: "", forbid: "b/**" }] },
+    { version: 1, rules: [{ name: "x", from: "a/**", forbid: "" }] },
+    { version: 1, rules: [{ name: "x", from: "a/**", forbid: "b/**" }], exclude: [""] },
+  ]) assert.throws(() => parseRules(JSON.stringify(rules)), /arch-rules\.json/);
+}));
+
+test("a require that is read into a value is not confused with createRequire(...) called later", withProject((p) => {
+  write(p, "src/domain/a.ts", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire("../infra/db");\n');
+  assert.deepEqual(checkArch(p.root, parseRules(JSON.stringify(RULES))).violations.map((v) => v.rule), ["domain-no-infra"]);
+}));
