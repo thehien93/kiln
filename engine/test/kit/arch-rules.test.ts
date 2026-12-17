@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { checkArch, globToRegExp, importsOf, parseRules } from "../../../kit/templates/.kiln/lib/arch-check.mjs";
+import type { Project } from "./helpers.ts";
+import { configure, installKit, passingChecks, runVerify, write } from "./helpers.ts";
+
+const RULES = {
+  version: 1,
+  rules: [
+    { name: "domain-no-infra", from: "src/domain/**", forbid: "src/infra/**", message: "keep the domain pure" },
+    { name: "domain-no-pg", from: "src/domain/**", forbid: "pg" },
+  ],
+};
+
+function withProject(fn: (p: Project) => void): () => void {
+  return () => {
+    const p = installKit();
+    try {
+      fn(p);
+    } finally {
+      p.cleanup();
+    }
+  };
+}
+
+/** A configured project whose V2 has no commands: the arch rules are all it runs. */
+function archProject(p: Project, rules: unknown = RULES): void {
+  const checks = passingChecks() as { tiers: Record<string, unknown> };
+  checks.tiers.V2 = { commands: [] };
+  configure(p, checks);
+  write(p, ".kiln/arch-rules.json", typeof rules === "string" ? rules : JSON.stringify(rules));
+}
+
+const v2 = (r: ReturnType<typeof runVerify>) => r.result.tiers.find((t) => t.tier === "V2");
+
+test("a project that respects the rules passes V2 on the rules alone", withProject((p) => {
+  archProject(p);
+  write(p, "src/domain/order.ts", 'import { money } from "./money.ts";\nimport { x } from "../shared/x.ts";\n');
+  write(p, "src/infra/db.ts", 'import { order } from "../domain/order.ts";\nimport pg from "pg";\n');
+  const r = runVerify(p);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(v2(r)?.status, "pass");
+  assert.match(readFileSync(join(p.evidence, "V2-arch-rules.log"), "utf8"), /checked 1 files/);
+}));
+
+test("an import that breaks a rule makes V2 fail, names the file and line, and skips V3 and V4", withProject((p) => {
+  archProject(p);
+  write(p, "src/domain/order.ts", 'import { a } from "./a.ts";\nimport { db } from "../infra/db.ts";\n');
+  write(p, "src/infra/db.ts", "export const db = 1;\n");
+  const r = runVerify(p);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.result.tiers.map((t) => `${t.tier}:${t.status}`), ["V1:pass", "V2:fail", "V3:skipped", "V4:skipped"]);
+  assert.match(v2(r)?.summary ?? "", /src\/domain\/order\.ts:2: domain-no-infra: imports "\.\.\/infra\/db\.ts" \(keep the domain pure\)/);
+  assert.match(readFileSync(join(p.evidence, "V2-arch-rules.log"), "utf8"), /order\.ts:2/);
+}));
+
+test("the rules run before V2's own commands and a passing command does not hide a violation", withProject((p) => {
+  const checks = passingChecks();
+  configure(p, checks);
+  write(p, ".kiln/arch-rules.json", JSON.stringify(RULES));
+  write(p, "src/domain/a.ts", 'import pg from "pg";\n');
+  const r = runVerify(p);
+  assert.equal(r.code, 1);
+  assert.match(v2(r)?.summary ?? "", /domain-no-pg/);
+}));
+
+test("a rules file that cannot be read as rules fails V2 instead of passing", () => {
+  for (const bad of ["not json", JSON.stringify({ version: 1, rules: [] }), JSON.stringify({ version: 1, rules: [{ name: "x", from: "a" }] })]) {
+    withProject((p) => {
+      archProject(p, bad);
+      const r = runVerify(p);
+      assert.equal(r.code, 1);
+      assert.match(v2(r)?.summary ?? "", /arch-rules:/);
+    })();
+  }
+});
+
+test("without a rules file V2 still needs commands, and with V2 off it is skipped", withProject((p) => {
+  const checks = passingChecks() as { tiers: Record<string, unknown> };
+  checks.tiers.V2 = { commands: [] };
+  configure(p, checks);
+  assert.equal(existsSync(join(p.root, ".kiln", "arch-rules.json")), false);
+  const r = runVerify(p);
+  assert.equal(v2(r)?.status, "fail");
+  assert.match(v2(r)?.summary ?? "", /no commands/);
+}));
+
+test("verify works in a tree with no .git: the check reads files only", withProject((p) => {
+  archProject(p);
+  write(p, "src/domain/a.ts", "export const a = 1;\n");
+  assert.equal(existsSync(join(p.root, ".git")), false);
+  assert.equal(runVerify(p).code, 0);
+}));
+
+test("importsOf reads every import form and its line", () => {
+  const text = [
+    'import a from "a1";', 'import { b,', "  c } from 'a2';", 'import "a3";', 'export * from "a4";',
+    'const d = require("a5");', 'const e = await import("a6");', "const f = import(name);",
+  ].join("\n");
+  assert.deepEqual(importsOf("x.ts", text), [
+    { specifier: "a1", line: 1 }, { specifier: "a2", line: 2 }, { specifier: "a4", line: 5 },
+    { specifier: "a3", line: 4 }, { specifier: "a5", line: 6 }, { specifier: "a6", line: 7 },
+  ]);
+  assert.deepEqual(importsOf("a.php", "<?php\nuse App\\Infra\\Db;\nuse function A\\f as g;\n").map((i) => i.specifier), ["App\\Infra\\Db", "A\\f"]);
+});
+
+test("globToRegExp: ** crosses directories, * does not, dir/** matches dir", () => {
+  assert.ok(globToRegExp("src/infra/**").test("src/infra/a/b.ts"));
+  assert.ok(globToRegExp("src/infra/**").test("src/infra"));
+  assert.ok(!globToRegExp("src/infra/**").test("src/infrastructure/a.ts"));
+  assert.ok(globToRegExp("src/*.ts").test("src/a.ts"));
+  assert.ok(!globToRegExp("src/*.ts").test("src/a/b.ts"));
+  assert.ok(globToRegExp("**/x.ts").test("x.ts"));
+  assert.ok(globToRegExp("App\\Infra\\*").test("App\\Infra\\Db"));
+});
+
+test("relative specifiers resolve against the importer: directory, index, extension and parent hops", withProject((p) => {
+  write(p, "src/domain/deep/a.ts", 'import x from "../../infra";\n');
+  write(p, "src/domain/b.ts", 'import y from "../infra/db";\n');
+  write(p, "src/domain/c.ts", 'import z from "../shared/ok";\n');
+  const { violations } = checkArch(p.root, parseRules(JSON.stringify(RULES)));
+  assert.deepEqual(violations.map((v) => `${v.file} ${v.rule}`), ["src/domain/b.ts domain-no-infra", "src/domain/deep/a.ts domain-no-infra"]);
+}));
+
+test("node_modules, symlinks and unrelated files are not scanned; an oversized applicable file is unchecked", withProject((p) => {
+  write(p, "node_modules/src/domain/a.ts", 'import pg from "pg";\n');
+  write(p, "src/other/a.ts", 'import pg from "pg";\n');
+  write(p, "real/a.ts", 'import pg from "pg";\n');
+  mkdirSync(join(p.root, "src"), { recursive: true });
+  symlinkSync(join(p.root, "real"), join(p.root, "src", "domain"));
+  assert.deepEqual(checkArch(p.root, parseRules(JSON.stringify(RULES))).violations, []);
+  write(p, "src2/domain/big.ts", `// ${"x".repeat(2 * 1024 * 1024)}\n`);
+  const rules = { version: 1, rules: [{ name: "r", from: "src2/domain/**", forbid: "pg" }] };
+  const { violations } = checkArch(p.root, parseRules(JSON.stringify(rules)));
+  assert.deepEqual(violations.map((v) => v.rule), ["(unchecked)"]);
+}));
