@@ -74,3 +74,36 @@ test("bad input is a ContextError", () => {
     assert.throws(() => buildEvalBrief(base(over)), ContextError);
   }
 });
+
+test("hostile diffs: a commit message hidden anywhere in the text is refused, not just at the start", () => {
+  const msg = `commit ${"c".repeat(40)}\nAuthor: Mallory <m@example.com>\nDate:   Mon Dec 1 00:00:00 2026\n\n    ${COMMIT_MSG}\n\n`;
+  const hostile = [
+    fileDiff("src/a.ts") + msg + fileDiff("src/b.ts"), // git log -p: a second commit after the first file
+    fileDiff("src/a.ts") + `Subject: [PATCH] ${COMMIT_MSG}\n` + fileDiff("src/b.ts"),
+    fileDiff("src/a.ts") + `From ${"d".repeat(40)} Mon Sep 17 00:00:00 2001\n` + fileDiff("src/b.ts"),
+    fileDiff("src/a.ts") + `Co-authored-by: x <x@example.com>\n`,
+    fileDiff("src/a.ts").replace("\n", "\r\nAUTHOR: x\n"), // case and line-ending tricks
+  ];
+  for (const diff of hostile) {
+    assert.throws(() => buildEvalBrief(base({ diff })), (e) => e instanceof ContextError && e.code === "invalid_input", diff.slice(0, 60));
+  }
+});
+
+test("legitimate code that talks about commits is data inside the fence, not a refusal", () => {
+  const diff = fileDiff("src/a.ts").replace("+line 0", `+commit ${"c".repeat(40)} is the one to revert\n+// Author: the team\n+line 0`);
+  const text = ok(base({ diff })).text;
+  assert.ok(text.includes("is the one to revert"));
+});
+
+test("evidence has a count and a size limit", () => {
+  const many = Array.from({ length: 21 }, (_, i) => ({ name: `e${i}`, text: "x" }));
+  assert.throws(() => buildEvalBrief(base({ evidence: many })), ContextError);
+  assert.throws(() => buildEvalBrief(base({ evidence: [{ name: "big", text: "x".repeat(256 * 1024 + 1) }] })), ContextError);
+  assert.ok(ok(base({ evidence: [{ name: "diff-check", text: "no findings" }] })).text.includes("diff-check"));
+});
+
+test("a diff with any text before the first `diff --git` line is refused", () => {
+  for (const pre of ["the implementer says it works\n", "\n", " diff --git a/x b/x\n"]) {
+    assert.throws(() => buildEvalBrief(base({ diff: pre + fileDiff("src/a.ts") })), (e) => e instanceof ContextError && e.code === "invalid_input");
+  }
+});

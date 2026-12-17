@@ -58,6 +58,36 @@ test("a verdict has no overall score: the schema rejects one", () => {
   code(() => load({ ...reject(), findings: [{ ...reject().findings[0], score: 2 }] }), "schema_invalid", "/findings/0/score");
 });
 
+test("a score under any name, at any depth, is rejected; a legitimate line number is not", () => {
+  const names = ["grade", "points", "total", "overall", "quality_score", "Score", "SCORE", "rating", "stars", "confidence", "scores"];
+  for (const n of names) {
+    code(() => load({ ...accept(), [n]: 3 }), "schema_invalid", `/${n}`);
+    code(() => load({ ...accept(), criteria: { ...accept().criteria, [n]: 3 } }), "schema_invalid", `/criteria/${n}`);
+    code(() => load({ ...accept(), acceptance_criteria: [{ ...accept().acceptance_criteria[0], [n]: 9 }, accept().acceptance_criteria[1]] }), "schema_invalid", `/acceptance_criteria/0/${n}`);
+    code(() => load({ ...reject(), findings: [{ ...reject().findings[0], [n]: 1 }] }), "schema_invalid", `/findings/0/${n}`);
+    code(() => load({ ...accept(), agent: { ...accept().agent, [n]: 1 } }), "schema_invalid", `/agent/${n}`);
+  }
+  // a score as a string, an array or an object is just as unknown
+  code(() => load({ ...accept(), meta: { score: 1 } }), "schema_invalid", "/meta");
+  // legitimate numbers: line and ac_index load, also at the edges
+  const edge = reject();
+  edge.findings[0]!.line = 10_000_000;
+  assert.equal(load(edge).findings[0]?.line, 10_000_000);
+  assert.equal(load(reject()).acceptance_criteria[0]?.ac_index, 1);
+});
+
+test("structurally, every object in the schema forbids unknown keys", () => {
+  const open: string[] = [];
+  const walk = (n: unknown, at: string): void => {
+    if (typeof n !== "object" || n === null) return;
+    const o = n as Record<string, unknown>;
+    if (o["type"] === "object" && o["additionalProperties"] !== false) open.push(at);
+    for (const [k, v] of Object.entries(o)) walk(v, `${at}/${k}`);
+  };
+  walk(readSchema("verdict"), "");
+  assert.deepEqual(open, []);
+});
+
 test("the schema declares no numeric type except line and ac_index", () => {
   const numeric: string[] = [];
   const walk = (n: unknown, at: string): void => {
