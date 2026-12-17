@@ -77,6 +77,17 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L20: "43d3f032e78598eb79fc8c644a4036d208b4c0987dfae149e12e3292de659f45",
   L21: "6f2e8fa3ae1a09871b5c4f258dd8263a5a91e80f09c3b4041a55194e4f1433b9",
   L22: "26bb1709c5af00e298ece99b7afbe8e606731660b43247ed5546746dd380ce81",
+  L23: "907be7dc17045ff4a46bbb1f75b1e40a3a37b72df458f1142d8138dfbc09abd3",
+  L24: "dba0b733cab7f6412db24d0b39bb0169cd83fae2053d6755c65246a0aabf667f",
+  L25: "99eb65803c880a68350873035da210661b0dcd9326677c8984436f9a329b670b",
+  L26: "8a614b9ea4afb5228e0e304ab676377b01b7d4260efa3476c2ae485e2da618a6",
+  L27: "f1f97760ab95fc4557e8fe09b660c88ddd0a46f0a70b23296ec2286e492ac011",
+  L28: "7c30ab6b859d38f36cda7db9f23eae13d0303827c7209b1310e504b423d689e3",
+  L29: "d8e16c9d3257226b68078974ed4fef0c28865d6031f0eb0b52ad1de2aeb9b316",
+  L30: "d7da07ee41cc873809209f20d2497770fc6cb4a1fd9ee211e876c5492fce0ecb",
+  L31: "1a5a961cfc4b4391614910455c6553b178defcd08924e93d546014147b845dd5",
+  L32: "77a403c0eeba96535884d3bec4e14af56a981763e7c12d8515843ab3679a61bb",
+  L33: "0f006a166eae27815bd327c9f9d733133cdc9d14e25a73a836551675442ab9fc",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -142,10 +153,19 @@ function testFiles(dir: string): string[] {
   });
 }
 
+/**
+ * Data uses of the words skip/only/todo in engine tests, reviewed one by one (L23): path -> exact trimmed lines.
+ * Every other use must be an allowed form. Adding an entry loosens the scan: the PR says why, and review checks it.
+ */
+const WORD_EXCEPTIONS: Readonly<Record<string, readonly string[]>> = {
+  "engine/test/kit/secret-scan.test.ts": ['const result = scanTree(root, { skip: ["node_modules/"] });'],
+};
+
 test("no engine test is focused, skipped without a condition and a reason, or left as todo (G2)", () => {
   const hits = testFiles(join(ROOT, "engine")).flatMap((file) => {
     const src = readFileSync(file, "utf8");
-    return findWeakened(src).map((w) => `${relative(ROOT, file)}:${lineOf(src, w.offset)} ${w.reason}`);
+    const path = relative(ROOT, file);
+    return findWeakened(src, WORD_EXCEPTIONS[path] ?? []).map((w) => `${path}:${lineOf(src, w.offset)} ${w.reason}`);
   });
   assert.deepEqual(hits, []);
 });
@@ -177,21 +197,41 @@ const WEAK: readonly string[] = [
   'async function body(c) { c.skip(); }\ntest("x", body);', 'test("x", async (c) => { const { skip: s } = c; s(); });',
   'test("x", async ({ todo }) => { setTimeout(todo); });', 'test("x", { skip: x && " " }, f)', 'test("x", { skip: x ? "  " : false }, f)',
   'const why = gone && "   ";\ntest("x", { skip: why }, f)',
+  // Review of PR #93, B6 (L23): any later use of a bound name, quoted keys, bracket reads.
+  'test("x", (c) => { const { skip } = c; skip.call(c); })', 'test("x", (c) => { const { skip } = c; void skip.bind(c)(); })',
+  'test("x", (c) => { const { skip } = c; [skip].map((f) => f()); })', 'test("x", (c) => { const { skip } = c; const g = skip; g(); })',
+  'const pick = (c) => { const { skip } = c; return skip; };', 'test("x", (c) => { const { "skip": s } = c; s(); })',
+  'test("x", (c) => { const { ["skip"]: s } = c; s(); })', 'test("x", (c) => { const s = c["skip"]; s(); })',
+  'test("x", (c) => { if (gone) c.skip(""); })', 'test("x", (c) => { if (gone) c.skip(); })', 'test("x", (c) => { c.skip("why"); })',
+  'test("x", { skip: x && "\\t" }, f)', 'test("x", { skip: x && "\\u0020" }, f)', 'test("x", { skip: x && "\\n" }, f)',
+  'test("x", { skip: x ? "\\x20" : false }, f)', 'test("x", (c) => { if (gone) c.skip("\\t"); })',
+  'test("x", { only: !ci && "focus" }, f)', 'test("x", { todo: x && "later" }, f)', 'test("x", (c) => { if (gone) c.todo("later"); })',
 ];
-// L15: code that looks like the banned pattern but is legitimate.
+// L15: the allowed forms and look-alikes that are not code (comments, longer strings, regex literals).
 const FINE: readonly string[] = [
-  'test("x", { skip: !v.ok && "claude is not installed" }, f)', "if (err instanceof CliGone) t.skip(err.message);",
-  'if (gone) {\n  t.skip("binary vanished");\n}', 'test("x", { skip: absent ? "no docker" : false }, f)', 'test("skip list", f)',
-  'const rows = [{ todo: "a" }, { only: 1 }];', '// test.only("x")', '/* it.skip("x") */', 'const s = "test.only(x)";',
-  "const re = /test\\.only\\(/;", 'test("x", { timeout: 5000 }, f)', 'test("x", { skip: false }, f)', "assert.ok(re.test(line), line);",
-  'const skip = gone ? "no claude" : false;\ntest("x", { skip }, f)', 'scanTree(root, { skip: ["node_modules/"] })',
-  'function opts({ skip }) { return skip; }', 'assert.equal(summary.skip, 0)', 'const n = x++ / 2;',
-  'const msg = `skip ${count} of ${total}`;', 'const t = "${test.only}";', 'test("x", { skip: process.env.CI === undefined && "needs CI" }, f)',
-  'test("x", () => { assert.equal(summary.skip, 0); })', 'test("x", (t) => { if (gone) t.skip("no binary"); })',
-  'const { skip } = parse(args);\nassert.equal(skip, 2);', 'const body = async (c) => { if (gone) c.skip("no binary"); };\ntest("x", body);',
+  'test("x", { skip: !v.ok && "claude is not installed" }, f)', "test('x', async (t: TestContext) => { if (err instanceof CliGone) t.skip(err.message); })",
+  'test("x", (t) => {\n  if (gone) {\n    t.skip("binary vanished");\n  }\n})', 'test("x", { skip: absent ? "no docker" : false }, f)', 'test("skip list", f)',
+  '// test.only("x")', '/* it.skip("x") */', 'const s = "test.only(x)";', "const re = /test\\.only\\(/;", 'test("x", { timeout: 5000 }, f)',
+  'test("x", { skip: false }, f)', "assert.ok(re.test(line), line);", 'const n = x++ / 2;', 'const msg = `skip ${count} of ${total}`;',
+  'const t = "${test.only}";', 'test("x", { skip: process.env.CI === undefined && "needs CI" }, f)',
+  'const skip = gone ? "no claude" : false;\ntest("x", { skip }, f)', 'const body = async (c) => { if (gone) c.skip("no binary"); };\ntest("x", body);',
+  'test("x", { "skip": absent && "no docker" }, f)',
+];
+
+// Data uses of the words: flagged, and accepted only when each line is a reviewed exception (WORD_EXCEPTIONS).
+const NEEDS_EXCEPTION: readonly string[] = [
+  'scanTree(root, { skip: ["node_modules/"] })', 'const rows = [{ todo: "a" }, { only: 1 }];', 'assert.equal(summary.skip, 0)',
+  'function opts({ skip }) { return skip; }', 'const { skip } = parse(args);\nassert.equal(skip, 2);',
 ];
 
 test("the weakened-test scan catches every L14 form and leaves legitimate code alone (L15)", () => {
   assert.deepEqual(WEAK.filter((src) => findWeakened(src).length === 0), []);
   assert.deepEqual(FINE.filter((src) => findWeakened(src).length > 0), []);
+});
+
+test("a data use of the words passes only as a reviewed exception, line by line (L23)", () => {
+  assert.deepEqual(NEEDS_EXCEPTION.filter((src) => findWeakened(src).length === 0), []);
+  const lines = (src: string): string[] => src.split("\n").map((l) => l.trim());
+  assert.deepEqual(NEEDS_EXCEPTION.filter((src) => findWeakened(src, lines(src)).length > 0), []);
+  for (const src of WEAK) assert.ok(findWeakened(src, ["unrelated line"]).length > 0, src);
 });

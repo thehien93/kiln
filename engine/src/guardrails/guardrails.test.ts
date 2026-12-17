@@ -98,9 +98,9 @@ test("every glob in kit/guardrail-paths has test cases, and every case is a glob
 
 for (const [glob, { yes, no }] of Object.entries(CASES)) {
   test(`glob ${glob}`, () => {
-    const only = compileGlobSet([glob]);
-    for (const p of yes) assert.equal(matchGuardrail(only, p), glob, `should guard ${p}`);
-    for (const p of no) assert.equal(matchGuardrail(only, p), undefined, `should not guard ${p}`);
+    const single = compileGlobSet([glob]);
+    for (const p of yes) assert.equal(matchGuardrail(single, p), glob, `should guard ${p}`);
+    for (const p of no) assert.equal(matchGuardrail(single, p), undefined, `should not guard ${p}`);
   });
 }
 
@@ -116,7 +116,7 @@ test("AGENT_INSTRUCTION_GLOBS: one frozen constant, all of it inside kit/guardra
 
 // Spike section 6: every file a CLI loaded in the fixture (eager and lazy), and the ones that must stay out.
 test("every file the spike saw Claude Code and Codex load matches AGENT_INSTRUCTION_GLOBS", () => {
-  const only = compileGlobSet(AGENT_INSTRUCTION_GLOBS);
+  const single = compileGlobSet(AGENT_INSTRUCTION_GLOBS);
   const loaded = [
     "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/r.md", ".claude/skills/s/SKILL.md", ".claude/commands/c.md",
     ".claude/agents/a.md", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
@@ -125,9 +125,9 @@ test("every file the spike saw Claude Code and Codex load matches AGENT_INSTRUCT
     "AGENTS.md", "AGENTS.override.md", "pkg/AGENTS.md", "pkg/sub/AGENTS.override.md", ".agents/skills/s/SKILL.md", "pkg/.agents/skills/s/SKILL.md",
     ".codex/skills/s/SKILL.md", ".codex/config.toml", ".codex/hooks.json",
   ];
-  for (const p of loaded) assert.ok(matchGuardrail(only, p) !== undefined, p);
+  for (const p of loaded) assert.ok(matchGuardrail(single, p) !== undefined, p);
   for (const p of ["README.md", "docs/arch.md", "src/index.ts", "GEMINI.md", ".cursorrules", "docs/imported-by-claude-md.md"]) {
-    assert.equal(matchGuardrail(only, p), undefined, p);
+    assert.equal(matchGuardrail(single, p), undefined, p);
   }
 });
 
