@@ -5,6 +5,25 @@ import { GraderError } from "./errors.ts";
 type Obj = Record<string, unknown>;
 export type ManifestKind = "json" | "yaml";
 
+const MERGE_NAMES = ["package.json", "composer.json", "pnpm-workspace.yaml"];
+// Manifests the kit cannot split per field yet (spec 7.3: a format the kit does not support is base's whole).
+// Python, Ruby, Go, Rust, Java and package.yaml/json5 are base-whole for now; a per-field merge for them is future work.
+const BASE_WHOLE_NAMES: readonly RegExp[] = [
+  /^package\.(yaml|yml|json5)$/, /^pyproject\.toml$/, /^setup\.(py|cfg)$/, /^pipfile$/, /^gemfile$/, /^go\.mod$/,
+  /^cargo\.toml$/, /^pom\.xml$/, /^(build|settings)\.gradle/,
+];
+
+/**
+ * How a file name is treated when it is not guarded by a glob. `merge`: the exact names the kit merges per field.
+ * `base-whole`: a case variant of those (a case-insensitive filesystem reads it as the same file) or a manifest of a
+ * format the kit cannot split. Anything else is not a manifest.
+ */
+export function manifestRule(name: string): "merge" | "base-whole" | undefined {
+  if (Object.hasOwn(MANIFEST_KINDS, name)) return "merge";
+  const lower = name.toLowerCase();
+  return MERGE_NAMES.includes(lower) || BASE_WHOLE_NAMES.some((re) => re.test(lower)) ? "base-whole" : undefined;
+}
+
 /** Manifests merged per field (spec 7.3), by base name. */
 export const MANIFEST_KINDS: Readonly<Record<string, ManifestKind>> = Object.freeze({
   "package.json": "json",
@@ -14,9 +33,39 @@ export const MANIFEST_KINDS: Readonly<Record<string, ManifestKind>> = Object.fre
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/**
+ * Does a JSON text (already known to parse) name the same key twice in one object? `JSON.parse` keeps the last one,
+ * but another reader may keep the first, so such a file is never taken as it is. Keys are compared after decoding
+ * escapes (`"\u0073cripts"` is `"scripts"`).
+ */
+export function hasDuplicateKeys(text: string): boolean {
+  const stack: { keys: Set<string> | null; atKey: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    const top = stack.at(-1);
+    if (c === "{") stack.push({ keys: new Set(), atKey: true });
+    else if (c === "[") stack.push({ keys: null, atKey: false });
+    else if (c === "}" || c === "]") stack.pop();
+    else if (c === ":" && top) top.atKey = false;
+    else if (c === "," && top) top.atKey = top.keys !== null;
+    else if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      if (top?.keys && top.atKey) {
+        const key = JSON.parse(text.slice(i, j + 1)) as string;
+        if (top.keys.has(key)) return true;
+        top.keys.add(key);
+      }
+      i = j;
+    }
+  }
+  return false;
+}
+
 function parseDoc(kind: ManifestKind, bytes: Uint8Array): Obj | undefined {
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (kind === "json" && hasDuplicateKeys(text)) return undefined;
     const doc: unknown = kind === "json" ? JSON.parse(text) : parse(text);
     return isObj(doc) ? doc : undefined;
   } catch {

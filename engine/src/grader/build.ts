@@ -1,8 +1,9 @@
 import { compileGlobSet, loadGuardrailPaths, loadManifestFields, matchGuardrail, KIT_DIR } from "../guardrails/index.ts";
+import type { GlobSet } from "../guardrails/index.ts";
 import { assertRefName, assertSha, publish, runGit, withLock } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
-import { GraderError } from "./errors.ts";
-import { MANIFEST_KINDS, mergeManifest } from "./manifest.ts";
+import { GraderError, toGraderError } from "./errors.ts";
+import { MANIFEST_KINDS, manifestRule, mergeManifest } from "./manifest.ts";
 import { listTree, readBlob, writeBlob, writeListing } from "./tree.ts";
 import type { Entry, Listing } from "./tree.ts";
 
@@ -46,32 +47,74 @@ const MAX_GUARDRAIL_LIST_BYTES = 64 * 1024;
 async function baseProjectGuardrails(gitDir: string, base: Listing): Promise<string[]> {
   const e = base.get(PROJECT_GUARDRAILS);
   if (e === undefined) return [];
-  if (!REGULAR.has(e.mode)) throw new GraderError("invalid_path", `${PROJECT_GUARDRAILS} at base is not a regular file`);
-  const text = (await readBlob(gitDir, e.oid, MAX_GUARDRAIL_LIST_BYTES)).toString("utf8");
+  if (!REGULAR.has(e.mode)) throw new GraderError("invalid_guardrail_list", `${PROJECT_GUARDRAILS} at base is not a regular file`);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(await readBlob(gitDir, e.oid, MAX_GUARDRAIL_LIST_BYTES));
+  } catch (err) {
+    if (err instanceof TypeError) throw new GraderError("invalid_guardrail_list", `${PROJECT_GUARDRAILS} at base is not valid UTF-8`);
+    throw err;
+  }
   return text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+}
+
+function compileList(globs: readonly string[], code: "invalid_guardrail_list" | "invalid_input"): GlobSet {
+  try {
+    return compileGlobSet(globs);
+  } catch (err) {
+    throw toGraderError(err, code);
+  }
+}
+
+/** A path the glob matcher refuses (a backslash, `~`, `..`) is never read as unguarded. */
+function guardedBy(set: GlobSet, path: string): string | undefined {
+  try {
+    return matchGuardrail(set, path);
+  } catch (err) {
+    throw toGraderError(err, "invalid_path");
+  }
+}
+
+async function loadKit(kit: string): Promise<{ globs: readonly string[]; fields: Awaited<ReturnType<typeof loadManifestFields>> }> {
+  try {
+    return { globs: await loadGuardrailPaths(kit), fields: await loadManifestFields(kit) };
+  } catch (err) {
+    const mapped = toGraderError(err, "kit_config");
+    if (mapped instanceof GraderError) throw mapped;
+    throw new GraderError("kit_config", "the kit's guardrail files cannot be read");
+  }
 }
 
 async function assemble(i: GraderInput): Promise<{ listing: Listing; changed: string[] }> {
   assertSha(i.base, "base sha");
   assertSha(i.head, "head sha");
   const gitDir = i.project.engineGit;
-  const kit = i.kitDir ?? KIT_DIR;
-  const fields = await loadManifestFields(kit);
+  const { globs: kitGlobs, fields } = await loadKit(i.kitDir ?? KIT_DIR);
   const [base, head] = [await listTree(gitDir, i.base), await listTree(gitDir, i.head)];
-  const set = compileGlobSet([...(await loadGuardrailPaths(kit)), ...(await baseProjectGuardrails(gitDir, base)), ...(i.projectGuardrails ?? [])]);
+  const projectGlobs = await baseProjectGuardrails(gitDir, base);
+  compileList(projectGlobs, "invalid_guardrail_list");
+  compileList(i.projectGuardrails ?? [], "invalid_input");
+  const all = [...kitGlobs, ...projectGlobs, ...(i.projectGuardrails ?? [])];
+  const set = compileGlobSet(all);
+  // A glob that names a merged manifest itself (`pnpm-workspace.yaml`) does not stop its per-field merge; any other glob does.
+  const withoutOwn = compileGlobSet(all.filter((g) => !Object.hasOwn(MANIFEST_KINDS, g.toLowerCase())));
   const out: Listing = new Map(head);
 
+  const takeBase = (path: string): void => {
+    const b = base.get(path);
+    if (b === undefined) out.delete(path);
+    else out.set(path, b);
+  };
   for (const path of new Set([...head.keys(), ...base.keys()])) {
-    const kind = MANIFEST_KINDS[baseName(path)];
-    if (kind !== undefined) {
-      const m = mergeManifest(kind, fields[baseName(path)] ?? [], await readRegular(gitDir, base.get(path)), await readRegular(gitDir, head.get(path)));
+    const name = baseName(path);
+    const rule = manifestRule(name);
+    if (rule === "merge" && guardedBy(withoutOwn, path) === undefined) {
+      const m = mergeManifest(MANIFEST_KINDS[name]!, fields[name] ?? [], await readRegular(gitDir, base.get(path)), await readRegular(gitDir, head.get(path)));
       if (m.use === "base") out.set(path, base.get(path)!);
       else if (m.use === "none") out.delete(path);
       else if (m.use === "bytes") out.set(path, { mode: head.get(path)?.mode ?? base.get(path)?.mode ?? "100644", oid: await writeBlob(gitDir, m.bytes) });
-    } else if (matchGuardrail(set, path) !== undefined) {
-      const b = base.get(path);
-      if (b === undefined) out.delete(path);
-      else out.set(path, b);
+    } else if (rule === "base-whole" || rule === "merge" || guardedBy(set, path) !== undefined) {
+      takeBase(path);
     }
   }
   const changed = [...new Set([...head.keys(), ...out.keys()])].filter((p) => !same(head.get(p), out.get(p))).sort();
@@ -86,13 +129,21 @@ async function assemble(i: GraderInput): Promise<{ listing: Listing; changed: st
  * or a name is not valid UTF-8: never a pass.
  */
 export async function buildGraderTree(i: GraderInput): Promise<GraderTree> {
-  const { listing, changed } = await assemble(i);
-  return { tree: await writeListing(i.project.engineGit, listing), changed, touched: changed.length > 0 };
+  try {
+    const { listing, changed } = await assemble(i);
+    return { tree: await writeListing(i.project.engineGit, listing), changed, touched: changed.length > 0 };
+  } catch (e) {
+    throw toGraderError(e);
+  }
 }
 
 /** Does the head change anything the grader owns, so that base and head must both be graded? Writes nothing. */
 export async function touchesGuardrail(i: GraderInput): Promise<boolean> {
-  return (await assemble(i)).changed.length > 0;
+  try {
+    return (await assemble(i)).changed.length > 0;
+  } catch (e) {
+    throw toGraderError(e);
+  }
 }
 
 export interface GradedCommit {
@@ -110,6 +161,14 @@ const TASK_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
  * and date, so the same inputs give the same commit) under the project lock, and publish it to `mirror.git`.
  */
 export async function commitGraderTree(i: GraderInput & { task: string; baseBranch: string }): Promise<GradedCommit> {
+  try {
+    return await commitInner(i);
+  } catch (e) {
+    throw toGraderError(e);
+  }
+}
+
+async function commitInner(i: GraderInput & { task: string; baseBranch: string }): Promise<GradedCommit> {
   if (!TASK_RE.test(i.task) || i.task.endsWith(".lock") || i.task.includes("..")) throw new GraderError("invalid_task", "task id is not usable in a ref name");
   const ref = assertRefName(`refs/heads/kiln-grade/${i.task}/${i.head}`);
   const built = await buildGraderTree(i);

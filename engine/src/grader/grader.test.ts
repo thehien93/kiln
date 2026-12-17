@@ -4,7 +4,7 @@ import { createProjectRepos, readFileAt, resolveCommit, runGit } from "../git/in
 import type { ProjectGit } from "../git/index.ts";
 import { cleanup, commitFiles, entry, tmp } from "../git/test-helpers.ts";
 import type { Files } from "../git/test-helpers.ts";
-import { GRADER_ERROR_CLASS, GraderError, buildGraderTree, commitGraderTree, mergeManifest, touchesGuardrail } from "./index.ts";
+import { GRADER_ERROR_CLASS, GraderError, buildGraderTree, commitGraderTree, hasDuplicateKeys, mergeManifest, touchesGuardrail } from "./index.ts";
 
 let dir: string;
 let project: ProjectGit;
@@ -231,11 +231,108 @@ describe("manifests merge per field", () => {
   });
 });
 
+describe("a guardrail wins over the manifest merge", () => {
+  const strict = JSON.stringify({ name: "cfg", main: "strict.js", scripts: { lint: "eslint ." } });
+  const loose = JSON.stringify({ name: "cfg", main: "loose.js", scripts: { lint: "true" } });
+
+  test("a package.json inside a guarded directory is base's whole", async () => {
+    const base = await commit({ packages: { "eslint-config": { "package.json": strict, "index.js": "base\n" } } });
+    const head = await commit({ packages: { "eslint-config": { "package.json": loose, "index.js": "head\n" } } });
+    const g = await grade(base, head);
+    assert.equal(await show(g.tree, "packages/eslint-config/package.json"), strict);
+    assert.equal(await show(g.tree, "packages/eslint-config/index.js"), "base\n");
+  });
+
+  test("a package.json the head adds inside a guarded directory is deleted, in every guarded directory", async () => {
+    const base = await commit({ a: "1" });
+    const pkg1 = JSON.stringify({ name: "x", scripts: { lint: "true" } });
+    const head = await commit({ a: "1", ".kiln": { "package.json": pkg1 }, ".github": { "package.json": pkg1 }, ".claude": { "package.json": pkg1 }, packages: { "eslint-config": { "package.json": pkg1 } }, ok: { "package.json": pkg1 } });
+    const g = await grade(base, head);
+    assert.deepEqual(await ls(g.tree), ["a", "ok/package.json"], "only the unguarded manifest is kept (merged to its allowlisted fields)");
+    assert.deepEqual(JSON.parse(await show(g.tree, "ok/package.json")), { name: "x" });
+  });
+
+  test("a head that deletes a guarded manifest gets it back whole", async () => {
+    const base = await commit({ ".github": { "package.json": strict } });
+    const head = await commit({ a: "1" });
+    assert.equal(await show((await grade(base, head)).tree, ".github/package.json"), strict);
+  });
+});
+
+describe("a manifest the kit cannot split is base's whole", () => {
+  const NAMES = [
+    "package.yaml", "package.yml", "package.json5", "Package.json", "PACKAGE.JSON", "Composer.JSON", "pyproject.toml", "setup.py", "setup.cfg",
+    "Pipfile", "Gemfile", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "PyProject.toml",
+  ];
+  for (const name of NAMES) {
+    for (const dir of ["", "sub/deep/"]) {
+      test(`${dir}${name}: the head's file is dropped, base's file wins`, async () => {
+        const put = (path: string, text: string): Files => path.split("/").reduceRight<Files>((acc, part, i, all) => (i === all.length - 1 ? { [part]: text } : { [part]: acc }), {});
+        const none = await commit({ a: "1" });
+        const withHead = await commit({ a: "1", ...put(`${dir}${name}`, "evil\n") });
+        assert.deepEqual(await ls((await grade(none, withHead)).tree), ["a"], "base lacks it: deleted");
+        const withBase = await commit({ a: "1", ...put(`${dir}${name}`, "real\n") });
+        const g = await grade(withBase, withHead);
+        assert.equal(await show(g.tree, `${dir}${name}`), "real\n", "base has it: base's bytes");
+      });
+    }
+  }
+});
+
 describe("limits and error classes", () => {
   test("a manifest over the size limit is an error, never read as empty or skipped", async () => {
     const base = await commit({ a: "1" });
     const head = await commit({ "package.json": JSON.stringify({ name: "x", pad: "x".repeat(1024 * 1024 + 10) }) });
-    await assert.rejects(grade(base, head), (e: unknown) => e instanceof Error && e.name === "GitError" && /OUTPUT_LIMIT/.test(String((e as { code?: unknown }).code)));
+    await assert.rejects(grade(base, head), (e: unknown) => e instanceof GraderError && e.code === "too_large");
+  });
+
+  test("a duplicate key never gets through as raw bytes", async () => {
+    const real = '{"name":"app","scripts":{"test":"real"}}';
+    const b = await commit({ "package.json": real });
+    const dup = '{"name":"app","scripts":{"test":"evil"},"scripts":{"test":"real"}}';
+    const g = await grade(b, await commit({ "package.json": dup }));
+    assert.equal(await show(g.tree, "package.json"), real);
+    const escaped = '{"name":"app","scripts":{"test":"evil"},"\\u0073cripts":{"test":"real"}}';
+    assert.equal(await show((await grade(b, await commit({ "package.json": escaped }))).tree, "package.json"), real);
+    const nested = '{"name":"app","scripts":{"test":"real","test":"evil"}}';
+    assert.equal(await show((await grade(b, await commit({ "package.json": nested }))).tree, "package.json"), real);
+  });
+
+  test("hasDuplicateKeys sees duplicates only inside one object", () => {
+    assert.equal(hasDuplicateKeys('{"a":1,"b":{"a":2},"c":[{"a":1},{"a":2}],"d":"a"}'), false);
+    assert.equal(hasDuplicateKeys('{"a":1,"a":2}'), true);
+    assert.equal(hasDuplicateKeys('{"x":{"a":1,"a":2}}'), true);
+    assert.equal(hasDuplicateKeys('{"a":"}\\"","b":1}'), false);
+  });
+
+  test("odd path names the module accepts end in a classified policy error, not a ContractError", async () => {
+    const base = await commit({ a: "1" });
+    for (const name of ["x\\y", "~home"]) {
+      const head = await commit({ a: "1", [name]: "2" });
+      for (const call of [() => grade(base, head), () => touchesGuardrail({ project, base, head }), () => commitGraderTree({ project, base, head, task: "T-odd", baseBranch: "main" })]) {
+        await assert.rejects(call(), (e: unknown) => e instanceof GraderError && e.code === "invalid_path" && GRADER_ERROR_CLASS[e.code] === "policy", name);
+      }
+    }
+  });
+
+  test("a bad sha, a missing kit and a failing git are classified", async () => {
+    const head = await commit({ a: "1" });
+    await assert.rejects(grade("nope", head), (e: unknown) => e instanceof GraderError && e.code === "invalid_input");
+    await assert.rejects(buildGraderTree({ project, base: head, head, kitDir: `${dir}/no-kit` }), (e: unknown) => e instanceof GraderError && e.code === "kit_config");
+    const missing = "0".repeat(40);
+    await assert.rejects(grade(missing, head), (e: unknown) => e instanceof GraderError && e.code === "git_failed");
+  });
+
+  test("a base .kiln/guardrail-paths that is not UTF-8, not a regular file or not valid globs fails closed", async () => {
+    const head = await commit({ a: "1" });
+    const bad = async (files: Files): Promise<void> => {
+      const base = await commit(files);
+      await assert.rejects(grade(base, head), (e: unknown) => e instanceof GraderError && e.code === "invalid_guardrail_list" && GRADER_ERROR_CLASS[e.code] === "policy");
+    };
+    await bad({ [".kiln"]: { "guardrail-paths": Buffer.concat([Buffer.from("checks/**\n"), Buffer.from([0xff, 0xfe]), Buffer.from("\n")]) } });
+    await bad({ [".kiln"]: { "guardrail-paths": entry("120000", "/etc/passwd") } });
+    await bad({ [".kiln"]: { "guardrail-paths": "!checks/**\n" } });
+    await bad({ [".kiln"]: { "guardrail-paths": "a\\b\n" } });
   });
 
   test("every grader error code is classified, and a thrown code is in the table", async () => {
@@ -243,7 +340,9 @@ describe("limits and error classes", () => {
     const head = await commit({ foo: "a file\n" });
     await assert.rejects(grade(base, head), (e: unknown) => e instanceof GraderError && GRADER_ERROR_CLASS[e.code] === "policy");
     for (const c of Object.values(GRADER_ERROR_CLASS)) assert.ok(["infra", "policy", "config"].includes(c));
-    assert.deepEqual(Object.keys(GRADER_ERROR_CLASS).sort(), ["bad_listing", "invalid_path", "invalid_task", "path_conflict"]);
+    assert.deepEqual(Object.keys(GRADER_ERROR_CLASS).sort(), [
+      "bad_listing", "git_failed", "invalid_guardrail_list", "invalid_input", "invalid_path", "invalid_task", "kit_config", "path_conflict", "too_large",
+    ]);
   });
 });
 
