@@ -26,7 +26,8 @@ Copy `arch-rules.ts.json` or `arch-rules.php.json` from this folder to `.kiln/ar
 - Any other specifier (a package, a path alias like `@/infra/db`, a PHP namespace) is matched as written, so write `forbid` the way the code spells it: `pg`, `@/infra/**`, `App\Infrastructure\*` (two backslashes each in JSON). Aliases are not resolved through `tsconfig`.
 
 ## Limits
-- It reads text, it does not parse code: an import inside a comment or string is a false positive, and a computed `import(name)` or `require(name)` is not seen. Do not treat it as a proof of the architecture; it is a ratchet against the common mistake.
+- It reads text, it does not parse code. Comments are removed first, so a commented-out import is ignored and a quote inside a comment cannot hide an import. An import-looking text inside a string is still read (a false positive). Read: `import ... from` over any number of lines, `import "x"`, `export ... from`, `require`, `require?.`, `require.call/apply/bind`, `(0, require)`, `createRequire(...)("x")`, `Reflect.apply(require, ...)`, `import(...)`, `import.meta.resolve` with a string or backtick literal without `${}`.
+- A file where a rule applies and that reads `require` into a value (`const r = require;`) cannot be checked and fails V2 as unchecked. A computed `import(name)`, a regex literal that looks like a string, and a template literal nested inside `${}` are not seen. Do not treat it as a proof of the architecture; it is a ratchet against the common mistake.
 - A file over 2 MiB that a rule applies to fails V2 as unchecked.
 - With `.kiln/arch-rules.json` present, V2 passes on the rules alone when `V2.commands` is empty. Without the file, V2 needs commands (or `{"off": "reason"}`) as before. Commands run after the rules and V2 stops at the first failure.
 - A violation is in `$KILN_EVIDENCE_DIR/V2-arch-rules.log` and in the V2 summary.
