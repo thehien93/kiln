@@ -19,6 +19,7 @@ Kiln is a deterministic TypeScript engine that runs coding agents on tickets.
 - Before heavy tests check `uptime`. Run test files one after another, never in parallel loops: an overloaded machine makes every agent's timing tests fail.
 
 ## Rules
+- **Guardrails are never loosened, and review lessons are mandatory.** Read `docs/lessons/review-lessons.md` before writing code; it lists the rules (G1–G3) and every lesson earlier reviews found. A PR that breaks one is rejected. `engine/test/ratchet/` pins the guardrail lists: they only get stricter.
 - Spec and code disagree: stop and report it. Do not silently pick one.
 - Control flow is deterministic code. Never let an LLM decide state, risk, retry or merge.
 - Run processes with an argument array (`spawn`/`execFile`), never a shell string. Pass `env` explicitly; never spread `process.env` into a child that runs an agent or repo code.
