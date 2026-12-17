@@ -98,19 +98,38 @@ packages/eslint-config/**
 # Make includes
 **/*.mk
 
-# Other stacks: tool config that decides how tests, lint or builds run (cargo runner/rustflags, bun test preload,
-# deno tasks and lint, go.work module replacement, rake and nox task definitions, rspec default options).
+
+# Other stacks: every config kind that decides how tests, lint, format or builds run, plus toolchain pins (L42).
+# Rust: cargo runner/rustflags, clippy, rustfmt, toolchain. Bun/Deno: test preload, tasks, lint. Go: go.work, golangci.
+# Ruby: rake tasks, rspec options, rubocop (and its todo baseline), bundler config, version. Python: nox, version.
+# Task runners a project's scripts/verify may call: just, Task. Manifests such as Cargo.toml, Gemfile, go.mod and
+# pyproject.toml are taken whole from base by the grader (engine/src/grader/manifest.ts). Lock files stay with head.
 **/.cargo/config
 **/.cargo/config.toml
+**/clippy.toml
+**/.clippy.toml
+**/rustfmt.toml
+**/.rustfmt.toml
+**/rust-toolchain
+**/rust-toolchain.toml
 **/bunfig.toml
 **/deno.json
 **/deno.jsonc
 **/go.work
+**/.golangci.*
 **/Rakefile
 **/Rakefile.rb
-**/noxfile.py
 **/.rspec
 **/.rspec-local
+**/.rubocop*.yml
+**/.bundle/config
+**/.ruby-version
+**/noxfile.py
+**/.python-version
+**/justfile
+**/.justfile
+**/Taskfile*.yml
+**/Taskfile*.yaml
 
 # NOT guarded on purpose: test code and test setup (jest.setup.*, tests/bootstrap.php, tests/Pest.php,
 # conftest.py). They are code that the diff check covers (deleted or skipped tests, lint suppressions => tier

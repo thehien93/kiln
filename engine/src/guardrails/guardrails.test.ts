@@ -95,6 +95,21 @@ const CASES: Record<string, { yes: string[]; no: string[] }> = {
   "**/noxfile.py": { yes: ["noxfile.py", "a/noxfile.py"], no: ["noxfile.pyc", "toxfile.py"] },
   "**/.rspec": { yes: [".rspec", "a/.rspec"], no: [".rspec_status", "rspec"] },
   "**/.rspec-local": { yes: [".rspec-local", "a/.rspec-local"], no: [".rspec-locals"] },
+  "**/clippy.toml": { yes: ["clippy.toml", "a/clippy.toml"], no: ["clippy.yml"] },
+  "**/.clippy.toml": { yes: [".clippy.toml", "a/.clippy.toml"], no: [".clippy.tom"] },
+  "**/rustfmt.toml": { yes: ["rustfmt.toml", "a/Rustfmt.toml"], no: ["rustfmt.toml.bak"] },
+  "**/.rustfmt.toml": { yes: [".rustfmt.toml", "a/.rustfmt.toml"], no: [".rustfmt"] },
+  "**/rust-toolchain": { yes: ["rust-toolchain", "a/rust-toolchain"], no: ["rust-toolchains"] },
+  "**/rust-toolchain.toml": { yes: ["rust-toolchain.toml", "a/rust-toolchain.toml"], no: ["rust-toolchain.yml"] },
+  "**/.golangci.*": { yes: [".golangci.yml", ".golangci.yaml", "a/.golangci.toml", ".golangci.json"], no: ["golangci.yml", ".golangci"] },
+  "**/.rubocop*.yml": { yes: [".rubocop.yml", ".rubocop_todo.yml", "a/.rubocop-rspec.yml"], no: [".rubocop.yaml.bak", "rubocop.yml"] },
+  "**/.bundle/config": { yes: [".bundle/config", "a/.bundle/config"], no: [".bundle/config.bak", "bundle/config"] },
+  "**/.ruby-version": { yes: [".ruby-version", "a/.ruby-version"], no: ["ruby-version"] },
+  "**/.python-version": { yes: [".python-version", "a/.python-version"], no: [".python-versions"] },
+  "**/justfile": { yes: ["justfile", "Justfile", "a/justfile"], no: ["justfile.bak"] },
+  "**/.justfile": { yes: [".justfile", "a/.justfile"], no: [".justfiles"] },
+  "**/Taskfile*.yml": { yes: ["Taskfile.yml", "Taskfile.dist.yml", "a/taskfile.yml"], no: ["Taskfile.yml.bak"] },
+  "**/Taskfile*.yaml": { yes: ["Taskfile.yaml", "a/Taskfile.dist.yaml"], no: ["Taskfile.yaml.orig"] },
 };
 
 test("not guarded on purpose: test code the diff check covers, and Kiln's own kit and spec folders", () => {

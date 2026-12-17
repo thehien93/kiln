@@ -25,8 +25,11 @@ const PINNED_GUARDRAIL_GLOBS: readonly string[] = [
   "**/mypy.ini", "**/ruff.toml", "**/.ruff.toml", "**/setup.cfg", "**/.flake8", "**/next.config.*",
   "**/turbo.json", "**/nx.json", "**/.env.testing", "**/.env.test", "**/phpunit.*.xml", "**/psalm-baseline.xml",
   "**/ecs.php", "**/phpmd.xml*", "**/codeception.yml", "**/.php-version", "**/*.mk",
-  "**/.cargo/config", "**/.cargo/config.toml", "**/bunfig.toml", "**/deno.json", "**/deno.jsonc", "**/go.work",
-  "**/Rakefile", "**/Rakefile.rb", "**/noxfile.py", "**/.rspec", "**/.rspec-local",
+  "**/.cargo/config", "**/.cargo/config.toml", "**/clippy.toml", "**/.clippy.toml", "**/rustfmt.toml",
+  "**/.rustfmt.toml", "**/rust-toolchain", "**/rust-toolchain.toml", "**/bunfig.toml", "**/deno.json",
+  "**/deno.jsonc", "**/go.work", "**/.golangci.*", "**/Rakefile", "**/Rakefile.rb", "**/.rspec", "**/.rspec-local",
+  "**/.rubocop*.yml", "**/.bundle/config", "**/.ruby-version", "**/noxfile.py", "**/.python-version", "**/justfile",
+  "**/.justfile", "**/Taskfile*.yml", "**/Taskfile*.yaml",
 ];
 
 /** kit/manifest-fields may only SHRINK: a field taken from head is a field the PR controls in the base run. */
