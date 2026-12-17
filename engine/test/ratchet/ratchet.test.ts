@@ -73,6 +73,8 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L16: "e1ea4b1aca5a79870c733b64ea34327db0e925eee0a899dea218ea4ae1c5a0b0",
   L17: "710a827da15f2bdadf39869794d4cb934b8fd3dcf139213a34b37bc9220717c6",
   L18: "dddb0192ea434aa5c60304123819dc701f88dd98f5c6e076762a3f19d4e2ec9a",
+  L19: "8696223a161a353c5c0eef8a6c9f4882ffe6b9731935d5ddba38de9578d900bb",
+  L20: "43d3f032e78598eb79fc8c644a4036d208b4c0987dfae149e12e3292de659f45",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -134,7 +136,7 @@ function testFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = join(dir, e.name);
     if (e.isDirectory()) return e.name === "node_modules" ? [] : testFiles(p);
-    return e.isFile() && e.name.endsWith(".test.ts") ? [p] : [];
+    return e.isFile() && /\.test\.[cm]?[jt]s$/.test(e.name) ? [p] : [];
   });
 }
 
@@ -156,6 +158,14 @@ const WEAK: readonly string[] = [
   'test["skip"]("x", f)', "test['only']('x', f)", "test.todo`x`", 'test("x", async (t) => { t.skip(); })',
   'test("x", async (t) => { t.skip("unconditional"); })', 'describe("x", { skip: true }, () => {})',
   't.test("x", { only: true }, f)', 'test(\n  "x",\n  {\n    skip:\n      true,\n  },\n  f,\n)',
+  // Second review of PR #90 (L19): fewer arguments, aliases, any callee, shorthand and computed keys, other member forms.
+  'test("x", { skip: true });', 'test({ skip: true }, f);', 'import { test as t } from "node:test"; t("x", { skip: true }, f);',
+  'const t = test; t("x", { skip: true }, f);', 'run("x", { skip: true }, f)', 'const skip = true; test("x", { skip }, f);',
+  'test("x", { only }, f)', 'test("x", { ["skip"]: true }, f)', 'test?.skip("x")', '(test).skip("x")', 'const { skip } = test; skip("x")',
+  'x = y++ / 2; test.only("x", f)', 'const s = t.skip; s("x")', 'test?.["only"]("x", f)',
+  'test("x", { skip: true && "r" }, f)', 'test("x", { skip: !!1 && "r" }, f)', 'if (true) t.skip("x");', '`${ test.only("x", f) }`',
+  'const msg = `a ${b} ${test.skip("x")}`;',
+  'import { test as t } from "node:test";\nconst o = { a: 1 };\nt("x", o, f)', 'const t = test;\nt("x", { ...o }, f)',
 ];
 // L15: code that looks like the banned pattern but is legitimate.
 const FINE: readonly string[] = [
@@ -163,6 +173,9 @@ const FINE: readonly string[] = [
   'if (gone) {\n  t.skip("binary vanished");\n}', 'test("x", { skip: absent ? "no docker" : false }, f)', 'test("skip list", f)',
   'const rows = [{ todo: "a" }, { only: 1 }];', '// test.only("x")', '/* it.skip("x") */', 'const s = "test.only(x)";',
   "const re = /test\\.only\\(/;", 'test("x", { timeout: 5000 }, f)', 'test("x", { skip: false }, f)', "assert.ok(re.test(line), line);",
+  'const skip = gone ? "no claude" : false;\ntest("x", { skip }, f)', 'scanTree(root, { skip: ["node_modules/"] })',
+  'function opts({ skip }) { return skip; }', 'assert.equal(summary.skip, 0)', 'const n = x++ / 2;',
+  'const msg = `skip ${count} of ${total}`;', 'const t = "${test.only}";', 'test("x", { skip: process.env.CI === undefined && "needs CI" }, f)',
 ];
 
 test("the weakened-test scan catches every L14 form and leaves legitimate code alone (L15)", () => {

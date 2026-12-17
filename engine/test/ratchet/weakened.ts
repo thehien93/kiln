@@ -3,20 +3,32 @@
 // of strings, templates and regex literals are blanked first (same length, so offsets map to lines), then the
 // code is matched structurally. A finding errs on the side of flagging.
 
-const RUNNERS = "(?:test|it|describe|suite)";
 const REGEX_BEFORE = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
 
-/** Same-length copy of `src` with comments turned into spaces and literal contents into `_` (delimiters kept). */
+/**
+ * Same-length copy of `src` with comments turned into spaces and literal contents into `_` (delimiters kept).
+ * The `${...}` expressions of a template stay code, so a test call hidden inside one is still seen.
+ */
 export function blank(src: string): string {
   const out = src.split("");
   const fill = (from: number, to: number, ch: string): void => {
     for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = ch;
   };
-  let i = 0;
+  scanCode(src, 0, false, fill);
+  return out.join("");
+}
+
+type Fill = (from: number, to: number, ch: string) => void;
+
+/** Blanks code from `start`; with `inTemplate`, stops after the `}` that closes a `${` and returns that index. */
+function scanCode(src: string, start: number, inTemplate: boolean, fill: Fill): number {
+  let i = start;
   let prev = "";
+  let depth = 0;
   while (i < src.length) {
     const c = src[i] as string;
     const next = src[i + 1];
+    if (inTemplate && c === "}" && depth === 0) return i + 1;
     if (c === "/" && next === "/") {
       const end = src.indexOf("\n", i);
       const stop = end === -1 ? src.length : end;
@@ -27,22 +39,44 @@ export function blank(src: string): string {
       const stop = end === -1 ? src.length : end + 2;
       fill(i, stop, " ");
       i = stop;
-    } else if (c === '"' || c === "'" || c === "`") {
+    } else if (c === "`") {
+      i = scanTemplate(src, i, fill);
+      prev = c;
+    } else if (c === '"' || c === "'") {
       const stop = endOfQuoted(src, i, c);
       fill(i + 1, stop - 1, "_");
       i = stop;
       prev = c;
-    } else if (c === "/" && REGEX_BEFORE.has(prev)) {
+    } else if (c === "/" && REGEX_BEFORE.has(prev) && !/(?:\+\+|--)\s*$/.test(src.slice(Math.max(0, i - 8), i))) {
       const stop = endOfRegex(src, i);
       fill(i + 1, stop - 1, "_");
       i = stop;
       prev = "/";
     } else {
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
       if (!/\s/.test(c)) prev = /[\w$]/.test(c) ? "a" : c;
       i++;
     }
   }
-  return out.join("");
+  return i;
+}
+
+/** Blanks the literal parts of the template at `start` and scans its `${...}` parts as code; returns its end. */
+function scanTemplate(src: string, start: number, fill: Fill): number {
+  let i = start + 1;
+  let from = i;
+  while (i < src.length) {
+    if (src[i] === "\\") i += 2;
+    else if (src[i] === "`") { fill(from, i, "_"); return i + 1; }
+    else if (src[i] === "$" && src[i + 1] === "{") {
+      fill(from, i, "_");
+      i = scanCode(src, i + 2, true, fill);
+      from = i;
+    } else i++;
+  }
+  fill(from, src.length, "_");
+  return src.length;
 }
 
 function endOfQuoted(src: string, start: number, q: string): number {
@@ -50,7 +84,7 @@ function endOfQuoted(src: string, start: number, q: string): number {
   while (i < src.length) {
     if (src[i] === "\\") i += 2;
     else if (src[i] === q) return i + 1;
-    else if (q !== "`" && src[i] === "\n") return i;
+    else if (src[i] === "\n") return i;
     else i++;
   }
   return src.length;
@@ -118,23 +152,42 @@ function topLevel(code: string, from: number, to: number): Array<[number, number
 /** A skip value is allowed only as `<condition> && "reason"` or `<condition> ? "reason" : false`. */
 function conditionalWithReason(value: string): boolean {
   const v = value.trim();
-  return /&&\s*(["'`])_*\1$/.test(v) || /\?\s*(["'`])_*\1\s*:\s*(?:false|undefined)$/.test(v);
+  const m = /^([\s\S]+?)\s*&&\s*(["'`])_*\2$/.exec(v) ?? /^([\s\S]+?)\s*\?\s*(["'`])_*\2\s*:\s*(?:false|undefined)$/.exec(v);
+  return m !== null && notConstant(m[1] as string);
 }
 
-function optionProblems(src: string, code: string, open: number): string[] {
+/** A condition must read something: an identifier other than a literal keyword (so `true`, `!!1`, `(1)` fail). */
+function notConstant(condition: string): boolean {
+  return [...condition.matchAll(/[A-Za-z_$][\w$]*/g)].some((w) => !["true", "false", "null", "undefined", "NaN", "Infinity", "void", "typeof"].includes(w[0]));
+}
+
+const KEY = /^\s*(?:\[\s*(["'`])\s*(only|skip|todo)\s*\1\s*\]|(["'`])\s*(only|skip|todo)\s*\3|(only|skip|todo))\s*(:|$)/;
+/** A bare identifier's value: its `const/let/var` initializer in the same file, else marked unresolved. */
+function resolve(code: string, value: string): string {
+  if (!/^[A-Za-z_$][\w$]*$/.test(value) || ["true", "false", "undefined"].includes(value)) return value;
+  const m = new RegExp(`\\b(?:const|let|var)\\s+${value.replace(/\$/g, "\\$")}\\s*=\\s*([^;\\n]+)`).exec(code);
+  return m === null ? `<unresolved ${value}>` : (m[1] as string).trim();
+}
+
+const KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "function", "return", "typeof", "await", "new", "in", "of", "else", "do"]);
+
+/** Problems in an object literal at `open`: any `only`/`todo` key, and a `skip` that is not `<cond> && "reason"`. */
+function optionProblems(src: string, code: string, open: number, runner: boolean): string[] {
   const out: string[] = [];
   for (const [a, b] of topLevel(code, open + 1, closeOf(code, open) - 1)) {
-    // The key from the source (a quoted key is blanked in `code`), the value from `code`, which has the same offsets.
-    const k = /^\s*(?:(["'`])\s*(only|skip|todo)\s*\1|(only|skip|todo))\s*:/.exec(src.slice(a, b));
-    const m = k === null ? null : [k[0], k[1], k[2], k[3], code.slice(a + k[0].length, b)];
-    if (m === null) {
-      if (/^\s*\.\.\./.test(code.slice(a, b))) out.push("spread in test options");
+    // The key from the source (a quoted key is blanked in `code`); the value from `code`, which has the same offsets.
+    const k = KEY.exec(src.slice(a, b));
+    if (k === null) {
+      if (runner && /^\s*(?:\.\.\.|\[)/.test(code.slice(a, b))) out.push("spread or computed key in test options");
       continue;
     }
-    const key = m[2] ?? m[3];
-    const value = (m[4] ?? "").trim();
-    if (key !== "skip" && value !== "false") out.push(`${key} option`);
-    if (key === "skip" && value !== "false" && !conditionalWithReason(value)) out.push("skip without a condition and a reason");
+    const key = (k[2] ?? k[4] ?? k[5]) as string;
+    const value = resolve(code, k[6] === ":" ? code.slice(a + k[0].length, b).trim() : key);
+    if (value === "false") continue;
+    // Outside a test call, an options bag may have its own `skip` (a list, a count): flag only a plainly truthy value.
+    if (!runner && !/^(?:true|(["'`])_*\1|\d+|!0|!!.+|<unresolved .+>)$/.test(value)) continue;
+    if (key !== "skip") out.push(`${key} option`);
+    else if (!conditionalWithReason(value)) out.push("skip without a condition and a reason");
   }
   return out;
 }
@@ -149,41 +202,103 @@ function guardedByIf(code: string, at: number): boolean {
   }
   if (code[i] !== ")") return false;
   const open = openOf(code, i);
-  return open > 0 && /\bif\s*$/.test(code.slice(Math.max(0, open - 8), open));
+  return open > 0 && /\bif\s*$/.test(code.slice(Math.max(0, open - 8), open)) && notConstant(code.slice(open + 1, i));
+}
+
+/** The local names of the test functions: the four names, `x as y` imports and `const y = test` aliases. */
+function runnerNames(code: string): Set<string> {
+  const names = new Set(["test", "it", "describe", "suite"]);
+  for (const m of code.matchAll(/\b(?:test|it|describe|suite)\s+as\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1] as string);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*(?=[;,\n)])/g)) {
+      if (names.has(m[2] as string) && !names.has(m[1] as string)) { names.add(m[1] as string); grew = true; }
+    }
+  }
+  return names;
+}
+
+/** The object of a member access ending just before `at`: an identifier, or the inside of `( ... )`. */
+function objectBefore(code: string, at: number): string {
+  let i = at - 1;
+  while (i >= 0 && /\s/.test(code[i] as string)) i--;
+  if (code[i] === ")") {
+    const open = openOf(code, i);
+    return code.slice(open + 1, i).trim();
+  }
+  const m = /([A-Za-z_$][\w$]*)$/.exec(code.slice(0, i + 1));
+  return m === null ? "" : (m[1] as string);
+}
+
+/** Start offset of the member object ending just before `at` (an identifier or a parenthesised expression). */
+function objectStart(code: string, at: number): number {
+  let i = at - 1;
+  while (i >= 0 && /\s/.test(code[i] as string)) i--;
+  if (code[i] === ")") return openOf(code, i);
+  while (i >= 0 && /[\w$]/.test(code[i] as string)) i--;
+  return i + 1;
 }
 
 export interface Weakened { offset: number; reason: string }
 
-export function findWeakened(src: string): Weakened[] {
-  const code = blank(src);
-  const out: Weakened[] = [];
-  const add = (offset: number, reason: string): void => { out.push({ offset, reason }); };
-  for (const m of code.matchAll(new RegExp(`\\b${RUNNERS}\\s*\\.\\s*(only|skip|todo)\\b`, "g"))) {
-    add(m.index ?? 0, `${m[1]} on a test function`);
+function memberUses(src: string, code: string, runners: Set<string>, add: (at: number, why: string) => void): void {
+  for (const m of code.matchAll(/(\?\.|\.)\s*(only|skip|todo)\b(\s*(\(|`))?/g)) {
+    const at = m.index ?? 0;
+    if (runners.has(objectBefore(code, at))) { add(at, `${m[2]} on a test function`); continue; }
+    if (m[4] === undefined) {
+      if (/(?:[=:]|\breturn)\s*[\w$?.()]*$/.test(code.slice(Math.max(0, at - 80), at))) add(at, `${m[2]} taken as a value`);
+      continue;
+    }
+    if (m[2] === "only" || m[4] === "`") { add(at, `${m[2]} call`); continue; }
+    const open = at + (m[0] as string).length - 1;
+    const empty = code.slice(open + 1, closeOf(code, open) - 1).trim() === "";
+    if (empty || !guardedByIf(code, objectStart(code, at))) add(at, `${m[2]} call without an if condition and a reason`);
   }
-  for (const m of code.matchAll(/\[\s*(["'`])_*\1\s*\]\s*(\(|`)/g)) {
+  for (const m of code.matchAll(/\[\s*(["'`])_*\1\s*\]/g)) {
     const q = code.indexOf(m[1] as string, m.index ?? 0);
     const name = src.slice(q + 1, code.indexOf(m[1] as string, q + 1)).trim();
-    if (["only", "skip", "todo"].includes(name)) add(m.index ?? 0, `computed ${name}`);
+    const after = code.slice((m.index ?? 0) + (m[0] as string).length);
+    if (["only", "skip", "todo"].includes(name) && /^\s*(?:\(|`)/.test(after)) add(m.index ?? 0, `computed ${name}`);
   }
-  for (const m of code.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*\.\s*(only|skip|todo)\s*(\(|`)/g)) {
-    const at = m.index ?? 0;
-    if (new RegExp(`^${RUNNERS}$`).test(m[1] as string)) continue;
-    if (m[2] === "only" || m[3] === "`") { add(at, `${m[2]} call`); continue; }
-    const open = at + m[0].length - 1;
-    const empty = code.slice(open + 1, closeOf(code, open) - 1).trim() === "";
-    if (empty || !guardedByIf(code, at)) add(at, `${m[2]} call without an if condition and a reason`);
+  for (const m of code.matchAll(/\{([^{}]*)\}\s*=\s*\(?\s*([A-Za-z_$][\w$]*)/g)) {
+    if (runners.has(m[2] as string) && /\b(?:only|skip|todo)\b/.test(m[1] as string)) add(m.index ?? 0, "modifier destructured from a test function");
   }
-  for (const m of code.matchAll(new RegExp(`\\b${RUNNERS}\\s*\\(`, "g"))) {
-    const open = (m.index ?? 0) + m[0].length - 1;
-    const args = topLevel(code, open + 1, closeOf(code, open) - 1);
-    if (args.length < 3) continue;
-    const [a] = args[1] as [number, number];
-    const second = code.slice(a, (args[1] as [number, number])[1]).trim();
-    const brace = code.indexOf("{", a);
-    if (second.startsWith("{")) out.push(...optionProblems(src, code, brace).map((reason) => ({ offset: brace, reason })));
-    else add(a, "test options not given as an inline object");
+}
+
+function callOptions(src: string, code: string, runners: Set<string>, add: (at: number, why: string) => void): void {
+  const objects = new Set([...code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\{/g)].map((m) => m[1] as string));
+  for (const m of code.matchAll(/([\w$)\]])\s*(?:\?\.\s*)?\(/g)) {
+    const open = (m.index ?? 0) + (m[0] as string).length - 1;
+    const word = /([A-Za-z_$][\w$]*)\s*$/.exec(code.slice(0, (m.index ?? 0) + 1))?.[1] ?? "";
+    if (KEYWORDS.has(word)) continue;
+    const close = closeOf(code, open);
+    if (/^\s*(?:\{|=>)/.test(code.slice(close)) || /\bfunction\s*\*?\s*[\w$]*\s*$/.test(code.slice(Math.max(0, open - 60), open))) continue;
+    const callee = objectBefore(code, (m.index ?? 0) + 1).split(/[.\s]/).pop() ?? "";
+    const runner = runners.has(word) || runners.has(callee);
+    const args = topLevel(code, open + 1, close - 1);
+    for (const [a, b] of args) {
+      const arg = code.slice(a, b).trim();
+      if (arg.startsWith("{")) {
+        const brace = code.indexOf("{", a);
+        for (const why of optionProblems(src, code, brace, runner)) add(brace, why);
+      } else if (runner && objects.has(arg)) add(a, "test options not given as an inline object");
+    }
+    if (runner && args.length >= 3 && !code.slice((args[1] as [number, number])[0], (args[1] as [number, number])[1]).trim().startsWith("{")) {
+      add((args[1] as [number, number])[0], "test options not given as an inline object");
+    }
   }
+}
+
+export function findWeakened(src: string): Weakened[] {
+  const code = blank(src);
+  const runners = runnerNames(code);
+  const seen = new Set<string>();
+  const out: Weakened[] = [];
+  const add = (offset: number, reason: string): void => {
+    if (!seen.has(`${offset}:${reason}`)) { seen.add(`${offset}:${reason}`); out.push({ offset, reason }); }
+  };
+  memberUses(src, code, runners, add);
+  callOptions(src, code, runners, add);
   return out.sort((x, y) => x.offset - y.offset);
 }
 

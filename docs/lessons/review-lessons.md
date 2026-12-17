@@ -34,3 +34,5 @@ Lessons are never deleted or loosened. A lesson that turns out wrong is marked `
 | L16 | A guardrail rule is worded the same way everywhere it appears (lessons, test comments, PR body), with the allowed direction of change stated for each list. | PR #90 review |
 | L17 | A pinned "never deleted" list pins the content of each item, not only its id. | PR #90 review |
 | L18 | The reviewer's guardrail diff paths list every guarded location of the repo; a test checks them against `.kiln/guardrail-paths`. | PR #90 review |
+| L19 | A check that bans a call pattern does not depend on the argument count or on the name the function is bound to. Test it with fewer arguments, import and `const` aliases, shorthand and computed keys, optional chaining, parenthesised and destructured members. | PR #90 second review |
+| L20 | A text scan that is not a parser lists what it cannot see, and the reviewer checks those by hand. For `engine/test/ratchet/weakened.ts`: whether a condition is true at run time, a test name or modifier built at run time (`test[name]`, `eval`), and test files with other extensions than `.test.{ts,mts,cts,js,mjs,cjs}`. | PR #90 second review |
