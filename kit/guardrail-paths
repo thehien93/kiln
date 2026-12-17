@@ -98,6 +98,20 @@ packages/eslint-config/**
 # Make includes
 **/*.mk
 
+# Other stacks: tool config that decides how tests, lint or builds run (cargo runner/rustflags, bun test preload,
+# deno tasks and lint, go.work module replacement, rake and nox task definitions, rspec default options).
+**/.cargo/config
+**/.cargo/config.toml
+**/bunfig.toml
+**/deno.json
+**/deno.jsonc
+**/go.work
+**/Rakefile
+**/Rakefile.rb
+**/noxfile.py
+**/.rspec
+**/.rspec-local
+
 # NOT guarded on purpose: test code and test setup (jest.setup.*, tests/bootstrap.php, tests/Pest.php,
 # conftest.py). They are code that the diff check covers (deleted or skipped tests, lint suppressions => tier
 # high); guarding them would block every ordinary test change. Kiln's own kit/ and spec/ are not listed

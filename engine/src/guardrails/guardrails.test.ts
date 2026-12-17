@@ -84,6 +84,17 @@ const CASES: Record<string, { yes: string[]; no: string[] }> = {
   "**/codeception.yml": { yes: ["codeception.yml", "a/codeception.yml"], no: ["codeception.yaml"] },
   "**/.php-version": { yes: [".php-version", "a/.php-version"], no: ["php-version"] },
   "**/*.mk": { yes: ["rules.mk", "a/b/c.mk", "mk/x.MK"], no: ["a.mkx", "mk", "a/.mk.bak"] },
+  "**/.cargo/config": { yes: [".cargo/config", "a/.cargo/config", ".CARGO/Config"], no: [".cargo/config.bak", "cargo/config"] },
+  "**/.cargo/config.toml": { yes: [".cargo/config.toml", "a/b/.cargo/config.toml"], no: [".cargo/config.yaml", "config.toml"] },
+  "**/bunfig.toml": { yes: ["bunfig.toml", "a/bunfig.toml"], no: ["bunfig.json", "xbunfig.toml"] },
+  "**/deno.json": { yes: ["deno.json", "a/deno.json"], no: ["deno.json5", "deno.lock"] },
+  "**/deno.jsonc": { yes: ["deno.jsonc", "a/deno.jsonc"], no: ["deno.jsoncx"] },
+  "**/go.work": { yes: ["go.work", "a/go.work"], no: ["go.work.sum", "go.mod"] },
+  "**/Rakefile": { yes: ["Rakefile", "a/Rakefile", "rakefile"], no: ["Rakefile.bak", "lib/tasks/x.rake"] },
+  "**/Rakefile.rb": { yes: ["Rakefile.rb", "a/rakefile.rb"], no: ["Rakefile.rbx"] },
+  "**/noxfile.py": { yes: ["noxfile.py", "a/noxfile.py"], no: ["noxfile.pyc", "toxfile.py"] },
+  "**/.rspec": { yes: [".rspec", "a/.rspec"], no: [".rspec_status", "rspec"] },
+  "**/.rspec-local": { yes: [".rspec-local", "a/.rspec-local"], no: [".rspec-locals"] },
 };
 
 test("not guarded on purpose: test code the diff check covers, and Kiln's own kit and spec folders", () => {

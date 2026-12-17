@@ -59,6 +59,18 @@ describe("guardrail files come from base", () => {
     assert.equal(g.touched, true);
   });
 
+  test("tool config of other stacks (cargo, bun, deno, go, rake, nox, rspec) comes from base at any depth (#94)", async () => {
+    const tools = { ".cargo": { config: "b\n", "config.toml": "b\n" }, "bunfig.toml": "b\n", "deno.json": "b\n", "deno.jsonc": "b\n",
+      "go.work": "b\n", Rakefile: "b\n", "Rakefile.rb": "b\n", "noxfile.py": "b\n", ".rspec": "b\n" };
+    const names = [".cargo/config", ".cargo/config.toml", ".rspec", "Rakefile", "Rakefile.rb", "bunfig.toml", "deno.json", "deno.jsonc", "go.work", "noxfile.py"];
+    const base = await commit({ svc: tools, src: { a: "1" } });
+    const edited = Object.fromEntries(Object.entries(tools).map(([k, v]) => [k, typeof v === "string" ? "head\n" : { config: "h\n", "config.toml": "h\n" }]));
+    const head = await commit({ svc: edited, src: { a: "1" }, deep: { x: { ...tools, "keep.js": "keep" } } });
+    const g = await grade(base, head);
+    for (const n of names) assert.equal(await show(g.tree, `svc/${n}`), "b\n", n);
+    assert.deepEqual(await ls(g.tree), [...names.map((n) => `svc/${n}`), "deep/x/keep.js", "src/a"].sort());
+  });
+
   const LIST = ".kiln/guardrail-paths";
   const globs = (...g: string[]): string => `# project list\n${g.join("\n")}\n`;
 

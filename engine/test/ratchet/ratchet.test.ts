@@ -25,6 +25,8 @@ const PINNED_GUARDRAIL_GLOBS: readonly string[] = [
   "**/mypy.ini", "**/ruff.toml", "**/.ruff.toml", "**/setup.cfg", "**/.flake8", "**/next.config.*",
   "**/turbo.json", "**/nx.json", "**/.env.testing", "**/.env.test", "**/phpunit.*.xml", "**/psalm-baseline.xml",
   "**/ecs.php", "**/phpmd.xml*", "**/codeception.yml", "**/.php-version", "**/*.mk",
+  "**/.cargo/config", "**/.cargo/config.toml", "**/bunfig.toml", "**/deno.json", "**/deno.jsonc", "**/go.work",
+  "**/Rakefile", "**/Rakefile.rb", "**/noxfile.py", "**/.rspec", "**/.rspec-local",
 ];
 
 /** kit/manifest-fields may only SHRINK: a field taken from head is a field the PR controls in the base run. */
