@@ -94,3 +94,20 @@ export type VerifyResult = {
   passed: boolean;
   tiers: { tier: VerifyTier; status: "pass" | "fail" | "skipped"; summary?: string; duration_ms?: number }[];
 };
+
+export type Verdict = {
+  task_id: string;
+  head_sha: string;
+  agent: AgentSpec;
+  decision: "accept" | "reject";
+  criteria: { functional: "pass" | "fail"; scope: "pass" | "fail"; tests: "pass" | "fail"; code_quality: "pass" | "fail" };
+  acceptance_criteria: { ac_index: number; status: "pass" | "fail"; evidence: string }[];
+  findings: {
+    criterion: "functional" | "scope" | "tests" | "code_quality" | "relaxation";
+    severity: "critical" | "major" | "minor";
+    file: string | null;
+    line: number | null;
+    description: string;
+    repro: string;
+  }[];
+};

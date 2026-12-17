@@ -1,0 +1,62 @@
+{
+  "title": "Kiln evaluator verdict",
+  "description": "Written by the evaluator at the end of its run, read from stdout (spec 6.3). Strict subset: passed to claude --json-schema. Deliberately has NO overall score or rating (spec 5.6): the decision follows from the pass/fail fields, and the engine checks that it does. Untrusted output: size limits and consistency are checked by the loader.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id", "head_sha", "agent", "decision", "criteria", "acceptance_criteria", "findings"],
+  "properties": {
+    "task_id": { "type": "string" },
+    "head_sha": { "type": "string", "description": "The commit SHA of the checkout that was evaluated." },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "model"],
+      "properties": {
+        "runtime": { "type": "string", "enum": ["claude", "codex"] },
+        "model": { "type": "string" }
+      }
+    },
+    "decision": { "type": "string", "enum": ["accept", "reject"] },
+    "criteria": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["functional", "scope", "tests", "code_quality"],
+      "properties": {
+        "functional": { "type": "string", "enum": ["pass", "fail"], "description": "pass only when every acceptance criterion passes." },
+        "scope": { "type": "string", "enum": ["pass", "fail"], "description": "fail when the diff changes things outside the task." },
+        "tests": { "type": "string", "enum": ["pass", "fail"], "description": "fail when new behavior has no test that asserts the outcome, or a test was removed, skipped or loosened." },
+        "code_quality": { "type": "string", "enum": ["pass", "fail"], "description": "judged against the project's own principles." }
+      }
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "description": "One entry per acceptance criterion of the task, ac_index counted from 1 as in contract.md (AC 1, AC 2, ...).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ac_index", "status", "evidence"],
+        "properties": {
+          "ac_index": { "type": "integer" },
+          "status": { "type": "string", "enum": ["pass", "fail"] },
+          "evidence": { "type": "string", "description": "What was observed in the running app or the diff." }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["criterion", "severity", "file", "line", "description", "repro"],
+        "properties": {
+          "criterion": { "type": "string", "enum": ["functional", "scope", "tests", "code_quality", "relaxation"] },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+          "file": { "type": ["string", "null"], "description": "Repo-relative path, or null for a finding about behavior with no single file." },
+          "line": { "type": ["integer", "null"], "description": "1-based line in file, or null." },
+          "description": { "type": "string" },
+          "repro": { "type": "string", "description": "Steps that make the problem appear again." }
+        }
+      }
+    }
+  }
+}

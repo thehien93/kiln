@@ -10,3 +10,5 @@ export { renderContract } from "./contract-md.ts";
 export type { RenderContractResult } from "./contract-md.ts";
 export { MAX_BASE_FILE_BYTES, dirReader, gitBaseReader, loadLessons, loadSkill } from "./base-files.ts";
 export type { BaseReader, LoadedSkill } from "./base-files.ts";
+export { buildEvalBrief } from "./eval-brief.ts";
+export type { EvalBriefInput, EvalBriefReport, EvalBriefResult } from "./eval-brief.ts";
