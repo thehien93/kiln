@@ -9,7 +9,7 @@ Every finding a review raises becomes a rule here, so the next issue does not re
 Lessons are never deleted or loosened. A lesson that turns out wrong is marked `superseded by Lnn`, with the owner's approval.
 
 ## Guardrails (owner rule, absolute)
-- **G1. Never loosen a guardrail.** Never remove or narrow a glob in `kit/guardrail-paths`, `.kiln/guardrail-paths`, `AGENT_INSTRUCTION_GLOBS` or `kit/manifest-fields`. Never raise a limit, add an allowlist entry, skip a check, or turn a policy error into infra or success. Never edit the spec. The list in `engine/test/ratchet/` only grows. A change that needs loosening stops and is reported to the owner.
+- **G1. Never loosen a guardrail.** `kit/guardrail-paths`, `.kiln/guardrail-paths` and `AGENT_INSTRUCTION_GLOBS` only gain globs, never lose or narrow one. `kit/manifest-fields` only loses fields, never gains one (a field there comes from the PR's head). Never raise a limit, add an allowlist entry, skip a check, or turn a policy error into infra or success. Never edit the spec. The list in `engine/test/ratchet/` only grows. A change that needs loosening stops and is reported to the owner.
 - **G2. Never weaken a test.** Do not delete, skip, `.only`, `todo` or loosen an assertion to get green. Do not lower the test count of a file without saying why in the PR. A conditional skip is allowed only when a tool is genuinely absent, and it must give the reason (as `smoke.test.ts` does).
 - **G3. Prove each test with a mutation.** For each acceptance criterion, the PR names the mutation that turns its test red. The reviewer repeats at least one mutation per criterion.
 
@@ -29,3 +29,8 @@ Lessons are never deleted or loosened. A lesson that turns out wrong is marked `
 | L11 | Errors are classified by an explicit list of codes, never by message text. Every new error code is listed as policy, config or infra, and a test fails when a code is unclassified. | #80, #82 |
 | L12 | A terminal state is reached only when its observable effect is true (`done` needs a pushed head). Test the invariant itself, not only the happy path. | #80 |
 | L13 | Do not leave unreachable branches. Remove them, or comment why they are defensive. | #82 |
+| L14 | A check that bans a pattern scans whole-file text and is tested with the multi-line, aliased, computed and reformatted forms of the pattern, not only the one-line form. | PR #90 review |
+| L15 | A check that bans a pattern is also tested on legitimate code that looks like it (a `todo:` data key, the pattern inside a string or comment), so it never fires there. | PR #90 review |
+| L16 | A guardrail rule is worded the same way everywhere it appears (lessons, test comments, PR body), with the allowed direction of change stated for each list. | PR #90 review |
+| L17 | A pinned "never deleted" list pins the content of each item, not only its id. | PR #90 review |
+| L18 | The reviewer's guardrail diff paths list every guarded location of the repo; a test checks them against `.kiln/guardrail-paths`. | PR #90 review |
