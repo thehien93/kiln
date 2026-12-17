@@ -152,7 +152,7 @@ function topLevel(code: string, from: number, to: number): Array<[number, number
 /** A skip value is allowed only as `<condition> && "reason"` or `<condition> ? "reason" : false`. */
 function conditionalWithReason(value: string): boolean {
   const v = value.trim();
-  const m = /^([\s\S]+?)\s*&&\s*(["'`])_*\2$/.exec(v) ?? /^([\s\S]+?)\s*\?\s*(["'`])_*\2\s*:\s*(?:false|undefined)$/.exec(v);
+  const m = /^([\s\S]+?)\s*&&\s*(["'`])_+\2$/.exec(v) ?? /^([\s\S]+?)\s*\?\s*(["'`])_+\2\s*:\s*(?:false|undefined)$/.exec(v);
   return m !== null && notConstant(m[1] as string);
 }
 
@@ -241,12 +241,26 @@ function objectStart(code: string, at: number): number {
 
 export interface Weakened { offset: number; reason: string }
 
+/** Names of test contexts: parameters typed `TestContext` and the first parameter of a callback given to a test call. */
+function contextNames(code: string): Set<string> {
+  const names = new Set<string>();
+  for (const m of code.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*(?:[\w$]+\.)?TestContext\b/g)) names.add(m[1] as string);
+  for (const m of code.matchAll(/\b(?:test|it|describe|suite)\s*\([^]{0,200}?(?:async\s*)?(?:function\s*[\w$]*\s*)?\(\s*([A-Za-z_$][\w$]*)\s*(?:[:,)])/g)) {
+    names.add(m[1] as string);
+  }
+  return names;
+}
+
 function memberUses(src: string, code: string, runners: Set<string>, add: (at: number, why: string) => void): void {
+  const contexts = contextNames(code);
   for (const m of code.matchAll(/(\?\.|\.)\s*(only|skip|todo)\b(\s*(\(|`))?/g)) {
     const at = m.index ?? 0;
     if (runners.has(objectBefore(code, at))) { add(at, `${m[2]} on a test function`); continue; }
     if (m[4] === undefined) {
-      if (/(?:[=:]|\breturn)\s*[\w$?.()]*$/.test(code.slice(Math.max(0, at - 80), at))) add(at, `${m[2]} taken as a value`);
+      const after = code.slice(at + (m[0] as string).length);
+      if (/^\s*(?:\?\.|\.)\s*(?:call|apply|bind)\b/.test(after)) add(at, `${m[2]} called indirectly`);
+      else if (contexts.has(objectBefore(code, at))) add(at, `${m[2]} of a test context read without a direct call`);
+      else if (/(?:[=:]|\breturn)\s*[\w$?.()]*$/.test(code.slice(Math.max(0, at - 80), at))) add(at, `${m[2]} taken as a value`);
       continue;
     }
     if (m[2] === "only" || m[4] === "`") { add(at, `${m[2]} call`); continue; }
