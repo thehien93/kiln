@@ -163,10 +163,17 @@ function notConstant(condition: string): boolean {
 
 const KEY = /^\s*(?:\[\s*(["'`])\s*(only|skip|todo)\s*\1\s*\]|(["'`])\s*(only|skip|todo)\s*\3|(only|skip|todo))\s*(:|$)/;
 /** A bare identifier's value: its `const/let/var` initializer in the same file, else marked unresolved. */
-function resolve(code: string, value: string): string {
-  if (!/^[A-Za-z_$][\w$]*$/.test(value) || ["true", "false", "undefined"].includes(value)) return value;
+function resolve(code: string, value: string, at: number): { text: string; at: number } {
+  if (!/^[A-Za-z_$][\w$]*$/.test(value) || ["true", "false", "undefined"].includes(value)) return { text: value, at };
   const m = new RegExp(`\\b(?:const|let|var)\\s+${value.replace(/\$/g, "\\$")}\\s*=\\s*([^;\\n]+)`).exec(code);
-  return m === null ? `<unresolved ${value}>` : (m[1] as string).trim();
+  if (m === null) return { text: `<unresolved ${value}>`, at };
+  return { text: (m[1] as string).trim(), at: (m.index ?? 0) + (m[0] as string).length - (m[1] as string).length };
+}
+
+/** A reason string made only of whitespace is no reason (checked on the source; `code` has blanked it). */
+function blankReason(src: string, at: number, text: string): boolean {
+  const s = src.slice(at, at + text.length + 2);
+  return /(["'`])\s*\1\s*(?::\s*(?:false|undefined)\s*)?$/.test(s.trimEnd()) || /&&\s*(["'`])\s*\1/.test(s) || /\?\s*(["'`])\s*\1\s*:/.test(s);
 }
 
 const KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "function", "return", "typeof", "await", "new", "in", "of", "else", "do"]);
@@ -182,12 +189,14 @@ function optionProblems(src: string, code: string, open: number, runner: boolean
       continue;
     }
     const key = (k[2] ?? k[4] ?? k[5]) as string;
-    const value = resolve(code, k[6] === ":" ? code.slice(a + k[0].length, b).trim() : key);
+    const raw = k[6] === ":" ? code.slice(a + k[0].length, b) : key;
+    const r = resolve(code, raw.trim(), k[6] === ":" ? a + k[0].length + (raw.length - raw.trimStart().length) : a);
+    const value = r.text;
     if (value === "false") continue;
     // Outside a test call, an options bag may have its own `skip` (a list, a count): flag only a plainly truthy value.
     if (!runner && !/^(?:true|(["'`])_*\1|\d+|!0|!!.+|<unresolved .+>)$/.test(value)) continue;
     if (key !== "skip") out.push(`${key} option`);
-    else if (!conditionalWithReason(value)) out.push("skip without a condition and a reason");
+    else if (!conditionalWithReason(value) || blankReason(src, r.at, value)) out.push("skip without a condition and a reason");
   }
   return out;
 }
@@ -242,17 +251,56 @@ function objectStart(code: string, at: number): number {
 export interface Weakened { offset: number; reason: string }
 
 /** Names of test contexts: parameters typed `TestContext` and the first parameter of a callback given to a test call. */
-function contextNames(code: string): Set<string> {
+function contextNames(code: string, runners: Set<string>): Set<string> {
   const names = new Set<string>();
   for (const m of code.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*(?:[\w$]+\.)?TestContext\b/g)) names.add(m[1] as string);
   for (const m of code.matchAll(/\b(?:test|it|describe|suite)\s*\([^]{0,200}?(?:async\s*)?(?:function\s*[\w$]*\s*)?\(\s*([A-Za-z_$][\w$]*)\s*(?:[:,)])/g)) {
     names.add(m[1] as string);
   }
+  // A body defined apart and passed by name: `const body = async (c) => ...; test("x", body)`.
+  for (const m of code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (!runners.has(m[1] as string)) continue;
+    const open = (m.index ?? 0) + (m[0] as string).length - 1;
+    for (const [a, b] of topLevel(code, open + 1, closeOf(code, open) - 1)) {
+      const name = code.slice(a, b).trim();
+      if (!/^[A-Za-z_$][\w$]*$/.test(name)) continue;
+      const esc = name.replace(/\$/g, "\\$");
+      const def = new RegExp(`(?:\\b(?:const|let|var)\\s+${esc}\\s*=\\s*(?:async\\s*)?(?:function\\s*[\\w$]*\\s*)?\\(?|\\bfunction\\s*\\*?\\s*${esc}\\s*\\()\\s*([A-Za-z_$][\\w$]*)`).exec(code);
+      if (def !== null) names.add(def[1] as string);
+    }
+  }
   return names;
 }
 
+interface Binding { at: number; from: string | null; param: boolean }
+
+/** Names bound to `skip`/`only`/`todo` by a destructuring pattern (`{ skip }`, `{ skip: s }`): its source object, or a parameter. */
+function destructured(code: string): Map<string, Binding> {
+  const out = new Map<string, Binding>();
+  for (const m of code.matchAll(/\{([^{}]*)\}/g)) {
+    const at = m.index ?? 0;
+    const end = at + (m[0] as string).length;
+    const from = /^\s*=\s*\(?\s*([A-Za-z_$][\w$]*)/.exec(code.slice(end))?.[1] ?? null;
+    const param = /[(,]\s*$/.test(code.slice(Math.max(0, at - 40), at)) && /^\s*(?:[,)]|=\s*\{\s*\}\s*[,)])/.test(code.slice(end));
+    for (const k of (m[1] as string).matchAll(/(?:^|,)\s*(only|skip|todo)\s*(?::\s*([A-Za-z_$][\w$]*))?\s*(?:=[^,]*)?(?=,|$)/g)) {
+      out.set((k[2] ?? k[1]) as string, { at, from, param });
+    }
+  }
+  return out;
+}
+
 function memberUses(src: string, code: string, runners: Set<string>, add: (at: number, why: string) => void): void {
-  const contexts = contextNames(code);
+  const contexts = contextNames(code, runners);
+  // A bound skip/only/todo that is called is an unconditional modifier, whatever it came from. Taken from a test
+  // context or function, or from a parameter pattern, handing it on (`setTimeout(skip)`) counts as well.
+  for (const [name, b] of destructured(code)) {
+    const esc = name.replace(/\$/g, "\\$");
+    const rest = code.slice(b.at);
+    const called = new RegExp(`(?<![\\w$.])${esc}\\s*(?:\\?\\.\\s*)?(?:\\(|\`)`).test(rest.slice(rest.indexOf("}") + 1));
+    const passed = new RegExp(`[(,]\\s*${esc}\\s*[,)]`).test(rest.slice(rest.indexOf("}") + 1));
+    const fromTest = b.param || (b.from !== null && (contexts.has(b.from) || runners.has(b.from)));
+    if (called || (fromTest && passed)) add(b.at, `${name} destructured and then called or passed on`);
+  }
   for (const m of code.matchAll(/(\?\.|\.)\s*(only|skip|todo)\b(\s*(\(|`))?/g)) {
     const at = m.index ?? 0;
     if (runners.has(objectBefore(code, at))) { add(at, `${m[2]} on a test function`); continue; }

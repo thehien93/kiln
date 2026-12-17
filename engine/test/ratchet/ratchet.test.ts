@@ -76,6 +76,7 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L19: "8696223a161a353c5c0eef8a6c9f4882ffe6b9731935d5ddba38de9578d900bb",
   L20: "43d3f032e78598eb79fc8c644a4036d208b4c0987dfae149e12e3292de659f45",
   L21: "6f2e8fa3ae1a09871b5c4f258dd8263a5a91e80f09c3b4041a55194e4f1433b9",
+  L22: "26bb1709c5af00e298ece99b7afbe8e606731660b43247ed5546746dd380ce81",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -170,6 +171,12 @@ const WEAK: readonly string[] = [
   // Third review of PR #90 (L21): indirect calls and empty reasons.
   'test("x", (t) => { t.skip.call(t); })', 'test("x", (t) => { Reflect.apply(t.skip, t, []); })', 'x.todo.apply(x, [])',
   'test("x", async (t: TestContext) => { const f = [t.skip]; f[0]("x"); })', 'test("x", { skip: x && "" }, f)',
+  // Review of PR #93 (L22): every binding form, and a reason of spaces.
+  'test("x", async (c) => { const { skip } = c; skip(); });', 'test("x", async ({ skip }) => { skip(); });',
+  'const body = async (c) => { setTimeout(c.skip); };\ntest("x", body);', 'const body = async (c) => { Reflect.apply(c.skip, c, []); };\ntest("x", body);',
+  'async function body(c) { c.skip(); }\ntest("x", body);', 'test("x", async (c) => { const { skip: s } = c; s(); });',
+  'test("x", async ({ todo }) => { setTimeout(todo); });', 'test("x", { skip: x && " " }, f)', 'test("x", { skip: x ? "  " : false }, f)',
+  'const why = gone && "   ";\ntest("x", { skip: why }, f)',
 ];
 // L15: code that looks like the banned pattern but is legitimate.
 const FINE: readonly string[] = [
@@ -181,6 +188,7 @@ const FINE: readonly string[] = [
   'function opts({ skip }) { return skip; }', 'assert.equal(summary.skip, 0)', 'const n = x++ / 2;',
   'const msg = `skip ${count} of ${total}`;', 'const t = "${test.only}";', 'test("x", { skip: process.env.CI === undefined && "needs CI" }, f)',
   'test("x", () => { assert.equal(summary.skip, 0); })', 'test("x", (t) => { if (gone) t.skip("no binary"); })',
+  'const { skip } = parse(args);\nassert.equal(skip, 2);', 'const body = async (c) => { if (gone) c.skip("no binary"); };\ntest("x", body);',
 ];
 
 test("the weakened-test scan catches every L14 form and leaves legitimate code alone (L15)", () => {
