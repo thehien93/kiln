@@ -31,11 +31,13 @@ Shared files with one owner: `kit/templates/scripts/verify` belongs to W2-03. W2
 
 At most five implementers at once. Docker tests run one at a time on this machine: an implementer checks `uptime` first and does not start `pnpm test:docker` while another one is running. A PR is merged after CI passes on its exact head and a different agent accepts it.
 
-## Owner decisions needed before the issue that needs them starts
+## Owner decisions
+Decided on 2026-12-17: **D1 follows the code**, **D2 is option A** (dependency-free script), **D3 is approved** (all three), D4 is open.
+
 - **D1, spec vs code (blocks 21, 22).** The code differs from the spec in two places, and both were decided earlier but not yet written into the spec:
   (a) `kit/guardrail-paths` does not list `kit/**` or `spec/**`, while spec §7.3 does. The reason is in the file: they would block every product with a `spec/` folder.
   (b) `verifyHead` passes only on exit 0 **and** evidence that does not contradict it (`vetoed`), while spec §7.4 says the exit code alone decides.
-  Week 2 builds on the code as it is. The owner updates §7.3 and §7.4.
+  Week 2 builds on the code as it is. The owner updates §7.3 and §7.4; until then agents follow the code on these two points and do not report them as a conflict.
 - **D2, arch lint (blocks the V2 part of 23).** Option A: a dependency-free arch check in the kit (forbidden import edges declared in `.kiln/`, checked by a small Node script, the same approach as `guardrails/imports.ts`). Option B: `dependency-cruiser` in product repos, which needs approval. The diff check and `docs-lint` do not wait for this.
 - **D3, packages and images for tests (blocks 22, 24, 26).** A `postgres` image for the slot DB. `prisma` from the registry inside a `test:docker` fixture (I11 Prisma criterion). `@playwright/mcp` and Chromium in `kit/images/eval/`. None is an engine dependency, but each one is new software pulled at test time.
 - **D4, real keys (part of 26, all of 28).** `--bare` with `apiKeyHelper` and Playwright MCP opening the app through the proxy can only be proven with a real spend-limited key. Without one these rows are reported "needs a person", as in week 1.
