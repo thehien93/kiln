@@ -120,6 +120,7 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L58: "f5032cac53e6bd43f23c85872fc4d8ec7722eaed9154ae4329dcc73fbb831f1a",
   L59: "a60edb49345e422db5e928e591417f07b0f2f4ee7db2d77aed736b2b4f56da0e",
   L60: "04a9bb35f685594c05a3a58fcaba2c08b4498fc506d56e13f25eb2f7d3b93632",
+  L61: "70cefad09986cf2f85c820e9df67691171ba16d40c0ac5ae4b9b3a2a216f0476",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -271,7 +272,12 @@ const WEAK: readonly string[] = [
   'const o = { timeout: 1 }; test("x", o)', 'test("x", options(), f)', 'it("x", { ...o }, f)', 'suite("x", { ...o }, f)', 'test.concurrent("x", { ...o }, f)',
   'let why = gone && "no docker"; test("x", { skip: why }, f)', 'const why = gone && "no docker"; function g(why) { test("x", { skip: why }, f); }',
   'test("x", (c) => { if (true) c.skip("no docker"); })', 'test("x", (c) => { if (gone) c.skip(why ?? ""); })', 'test("x", (c, d) => { if (gone) d.skip("no docker"); })',
-  '(u[name] || a)();', '(a ? b : u[name])();', 'u[name].call(u);', 'u[name].apply(u, []);', 'u[name].bind(u)();', 'u[name]`why`;', 'run.bind(u[name])();', 'const f = test[mode];', 'run(describe?.[mode]);',
+  '(u[name] || a)();', '(a ? b : u[name])();', 'u[name].call(u);', 'u[name].apply(u, []);', 'u[name].bind(u)();', 'u[name]`why`;', 'run.bind(u[name])();', 'run.apply(u[name], []);', 'run.call(u[name]);',
+  // Final review of PR #97 (L61): other ways to a run-time name, code in strings, and a local that shadows the context.
+  'test("x", (c) => { let g; ({ [name]: g } = c); g(); })', 'let g; [{ [name]: g }] = [u]; g();', 'let g; for ({ [name]: g } of [u]) g();', 'const g = Reflect.get(u, name); g();',
+  'eval(code);', 'new Function(code)();', 'import { runInNewContext } from "node:vm";', 'import vm from "vm";', 'const g = Object.getOwnPropertyDescriptor(test, name);',
+  'test("x", (c) => { for (const g of Object.values(c)) run(g); })', 'test("x", (c) => { { const c = fake; if (gone) c.skip("no docker"); } })',
+  'test("x", (c) => { if (gone) c.skip("no docker"); const { c } = u; })', 'const f = test[mode];', 'run(describe?.[mode]);',
 ];
 // L15: the allowed forms and look-alikes that are not code (comments, longer strings, regex literals).
 const FINE: readonly string[] = [
@@ -291,6 +297,8 @@ const FINE: readonly string[] = [
   'test("x", c => { if (gone) c.skip("no binary"); })', 'test("x", async c => { if (gone) { c.skip(String(err)); } })',
   'import test from "node:test"; test("x", { skip: absent && "no docker" }, f)', 'test("x", { skip: absent ? "no docker" : undefined }, f)',
   'const n = "sk" < "ip";', 'function g(c: TestContext) { if (gone) c.skip("no docker"); }', 'function body(c) { if (gone) c.skip("no docker"); }\ntest("x", body);',
+  'test("x", { skip: absent && "未対応" }, f)', 'let g; ({ ["a"]: g } = u);', 'const n = { [name]: 1 };', 'x.y = { [name]: 1 };', 'const k = Object.keys(u);', 'run.values(test);',
+  'test("x", (c) => { if (gone) c.skip("no docker"); c.test("y", (c) => {}); })', 'const c = 1; test("x", (c) => { if (gone) c.skip("no docker"); })',
 ];
 
 // Data uses of the words: flagged, and accepted only when each line is a reviewed exception (WORD_EXCEPTIONS).

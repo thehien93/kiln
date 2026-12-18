@@ -3,7 +3,7 @@
 
 import {
   type CallExpression, type Expression, type Node, type ObjectLiteralElementLike, type SourceFile, isBinaryExpression, isBindingElement, isBlock,
-  isCallExpression, isComputedPropertyName, isConditionalExpression, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement,
+  isCallExpression, isComputedPropertyName, isConditionalExpression, isElementAccessExpression, isExpressionStatement, isForOfStatement, isIdentifier, isIfStatement,
   isNewExpression, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isPrivateIdentifier, isPropertyAccessExpression,
   isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isStringLiteral, isTaggedTemplateExpression, isTemplateExpression, SyntaxKind,
 } from "typescript/unstable/ast";
@@ -83,7 +83,7 @@ function testCallOptions(call: CallExpression, scan: Scan): void {
 /** C: `if (<condition>) ctx.skip("reason")`, the first statement of the `if`, where ctx is a test context. */
 function guardedContextSkip(call: CallExpression, scan: Scan): void {
   const callee = call.expression;
-  if (!isPropertyAccessExpression(callee) || callee.questionDotToken !== undefined || callee.name.text !== "skip" || !isContext(callee.expression, scan.names)) return;
+  if (!isPropertyAccessExpression(callee) || callee.questionDotToken !== undefined || callee.name.text !== "skip" || !isContext(callee.expression, scan.names, true)) return;
   const statement = call.parent;
   if (!isExpressionStatement(statement)) return;
   const body = isBlock(statement.parent) && statement.parent.statements[0] === statement ? statement.parent : statement;
@@ -104,18 +104,42 @@ function targets(node: Node): Node[] {
 
 const keyIsLiteral = (n: Node): boolean => isText(n) || isNumericLiteral(n);
 
-/** What a call runs: its callee and, for `Reflect.apply(f)` and `x.call(f)`, the function given first. */
+/** What a call runs: its callee and, for `x.call(f)`, the function given first. */
 function called(n: Node): Node[] {
   if (isTaggedTemplateExpression(n)) return targets(n.tag);
   if (!isCallExpression(n) && !isNewExpression(n)) return [];
   const callee = targets(n.expression);
   const first = n.arguments?.[0];
-  const indirect = callee.some((c) => isPropertyAccessExpression(c) && ["call", "apply", "bind", "construct"].includes(c.name.text));
+  const indirect = callee.some((c) => isPropertyAccessExpression(c) && ["call", "apply", "bind"].includes(c.name.text));
   return indirect && first !== undefined ? [...callee, ...targets(first)] : callee;
+}
+
+/** Code in strings and reflection can reach any member. No engine test needs them, so their names are banned (L46, L61). */
+const REACHES_ANYTHING: ReadonlySet<string> = new Set(["Reflect", "eval", "Function"]);
+const VM_MODULES: ReadonlySet<string> = new Set(["vm", "node:vm"]);
+
+/** The targets of a destructuring assignment (`({ [k]: f } = x)`, `for ({ [k]: f } of xs)`); a declaration has BindingElements. */
+function assignmentTarget(n: Node): Node | undefined {
+  if (isBinaryExpression(n) && n.operatorToken.kind === SyntaxKind.EqualsToken) return n.left;
+  return isForOfStatement(n) ? n.initializer : undefined;
+}
+
+function reachesAnything(n: Node, scan: Scan): string | undefined {
+  if (isIdentifier(n) && REACHES_ANYTHING.has(n.text)) return `${n.text} in a test`;
+  if (isText(n) && VM_MODULES.has(n.text)) return "the vm module in a test";
+  if (!isCallExpression(n) || !isPropertyAccessExpression(n.expression)) return undefined;
+  const object = unwrap(n.expression.expression);
+  const given = n.arguments.map(unwrap).some((a) => isRunner(a, scan.names.runners) || isContext(a, scan.names));
+  return isIdentifier(object) && object.text === "Object" && given ? "a test function or context read through Object" : undefined;
 }
 
 /** Names that hide a word (L44): chosen at run time for a call, a destructuring, a test function or a test context. */
 function runTimeNames(n: Node, scan: Scan): void {
+  const reason = reachesAnything(n, scan);
+  if (reason !== undefined) scan.problems.push({ node: n, reason });
+  const target = assignmentTarget(n);
+  const keys = target === undefined ? [] : descendants(target).filter(isComputedPropertyName);
+  for (const key of keys) if (keyText(key) === undefined) scan.problems.push({ node: key, reason: "destructuring with a computed key" });
   for (const c of called(n)) {
     if (isElementAccessExpression(c) && !keyIsLiteral(unwrap(c.argumentExpression))) scan.problems.push({ node: c.argumentExpression, reason: "call through a computed member" });
   }
