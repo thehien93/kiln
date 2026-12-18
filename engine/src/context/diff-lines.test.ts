@@ -67,7 +67,11 @@ test("git's own --binary output is refused with a clear reason", () => {
 const NAMES = ["é.txt", "q\"uote.txt", "back\\slash.txt", "tab\there.txt", "new\nline.txt", "my file.txt", "日本語.md", "emoji-😀.txt", "mix é \"q\" \\ x.txt"];
 
 // What the brief shows for a name: the name, or git's quoted spelling when it would break a line.
-const shown = (name: string): string => (/[\t\r\n\u2028\u2029]/.test(name) ? JSON.stringify(name) : name);
+const shown = (name: string): string => {
+  if (!/["\\\t\r\n\u2028\u2029]/.test(name) && name === name.trim()) return name;
+  const body = Array.from(Buffer.from(name)).map((b) => (b >= 0x80 ? `\\${b.toString(8)}` : String.fromCharCode(b))).join("");
+  return JSON.stringify(body).replace(/\\\\(\d{3})/g, "\\$1");
+};
 
 test("quoted and spaced paths from real git are accepted and decoded: add, modify, delete, rename, binary", () => {
   for (const name of NAMES) {
@@ -135,4 +139,31 @@ test("F1: a CRLF file: git strips the carriage return from the hunk header, so r
   assert.match(d, /^@@ .* @@ function f\(\) \{$/m, "the hunk header has the function line without its carriage return");
   assert.match(d, /line 24\r$/m, "the body lines keep theirs");
   assert.equal(diffProblem(d), undefined);
+});
+
+const SEPARATORS = ["a\u2028b.bin", "a\u2029b.bin", "a\u0085b.bin", "\u2028", "x\u2029"];
+
+test("B2: a real binary diff with core.quotePath=false and names with U+2028, U+2029 or U+0085 is read, and shown on one line", () => {
+  for (const name of SEPARATORS) {
+    const d = realDiff((dir) => w(dir, name, Buffer.from([0, 1, 2])), (dir) => w(dir, name, Buffer.from([0, 9, 2])), [], ["-c", "core.quotePath=false"]);
+    assert.ok(d.includes("Binary files "), `real git printed a binary diff for ${JSON.stringify(name)}: ${JSON.stringify(d)}`);
+    const r = parseDiff(d);
+    assert.equal(r.problem, undefined, JSON.stringify(name));
+    const file = r.sections?.[0]?.file ?? "";
+    assert.ok(!/[\n\r\u2028\u2029\u0085]/.test(file), `${JSON.stringify(name)} shown as ${JSON.stringify(file)}`);
+    assert.equal(r.sections?.length, 1);
+  }
+});
+
+test("B2: the same names as add, delete and rename with core.quotePath=false", () => {
+  const cfg = ["-c", "core.quotePath=false"];
+  for (const name of SEPARATORS) {
+    const diffs = [
+      realDiff((d) => w(d, "k", "k"), (d) => w(d, name, Buffer.from([0, 1])), [], cfg),
+      realDiff((d) => w(d, name, Buffer.from([0, 1])), (d) => unlinkSync(join(d, name)), [], cfg),
+      realDiff((d) => w(d, name, lines(20)), (d) => mv(d, name, "plain.txt"), ["-M", "--full-index"], cfg),
+      realDiff((d) => w(d, "plain.txt", lines(20)), (d) => mv(d, "plain.txt", name), ["-M", "--full-index"], cfg),
+    ];
+    for (const d of diffs) assert.equal(diffProblem(d), undefined, `${JSON.stringify(name)} ${JSON.stringify(d.slice(0, 200))}`);
+  }
 });

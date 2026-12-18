@@ -19,10 +19,10 @@ const HEADERS: readonly RegExp[] = [
   /^(?:deleted|new) file mode [0-7]{6}$/,
   /^similarity index \d{1,3}%$/,
 ];
-// `[^\n]`, not `.`: a line never holds \n (the diff is split on it), and `.` would skip \r, U+2028 and U+2029.
+// `[^\n]`, not `.`: a line never holds \n (the diff is split on it), and `.` would skip \r, U+2028 and U+2029. The text after `@@` may hold U+2028/9 but not \r.
 const RENAME = /^(rename|copy) (from|to) ([^\n]+)$/;
 const BINARY = /^Binary files ([^\n]+) differ$/;
-const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: [^\n\r]*)?$/;
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: [^\r]*)?$/;
 const NO_NEWLINE = "\\ No newline at end of file";
 
 export type DiffSection = {
@@ -66,6 +66,7 @@ function binaryProblem(s: State, rest: string): string | undefined {
 }
 
 function startSection(s: State, line: string, i: number, lines: readonly string[]): string | undefined {
+  if (s.phase === "new") return "a `---` line must be followed by `+++`";
   if (s.phase !== "start") {
     const p = closeSection(s, lines, i);
     if (p !== undefined) return p;

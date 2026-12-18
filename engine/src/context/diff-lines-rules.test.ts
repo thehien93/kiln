@@ -119,7 +119,7 @@ test("M1: a name shown in a list is one line, quoted when it holds control or hi
   assert.equal(sec("\\342\\200\\256x"), '"\\342\\200\\256x"', "a bidi override");
   assert.equal(sec("\\377"), '"\\377"', "invalid UTF-8");
   assert.notEqual(sec("\\377"), sec("\\376"), "two invalid names never look the same");
-  assert.equal(sec("q\\\"uote"), 'q"uote');
+  assert.equal(sec("q\\\"uote"), '"q\\"uote"', "a quote or backslash is always shown quoted");
   // each escape and each control character, spelled exactly
   for (const [token, label] of [["\\a", '"\\a"'], ["\\b", '"\\b"'], ["\\f", '"\\f"'], ["\\v", '"\\v"'], ["\\r", '"\\r"'], ["\\001", '"\\001"'], ["\\037", '"\\037"'], ["\\177", '"\\177"'],
     ["q\\\"\\t", '"q\\"\\t"'], ["b\\\\\\t", '"b\\\\\\t"'], ["\\342\\200\\251x", '"\\342\\200\\251x"'], ["\\357\\273\\277x", '"\\357\\273\\277x"'], ["é\\n", '"\\303\\251\\n"']] as const) assert.equal(sec(token), label, token);
@@ -297,4 +297,36 @@ test("a count after the comma in an @@ header must be digits", () => {
   refused(`${head}@@ -0, +1 @@\n+a\n`, "empty old count");
   refused(`${head}@@ -0,0 +1, @@\n` + SECOND, "empty new count");
   accepted(`${head}@@ -0,0 +1 @@\n+a\n`);
+});
+
+// B1: a refusal made while a section or a hunk closes must never let the next section through, nor vanish in the last one.
+const CLOSING_REFUSALS: [string, string][] = [
+  ["names differ, no rename line", join("diff --git a/x b/y", "index 1234567..89abcde 100644")],
+  ["--- names another file than the header", join(EXT, "--- a/y", "+++ b/x")],
+  ["+++ names another file than the header", join(EXT, "--- a/x", "+++ b/y")],
+  ["rename from without its to", join("diff --git a/x b/y", "rename from x")],
+  ["rename to without its from", join("diff --git a/x b/y", "rename to y")],
+  ["rename lines that do not match the header", join("diff --git a/x b/y", "rename from p", "rename to y")],
+  ["copy lines that do not match the header", join("diff --git a/x b/y", "copy from x", "copy to q")],
+  ["Binary files naming another file", join(EXT, "Binary files a/y and b/y differ")],
+  ["a --- line with no +++ line", join(EXT, "--- a/x")],
+  ["a hunk that is not finished", join(EXT, "--- a/x", "+++ b/x", "@@ -1,3 +1,3 @@", " keep")],
+  ["a hunk that is cut after its first line", join(EXT, "--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@", "-old")],
+  ["a header that names no a/ and b/ path", join("diff --git x y")],
+  ["a binary patch", join(EXT, "GIT binary patch", "literal 1")],
+];
+test("B1: every refusal while a section closes is reported when a valid section follows it", () => {
+  for (const [why, bad] of CLOSING_REFUSALS) {
+    refused(bad + SECOND, `${why}, then a valid section`);
+    refused(GOOD + bad + SECOND, `${why}, in the middle`);
+    refused(GOOD + bad, `${why}, in the last section`);
+    refused(bad, `${why}, alone`);
+  }
+  accepted(GOOD + SECOND, "the control: two valid sections");
+});
+
+test("B1: parseDiff never returns fewer sections than there are diff --git headers", () => {
+  const two = parseDiff(GOOD + SECOND);
+  assert.deepEqual(two.sections?.map((x) => x.file), ["x", "b.txt"]);
+  for (const [why, bad] of CLOSING_REFUSALS) assert.equal(parseDiff(bad + SECOND).sections, undefined, why);
 });

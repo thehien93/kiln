@@ -52,9 +52,11 @@ export function prefixed(token: string, prefix: "a/" | "b/"): Buffer | null | un
 export const keyOf = (bytes: Buffer): string => bytes.toString("latin1");
 
 /**
- * How a name is shown in a list, a log or the brief: the name itself when it is valid UTF-8 without control,
- * hidden or line-separating characters, else git's quoted spelling (non-ASCII bytes as octal), so one name is
- * always one line and two different names never look the same.
+ * How a name is shown in a list, a log or the brief. One scheme, one reading back: a name is shown raw only when it
+ * is valid UTF-8 and holds no quote, no backslash, no control, hidden or line-separating character and no leading
+ * or trailing space. Every other name is shown in git's quoted spelling with `"` and `\` escaped and non-ASCII
+ * bytes as octal. A raw label never starts with a quote and a quoted one always does, and the quoted spelling is a
+ * bijection on bytes (`pathToken` reads it back), so two different names never show the same label.
  */
 export function labelOf(bytes: Buffer): string {
   let text: string | null = null;
@@ -64,7 +66,7 @@ export function labelOf(bytes: Buffer): string {
     text = null;
   }
   // sanitize drops controls, \r, U+2028, U+2029, bidi and zero-width characters, so any of them differs; it keeps \t and \n.
-  if (text !== null && sanitize(text) === text && !/[\t\n]/.test(text)) return text;
+  if (text !== null && sanitize(text) === text && !/["\\\t\n]/.test(text) && text.trim() === text) return text;
   let out = '"';
   for (const b of bytes) out += SHOWN_ESCAPES[b] ?? (b < 0x20 || b >= 0x7f ? `\\${b.toString(8).padStart(3, "0")}` : String.fromCharCode(b));
   return `${out}"`;
