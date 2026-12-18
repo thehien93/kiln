@@ -15,24 +15,28 @@ const INERT_EXT = /\.(?:md|txt|json|ya?ml|css|scss|less|svg|png|jpe?g|gif|ico|we
 const DEFAULT_EXCLUDE = ["**/node_modules/**", "vendor/**", ".git/**"];
 const RULE_KEYS = ["name", "from", "forbid", "message"];
 
-/** `**` any text, `**\/` any directories (or none), `*` within one segment, `?` one character; a trailing `/**` also matches the directory. */
+/**
+ * `**` any text, `**\/` any directories (or none), `*` within one segment, `?` one character; a trailing `/**` also matches the
+ * directory. Every construct matches every character, a line terminator too, except that `*` and `?` never match "/" (L65:
+ * `.` does not match LF, CR, U+2028 or U+2029). There are no character classes: `[` is a literal.
+ */
 export function globToRegExp(glob) {
   let re = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*" && glob[i + 1] === "*") {
       if (glob[i + 2] === "/") {
-        re += "(?:.*/)?";
+        re += "(?:[^]*/)?";
         i += 2;
       } else {
-        re += ".*";
+        re += "[^]*";
         i += 1;
       }
     } else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
     else re += c.replace(/[.+^${}()|[\]\\/]/g, "\\$&");
   }
-  return new RegExp(`^${re.replace(/\\\/\.\*$/, "(?:\\/.*)?")}$`);
+  return new RegExp(`^${re.replace(/\\\/\[\^\]\*$/, "(?:\\/[^]*)?")}$`);
 }
 
 /** Parse and validate the rules file text. Throws an Error that names the problem. */
@@ -62,7 +66,7 @@ export function parseRules(text) {
     if (r.from.startsWith("/") || r.from.includes("..")) throw bad(`rules[${i}].from must be a path glob inside the repo`);
     if (names.has(r.name)) throw bad(`duplicate rule name "${r.name}"`);
     names.add(r.name);
-    return { name: r.name, message: r.message ?? "", from: globToRegExp(r.from), forbid: globToRegExp(r.forbid) };
+    return { name: r.name, message: r.message ?? "", from: globToRegExp(r.from), forbid: globToRegExp(r.forbid), forbidPhp: new RegExp(globToRegExp(r.forbid).source, "i") };
   });
   return { rules, exclude: [...DEFAULT_EXCLUDE, ...exclude].map(globToRegExp) };
 }
@@ -104,11 +108,12 @@ function checkFile(root, file, applicable) {
     return [unchecked(file, error.message)];
   }
   const { edges, unchecked: reasons } = analyzeSource(file, text);
+  const php = /\.php$/i.test(file); // PHP class and namespace names are case-insensitive, so a forbid glob matches them without case
   const out = reasons.map((r) => unchecked(file, r));
   for (const { specifier, line } of edges) {
     const targets = targetsOf(file, specifier);
     for (const rule of applicable) {
-      if (targets.some((t) => rule.forbid.test(t))) out.push({ rule: rule.name, file, line, specifier, message: rule.message });
+      if (targets.some((t) => (php ? rule.forbidPhp : rule.forbid).test(t))) out.push({ rule: rule.name, file, line, specifier, message: rule.message });
     }
   }
   return out;

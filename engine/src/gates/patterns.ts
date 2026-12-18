@@ -35,7 +35,7 @@ export function isTestPath(path: string): boolean {
 
 /** A test file by its text: it calls a test framework's declaration functions, whatever its path. */
 export function declaresTests(text: string): boolean {
-  return /(?<![\w$.])(?:describe|it|test|suite|context|specify|scenario)\s*(?:\.\w+\s*)*\(|def test_|func Test\w|@(?:Test|ParameterizedTest|RepeatedTest)\b|function test\w|#\[(?:Test|test)\]|\[(?:Test|TestMethod|Fact|Theory|TestCase)\b|void\s+test\w+\s*\(/.test(text);
+  return /(?<![\w$.])(?:describe|it|test|suite|context|specify|scenario)\s*(?:\.\w+\s*)*\(|def test_|func [Tt]est\w|@(?:Test|ParameterizedTest|RepeatedTest)\b|function test\w|#\[(?:Test|test)\]|\[(?:Test|TestMethod|Fact|Theory|TestCase)\b|void\s+test\w+\s*\(/.test(text);
 }
 
 /** Modifier words that skip a test or leave it pending, matched as whole tokens. */

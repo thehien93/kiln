@@ -153,3 +153,44 @@ test("a file that makes V2 unchecked fails verify, it does not pass", withProjec
   assert.equal(r.code, 1);
   assert.match(v2(r)?.summary ?? "", /unchecked/);
 }));
+
+test("B3: every glob construct matches line terminators in a path or a specifier, and `*` and `?` still stop at a slash", () => {
+  for (const t of ["\n", "\r", "\u2028", "\u2029", "\r\n", "\u0085"]) {
+    const name = `U+${t.codePointAt(0)?.toString(16)}`;
+    const p = installKit();
+    try {
+      const escaped = [...t].map((c) => `\\u{${c.codePointAt(0)?.toString(16)}}`).join("");
+      write(p, `src/domain/a${t}b.ts`, `import x from "../bad/x${escaped}y";\n`);
+      for (const [glob, forbid] of [["src/domain/**", "src/bad/**"], ["src/domain/a*b.ts", "src/bad/x*y"], [`src/domain/a${"?".repeat(t.length)}b.ts`, `src/bad/x${"?".repeat(t.length)}y`], ["src/**/a*", "src/bad/**y"], ["src/**b.ts", "src/bad/x**"], ["src/domain/**/a*", `src/bad/x${"?".repeat(t.length)}y`]] as const) {
+        const rules = parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: glob, forbid }] }));
+        const v = checkArch(p.root, rules).violations;
+        assert.deepEqual(v.map((x) => x.rule), ["r"], `${name}: from ${glob} forbid ${forbid}`);
+      }
+      const never = parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: "src/*/b.ts", forbid: "src/bad/x*" }] }));
+      assert.deepEqual(checkArch(p.root, never).violations.map((x) => x.rule), ["(no-files)"], `${name}: * does not cross a slash in a path`);
+    } finally {
+      p.cleanup();
+    }
+  }
+  const star = globToRegExp("a*b");
+  assert.equal(star.test("a/b"), false, "* stops at a slash");
+  assert.equal(globToRegExp("a?b").test("a/b"), false, "? stops at a slash");
+  for (const t of ["\n", "\r", "\u2028", "\u2029"]) {
+    assert.ok(globToRegExp("a**b").test(`a/${t}/b`), "** crosses slashes and terminators");
+    assert.ok(globToRegExp("a/**").test(`a/${t}`), "trailing /** matches a name that is a terminator");
+    assert.ok(globToRegExp("**/b").test(`${t}/b`), "**/ matches a directory that is a terminator");
+  }
+});
+
+test("PHP names are case-insensitive, so a forbid glob matches them without case; JS and TS specifiers stay case-sensitive", () => {
+  const p = installKit();
+  try {
+    write(p, "src/domain/A.php", "<?php\nuse APP\\INFRASTRUCTURE\\Db;\nnew \\app\\Infrastructure\\Other();\n");
+    write(p, "src/domain/b.ts", 'import x from "PG";\n');
+    const rules = parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: "src/domain/**", forbid: "App\\Infrastructure\\*" }, { name: "pg", from: "src/domain/**", forbid: "pg" }] }));
+    const v = checkArch(p.root, rules).violations.map((x) => `${x.rule} ${x.file}:${x.line}`);
+    assert.deepEqual(v, ["r src/domain/A.php:2", "r src/domain/A.php:3"]);
+  } finally {
+    p.cleanup();
+  }
+});

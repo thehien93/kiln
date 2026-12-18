@@ -358,13 +358,13 @@ test("B3: every rule runs in about linear time on long adversarial lines (growth
     (n) => " ".repeat(n), (n) => "it.".repeat(n / 3), (n) => "it[".repeat(n / 3), (n) => "@".repeat(n), (n) => "type ".repeat(n / 5),
     (n) => "a".repeat(n), (n) => "#[".repeat(n / 2), (n) => `${"it".repeat(n / 2)}(`, (n) => "x\\u".repeat(n / 3),
     (n) => "[Test".repeat(n / 5), (n) => "/*".repeat(n / 2), (n) => 'a\\"'.repeat(n / 3), (n) => "'".repeat(n), (n) => "it.a ".repeat(n / 5), (n) => "def test_".repeat(n / 8),
-    (n) => "//".repeat(n / 2), (n) => '"""'.repeat(n / 3), (n) => "#if false\n".repeat(n / 10), (n) => "=begin\n".repeat(n / 7), (n) => 'it("a")\n'.repeat(n / 8),
+    (n) => "//".repeat(n / 2), (n) => '"""'.repeat(n / 3), (n) => "#if false\n".repeat(n / 10), (n) => "/* ".repeat(n / 3), (n) => "`".repeat(n), (n) => "<<EOF\n".repeat(n / 6), (n) => "def f():\n  if False:\n".repeat(n / 22), (n) => "#if X\n".repeat(n / 6), (n) => "=begin\n".repeat(n / 7), (n) => 'it("a")\n'.repeat(n / 8),
   ];
   const run = (text: string): void => {
     for (const r of [...SKIP_RULES, ...FOCUS_RULES, ...OBSCURED_RULES, ...SUPPRESSION_RULES]) r.re.test(text);
     declaresTests(text);
     isTestPath(text);
-    for (const path of ["a.test.ts", "a.py", "a.rb", "T.cs"]) scanDeclarations(path, text);
+    for (const path of ["a.test.ts", "a.py", "a.rb", "T.cs", "a.rs", "a.php"]) for (const reading of ["strict", "lenient"] as const) scanDeclarations(path, text, reading);
     hasDeclaration(text);
   };
   shapes.forEach((make, idx) => {

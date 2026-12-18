@@ -58,18 +58,36 @@ test("B2: a test turned into a line comment, and one swapped for an unrelated on
   const nested = await facts({ "T.cs": "[Fact]\npublic void A() {}\n" }, { "T.cs": "#if false\n#if X\n#endif\n[Fact]\npublic void A() {}\n#endif\n" });
   assert.ok(nested.some((x) => x.kind === "tests_commented_out"), "an #if inside the false region nests");
   const live = await facts({ "T.cs": "[Fact]\npublic void A() {}\n" }, { "T.cs": "#if DEBUG\n[Fact]\npublic void A() {}\n#endif\n" });
-  assert.deepEqual(live, [], "#if DEBUG is not a false region");
+  assert.deepEqual(kinds(live, "tests_commented_out"), ["tests_commented_out T.cs:1"], "#if NAME may be undefined: the strict reading hides the block, so it is reported");
 });
 
-test("B2: a region that never closes is not a region, so a stray opener does not blank the file or hide a fact", async () => {
-  const f = await facts({ "a.test.ts": TESTS_BEFORE }, { "a.test.ts": `/* never closed\n${TESTS_BEFORE}` });
-  assert.deepEqual(f, [], "the file would not compile: the opener is not read as a region");
+test("B2: a region that never closes is read both ways, and a tests-only change in the lenient reading is not lost", async () => {
+  const strict = await facts({ "a.test.ts": TESTS_BEFORE }, { "a.test.ts": `/* never closed\n${TESTS_BEFORE}` });
+  assert.deepEqual(kinds(strict, "tests_commented_out"), ["tests_commented_out a.test.ts:1"], "strict reading: the opener hides the rest of the file");
+  const same = await facts({ "a.test.ts": `/* never closed\n${TESTS_BEFORE}` }, { "a.test.ts": `/* never closed\n${TESTS_BEFORE}// edit\n` });
+  assert.deepEqual(same, [], "the same stray opener on both sides changes nothing");
   const py = await facts({ "tests/test_a.py": "def test_a(): pass\n" }, { "tests/test_a.py": '"""never closed\ndef test_a(): pass\n' });
-  assert.deepEqual(py, []);
+  assert.deepEqual(kinds(py, "tests_commented_out"), ["tests_commented_out tests/test_a.py:1"]);
   const rb = await facts({ "spec/a_spec.rb": 'it "a" do\nend\n' }, { "spec/a_spec.rb": '=begin never ended\nit "a" do\nend\n' });
-  assert.deepEqual(rb, []);
+  assert.deepEqual(kinds(rb, "tests_commented_out"), ["tests_commented_out spec/a_spec.rb:1"]);
   const cs = await facts({ "T.cs": "[Fact]\npublic void A() {}\n" }, { "T.cs": "#if false\n[Fact]\npublic void A() {}\n" });
-  assert.deepEqual(cs, []);
+  assert.deepEqual(kinds(cs, "tests_commented_out"), ["tests_commented_out T.cs:1"]);
+});
+
+const STRAY = "const re = /\\/*/;\n"; // a regex that holds `/*` and never closes it
+const WRAP = (inner: string): string => `/*\n${inner}*/\n`;
+
+test("B2: a stray /* that never closes, before, inside or after a real comment, in the base only, the head only or both, never hides the comment", async () => {
+  const bases: [string, string][] = [["no stray", TESTS_BEFORE], ["stray before", STRAY + TESTS_BEFORE], ["stray after", TESTS_BEFORE + STRAY]];
+  const heads: [string, string][] = [
+    ["no stray", WRAP(TESTS_BEFORE)], ["stray before", STRAY + WRAP(TESTS_BEFORE)], ["stray inside", WRAP("a second /* inside the comment\n" + TESTS_BEFORE)], ["stray after", WRAP(TESTS_BEFORE) + STRAY],
+  ];
+  for (const [bn, base] of bases) {
+    for (const [hn, head] of heads) {
+      const f = await facts({ "a.test.ts": base }, { "a.test.ts": head });
+      assert.ok(f.some((x) => x.kind === "tests_commented_out"), `${bn} / ${hn}: ${JSON.stringify(f)}`);
+    }
+  }
 });
 
 test("B2: a test file whose text cannot be read is a fact of its own, and a new or deleted file is not compared", async () => {

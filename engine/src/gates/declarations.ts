@@ -1,23 +1,36 @@
-// The test declarations of one file that are VISIBLE: not inside a comment or a disabled region (L55, review of PR #89, B2).
-// The diff check compares the visible declarations of the base text with those of the head text, so deleting a `*/`, an
-// `=end` or a closing triple quote is found whichever line caused it. This is not a parser: it errs towards "hidden" in
-// the head and towards "visible" in the base, because a wrong answer there is an extra fact for a person, never a miss.
-// Unterminated regions are not regions (the file would not compile or run), so a stray `/*` does not blank a file.
+// The test declarations of one file that are VISIBLE: not inside a comment, a string or a disabled region (L55, review of
+// PR #89, B2 and B4). The diff check compares the visible declarations of the base text with those of the head text, so
+// deleting a `*/`, an `=end` or a closing triple quote, or wrapping tests in a comment, a string or `if False:`, is found
+// whichever line caused it. This is not a parser: where a text can be read two ways it is read BOTH ways (`Reading`)
+// and the caller reports the union (L66). It errs towards extra facts for a person, never towards a miss.
+//   strict:  a region that never closes hides everything to the end of the file; `#if NAME` hides its block (the symbol
+//            may be undefined).
+//   lenient: a region that never closes opens nothing (the file would not compile); `#if NAME` is code.
+// Not read, named in kit/lint-scaffolds/README.md: comment syntaxes other than C-like, hash and Ruby/Python ones.
 
 export type Declaration = { key: string; line: number };
 export type Scanned = { visible: Declaration[]; all: string[] }; // `all`: the key of every declaration, hidden or not
+export type Reading = "strict" | "lenient";
 
-/** A declaration of a test case: JS and Ruby calls (`it("a"`, `it "a"`), Python, Go, PHP and Java forms. */
+/** A declaration of a test case: JS and Ruby calls (`it("a"`, `it "a"`), Python, Go, Swift, PHP, Rust, C# and Java forms. */
 const DECLARATION =
-  /(?<![\w$.])(?:it|test|specify|scenario|example)(?:\.\w+)*\s*[("'`]|(?<![\w$])def\s+test_\w*|(?<![\w$])func\s+Test\w+|(?<![\w$])function\s+test\w*|@(?:Test|ParameterizedTest|RepeatedTest)\b|#\[(?:Test|test)\]|\[(?:Test|TestMethod|Fact|Theory|TestCase)\b|(?<![\w$.])void\s+test\w+\s*\(/g;
+  /(?<![\w$.])(?:it|test|specify|scenario|example)(?:\.\w+)*\s*[("'`]|(?<![\w$])def\s+test_\w*|(?<![\w$])func\s+[Tt]est\w+|(?<![\w$])function\s+test\w*|@(?:Test|ParameterizedTest|RepeatedTest)\b|#\[(?:Test|test)\]|\[(?:Test|TestMethod|Fact|Theory|TestCase)\b|(?<![\w$.])void\s+test\w+\s*\(/g;
 const KEY_LENGTH = 60;
 const HASH_COMMENT = /\.(?:py|rb|php|pl|sh|r|ya?ml)$/i;
 const SLASH_COMMENT = /\.(?!py$|rb$|sh$|pl$|r$|ya?ml$)\w+$/i;
 const TRIPLE = /\.py$/i;
+const NESTED_COMMENTS = /\.(?:rs|kts?|swift|scala|sc|d)$/i; // `/* /* */ */` nests
+const TEMPLATE = /\.(?:[cm]?[jt]sx?|go)$/i; // a backtick string can span lines
+const HEREDOC_LANG = /\.(?:rb|php|pl|sh)$/i;
+const PREPROCESSOR = /\.(?:cs|c|h|cc|cpp|hpp|m|mm)$/i; // `#if` is a directive here, not a comment
+const PYTHON = /\.py$/i;
 
-type State = { block: boolean; triple: string | null; begin: boolean; ifDepth: number }; // ifDepth -1: not in a `#if false` region
-type Off = { block: boolean; triple: boolean; begin: boolean; ifFalse: boolean }; // region kinds that are not read (they never closed)
-const FRESH = (): State => ({ block: false, triple: null, begin: false, ifDepth: -1 });
+type Frame = { indent: number; kind: "def" | "class" };
+type State = {
+  block: number; triple: string | null; begin: boolean; cond: number; tpl: boolean; heredoc: string | null; end: boolean; pyHide: number | null; stack: Frame[];
+  line: number; blockAt: string; close: number; open: number; // positions of the next `*/` and `/*` on this line, looked up once so a long line stays linear
+}; // cond: -1 = not in a conditional region, else its `#if` nesting depth
+const FRESH = (): State => ({ block: 0, triple: null, begin: false, cond: -1, tpl: false, heredoc: null, end: false, pyHide: null, stack: [], line: 0, blockAt: "", close: -2, open: -2 });
 
 function declarationsOf(visibleLine: string, lineNo: number): Declaration[] {
   const out: Declaration[] = [];
@@ -38,105 +51,187 @@ function stringEnd(line: string, i: number): number {
   return -1;
 }
 
-/** A whole line that a region hides, or undefined when the line is code. Updates the region state. */
-function wholeLine(line: string, state: State, off: Off): string | undefined {
+const COND_OPEN = /^\s*#\s*if(?:n?def)?\b/i;
+const COND_FALSE = /^\s*#\s*if\s*\(?\s*(?:0|false)\s*\)?\s*(?:\/\/.*)?$/i;
+
+/** A whole line that a line-based region hides, or undefined when the line is code. Updates the region state. */
+function wholeLine(path: string, line: string, st: State, off: Set<string>, reading: Reading): string | undefined {
   const blank = " ".repeat(line.length);
-  if (state.begin) {
-    if (/^=end\b/.test(line)) state.begin = false;
+  if (st.end) return blank;
+  if (st.begin) {
+    if (/^=end\b/.test(line)) st.begin = false;
     return blank;
   }
-  if (!off.begin && /^=begin\b/.test(line)) {
-    state.begin = true;
+  if (!off.has("begin") && /^=begin\b/.test(line)) {
+    st.begin = true;
     return blank;
   }
-  if (off.ifFalse) return undefined;
-  if (state.ifDepth >= 0) {
-    if (/^\s*#\s*if/i.test(line)) state.ifDepth++;
-    else if (/^\s*#\s*endif/i.test(line)) state.ifDepth--;
+  if (st.heredoc !== null) {
+    if (line.trim() === st.heredoc) st.heredoc = null;
     return blank;
   }
-  if (/^\s*#\s*if\s*\(?\s*(?:0|false)\s*\)?\s*(?:\/\/.*)?$/i.test(line)) {
-    state.ifDepth = 0;
-    return blank;
+  if (PREPROCESSOR.test(path) && !off.has("cond")) {
+    if (st.cond >= 0) {
+      if (COND_OPEN.test(line)) st.cond++;
+      else if (/^\s*#\s*endif/i.test(line)) st.cond--;
+      return blank;
+    }
+    if (COND_FALSE.test(line) || (reading === "strict" && COND_OPEN.test(line))) {
+      st.cond = 0;
+      return blank;
+    }
   }
-  return undefined;
+  return pythonLine(path, line, st) ? blank : undefined;
 }
 
-/** `line` with every hidden character (comment, disabled region) replaced by a space. Updates the region state. */
-function hide(path: string, line: string, state: State, off: Off): string {
-  const whole = wholeLine(line, state, off);
+/** Python: a block under `if False:` or inside a function that is not a test class is not collected. True when the line is hidden. */
+function pythonLine(path: string, line: string, st: State): boolean {
+  if (!PYTHON.test(path) || line.trim() === "" || /^\s*#/.test(line)) return st.pyHide !== null && line.trim() === "";
+  const indent = line.length - line.trimStart().length;
+  if (st.pyHide !== null && indent > st.pyHide) return true;
+  st.pyHide = null;
+  while (st.stack.length > 0 && (st.stack[st.stack.length - 1] as Frame).indent >= indent) st.stack.pop();
+  if (/^\s*(?:if|while)\s+(?:False|0|None)\s*:\s*(?:#.*)?$/.test(line)) st.pyHide = indent;
+  const parent = st.stack[st.stack.length - 1];
+  const def = /^\s*(?:async\s+)?def\s+/.test(line);
+  if (def || /^\s*class\s/.test(line)) st.stack.push({ indent, kind: def ? "def" : "class" });
+  return def && parent?.kind === "def" && /def\s+test_/.test(line); // a def inside a def is not collected
+}
+
+/** `line` with every hidden character (comment, string region, disabled region) replaced by a space. Updates the region state. */
+function hide(path: string, line: string, st: State, off: Set<string>, reading: Reading): string {
+  const whole = wholeLine(path, line, st, off, reading);
   if (whole !== undefined) return whole;
+  st.close = -2;
+  st.open = -2;
   const out = line.split("");
   const blank = (from: number, to: number): void => {
     for (let k = from; k < to && k < out.length; k++) out[k] = " ";
   };
   const failed = new Set<string>(); // quotes with no closer on this line: not tried again, so the time stays linear
   let i = 0;
-  while (i >= 0 && i < line.length) {
-    if (state.block || state.triple !== null) {
-      const closer = state.block ? "*/" : (state.triple as string);
-      const end = line.indexOf(closer, i);
-      blank(i, end === -1 ? line.length : end + closer.length);
-      if (end === -1) break;
-      state.block = false;
-      state.triple = null;
-      i = end + closer.length;
-    } else i = codeStep(path, line, i, state, off, blank, failed);
+  while (i >= 0 && i < line.length) i = step(path, line, i, st, off, blank, failed);
+  const code = out.join("");
+  if (HEREDOC_LANG.test(path) && !off.has("heredoc")) {
+    const h = /<<[-~]?\s*(['"]?)([A-Za-z_]\w*)\1|<<<\s*(['"]?)([A-Za-z_]\w*)\3/.exec(code);
+    if (h !== null) st.heredoc = h[2] ?? h[4] ?? null;
   }
-  return out.join("");
+  if (!st.end && endsFile(path, line)) st.end = true;
+  return code;
 }
 
-/** One step over code at `i`. Returns the next index, or -1 when the rest of the line is a comment. */
-function codeStep(path: string, line: string, i: number, state: State, off: Off, blank: (a: number, b: number) => void, failed: Set<string>): number {
+/** Everything after these lines is not code: `__END__` and `__DATA__` (Ruby, Perl), `__halt_compiler();` and a top-level `exit;`, `die;` or `return;` (PHP). */
+function endsFile(path: string, line: string): boolean {
+  if (/\.(?:rb|pl)$/i.test(path)) return /^__(?:END|DATA)__\s*$/.test(line);
+  return /\.php$/i.test(path) && (/__halt_compiler\s*\(\s*\)\s*;/i.test(line) || /^(?:exit|die|return)\b[^;{]*;\s*(?:(?:\/\/|#).*)?$/i.test(line));
+}
+
+/** One step over text at `i`. Returns the next index, or -1 when the rest of the line is a comment or hidden. */
+function step(path: string, line: string, i: number, st: State, off: Set<string>, blank: (a: number, b: number) => void, failed: Set<string>): number {
+  if (st.block > 0) return closeBlock(path, line, i, st, blank);
+  if (st.triple !== null) {
+    const end = line.indexOf(st.triple, i);
+    blank(i, end === -1 ? line.length : end + 3);
+    if (end === -1) return -1;
+    st.triple = null;
+    return end + 3;
+  }
+  if (st.tpl) {
+    const end = backtickEnd(line, i);
+    blank(i, end === -1 ? line.length : end);
+    if (end === -1) return -1;
+    st.tpl = false;
+    return end;
+  }
   const c = line[i] as string;
-  if (TRIPLE.test(path) && !off.triple && (line.startsWith('"""', i) || line.startsWith("\'\'\'", i))) {
-    state.triple = line.slice(i, i + 3);
+  if (PYTHON.test(path) && !off.has("triple") && (line.startsWith('"""', i) || line.startsWith("'''", i))) {
+    st.triple = line.slice(i, i + 3);
     blank(i, i + 3);
     return i + 3;
   }
-  if (c === '"' || c === "'" || c === "`") {
-    if (failed.has(c)) return i + 1;
-    const end = stringEnd(line, i);
-    if (end === -1) failed.add(c);
-    return end === -1 ? i + 1 : end;
-  }
+  if (c === '"' || c === "'" || c === "`") return quote(path, line, i, c, st, off, blank, failed);
   if ((c === "/" && line[i + 1] === "/" && SLASH_COMMENT.test(path) && line[i - 1] !== ":") || (c === "#" && HASH_COMMENT.test(path) && line[i + 1] !== "[")) {
     blank(i, line.length);
     return -1;
   }
-  if (c === "/" && line[i + 1] === "*" && !off.block) {
-    state.block = true;
+  if (c === "/" && line[i + 1] === "*" && !off.has("block") && !off.has(`block:${st.line}:${i}`)) {
+    st.block = 1;
+    st.blockAt = `block:${st.line}:${i}`;
     blank(i, i + 2);
     return i + 2;
   }
   return i + 1;
 }
 
-function run(path: string, text: string, off: Off): { scanned: Scanned; state: State } {
-  const state = FRESH();
-  const scanned: Scanned = { visible: [], all: [] };
-  text.split("\n").forEach((line, idx) => {
-    scanned.visible.push(...declarationsOf(hide(path, line, state, off), idx + 1));
-    scanned.all.push(...declarationsOf(line, idx + 1).map((d) => d.key));
-  });
-  return { scanned, state };
+/** Inside a block comment: find the next `*\/` (and, in languages whose comments nest, the next `/*`). */
+function closeBlock(path: string, line: string, i: number, st: State, blank: (a: number, b: number) => void): number {
+  const nested = NESTED_COMMENTS.test(path);
+  if (st.close === -2 || (st.close !== -1 && st.close < i)) st.close = line.indexOf("*/", i);
+  if (nested && (st.open === -2 || (st.open !== -1 && st.open < i))) st.open = line.indexOf("/*", i);
+  const close = st.close;
+  const open = nested ? st.open : -1;
+  if (open !== -1 && (close === -1 || open < close)) {
+    st.block++;
+    blank(i, open + 2);
+    return open + 2;
+  }
+  blank(i, close === -1 ? line.length : close + 2);
+  if (close === -1) return -1;
+  st.block--;
+  return close + 2;
 }
 
-/** The declarations of `text`, visible and all. A kind of region that is still open at the end of the file is not a region. */
-export function scanDeclarations(path: string, text: string): Scanned {
-  const off: Off = { block: false, triple: false, begin: false, ifFalse: false };
-  for (let pass = 0; pass < 5; pass++) {
-    const { scanned, state } = run(path, text, off);
-    const open = {
-      block: state.block && !off.block, triple: state.triple !== null && !off.triple, begin: state.begin && !off.begin, ifFalse: state.ifDepth >= 0 && !off.ifFalse,
-    };
-    if (!open.block && !open.triple && !open.begin && !open.ifFalse) return scanned;
-    off.block ||= open.block;
-    off.triple ||= open.triple;
-    off.begin ||= open.begin;
-    off.ifFalse ||= open.ifFalse;
+function backtickEnd(line: string, from: number): number {
+  for (let j = from; j < line.length; j++) {
+    if (line[j] === "\\") j++;
+    else if (line[j] === "`") return j + 1;
   }
-  return run(path, text, off).scanned;
+  return -1;
+}
+
+function quote(path: string, line: string, i: number, c: string, st: State, off: Set<string>, blank: (a: number, b: number) => void, failed: Set<string>): number {
+  if (failed.has(c)) return i + 1;
+  const end = stringEnd(line, i);
+  if (end !== -1) return end;
+  failed.add(c);
+  if (c === "`" && TEMPLATE.test(path) && !off.has("tpl")) {
+    st.tpl = true; // a template or raw string that goes on in the next lines
+    blank(i, line.length);
+    return -1;
+  }
+  return i + 1;
+}
+
+function run(path: string, text: string, off: Set<string>, reading: Reading): { scanned: Scanned; open: string[] } {
+  const st = FRESH();
+  const scanned: Scanned = { visible: [], all: [] };
+  text.split("\n").forEach((line, idx) => {
+    st.line = idx;
+    scanned.visible.push(...declarationsOf(hide(path, line, st, off, reading), idx + 1));
+    scanned.all.push(...declarationsOf(line, idx + 1).map((d) => d.key));
+  });
+  const open: string[] = [];
+  if (st.block > 0) open.push(st.blockAt); // lenient: only THAT opener is dropped, real comments elsewhere stay comments
+  if (st.triple !== null) open.push("triple");
+  if (st.begin) open.push("begin");
+  if (st.cond >= 0) open.push("cond");
+  if (st.tpl) open.push("tpl");
+  if (st.heredoc !== null) open.push("heredoc");
+  return { scanned, open: open.filter((k) => !off.has(k)) };
+}
+
+/**
+ * The declarations of `text`, visible and all, under one reading. Strict: a region that never closes hides the rest of the
+ * file. Lenient: such a kind of region is not read at all (a stray `/*` in a regex, a lone quote in prose).
+ */
+export function scanDeclarations(path: string, text: string, reading: Reading): Scanned {
+  const off = new Set<string>();
+  for (let pass = 0; pass < 12; pass++) {
+    const { scanned, open } = run(path, text, off, reading);
+    if (reading === "strict" || open.length === 0) return scanned;
+    for (const k of open) off.add(k);
+  }
+  return run(path, text, off, reading).scanned;
 }
 
 /** How many of each key. */
@@ -150,8 +245,8 @@ export function countKeys(list: readonly Declaration[]): Map<string, { count: nu
   return out;
 }
 
-/** Marks that can change which declarations are visible: a declaration, or the start or end of a region. */
-export const REGION_MARKER = /\/\*|\*\/|^=begin|^=end|"""|'''|^\s*#\s*(?:if|else|elif|endif)\b/;
+/** Marks that can change which declarations are visible: a declaration, or the start or end of a region or of the file. */
+export const REGION_MARKER = /\/\*|\*\/|^=begin|^=end|"""|'''|`|<<|^\s*#\s*(?:if|else|elif|endif)\b|^__(?:END|DATA)__|__halt_compiler|^(?:exit|die|return)\b|^\s*(?:if|while)\s+(?:False|0|None)\s*:|^\s*(?:async\s+)?def\s/i;
 export const hasDeclaration = (line: string): boolean => {
   DECLARATION.lastIndex = 0;
   return DECLARATION.test(line);

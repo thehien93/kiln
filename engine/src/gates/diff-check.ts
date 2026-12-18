@@ -4,6 +4,7 @@ import { ATTR_SOURCE, DIFF_PINS } from "../git/read.ts";
 import { parsePatch } from "./patch-parse.ts";
 import type { PatchLine } from "./patch-parse.ts";
 import { countKeys, hasDeclaration, REGION_MARKER, scanDeclarations } from "./declarations.ts";
+import type { Reading } from "./declarations.ts";
 import {
   FOCUS_RULES, OBSCURED_RULES, SKIP_RULES, SUPPRESSION_RULES, declaresTests, isTestPath,
 } from "./patterns.ts";
@@ -101,6 +102,36 @@ async function bothTexts(gitDir: string, base: string, head: string, path: strin
   return b === undefined || h === undefined ? undefined : [b, h];
 }
 
+type Lost = Map<string, { gone: number; hidden: number; line: number }>;
+
+/** Declarations visible in the base and not in the head under ONE reading of the regions (see declarations.ts). */
+function lostUnder(path: string, base: string, head: string, reading: Reading): Lost {
+  const visibleBefore = countKeys(scanDeclarations(path, base, reading).visible);
+  const after = scanDeclarations(path, head, reading);
+  const visibleAfter = countKeys(after.visible);
+  const allAfter = countKeys(after.all.map((key) => ({ key, line: 0 })));
+  const out: Lost = new Map();
+  for (const [key, { count, line }] of visibleBefore) {
+    const lost = count - (visibleAfter.get(key)?.count ?? 0);
+    if (lost <= 0) continue;
+    const hidden = Math.min(lost, Math.max((allAfter.get(key)?.count ?? 0) - (visibleAfter.get(key)?.count ?? 0), 0));
+    out.set(key, { gone: lost - hidden, hidden, line });
+  }
+  return out;
+}
+
+/** The union of both readings (L66): a declaration lost under either one is reported, with the larger count. */
+function lostDeclarations(path: string, base: string, head: string): Lost {
+  const out: Lost = new Map();
+  for (const reading of ["strict", "lenient"] as const) {
+    for (const [key, e] of lostUnder(path, base, head, reading)) {
+      const have = out.get(key);
+      out.set(key, have === undefined ? e : { gone: Math.max(have.gone, e.gone), hidden: Math.max(have.hidden, e.hidden), line: Math.min(have.line, e.line) });
+    }
+  }
+  return out;
+}
+
 /**
  * B2: the test declarations visible in the base text and not visible in the head text, whatever line caused it: a deleted
  * test, a deleted `*\/`, `=end` or closing triple quote, a `#if false`, a test swapped for another (a rename is a removal
@@ -116,20 +147,12 @@ async function declarationFacts(gitDir: string, base: string, head: string, line
       continue;
     }
     if (!isTestPath(path) && !declaresTests(texts[0]) && !declaresTests(texts[1])) continue;
-    const before = scanDeclarations(path, texts[0]);
-    const after = scanDeclarations(path, texts[1]);
-    const visibleBefore = countKeys(before.visible);
-    const visibleAfter = countKeys(after.visible);
-    const allAfter = countKeys(after.all.map((key) => ({ key, line: 0 })));
+    const lost = lostDeclarations(path, texts[0], texts[1]);
     const gone = { n: 0, line: 0, key: "" };
     const hidden = { n: 0, line: 0, key: "" };
-    for (const [key, { count, line }] of visibleBefore) {
-      const lost = count - (visibleAfter.get(key)?.count ?? 0);
-      if (lost <= 0) continue;
-      const stillThere = Math.max((allAfter.get(key)?.count ?? 0) - (visibleAfter.get(key)?.count ?? 0), 0);
-      const commented = Math.min(lost, stillThere);
-      for (const [bucket, n] of [[hidden, commented], [gone, lost - commented]] as const) {
-        if (n > 0 && bucket.n === 0) Object.assign(bucket, { line, key });
+    for (const [key, e] of lost) {
+      for (const [bucket, n] of [[gone, e.gone], [hidden, e.hidden]] as const) {
+        if (n > 0 && (bucket.n === 0 || e.line < bucket.line)) Object.assign(bucket, { line: e.line, key });
         bucket.n += n;
       }
     }
