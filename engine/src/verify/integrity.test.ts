@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { KIT_DIR, compileGlobSet, loadGuardrailPaths } from "../guardrails/index.ts";
-import { judgeListing, parseIntegrityOutput } from "./integrity.ts";
+import { judgeListing, parseIntegrityOutput, show } from "./integrity.ts";
 import type { IntegrityPlan, Listed } from "./integrity.ts";
 import { VERIFY_IMAGE_DIR } from "./image.ts";
 
@@ -65,6 +65,15 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     assert.equal(p.length, 2);
     assert.match(p[0]!, /scripts\/verify.*content/);
   });
+});
+
+test("L67: a name shown in a problem is one line and cannot look like another name", () => {
+  assert.equal(show("a\nb"), '"a\\nb"');
+  for (const c of ["\u2028", "\u2029", "\u0085", "\u202e", "\u200b", "\x1b", "\u007f"]) {
+    const out = show(`x${c}y`);
+    assert.ok(!out.includes(c) && /\\u[0-9a-f]{4}/.test(out), JSON.stringify(c));
+  }
+  assert.ok(!judgeListing(listed([e("tsconfig.json\u2028x", "l")]), plan()).join("").includes("\u2028"));
 });
 
 describe("parseIntegrityOutput: anything it does not recognise throws", () => {

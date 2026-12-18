@@ -67,7 +67,12 @@ export function parseIntegrityOutput(out: Buffer): Listed {
 }
 
 const inside = (paths: readonly string[], p: string): boolean => paths.some((w) => p === w || p.startsWith(`${w}/`));
-const show = (p: string | undefined): string => (p === undefined ? "<name that is not UTF-8>" : JSON.stringify(p.slice(0, 100)));
+/** L67: one line, quoted, and every control, line-separator and format character shown as \uXXXX so a name cannot pose as two lines or as another name. */
+export function show(p: string | undefined): string {
+  if (p === undefined) return "<name that is not UTF-8>";
+  // eslint-disable-next-line no-control-regex
+  return JSON.stringify(p.slice(0, 100)).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
 
 /**
  * The verdict on a listing, as a list of problems (empty = intact). Fails closed: a name that is not UTF-8
