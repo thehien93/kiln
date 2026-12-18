@@ -16,10 +16,18 @@ export type Reading = "strict" | "lenient";
 const DECLARATION =
   /(?<![\w$.])(?:it|test|specify|scenario|example)(?:\.\w+)*\s*[("'`]|(?<![\w$])def\s+test_\w*|(?<![\w$])func\s+[Tt]est\w+|(?<![\w$])function\s+test\w*|@(?:Test|ParameterizedTest|RepeatedTest)\b|#\[(?:Test|test)\]|\[(?:Test|TestMethod|Fact|Theory|TestCase)\b|(?<![\w$.])void\s+test\w+\s*\(/g;
 const KEY_LENGTH = 60;
-const HASH_COMMENT = /\.(?:py|rb|php|pl|sh|r|ya?ml)$/i;
-const SLASH_COMMENT = /\.(?!py$|rb$|sh$|pl$|r$|ya?ml$)\w+$/i;
+const HASH_COMMENT = /\.(?:py|rb|php|pl|pm|t|sh|bash|zsh|r|ya?ml|exs?|cr|coffee|jl|nim|toml)$/i;
+const DASH_COMMENT = /\.(?:lua|hs|elm|sql|adb|ads)$/i;
+const SLASH_COMMENT = /\.(?!py$|rb$|sh$|bash$|zsh$|pl$|pm$|t$|r$|ya?ml$|exs?$|cr$|coffee$|jl$|nim$|toml$|lua$|hs$|elm$|sql$|adb$|ads$|ml$|mli$|fsx?$|fsi$)\w+$/i;
+/** Block comment delimiters by language; the C-like pair is the default. */
+const DELIMS: [RegExp, string, string][] = [[/\.(?:hs|elm)$/i, "{-", "-}"], [/\.(?:mli?|fsx?|fsi|re|rei)$/i, "(*", "*)"], [/\.lua$/i, "--[[", "]]"]];
+const delimsOf = (path: string): [string, string] => {
+  const d = DELIMS.find(([re]) => re.test(path));
+  return d === undefined ? ["/*", "*/"] : [d[1], d[2]];
+};
+const POD = /\.(?:pl|pm|t)$/i; // `=pod` ... `=cut`
 const TRIPLE = /\.py$/i;
-const NESTED_COMMENTS = /\.(?:rs|kts?|swift|scala|sc|d)$/i; // `/* /* */ */` nests
+const NESTED_COMMENTS = /\.(?:rs|kts?|swift|scala|sc|d|hs|elm|mli?|fsx?|fsi|re|rei)$/i; // `/* /* */ */` nests
 const TEMPLATE = /\.(?:[cm]?[jt]sx?|go)$/i; // a backtick string can span lines
 const HEREDOC_LANG = /\.(?:rb|php|pl|sh)$/i;
 const PREPROCESSOR = /\.(?:cs|c|h|cc|cpp|hpp|m|mm)$/i; // `#if` is a directive here, not a comment
@@ -59,10 +67,10 @@ function wholeLine(path: string, line: string, st: State, off: Set<string>, read
   const blank = " ".repeat(line.length);
   if (st.end) return blank;
   if (st.begin) {
-    if (/^=end\b/.test(line)) st.begin = false;
+    if (POD.test(path) ? /^=cut\b/.test(line) : /^=end\b/.test(line)) st.begin = false;
     return blank;
   }
-  if (!off.has("begin") && /^=begin\b/.test(line)) {
+  if (!off.has("begin") && (POD.test(path) ? /^=[a-zA-Z]/.test(line) && !/^=cut\b/.test(line) : /^=begin\b/.test(line))) {
     st.begin = true;
     return blank;
   }
@@ -150,15 +158,19 @@ function step(path: string, line: string, i: number, st: State, off: Set<string>
     return i + 3;
   }
   if (c === '"' || c === "'" || c === "`") return quote(path, line, i, c, st, off, blank, failed);
-  if ((c === "/" && line[i + 1] === "/" && SLASH_COMMENT.test(path) && line[i - 1] !== ":") || (c === "#" && HASH_COMMENT.test(path) && line[i + 1] !== "[")) {
-    blank(i, line.length);
-    return -1;
-  }
-  if (c === "/" && line[i + 1] === "*" && !off.has("block") && !off.has(`block:${st.line}:${i}`)) {
+  const [open] = delimsOf(path);
+  if (line.startsWith(open, i) && !off.has("block") && !off.has(`block:${st.line}:${i}`)) {
     st.block = 1;
     st.blockAt = `block:${st.line}:${i}`;
-    blank(i, i + 2);
-    return i + 2;
+    blank(i, i + open.length);
+    return i + open.length;
+  }
+  if (
+    (c === "/" && line[i + 1] === "/" && SLASH_COMMENT.test(path) && line[i - 1] !== ":") || (c === "#" && HASH_COMMENT.test(path) && line[i + 1] !== "[") ||
+    (c === "-" && line[i + 1] === "-" && DASH_COMMENT.test(path))
+  ) {
+    blank(i, line.length);
+    return -1;
   }
   return i + 1;
 }
@@ -166,19 +178,20 @@ function step(path: string, line: string, i: number, st: State, off: Set<string>
 /** Inside a block comment: find the next `*\/` (and, in languages whose comments nest, the next `/*`). */
 function closeBlock(path: string, line: string, i: number, st: State, blank: (a: number, b: number) => void): number {
   const nested = NESTED_COMMENTS.test(path);
-  if (st.close === -2 || (st.close !== -1 && st.close < i)) st.close = line.indexOf("*/", i);
-  if (nested && (st.open === -2 || (st.open !== -1 && st.open < i))) st.open = line.indexOf("/*", i);
+  const [opener, closer] = delimsOf(path);
+  if (st.close === -2 || (st.close !== -1 && st.close < i)) st.close = line.indexOf(closer, i);
+  if (nested && (st.open === -2 || (st.open !== -1 && st.open < i))) st.open = line.indexOf(opener, i);
   const close = st.close;
   const open = nested ? st.open : -1;
   if (open !== -1 && (close === -1 || open < close)) {
     st.block++;
-    blank(i, open + 2);
-    return open + 2;
+    blank(i, open + opener.length);
+    return open + opener.length;
   }
-  blank(i, close === -1 ? line.length : close + 2);
+  blank(i, close === -1 ? line.length : close + closer.length);
   if (close === -1) return -1;
   st.block--;
-  return close + 2;
+  return close + closer.length;
 }
 
 function backtickEnd(line: string, from: number): number {
@@ -246,7 +259,7 @@ export function countKeys(list: readonly Declaration[]): Map<string, { count: nu
 }
 
 /** Marks that can change which declarations are visible: a declaration, or the start or end of a region or of the file. */
-export const REGION_MARKER = /\/\*|\*\/|^=begin|^=end|"""|'''|`|<<|^\s*#\s*(?:if|else|elif|endif)\b|^__(?:END|DATA)__|__halt_compiler|^(?:exit|die|return)\b|^\s*(?:if|while)\s+(?:False|0|None)\s*:|^\s*(?:async\s+)?def\s/i;
+export const REGION_MARKER = /\/\*|\*\/|\{-|-\}|\(\*|\*\)|--\[\[|\]\]|^=[a-z]|"""|'''|`|<<|^\s*#\s*(?:if|else|elif|endif)\b|^__(?:END|DATA)__|__halt_compiler|^(?:exit|die|return)\b|^\s*(?:if|while)\s+(?:False|0|None)\s*:|^\s*(?:async\s+)?def\s/i;
 export const hasDeclaration = (line: string): boolean => {
   DECLARATION.lastIndex = 0;
   return DECLARATION.test(line);

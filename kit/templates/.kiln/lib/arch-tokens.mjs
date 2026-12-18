@@ -76,8 +76,18 @@ function ambiguousSlash(text, i) {
   return SPAN_WORDS.some((w) => seen.includes(w)) ? null : "div";
 }
 
-/** Tokens, comment bodies, opaque spans and problems of one JS or TS source text. */
-export function tokenize(text) {
+/**
+ * Tokens, comment bodies, opaque spans and problems of one JS or TS source text.
+ * `{ recover: true }` is for files that can hold JSX (B1 of the review of PR #89): there it reports no problem and reads on
+ * instead (an unterminated string, comment or template is skipped as one character, an unknown character is skipped, a slash
+ * that is hard to decide is a division), because the caller reads the inside of every opaque span as code again.
+ */
+export function tokenize(text, options = {}) {
+  const first = tokenizeOnce(text, options.recover === true, true);
+  return options.recover === true && first.templateFailed ? tokenizeOnce(text, true, false) : first;
+}
+
+function tokenizeOnce(text, recover, templates) {
   const tokens = [];
   const comments = [];
   const opaque = [];
@@ -102,7 +112,11 @@ export function tokenize(text) {
     mark(tok);
     return tok;
   };
-  const problem = (why) => problems.push(`line ${line}: ${why}`);
+  let templateFailed = false;
+  const problem = (why) => {
+    if (recover) templateFailed ||= why.includes("template");
+    else problems.push(`line ${line}: ${why}`);
+  };
   const span = (start, end, kind, startLine) => opaque.push({ start, end, kind, line: startLine });
 
   const scanTemplate = (tok) => {
@@ -148,6 +162,7 @@ export function tokenize(text) {
       else i++;
     }
     problem("an unterminated string (a regex literal or JSX text can look like one)");
+    if (recover) i = start + 1; // the quote is a stray character: read what follows as code
   };
 
   const endsValue = (tok) => {
@@ -224,11 +239,19 @@ export function tokenize(text) {
     span(start, i, "comment", line);
   };
 
+  let noBlockEnd = false; // once no `*/` is left in the text, a stray `/*` need not search for one again, so the time stays linear
   const blockComment = () => {
-    const end = text.indexOf("*/", i + 2);
+    const end = noBlockEnd ? -1 : text.indexOf("*/", i + 2);
+    if (end === -1) noBlockEnd = true;
     const stop = end === -1 ? n : end;
     comments.push({ body: text.slice(i + 2, stop), line });
     span(i + 2, stop, "comment", line);
+    if (end === -1 && recover) {
+      comments.pop();
+      opaque.pop();
+      i += 2; // a stray `/*`: read what follows as code
+      return;
+    }
     if (end === -1) problem("an unterminated comment");
     const lines = countLines(text, i, stop);
     line += lines;
@@ -248,6 +271,7 @@ export function tokenize(text) {
     else if (c === "/" && d === "/") lineComment();
     else if (c === "/" && d === "*") blockComment();
     else if (c === '"' || c === "'") scanString(c);
+    else if (c === "`" && !templates) i++;
     else if (c === "`") {
       const tok = { t: "s", v: "", line, q: "`" };
       const start = i + 1;
@@ -274,7 +298,7 @@ export function tokenize(text) {
     }
   }
   if (open.length > 0) problem("an unterminated ${ in a template literal");
-  return { tokens, comments, opaque, problems };
+  return { tokens, comments, opaque, problems, templateFailed };
 
   function scanSlash() {
     let kind = slashKind();
@@ -286,7 +310,7 @@ export function tokenize(text) {
       }
     }
     if (kind === "regex" && scanRegex()) return;
-    if (kind === "regex") problem("a regex literal that does not end on its line");
+    if (kind === "regex" && !recover) problem("a regex literal that does not end on its line");
     push("p", "/");
     i++;
   }

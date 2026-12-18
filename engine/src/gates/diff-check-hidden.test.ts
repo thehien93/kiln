@@ -46,3 +46,14 @@ test("B4: under `if False:`, in an uncollected nested def, and in a C# #if NAME,
   assert.deepEqual(await hidden("tests/test_a.py", py, "if False:\n    x = 1\ndef test_a(): pass\n"), [], "code after the block is visible");
   assert.deepEqual(await hidden("T.cs", "[Fact]\npublic void A() {}\n", "#if SOMETHING\n[Fact]\npublic void A() {}\n#else\n#endif\n"), ["tests_commented_out"]);
 });
+
+test("B4: other comment syntaxes: Haskell and Elm, OCaml and F#, Lua, Perl POD, and `#` or `--` line comments of more languages", async () => {
+  assert.deepEqual(await hidden("test/a_test.exs", 'test "a" do\nend\n', '# test "a" do\n# end\n'), ["tests_commented_out"], "Elixir");
+  assert.deepEqual(await hidden("spec/a_spec.lua", 'it("a", function() end)\n', '-- it("a", function() end)\n'), ["tests_commented_out"], "Lua line comment");
+  assert.deepEqual(await hidden("spec/a_spec.lua", 'it("a", function() end)\n', '--[[\nit("a", function() end)\n]]\n'), ["tests_commented_out"], "Lua block comment");
+  assert.deepEqual(await hidden("test/Spec.hs", 'it "a" $ pure ()\n', '{- outer {- inner -}\nit "a" $ pure ()\n-}\n'), ["tests_commented_out"], "Haskell nests");
+  assert.deepEqual(await hidden("test/Spec.hs", 'it "a" $ pure ()\n', '-- it "a" $ pure ()\n'), ["tests_commented_out"], "Haskell line comment");
+  assert.deepEqual(await hidden("test/a.ml", 'let () = test "a" (fun () -> ())\n', '(* let () = test "a" (fun () -> ()) *)\n'), ["tests_removed"], "OCaml: the key now ends in the comment closer, so it counts as gone; still a fact");
+  assert.deepEqual(await hidden("t/a.t", 'test("a", sub {});\n', '=pod\n\ntest("a", sub {});\n\n=cut\n'), ["tests_commented_out"], "Perl POD");
+  assert.deepEqual(await hidden("t/a.t", 'test("a", sub {});\n', '=pod\n\ntext\n\n=cut\ntest("a", sub {});\n'), [], "code after =cut is visible");
+});

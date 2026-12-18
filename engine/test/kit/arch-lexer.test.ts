@@ -36,10 +36,11 @@ test("B1a: a character the check does not know is never part of a name: the file
 });
 
 test("B1a: HTML-like comments hide the rest of the line in a script and are refused", () => {
-  assert.ok(unchecked("a.js", `x = 1; <!-- ${R}`));
-  assert.ok(unchecked("a.js", `x = 1;\n--> ${R}`));
-  assert.ok(unchecked("a.js", `/* a */ --> ${R}`));
-  assert.ok(!unchecked("a.js", "while (i --> 0) {}"), "a `-->` in the middle of a line is an operator pair");
+  assert.ok(unchecked("a.mjs", `x = 1; <!-- ${R}`));
+  assert.ok(unchecked("a.mjs", `x = 1;\n--> ${R}`));
+  assert.ok(unchecked("a.mjs", `/* a */ --> ${R}`));
+  assert.ok(!unchecked("a.mjs", "while (i --> 0) {}"), "a `-->` in the middle of a line is an operator pair");
+  for (const text of [`x = 1; <!-- ${R}`, `x = 1;\n--> ${R}`]) assert.ok(edge("a.js", text), "in a .js file the line is read as code, so the edge is seen");
 });
 
 test("B1b: a slash after `)`, `}`, a keyword used as a name, and `export default` is never hidden", () => {

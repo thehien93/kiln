@@ -6,3 +6,5 @@ export const META_ALLOWED: ReadonlySet<string>;
 export const LOADER_IDS: ReadonlySet<string>;
 export const LOADER_STRINGS: ReadonlySet<string>;
 export const GLOBAL_OBJECTS: ReadonlySet<string>;
+export const MAX_SPAN_DEPTH: number;
+export const JSX_FILE: RegExp;

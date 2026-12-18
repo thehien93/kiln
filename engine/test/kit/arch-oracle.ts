@@ -1,7 +1,7 @@
 // An oracle for the arch tokenizer (L47, L66): the TypeScript compiler's own parser says which loader forms a program
 // holds, and the kit analysis must report each as an edge or make the file unchecked. Nothing is read from disk.
 import {
-  type CallExpression, type Node, SyntaxKind, isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration,
+  type CallExpression, type Node, SyntaxKind, isCallExpression, isElementAccessExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isNewExpression,
   isImportEqualsDeclaration, isNoSubstitutionTemplateLiteral, isPropertyAccessExpression, isStringLiteral,
 } from "typescript/unstable/ast";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
@@ -14,6 +14,9 @@ export type Sighting = { static: string } | { word: string };
 export type Parsed = { name: string; broken: boolean; sightings: Sighting[] };
 
 const ROOT = "/oracle";
+const GLOBALS = new Set(["globalThis", "global", "window", "self", "process", "module", "Reflect", "exports"]);
+const LOADER_STRINGS = new Set(["require", "createRequire", "eval", "importScripts", "getBuiltinModule", "_load", "mainModule", "binding", "dlopen", "Function", "constructor"]);
+const REFLECT = new Set(["get", "apply", "construct", "getOwnPropertyDescriptor"]);
 const WORDS = new Set(["require", "createRequire", "eval", "importScripts", "getBuiltinModule", "_load", "mainModule", "dlopen"]);
 
 const literal = (n: Node | undefined): string | undefined => (n !== undefined && (isStringLiteral(n) || isNoSubstitutionTemplateLiteral(n)) ? n.text : undefined);
@@ -26,6 +29,15 @@ function callSighting(n: CallExpression, accounted: Set<Node>): Sighting | undef
   const arg = n.arguments.length === 1 ? n.arguments[0] : undefined;
   const spec = literal(arg);
   return spec !== undefined ? { static: spec } : { word: isImport ? "import(...)" : "require(...)" };
+}
+
+/** The forms the gate claims to refuse besides imports: computed access on a global, `Function`, `process.binding`, `Reflect.get`, a loader name as a string. */
+function forms(n: Node, out: Sighting[]): void {
+  if (isElementAccessExpression(n) && isIdentifier(n.expression) && GLOBALS.has(n.expression.text)) out.push({ word: `computed access on ${n.expression.text}` });
+  else if ((isCallExpression(n) || isNewExpression(n)) && isIdentifier(n.expression) && n.expression.text === "Function") out.push({ word: "Function(" });
+  else if (isPropertyAccessExpression(n) && n.name.text === "binding" && isIdentifier(n.expression) && n.expression.text === "process") out.push({ word: "process.binding" });
+  else if (isPropertyAccessExpression(n) && isIdentifier(n.expression) && n.expression.text === "Reflect" && REFLECT.has(n.name.text)) out.push({ word: `Reflect.${n.name.text}` });
+  else if ((isStringLiteral(n) || isNoSubstitutionTemplateLiteral(n)) && n.parent !== undefined && !isImportDeclaration(n.parent) && !isExportDeclaration(n.parent) && !isCallExpression(n.parent) && LOADER_STRINGS.has(n.text)) out.push({ word: `the string ${n.text}` });
 }
 
 /** The loader forms of one parsed file, by the compiler's reading. */
@@ -49,6 +61,7 @@ export function sightingsOf(root: Node): Sighting[] {
       if (s !== undefined) out.push(s);
     }
   }
+  for (const n of nodes) forms(n, out);
   for (const n of nodes) {
     if (!isIdentifier(n) || accounted.has(n)) continue;
     if (WORDS.has(n.text)) out.push({ word: n.text });

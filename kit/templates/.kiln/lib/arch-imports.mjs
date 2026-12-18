@@ -12,7 +12,7 @@
 // Node built-ins only. It reads text and never runs it.
 
 import { analyzePhp } from "./arch-php.mjs";
-import { SPAN_WORDS, tokenize } from "./arch-tokens.mjs";
+import { REGEX_AFTER_KEYWORD, SPAN_WORDS, tokenize } from "./arch-tokens.mjs";
 
 export function decodeJsString(raw) {
   let out = "";
@@ -59,9 +59,24 @@ export const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self",
 const isP = (t, v) => t !== undefined && t.t === "p" && t.v === v;
 const isStatic = (t) => t !== undefined && t.t === "s" && t.q !== undefined;
 
-function analyzeTokens(tokens, edges, unchecked, lenient = false) {
-  const edge = (tok) => edges.push({ specifier: cleanSpecifier(tok.v), line: tok.line });
-  const bad = (tok, why) => unchecked.push(`line ${tok.line}: ${why}`);
+const LOADER_WORDS = new Set([...SPAN_WORDS, ...LOADER_STRINGS]);
+const REFLECT_READS = new Set(["get", "apply", "construct", "getOwnPropertyDescriptor"]);
+const SENTENCE = new Set([..."\u002c;:?!"]);
+const CODE_KEYWORDS = new Set([...REGEX_AFTER_KEYWORD, "await", "yield", "export", "import", "of", "as"]);
+
+/**
+ * `span` is true for text that was read out of a string, comment, regex or template: the same rules apply, except that a bare
+ * word in what looks like prose (`this will require a restart`) is left alone unless code context shows (a punctuation mark
+ * next to it), an `import` or `export` statement is only refused when it is cut off at the end (`import x from `), and an
+ * identifier written with an escape is refused only when it spells a loader name.
+ */
+function analyzeTokens(tokens, edges, unchecked, span = false, base = 1) {
+  const edge = (tok) => edges.push({ specifier: cleanSpecifier(tok.v), line: tok.line + base - 1 });
+  const bad = (tok, why) => unchecked.push(`line ${tok.line + base - 1}: ${why}`);
+  // A bare loader word in a span is prose only when it sits between plain words: a misread quote can split `f["constructor"]`
+  // into pieces, so a neighbour that is punctuation (other than `, ; : ? !`), a string or a keyword means code.
+  const word = (t) => t === undefined || t.t === "n" || (t.t === "id" && !CODE_KEYWORDS.has(t.v));
+  const codeLike = (k) => !(word(tokens[k - 1]) && (word(tokens[k + 1]) || (tokens[k + 1]?.t === "p" && SENTENCE.has(tokens[k + 1].v))));
 
   const parseFrom = (k, keyword) => {
     let depth = 0;
@@ -69,14 +84,15 @@ function analyzeTokens(tokens, edges, unchecked, lenient = false) {
       const t = tokens[j];
       if (t.t === "p" && (t.v === "{" || t.v === "(")) depth++;
       else if (t.t === "p" && (t.v === "}" || t.v === ")")) depth--;
-      else if (t.t === "p" && t.v === ";" && depth <= 0) return keyword === "import" && !lenient ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
+      else if (t.t === "p" && t.v === ";" && depth <= 0) return keyword === "import" && !span ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
       else if (depth <= 0 && t.t === "p" && t.v === "=" && keyword === "import") return undefined; // import a = require("x")
       else if (t.t === "id" && (t.v === "import" || t.v === "export") && !isP(tokens[j - 1], ".")) break; // the next statement: each token is read by one scan only, so the time stays linear
       else if (depth <= 0 && t.t === "id" && t.v === "from" && tokens[j + 1]?.t === "s") {
         return isStatic(tokens[j + 1]) ? edge(tokens[j + 1]) : bad(tokens[j + 1], "an import source the check cannot read");
       } else if (depth <= 0 && t.t === "id" && t.v === "from" && tokens[j + 1]?.t === "tpl") return bad(tokens[j + 1], "an import source built from a template");
     }
-    return keyword === "import" && !lenient ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
+    if (span) return tokens[tokens.length - 1]?.v === "from" ? bad(tokens[k], `${keyword} ... from at the end of the text, the source follows it`) : undefined;
+    return keyword === "import" ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
   };
 
   const importWord = (k) => {
@@ -103,12 +119,12 @@ function analyzeTokens(tokens, edges, unchecked, lenient = false) {
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.t === "s") {
-      if (!lenient && LOADER_STRINGS.has(decodeJsString(t.v))) bad(t, "a string that names a module loader");
+      if (LOADER_STRINGS.has(decodeJsString(t.v))) bad(t, "a string that names a module loader");
       continue;
     }
     if (t.t !== "id") continue;
     if (t.esc) {
-      bad(t, "an identifier written with an escape (\\u)");
+      if (!span || LOADER_WORDS.has(decodeJsString(t.v))) bad(t, "an identifier written with an escape (\\u)");
       continue;
     }
     const member = isP(tokens[k - 1], ".") || isP(tokens[k - 1], "?.");
@@ -116,12 +132,15 @@ function analyzeTokens(tokens, edges, unchecked, lenient = false) {
     else if (t.v === "export") parseFrom(k, "export");
     else if (t.v === "require") {
       if (!member && isP(tokens[k + 1], "(") && isStatic(tokens[k + 2]) && isP(tokens[k + 3], ")")) edge(tokens[k + 2]);
-      else if (!lenient || isP(tokens[k + 1], "(")) bad(t, "require used other than require(\"literal\")");
-    } else if (LOADER_IDS.has(t.v)) bad(t, `a loader the check cannot follow (${t.v})`);
+      else if (!span || isP(tokens[k + 1], "(") || codeLike(k)) bad(t, "require used other than require(\"literal\")");
+    } else if (LOADER_IDS.has(t.v)) {
+      if (!span || codeLike(k)) bad(t, `a loader the check cannot follow (${t.v})`);
+    }
     else if (t.v === "Function" && (isP(tokens[k + 1], "(") || tokens[k - 1]?.v === "new")) bad(t, "the Function constructor");
     else if (t.v === "binding" && member && tokens[k - 2]?.v === "process") bad(t, "process.binding");
     else if (GLOBAL_OBJECTS.has(t.v) && (isP(tokens[k + 1], "[") || (isP(tokens[k + 1], "?.") && isP(tokens[k + 2], "[")))) bad(t, `computed access on ${t.v}`);
-    else if (t.v === "constructor") constructorWord(k, member);
+    else if (t.v === "Reflect" && !member && isP(tokens[k + 1], ".") && REFLECT_READS.has(tokens[k + 2]?.v)) bad(t, `Reflect.${tokens[k + 2].v} can read a loader by a built name`);
+    else if (t.v === "constructor" && (!span || member || (codeLike(k) && !isP(tokens[k + 1], "(")))) constructorWord(k, member);
   }
 }
 
@@ -132,25 +151,48 @@ function analyzeTokens(tokens, edges, unchecked, lenient = false) {
  */
 export const JSX_FILE = /\.(jsx|tsx|js)$/i;
 
-const hasLoaderWord = (s) => SPAN_WORDS.some((w) => s.includes(w));
+/** How many levels of string-in-comment-in-regex are read as code again; text nested deeper is unchecked. */
+export const MAX_SPAN_DEPTH = 6;
+const MAX_REASONS = 20;
 
-// In a file that can hold JSX, text such as `don't ... can't` or `http://x` can be read as a string or a comment and so hide
-// code (`{require("x")}`). A loader word inside any string, comment, regex or template is therefore looked at as code, and
-// what it does there that is not a plain import makes the file unchecked.
+/**
+ * B1 of the review of PR #89. In a file that can hold JSX, `don't`, `http://x` and `a </b>'/.test(x)` are read as strings,
+ * comments or regexes although they are text, so code after them can hide. Whatever the reading, hidden code is inside SOME
+ * opaque span of it, so EVERY span (string, comment, regex, template text) is read as code again with the same rules, then
+ * its own spans, down to MAX_SPAN_DEPTH. Each level covers each character once, so the time is linear. No word list decides
+ * whether a span is looked at (L62). The tokenizer never gives up here (`recover`), because everything it skipped is a span
+ * or is read as code.
+ */
+function readJsx(text, depth, base, out) {
+  const { tokens, opaque } = tokenize(text, { recover: true });
+  const found = [];
+  const why = [];
+  analyzeTokens(tokens, found, why, depth > 0, base);
+  out.edges.push(...found);
+  const note = depth > 0 ? ` (read inside a string, comment, regex or template, in a file that can hold JSX)` : "";
+  for (const w of why) if (out.unchecked.length < MAX_REASONS) out.unchecked.push(w + note);
+  if (opaque.some((o) => o.end > o.start) && depth >= MAX_SPAN_DEPTH) {
+    out.unchecked.push(`strings, comments or regexes nested more than ${MAX_SPAN_DEPTH} levels deep in a file that can hold JSX`);
+    return;
+  }
+  for (const o of opaque) if (o.end > o.start) readJsx(text.slice(o.start, o.end), depth + 1, base + o.line - 1, out);
+}
+
 function analyzeScript(path, text) {
+  if (JSX_FILE.test(path)) {
+    const out = { edges: [], unchecked: [] };
+    readJsx(text, 0, 1, out);
+    return out;
+  }
   const { tokens, opaque, problems } = tokenize(text);
   const edges = [];
   const unchecked = problems.map((p) => `cannot read the file: ${p}`);
   analyzeTokens(tokens, edges, unchecked);
-  const jsx = JSX_FILE.test(path);
   for (const o of opaque) {
-    const body = text.slice(o.start, o.end);
-    if (o.kind !== "comment" && !(jsx && hasLoaderWord(body))) continue;
+    if (o.kind !== "comment") continue;
     const found = [];
-    const why = [];
-    analyzeTokens(tokenize(body).tokens, found, why, true);
-    for (const e of found) edges.push({ specifier: e.specifier, line: o.line + e.line - 1 });
-    if (jsx) for (const w of why) unchecked.push(`${w} (inside a ${o.kind}, in a file that can hold JSX)`);
+    analyzeTokens(tokenize(text.slice(o.start, o.end), { recover: true }).tokens, found, [], true, o.line);
+    edges.push(...found);
   }
   return { edges, unchecked };
 }
