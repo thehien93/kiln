@@ -115,26 +115,36 @@ function checkFile(root, file, applicable) {
 }
 
 /**
- * Violations of `parsed` (from parseRules) in the tree at `root`. This is a gate and it fails closed: a symlink, a
- * special file, a file of a kind it cannot read (any extension that is neither a script nor a known inert type) and a
- * file it cannot parse are each a violation named "(unchecked)", never a pass.
+ * Violations of `parsed` (from parseRules) in the tree at `root`. This is a gate and it fails closed:
+ * - every symlink or special file outside the excludes is a violation named "(unchecked)", whatever its path, because
+ *   a link can bring a directory that a rule covers under another name;
+ * - a file of a kind it cannot read (any extension that is neither a script nor a known inert type) under a rule's
+ *   `from`, and a file it cannot parse, are each "(unchecked)";
+ * - a rule whose `from` matches no file at all is "(no-files)": a rule that checks nothing is a typo or a moved
+ *   directory, and a person must see that instead of a pass.
  */
 export function checkArch(root, parsed) {
   const violations = [];
+  const matched = new Set();
   let scanned = 0;
   for (const { rel: file, kind } of walk(root, "", parsed.exclude)) {
     const applicable = parsed.rules.filter((r) => r.from.test(file) || (kind === "symlink" && r.from.test(`${file}/x`)));
-    if (applicable.length === 0) continue;
+    for (const r of applicable) matched.add(r.name);
     if (kind !== "file") violations.push(unchecked(file, `a ${kind} is never followed, so what it points at is not checked`));
+    else if (applicable.length === 0) continue;
     else if (SCRIPT_EXT.test(file)) {
       scanned += 1;
       violations.push(...checkFile(root, file, applicable));
     } else if (!INERT_EXT.test(file)) violations.push(unchecked(file, "a file type the check cannot read (add it to exclude if it cannot import code)"));
+  }
+  for (const r of parsed.rules) {
+    if (!matched.has(r.name)) violations.push({ rule: "(no-files)", file: r.name, line: 0, specifier: "", message: `rule "${r.name}": its "from" glob matches no file, so it checks nothing (fix the glob or remove the rule)` });
   }
   return { violations, scanned };
 }
 
 export function formatViolation(v) {
   const why = v.message === "" ? "" : ` (${v.message})`;
+  if (v.rule === "(no-files)") return `${v.message}`;
   return v.rule === "(unchecked)" ? `${v.file}: unchecked${why}` : `${v.file}:${v.line}: ${v.rule}: imports "${v.specifier}"${why}`;
 }

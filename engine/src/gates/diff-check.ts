@@ -1,9 +1,11 @@
-import { runGit } from "../git/index.ts";
+import { GitError, readFileAt, runGit } from "../git/index.ts";
 import { assertSha } from "../git/validate.ts";
 import { ATTR_SOURCE, DIFF_PINS } from "../git/read.ts";
 import { parsePatch } from "./patch-parse.ts";
 import type { PatchLine } from "./patch-parse.ts";
-import { FOCUS_PATTERNS, SKIP_PATTERNS, SUPPRESSION_PATTERNS, TEST_DECLARATION, isTestPath } from "./patterns.ts";
+import {
+  FOCUS_RULES, OBSCURED_RULES, SKIP_RULES, SUPPRESSION_RULES, TEST_DECLARATION, declaresTests, isTestPath,
+} from "./patterns.ts";
 import type { DiffFactKind } from "./patterns.ts";
 
 /** One thing the diff did that weakens the checks. `line` is null when no single line carries it. */
@@ -32,23 +34,106 @@ async function patchLines(gitDir: string, base: string, head: string): Promise<P
 
 const clip = (s: string): string => s.trim().slice(0, MAX_TEXT);
 
-function factsForAdded(l: PatchLine): DiffFact[] {
+function factsForAdded(l: PatchLine, isTest: boolean): DiffFact[] {
   const out: DiffFact[] = [];
   const add = (kind: DiffFactKind): void => {
     out.push({ kind, path: l.path, line: l.line, text: clip(l.text) });
   };
-  if (isTestPath(l.path)) {
-    if (SKIP_PATTERNS.some((re) => re.test(l.text))) add("test_skipped");
-    if (FOCUS_PATTERNS.some((re) => re.test(l.text))) add("test_focused");
+  if (isTest) {
+    if (SKIP_RULES.some((r) => r.re.test(l.text))) add("test_skipped");
+    if (FOCUS_RULES.some((r) => r.re.test(l.text))) add("test_focused");
+    if (OBSCURED_RULES.some((r) => r.re.test(l.text))) add("test_obscured");
   }
-  for (const { kind, re } of SUPPRESSION_PATTERNS) if (re.test(l.text)) add(kind);
+  for (const { kind, re } of SUPPRESSION_RULES) if (re.test(l.text)) add(kind);
+  return out;
+}
+
+const MAX_HEAD_BYTES = 1024 * 1024;
+const MODIFIER_WORD = new RegExp([...SKIP_RULES, ...FOCUS_RULES, ...OBSCURED_RULES].map((r) => r.re.source).join("|"));
+
+/** The head's text of a file, or undefined when it cannot be read (too large, a submodule, a deleted path). */
+async function headText(gitDir: string, head: string, path: string): Promise<string | undefined> {
+  try {
+    return (await readFileAt(gitDir, head, path, { maxBytes: MAX_HEAD_BYTES })).toString("utf8");
+  } catch (e) {
+    if (e instanceof GitError) return undefined;
+    throw e;
+  }
+}
+
+/** Opens a region that hides the lines after it: a block comment, `=begin`, or an odd number of triple quotes. */
+function opener(text: string): "block" | "begin" | "triple" | undefined {
+  const open = text.lastIndexOf("/*");
+  if (open !== -1 && text.indexOf("*/", open + 2) === -1) return "block";
+  if (/^=begin\b/.test(text)) return "begin";
+  if ((text.match(/"""|\'\'\'/g) ?? []).length % 2 === 1) return "triple";
+  return undefined;
+}
+
+function closes(kind: "block" | "begin" | "triple", line: string): boolean {
+  if (kind === "block") return line.includes("*/");
+  if (kind === "begin") return /^=end\b/.test(line);
+  return /"""|\'\'\'/.test(line);
+}
+
+/**
+ * Test declarations that an added line comments out. The head text is read when it can be (a precise answer: a region
+ * that an added opener starts and that contains a declaration). When it cannot be read, an added opener that does not
+ * close on its own line is reported alone: over-reporting, because nothing can be proven.
+ */
+function hiddenTests(added: readonly PatchLine[], text: string | undefined): DiffFact[] {
+  const out: DiffFact[] = [];
+  const lines = text?.split("\n");
+  for (const l of added) {
+    const kind = opener(l.text);
+    if (kind === undefined) continue;
+    const fact = (detail: string): DiffFact => ({ kind: "tests_commented_out", path: l.path, line: l.line, text: detail });
+    if (lines === undefined) {
+      out.push(fact(`a ${kind} comment opens here and the file could not be read: ${clip(l.text)}`));
+      continue;
+    }
+    const inline = l.text.slice(l.text.lastIndexOf("/*") + 2);
+    if (kind === "block" && TEST_DECLARATION.test(inline)) {
+      out.push(fact(`a block comment that starts here contains a test declaration on the same line`));
+      continue;
+    }
+    for (let i = l.line; i < lines.length; i++) {
+      const line = lines[i] as string;
+      if (TEST_DECLARATION.test(line)) {
+        out.push(fact(`a ${kind} comment that starts here contains a test declaration at line ${i + 1}`));
+        break;
+      }
+      if (closes(kind, line)) break;
+    }
+  }
+  return out;
+}
+
+/** Added lines of one path: modifier and suppression facts, and tests commented out by a new region. */
+async function factsForPath(gitDir: string, head: string, path: string, added: readonly PatchLine[]): Promise<DiffFact[]> {
+  let isTest = isTestPath(path);
+  let text: string | undefined;
+  const needsText = !isTest ? added.some((l) => MODIFIER_WORD.test(l.text)) : false;
+  const hasOpener = added.some((l) => opener(l.text) !== undefined);
+  if (needsText || hasOpener) text = await headText(gitDir, head, path);
+  if (!isTest && needsText) isTest = text === undefined || declaresTests(text);
+  const out = added.flatMap((l) => factsForAdded(l, isTest));
+  if (isTest || (text !== undefined && declaresTests(text))) out.push(...hiddenTests(added, text));
+  return out;
+}
+
+async function addedFacts(gitDir: string, head: string, added: readonly PatchLine[]): Promise<DiffFact[]> {
+  const byPath = new Map<string, PatchLine[]>();
+  for (const l of added) byPath.set(l.path, [...(byPath.get(l.path) ?? []), l]);
+  const out: DiffFact[] = [];
+  for (const [path, lines] of byPath) out.push(...(await factsForPath(gitDir, head, path, lines)));
   return out;
 }
 
 function testsRemoved(lines: readonly PatchLine[], deleted: ReadonlySet<string>): DiffFact[] {
   const byPath = new Map<string, { removed: PatchLine[]; added: number }>();
   for (const l of lines) {
-    if (!isTestPath(l.path) || deleted.has(l.path) || !TEST_DECLARATION.test(l.text)) continue;
+    if (deleted.has(l.path) || !TEST_DECLARATION.test(l.text)) continue;
     const entry = byPath.get(l.path) ?? { removed: [], added: 0 };
     if (l.side === "removed") entry.removed.push(l);
     else entry.added += 1;
@@ -81,7 +166,7 @@ export async function diffCheck(gitDir: string, base: string, head: string): Pro
   const facts: DiffFact[] = [
     ...deleted.filter(isTestPath).map((path): DiffFact => ({ kind: "test_deleted", path, line: null, text: "" })),
     ...testsRemoved(lines, deletedSet),
-    ...lines.filter((l) => l.side === "added").flatMap(factsForAdded),
+    ...(await addedFacts(gitDir, head, lines.filter((l) => l.side === "added"))),
   ];
   return { facts: facts.slice(0, MAX_FACTS), truncated: facts.length > MAX_FACTS };
 }

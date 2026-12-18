@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { analyzeSource, cleanSpecifier } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
+import { GLOBAL_OBJECTS, LOADER_IDS, LOADER_STRINGS, META_ALLOWED, analyzeSource, cleanSpecifier } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
+import { PHP_CODE_RUNNERS, PHP_LOADERS } from "../../../kit/templates/.kiln/lib/arch-php.mjs";
+import { REGEX_AFTER_KEYWORD } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { checkArch, parseRules } from "../../../kit/templates/.kiln/lib/arch-check.mjs";
 import { installKit, write } from "./helpers.ts";
 
@@ -52,6 +54,11 @@ const FOUND: [name: string, path: string, text: string][] = [
   ["php use function", "a.php", "<?php\nuse function App\\Bad\\f;"],
   ["php use const", "a.php", "<?php\nuse const App\\Bad\\C;"],
   ["php comma list", "a.php", "<?php\nuse A\\Ok, App\\Bad\\X;"],
+  ["php namespace-relative name", "a.php", "<?php\nnamespace App;\n$x = new Bad\\X();"],
+  ["php alias-relative name", "a.php", "<?php\nuse App as A;\n$x = new A\\Bad\\X();"],
+  ["php class name in a single-quoted string", "a.php", "<?php\n$c = 'App\\\\Bad\\\\X';"],
+  ["php class name in a double-quoted string", "a.php", '<?php\n$c = "App\\\\Bad\\\\X";'],
+  ["php namespace braces", "a.php", "<?php\nnamespace App { $x = new Bad\\X(); }"],
   ["php fully qualified name in a comment", "a.php", "<?php\n// \\App\\Bad\\X is not allowed here\n"],
   ["php fully qualified name", "a.php", "<?php\n$x = new \\App\\Bad\\X();"],
 ];
@@ -66,6 +73,32 @@ test("every form that names a forbidden module is reported as an edge", () => {
 
 /** Loader forms that cannot be followed. The file must be unchecked (a gate fails closed), with or without an edge. */
 const UNCHECKED: [name: string, path: string, text: string][] = [
+  ["escaped require", "a.js", `r\\u0065quire("${BAD}");`],
+  ["escaped eval", "a.js", `ev\\u0061l("x");`],
+  ["escaped createRequire", "a.mjs", `create\\u0052equire(import.meta.url)("${BAD}");`],
+  ["braced escape in an identifier", "a.js", `r\\u{65}quire("${BAD}");`],
+  ["import.meta.glob", "a.ts", `const m = import.meta.glob("${BAD}/*.ts");`],
+  ["import.meta.glob eager", "a.ts", `import.meta.glob("${BAD}/*.ts", { eager: true });`],
+  ["import.meta as a value", "a.ts", "const m = import.meta; m.resolve('x');"],
+  ["import.meta computed", "a.ts", `import.meta["resolve"]("${BAD}");`],
+  ["importScripts", "a.js", `importScripts("${BAD}.js");`],
+  ["process.binding", "a.js", `process.binding("fs");`],
+  ["process.getBuiltinModule", "a.js", `process.getBuiltinModule("fs");`],
+  ["process.dlopen", "a.js", "process.dlopen(m, f);"],
+  ["window computed access", "a.js", "window[name]('x');"],
+  ["self computed access", "a.js", "self['x']();"],
+  ["global computed access", "a.js", "global[a + b]('x');"],
+  ["globalThis built name", "a.js", `globalThis["req" + "uire"]("${BAD}");`],
+  ["module computed", "a.js", `module["req" + "uire"]("${BAD}");`],
+  ["a string that names a loader", "a.js", `const k = "require";`],
+  ["unterminated block comment", "a.ts", "/* never closed\nexport const a = 1;"],
+  ["unterminated string", "a.ts", `const s = "oops;\nimport x from "${BAD}";`],
+  ["unterminated template", "a.ts", "const s = `oops;\nexport const a = 1;"],
+  ["backslash outside a string", "a.ts", "const a = \\;"],
+  ["a member named import", "a.ts", `db.import("${BAD}");`],
+  ["require as a member", "a.js", `loader.require("${BAD}");`],
+  ["require as a value", "a.js", "const f = typeof require;"],
+  ["Function as a constructor call", "a.js", `Function("return 1")();`],
   ["require parenthesised", "a.js", `(require)("${BAD}");`],
   ["require alias", "a.js", `const r = require; r("${BAD}");`],
   ["module.require", "a.js", `module.require("${BAD}");`],
@@ -93,7 +126,6 @@ const UNCHECKED: [name: string, path: string, text: string][] = [
   ["require with cast", "a.ts", `require(<string>"${BAD}")`],
   ["module constructor load", "a.js", `module.constructor._load("${BAD}")`],
   ["php require of a computed path", "a.php", `<?php\nrequire_once __DIR__ . "/${BAD}.php";`],
-  ["import( inside a comment (token, wherever it is)", "a.ts", "// import(name) is how the loader works\nexport const a = 1;"],
   ["import statement with a non-literal source", "a.ts", "import x from someVariable;"],
   ["import of a template with a substitution", "a.ts", "import x from `../bad/${y}`;"],
   ["php include of a variable", "a.php", "<?php\ninclude $path;"],
@@ -109,7 +141,7 @@ test("every loader form that cannot be followed makes the file unchecked", () =>
 
 test("the exact static forms alone are not unchecked", () => {
   for (const [path, text] of [
-    ["a.ts", `import x from "./a";\nimport "./b";\nexport * from "./c";\nconst d = require("./d");\nconst e = await import("./e");\nimport f = require("./f");\nconsole.log(import.meta.url);\n`],
+    ["a.ts", `import x from "./a";\nimport "./b";\nexport * from "./c";\nconst d = require("./d");\nconst e = await import("./e");\nimport f = require("./f");\nconsole.log(import.meta.url, import.meta.dirname, import.meta.filename, import.meta.env.MODE);\nconst fn: Function = f;\nconst o = { constructor: 1 };\n// require is mentioned in a comment\n`],
     ["a.php", "<?php\nuse A\\B;\nuse function A\\f;\n$g = function () use ($x) { return $x; };\n"],
   ] as const) assert.deepEqual(analyzeSource(path, text).unchecked, [], path);
 });
@@ -133,7 +165,7 @@ test("L2: a symlink under a rule's `from` is an explicit unchecked violation", (
     mkdirSync(join(p.root, "src2"), { recursive: true });
     symlinkSync(join(p.root, "real"), join(p.root, "src2", "domain"));
     const dir = checkArch(p.root, parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: "src2/domain/**", forbid: "x" }] }))).violations;
-    assert.deepEqual(dir.map((x) => `${x.rule} ${x.file}`), ["(unchecked) src2/domain"]);
+    assert.deepEqual(dir.map((x) => `${x.rule} ${x.file}`), ["(unchecked) src/domain/link.ts", "(unchecked) src2/domain"]);
   } finally {
     p.cleanup();
   }
@@ -167,4 +199,105 @@ test("a violation found only through an escaped, queried or backslash specifier 
   } finally {
     p.cleanup();
   }
+});
+
+test("B2: a symlink anywhere in the tree is reported, also one that hides a covered directory behind another name", () => {
+  const p = installKit();
+  try {
+    write(p, "lib/domain/a.ts", `import x from "${BAD}";\n`);
+    symlinkSync(join(p.root, "lib"), join(p.root, "src"));
+    write(p, "src2/domain/ok.ts", "export const a = 1;\n");
+    const v = checkArch(p.root, parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: "src2/domain/**", forbid: "x" }] }))).violations;
+    assert.deepEqual(v.map((x) => `${x.rule} ${x.file}`), ["(unchecked) src"], "src -> lib is outside every rule's from and still reported");
+  } finally {
+    p.cleanup();
+  }
+});
+
+test("B2: a rule whose from matches no file is an explicit (no-files) result, not a pass", () => {
+  const p = installKit();
+  try {
+    write(p, "src/other/a.ts", "export const a = 1;\n");
+    const v = checkArch(p.root, parseRules(JSON.stringify(RULES))).violations;
+    assert.deepEqual(v.map((x) => `${x.rule} ${x.file}`), ["(no-files) no-bad"]);
+    assert.match(v[0]?.message ?? "", /matches no file/);
+  } finally {
+    p.cleanup();
+  }
+});
+
+/** Best of three runs, in ms, so one scheduler stall does not decide. */
+function best(fn: () => void): number {
+  let min = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const t = process.hrtime.bigint();
+    fn();
+    min = Math.min(min, Number(process.hrtime.bigint() - t) / 1e6);
+  }
+  return min;
+}
+
+const SMALL = 20_000;
+const LARGE = 160_000; // 8 times more: linear time grows about 8 times, quadratic 64 times, exponential never ends
+
+/** B3: growth between two sizes, not a wall-clock limit (issue #98): a linear scan stays well below the quadratic ratio. */
+const SHAPES: [name: string, path: string, make: (n: number) => string][] = [
+  ["spaces after import", "a.ts", (n) => `import${" ".repeat(n)}`],
+  ["spaces before from", "a.ts", (n) => `import x${" ".repeat(n)}from`],
+  ["newlines after import", "a.ts", (n) => `import${"\n".repeat(n)}`],
+  ["unclosed block comments", "a.ts", (n) => "/*".repeat(n)],
+  ["line comments", "a.ts", (n) => "// import x from 'a'\n".repeat(n / 20)],
+  ["many imports", "a.ts", (n) => 'import x from "./a";\n'.repeat(n / 20)],
+  ["many requires", "a.js", (n) => 'require("./a");\n'.repeat(n / 15)],
+  ["unclosed single quotes", "a.ts", (n) => "import '".repeat(n / 8)],
+  ["unclosed double quotes", "a.ts", (n) => 'import "'.repeat(n / 8)],
+  ["unclosed braces", "a.ts", (n) => "import {".repeat(n / 8)],
+  ["unclosed template substitutions", "a.ts", (n) => "`${".repeat(n / 3)],
+  ["many exports without from", "a.ts", (n) => "export const a = 1\n".repeat(n / 19)],
+  ["slashes", "a.ts", (n) => "/".repeat(n)],
+  ["php spaces", "a.php", (n) => `<?php use${" ".repeat(n)}`],
+  ["php many uses", "a.php", (n) => `<?php\n${"use A\\B;\n".repeat(n / 9)}`],
+  ["php unclosed group", "a.php", (n) => `<?php use A\\{${"B, ".repeat(n / 3)}`],
+  ["php names", "a.php", (n) => `<?php ${"A\\".repeat(n / 2)}`],
+];
+
+for (const [name, path, make] of SHAPES) {
+  test(`B3: time grows about linearly with input size: ${name}`, () => {
+    analyzeSource(path, make(2_000)); // warm up the JIT, so the small run is not the one that pays for it
+    const small = make(SMALL);
+    const large = make(LARGE);
+    const ratio = best(() => analyzeSource(path, large)) / Math.max(best(() => analyzeSource(path, small)), 0.5);
+    assert.ok(ratio < 30, `8x the input took ${ratio.toFixed(1)}x the time`);
+  });
+}
+
+/** L43: every entry of every list in the loader check is proven by its own row, generated from the exported list. */
+test("L43: every loader identifier, loader string and global object of the lists makes the file unchecked on its own", () => {
+  for (const id of LOADER_IDS) assert.ok(analyzeSource("a.js", `const v = ${id};`).unchecked.length > 0, `identifier ${id}`);
+  for (const str of LOADER_STRINGS) assert.ok(analyzeSource("a.js", `const k = "${str}";`).unchecked.length > 0, `string ${str}`);
+  for (const g of GLOBAL_OBJECTS) assert.ok(analyzeSource("a.js", `${g}[k];`).unchecked.length > 0, `global ${g}`);
+  for (const g of GLOBAL_OBJECTS) assert.ok(analyzeSource("a.js", `${g}?.[k];`).unchecked.length > 0, `global ${g} optional`);
+});
+
+test("L43: every import.meta member of the allowed list is accepted, and nothing else is", () => {
+  for (const m of META_ALLOWED) assert.deepEqual(analyzeSource("a.js", `const v = import.meta.${m};`).unchecked, [], m);
+  for (const m of ["glob", "resolve", "hot", "main"]) assert.ok(analyzeSource("a.js", `const v = import.meta.${m};`).unchecked.length > 0, m);
+});
+
+test("L43: after each keyword of the list a slash starts a regex literal that can hold a quote", () => {
+  for (const kw of REGEX_AFTER_KEYWORD) {
+    const r = analyzeSource("a.js", `${kw} /'/;\nimport x from "${BAD}";`);
+    assert.deepEqual(r.unchecked, [], kw);
+    assert.ok(r.edges.some((e) => e.specifier === BAD), kw);
+  }
+});
+
+test("L43: every PHP loader and code runner of the lists is read as such", () => {
+  for (const kw of PHP_LOADERS) {
+    assert.ok(analyzeSource("a.php", `<?php\n${kw} $path;`).unchecked.length > 0, `${kw} of a variable`);
+    assert.ok(analyzeSource("a.php", `<?php\n${kw} "${BAD}.php";`).edges.some((e) => e.specifier === `${BAD}.php`), `${kw} of a literal`);
+  }
+  for (const kw of PHP_CODE_RUNNERS) assert.ok(analyzeSource("a.php", `<?php\n${kw}($x);`).unchecked.length > 0, kw);
+  assert.ok(analyzeSource("a.php", "<?php\n$s = <<<EOT\nx\nEOT;\n").unchecked.length > 0, "heredoc");
+  assert.deepEqual(analyzeSource("a.php", "<?php\nclass A { use T, U { a as b; } }\n$f = function () use ($x) {};").unchecked, [], "trait use and closure use");
 });

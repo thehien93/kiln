@@ -100,7 +100,7 @@ test("importsOf reads every static import form and its line", () => {
     'const d = require("a5");', 'const e = await import("a6");',
   ].join("\n");
   assert.deepEqual(importsOf("x.ts", text).sort((l, r) => l.line - r.line), [
-    { specifier: "a1", line: 1 }, { specifier: "a2", line: 2 }, { specifier: "a3", line: 4 },
+    { specifier: "a1", line: 1 }, { specifier: "a2", line: 3 }, { specifier: "a3", line: 4 },
     { specifier: "a4", line: 5 }, { specifier: "a5", line: 6 }, { specifier: "a6", line: 7 },
   ]);
   assert.deepEqual(importsOf("a.php", "<?php\nuse App\\Infra\\Db;\nuse function A\\f as g;\n").map((i) => i.specifier).sort(), ["A\\f", "App\\Infra\\Db"]);
@@ -128,7 +128,7 @@ test("node_modules and unrelated files are not scanned; an oversized applicable 
   write(p, "node_modules/src/domain/a.ts", 'import pg from "pg";\n');
   write(p, "src/other/a.ts", 'import pg from "pg";\n');
   write(p, "real/a.ts", 'import pg from "pg";\n');
-  assert.deepEqual(checkArch(p.root, parseRules(JSON.stringify(RULES))).violations, []);
+  assert.deepEqual(checkArch(p.root, parseRules(JSON.stringify(RULES))).violations.map((v) => v.rule), ["(no-files)", "(no-files)"], "files under node_modules and src/other are not covered, so both rules match nothing");
   write(p, "src2/domain/big.ts", `// ${"x".repeat(2 * 1024 * 1024)}\n`);
   const rules = { version: 1, rules: [{ name: "r", from: "src2/domain/**", forbid: "pg" }] };
   const { violations } = checkArch(p.root, parseRules(JSON.stringify(rules)));
