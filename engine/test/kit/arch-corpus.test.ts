@@ -3,6 +3,7 @@ import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { GLOBAL_OBJECTS, LOADER_IDS, LOADER_STRINGS, META_ALLOWED, analyzeSource, cleanSpecifier } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
+import { tokenize } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { PHP_CODE_RUNNERS, PHP_LOADERS } from "../../../kit/templates/.kiln/lib/arch-php.mjs";
 import { REGEX_AFTER_KEYWORD } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { checkArch, parseRules } from "../../../kit/templates/.kiln/lib/arch-check.mjs";
@@ -271,7 +272,7 @@ for (const [name, path, make] of SHAPES) {
   });
 }
 
-/** L43: the lists are written out here, apart from the source, so removing or renaming an entry fails a test (a list read from the source would change with it). */
+/** L43: the cases are written out here, apart from the source: a case generated from the list would change with it. The test above reads the real lists and fails on an entry without a case. */
 const LISTS = {
   ids: ["createRequire", "eval", "importScripts", "getBuiltinModule", "_load", "mainModule", "dlopen"],
   strings: ["require", "createRequire", "eval", "importScripts", "getBuiltinModule", "_load", "mainModule", "binding", "dlopen", "Function", "constructor"],
@@ -283,14 +284,16 @@ const LISTS = {
 };
 const sorted = (xs: Iterable<string>): string[] => [...xs].sort();
 
-test("L43: the exported lists are exactly the written-out lists", () => {
-  assert.deepEqual(sorted(LOADER_IDS), sorted(LISTS.ids));
-  assert.deepEqual(sorted(LOADER_STRINGS), sorted(LISTS.strings));
-  assert.deepEqual(sorted(GLOBAL_OBJECTS), sorted(LISTS.globals));
-  assert.deepEqual(sorted(META_ALLOWED), sorted(LISTS.meta));
-  assert.deepEqual(sorted(REGEX_AFTER_KEYWORD), sorted(LISTS.regexKeywords));
-  assert.deepEqual(sorted(PHP_LOADERS), sorted(LISTS.phpLoaders));
-  assert.deepEqual(sorted(PHP_CODE_RUNNERS), sorted(LISTS.phpRunners));
+test("L43: every entry of every exported list has a case below (the test reads the lists themselves)", () => {
+  const cases: [string, Iterable<string>, readonly string[]][] = [
+    ["LOADER_IDS", LOADER_IDS, LISTS.ids], ["LOADER_STRINGS", LOADER_STRINGS, LISTS.strings], ["GLOBAL_OBJECTS", GLOBAL_OBJECTS, LISTS.globals],
+    ["META_ALLOWED", META_ALLOWED, LISTS.meta], ["REGEX_AFTER_KEYWORD", REGEX_AFTER_KEYWORD, LISTS.regexKeywords],
+    ["PHP_LOADERS", PHP_LOADERS, LISTS.phpLoaders], ["PHP_CODE_RUNNERS", PHP_CODE_RUNNERS, LISTS.phpRunners],
+  ];
+  for (const [name, list, written] of cases) {
+    assert.deepEqual([...list].filter((e) => !written.includes(e)), [], `${name}: an entry has no case`);
+    assert.deepEqual(written.filter((e) => ![...list].includes(e)), [], `${name}: a case names an entry that is not in the list`);
+  }
 });
 
 test("L43: every loader identifier, loader string and global object makes the file unchecked on its own", () => {
@@ -324,4 +327,18 @@ test("L43: every PHP loader and code runner of the lists is read as such", () =>
   for (const kw of LISTS.phpRunners) assert.ok(analyzeSource("a.php", `<?php\n${kw}($x);`).unchecked.length > 0, kw);
   assert.ok(analyzeSource("a.php", "<?php\n$s = <<<EOT\nx\nEOT;\n").unchecked.length > 0, "heredoc");
   assert.deepEqual(analyzeSource("a.php", "<?php\nclass A { use T, U { a as b; } }\n$f = function () use ($x) {};").unchecked, [], "trait use and closure use");
+});
+
+test("the tokenizer (own corpus, L47): templates, nested substitutions, regex or division, postfix operators and escapes", () => {
+  const kinds = (text: string): string => tokenize(text).tokens.map((t) => `${t.t}:${t.v}`).join(" ");
+  assert.equal(kinds("`a${b + `c${d}`}e` + 1"), "tpl:a id:b p:+ tpl:c id:d p:+ n:1");
+  assert.deepEqual(tokenize("a / b / c").tokens.map((t) => t.t), ["id", "p", "id", "p", "id"], "division after an identifier");
+  assert.deepEqual(tokenize("x = /a\\/b[/]/g").tokens.map((t) => t.t), ["id", "p", "re"], "regex with an escaped slash and a class");
+  assert.deepEqual(tokenize("i++ / 2").tokens.map((t) => t.t), ["id", "p", "p", "p", "n"], "division after a postfix operator");
+  assert.deepEqual(tokenize("return /x/").tokens.map((t) => t.t), ["id", "re"], "regex after return");
+  assert.equal(tokenize("a?.b").tokens[1]?.v, "?.");
+  assert.equal(tokenize("a ?.5 : 1").tokens[1]?.v, "?", "?.5 is a conditional");
+  assert.equal(tokenize("r\\u0065quire").tokens[0]?.esc, true);
+  assert.equal(tokenize('"a\\"b"').tokens.length, 1, "an escaped quote does not end the string");
+  assert.ok(tokenize("'a\nb'").problems.length > 0, "a raw newline ends a string and is a problem");
 });
