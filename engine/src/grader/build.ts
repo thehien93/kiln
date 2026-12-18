@@ -75,19 +75,23 @@ const MERGE_EXCEPTION_GLOB = "pnpm-workspace.yaml";
 
 /**
  * Unicode form (L41): a name in NFC and the same name in NFD are one file on some filesystems (macOS), so a path is
- * guarded when it matches in its raw form, its NFC form or its NFD form. The set holds every glob in all three
- * forms, and `guardedBy` tries every form of the path: a glob or a name in either form is caught.
+ * guarded when it matches in its raw form, its NFC form or its NFD form.
+ * Both sides need all forms, not only one: the glob matcher counts code points, so `?` and `[..]` see `\u00e9`
+ * as one character in NFC and `e` + `\u0301` as two in NFD. `caf?` matches only the NFC path, `cafe?` only the
+ * NFD path, `caf[e\u0301]` only an NFC path through the glob's NFC form, and `caf[\u00e9]?` only an NFD path
+ * through the glob's NFD form. Each form is pinned by a test in grader.test.ts.
  */
-const forms = (s: string): string[] => [s, s.normalize("NFC"), s.normalize("NFD")];
+const pathForms = (p: string): string[] => [p, p.normalize("NFC"), p.normalize("NFD")];
+const globForms = (g: string): string[] => [g, g.normalize("NFC"), g.normalize("NFD")];
 
 function compileUnicodeForms(globs: readonly string[]): GlobSet {
-  return compileGlobSet([...new Set(globs.flatMap(forms))]);
+  return compileGlobSet([...new Set(globs.flatMap(globForms))]);
 }
 
 /** A path the glob matcher refuses (a backslash, `~`, `..`) is never read as unguarded. */
 function guardedBy(set: GlobSet, path: string): string | undefined {
   try {
-    for (const form of forms(path)) {
+    for (const form of pathForms(path)) {
       const hit = matchGuardrail(set, form);
       if (hit !== undefined) return hit;
     }
