@@ -2,6 +2,7 @@ import type { Task, VerifyResult } from "../contract/index.ts";
 import { taskText } from "./brief-render.ts";
 import { DEFAULT_BUDGET_TOKENS } from "./brief.ts";
 import type { BriefError } from "./brief.ts";
+import { diffProblem } from "./diff-lines.ts";
 import { ContextError } from "./errors.ts";
 import { clip, fence, sanitize } from "./fence.ts";
 import { LIMITS, condenseVerify, safePointer } from "./sections.ts";
@@ -47,15 +48,10 @@ export type EvalBriefResult = { ok: true; text: string; report: EvalBriefReport 
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const SHA = /^[0-9a-f]{40,64}$/;
-const EVIDENCE_NAME = /^[a-z][a-z0-9._-]{0,60}$/;
+const EVIDENCE_NAME = /^[a-z][a-z0-9._-]{0,30}$/;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_EVIDENCE_ENTRIES = 20;
 const MAX_EVIDENCE_TEXT_BYTES = 256 * 1024;
-// Lines that git log, git show and format-patch print before a commit's diff. A line of real diff text starts with a
-// space, `+`, `-`, `\`, `@@` or one of git's fixed headers, and base85 binary data has no space or `:` after its
-// first character, so none of these can be genuine diff content. A `+commit ...` line of code is fine: it starts with `+`.
-const COMMIT_HEADER = /^(?:commit [0-9a-f]{40,64}|From [0-9a-f]{40,64} |From: |Author: |AuthorDate: |Commit: |Date: |Subject: |Merge: |Signed-off-by: |Co-authored-by: )/im;
-
 /** One diff section per file, in the order git printed them. */
 function splitDiff(diff: string): { file: string; text: string }[] {
   const parts = diff.split(/^(?=diff --git )/m).filter((p) => p !== "");
@@ -64,10 +60,8 @@ function splitDiff(diff: string): { file: string; text: string }[] {
 
 function checkDiff(diff: string): void {
   if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) throw new ContextError("invalid_input", `diff is over ${MAX_DIFF_BYTES} bytes`);
-  if (COMMIT_HEADER.test(diff)) throw new ContextError("invalid_input", "diff contains a commit header or message line: pass `git diff` output, never `git show`, `git log -p` or `git format-patch`");
-  if (diff !== "" && !diff.startsWith("diff --git ")) {
-    throw new ContextError("invalid_input", "diff must be plain `git diff` output starting with `diff --git`: a commit header or message would reach the evaluator");
-  }
+  const problem = diffProblem(diff);
+  if (problem !== undefined) throw new ContextError("invalid_input", `diff is not plain \`git diff\` output (${problem}): a commit message or other text would reach the evaluator`);
 }
 
 function validate(i: EvalBriefInput): number {

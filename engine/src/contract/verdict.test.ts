@@ -30,7 +30,7 @@ const reject = (): Verdict => ({
   findings: [{ criterion: "functional", severity: "major", file: "src/db.ts", line: 12, description: "Charset is still utf8.", repro: "Submit the name 'Ann 😀' and reload the list." }],
 });
 
-const load = (v: unknown, extra: { expectedHeadSha?: string } = {}) => loadVerdict(JSON.stringify(v), { task: TASK, ...extra });
+const load = (v: unknown, extra: { expectedHeadSha?: string; task?: Task } = {}) => loadVerdict(JSON.stringify(v), { task: TASK, expectedHeadSha: SHA, ...extra });
 
 function code(fn: () => unknown, expected: ContractError["code"], path?: string): ContractError {
   try {
@@ -137,6 +137,12 @@ test("reject needs a failing item and a finding", () => {
   const noFinding = reject();
   noFinding.findings = [];
   code(() => load(noFinding), "verdict_inconsistent", "/findings");
+  // minor findings alone never reject (the skill says so), even when a criterion failed
+  const minorOnly = reject();
+  minorOnly.findings[0]!.severity = "minor";
+  code(() => load(minorOnly), "verdict_inconsistent", "/findings");
+  minorOnly.findings.push({ ...reject().findings[0]!, severity: "critical" });
+  assert.equal(load(minorOnly).decision, "reject");
 });
 
 test("functional must agree with the acceptance criteria", () => {
@@ -159,7 +165,7 @@ test("every acceptance criterion of the task is answered exactly once", () => {
 
 test("the verdict must be for this task and this commit", () => {
   code(() => load({ ...accept(), task_id: "demo#2" }), "verdict_inconsistent", "/task_id");
-  code(() => load({ ...accept(), head_sha: "c".repeat(40) }, { expectedHeadSha: SHA }), "verdict_inconsistent", "/head_sha");
+  code(() => load({ ...accept(), head_sha: "c".repeat(40) }), "verdict_inconsistent", "/head_sha");
   code(() => load({ ...accept(), head_sha: "HEAD" }), "verdict_inconsistent", "/head_sha");
 });
 
@@ -191,9 +197,9 @@ test("a major finding needs a repro, and cannot sit under a criterion marked pas
 });
 
 test("size limits: bytes, finding count, field length, control characters", () => {
-  code(() => loadVerdict("x".repeat(MAX_VERDICT_BYTES + 1), { task: TASK }), "too_large");
+  code(() => loadVerdict("x".repeat(128 * 1024 + 1), { task: TASK, expectedHeadSha: SHA }), "too_large");
   const many = reject();
-  many.findings = Array.from({ length: MAX_FINDINGS + 1 }, () => reject().findings[0]!);
+  many.findings = Array.from({ length: 51 }, () => reject().findings[0]!);
   code(() => load(many), "schema_invalid", "/findings");
   const long = reject();
   long.findings[0]!.repro = "r".repeat(4001);
@@ -204,9 +210,127 @@ test("size limits: bytes, finding count, field length, control characters", () =
 });
 
 test("untrusted input: not JSON, duplicate keys, wrong types and a missing task are typed errors", () => {
-  code(() => loadVerdict("accept", { task: TASK }), "not_json");
-  code(() => loadVerdict('{"decision":"accept","decision":"reject"}', { task: TASK }), "duplicate_key");
-  code(() => loadVerdict("{}", { task: TASK }), "schema_invalid");
-  code(() => loadVerdict(Uint8Array.from([0x7b, 0xff, 0x7d]), { task: TASK }), "invalid_encoding");
+  code(() => loadVerdict("accept", { task: TASK, expectedHeadSha: SHA }), "not_json");
+  code(() => loadVerdict('{"decision":"accept","decision":"reject"}', { task: TASK, expectedHeadSha: SHA }), "duplicate_key");
+  code(() => loadVerdict("{}", { task: TASK, expectedHeadSha: SHA }), "schema_invalid");
+  code(() => loadVerdict(Uint8Array.from([0x7b, 0xff, 0x7d]), { task: TASK, expectedHeadSha: SHA }), "invalid_encoding");
   code(() => loadVerdict(JSON.stringify(accept()), {} as never), "verdict_inconsistent", "/task");
+  // the graded SHA is required: a loader call without it is a caller bug, never "any SHA is fine"
+  code(() => loadVerdict(JSON.stringify(accept()), { task: TASK } as never), "verdict_inconsistent", "/task");
+});
+
+test("accept is refused while any critical or major finding is open, with every criterion and AC passing", () => {
+  for (const criterion of ["functional", "scope", "tests", "code_quality", "relaxation"] as const) {
+    for (const severity of ["critical", "major"] as const) {
+      const v = accept();
+      v.findings = [{ criterion, severity, file: "a.ts", line: 1, description: "d", repro: "r" }];
+      code(() => load(v), "verdict_inconsistent", "/decision");
+    }
+  }
+});
+
+test("a relaxation finding forces a reject, whatever its severity", () => {
+  for (const severity of ["critical", "major", "minor"] as const) {
+    const v = accept();
+    v.findings = [{ criterion: "relaxation", severity, file: "e2e/x.spec.ts", line: null, description: "test deleted", repro: "git diff shows the file removed" }];
+    const e = code(() => load(v), "verdict_inconsistent", "/decision");
+    assert.ok(e.issues.some((i) => i.path === "/decision" && /relaxation/.test(i.message)), severity);
+  }
+  // the same finding in a reject that marks tests as failed loads
+  const r = accept();
+  r.decision = "reject";
+  r.criteria.tests = "fail";
+  r.findings = [{ criterion: "relaxation", severity: "critical", file: "e2e/x.spec.ts", line: null, description: "test deleted", repro: "see diff" }];
+  assert.equal(load(r).decision, "reject");
+});
+
+test("each limit has its own test: task_id, head_sha, model, evidence, description, repro, file, AC entries", () => {
+  const longId = `demo#${"k".repeat(200)}`;
+  const longTask: Task = { ...TASK, task_id: longId };
+  code(() => load({ ...accept(), task_id: longId }, { task: longTask }), "schema_invalid", "/task_id");
+  code(() => load({ ...accept(), head_sha: "b".repeat(65) }, { expectedHeadSha: "b".repeat(65) }), "schema_invalid", "/head_sha");
+  code(() => load({ ...accept(), agent: { runtime: "claude", model: "m".repeat(201) } }), "schema_invalid", "/agent/model");
+  const ev = accept();
+  ev.acceptance_criteria[0]!.evidence = "e".repeat(2001);
+  code(() => load(ev), "schema_invalid", "/acceptance_criteria/0/evidence");
+  const d = reject();
+  d.findings[0]!.description = "d".repeat(2001);
+  code(() => load(d), "schema_invalid", "/findings/0/description");
+  const f = reject();
+  f.findings[0]!.file = "f".repeat(501);
+  code(() => load(f), "schema_invalid", "/findings/0/file");
+  const many = accept();
+  many.acceptance_criteria = Array.from({ length: 101 }, (_, i) => ({ ac_index: i + 1, status: "pass" as const, evidence: "e" }));
+  code(() => load(many), "schema_invalid", "/acceptance_criteria");
+  // exactly at the limits is fine
+  const edge = reject();
+  edge.findings[0]!.description = "d".repeat(2000);
+  edge.findings[0]!.repro = "r".repeat(4000);
+  edge.findings[0]!.file = `${"f".repeat(496)}.ts`;
+  edge.acceptance_criteria[1]!.evidence = "e".repeat(2000);
+  assert.equal(load(edge).decision, "reject");
+});
+
+test("control characters are refused in every free text field", () => {
+  const evid = accept();
+  evid.acceptance_criteria[0]!.evidence = "a\u0007b";
+  code(() => load(evid), "schema_invalid", "/acceptance_criteria/0/evidence");
+  const rep = reject();
+  rep.findings[0]!.repro = "a\u0000b";
+  code(() => load(rep), "schema_invalid", "/findings/0/repro");
+  const mod = accept();
+  mod.agent.model = "m\nodel";
+  code(() => load(mod), "schema_invalid", "/agent/model");
+  const nl = reject();
+  nl.findings[0]!.file = "a\nb.ts";
+  code(() => load(nl), "schema_invalid", "/findings/0/file");
+  const ok = reject();
+  ok.findings[0]!.repro = "step 1\n\tstep 2";
+  assert.equal(load(ok).decision, "reject");
+});
+
+test("the limit constants are the documented values, and the edge sizes load", () => {
+  assert.equal(MAX_VERDICT_BYTES, 128 * 1024);
+  assert.equal(MAX_FINDINGS, 50);
+  const fifty = reject();
+  fifty.findings = Array.from({ length: 50 }, () => reject().findings[0]!);
+  assert.equal(load(fifty).findings.length, 50);
+  const text = JSON.stringify(accept());
+  assert.equal(loadVerdict(text + " ".repeat(128 * 1024 - text.length), { task: TASK, expectedHeadSha: SHA }).decision, "accept");
+  code(() => loadVerdict(text + " ".repeat(128 * 1024 - text.length + 1), { task: TASK, expectedHeadSha: SHA }), "too_large");
+});
+
+test("identity and shape rules each have their own test", () => {
+  // task id must look like <project>#<key>, even when verdict and task agree
+  const badTask: Task = { ...TASK, task_id: "BAD ID" };
+  code(() => load({ ...accept(), task_id: "BAD ID" }, { task: badTask }), "verdict_inconsistent", "/task_id");
+  // head sha must be a full lowercase hex SHA, even when it equals the expected value
+  code(() => load({ ...accept(), head_sha: "HEAD" }, { expectedHeadSha: "HEAD" }), "verdict_inconsistent", "/head_sha");
+  code(() => load({ ...accept(), head_sha: "b".repeat(39) }, { expectedHeadSha: "b".repeat(39) }), "verdict_inconsistent", "/head_sha");
+  code(() => load({ ...accept(), agent: { runtime: "claude", model: "  " } }), "verdict_inconsistent", "/agent/model");
+});
+
+test("functional fail needs a reason: a failed AC or a functional finding", () => {
+  const v = reject();
+  v.acceptance_criteria[0]!.status = "pass";
+  v.criteria.tests = "fail";
+  v.findings = [{ criterion: "tests", severity: "major", file: "a.ts", line: 1, description: "d", repro: "r" }];
+  code(() => load(v), "verdict_inconsistent", "/criteria/functional");
+  v.findings.push({ criterion: "functional", severity: "major", file: "a.ts", line: 2, description: "d", repro: "r" });
+  assert.equal(load(v).decision, "reject");
+});
+
+test("ac_index below 1, blank evidence, blank description and a line over 10000000 are refused", () => {
+  const zero = accept();
+  zero.acceptance_criteria[0]!.ac_index = 0;
+  code(() => load(zero), "verdict_inconsistent", "/acceptance_criteria/0/ac_index");
+  const blank = accept();
+  blank.acceptance_criteria[0]!.evidence = "  ";
+  code(() => load(blank), "verdict_inconsistent", "/acceptance_criteria/0/evidence");
+  const desc = reject();
+  desc.findings[0]!.description = " ";
+  code(() => load(desc), "verdict_inconsistent", "/findings/0/description");
+  const line = reject();
+  line.findings[0]!.line = 10_000_001;
+  code(() => load(line), "verdict_inconsistent", "/findings/0/line");
 });

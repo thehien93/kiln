@@ -19,8 +19,8 @@ export type LoadVerdictOptions = {
   maxBytes?: number;
   /** The task that was evaluated: its id and its acceptance criteria are what the verdict is checked against. */
   task: Task;
-  /** The SHA the evaluator was given. When set, the verdict must name exactly this commit. */
-  expectedHeadSha?: string;
+  /** The SHA the evaluator was given. Required: the verdict must name exactly the commit that was graded (#26 compares it). */
+  expectedHeadSha: string;
 };
 
 /**
@@ -29,8 +29,8 @@ export type LoadVerdictOptions = {
  * The caller treats any error as "no verdict": a malformed verdict is never read as accept or reject.
  */
 export function loadVerdict(input: Input, options: LoadVerdictOptions): Verdict {
-  if (typeof options !== "object" || options === null || typeof options.task !== "object" || options.task === null) {
-    throw new ContractError("verdict_inconsistent", [{ path: "/task", message: "loadVerdict needs the task the verdict is for" }]);
+  if (typeof options !== "object" || options === null || typeof options.task !== "object" || options.task === null || typeof options.expectedHeadSha !== "string") {
+    throw new ContractError("verdict_inconsistent", [{ path: "/task", message: "loadVerdict needs the task and the head SHA the verdict is for" }]);
   }
   const verdict = validateAgainst<Verdict>("verdict", parseUntrusted(input, "json", options.maxBytes ?? MAX_VERDICT_BYTES));
   const limits = limitIssues(verdict);
@@ -43,32 +43,32 @@ export function loadVerdict(input: Input, options: LoadVerdictOptions): Verdict 
 function limitIssues(v: Verdict): ContractIssue[] {
   const out: ContractIssue[] = [];
   const L = VERDICT_FIELD_LIMITS;
-  const over = (path: string, s: string, max: number): void => {
+  const over = (path: string, s: string, max: number, oneLine = false): void => {
     if (s.length > max) out.push({ path, message: `is ${s.length} characters, limit is ${max}` });
-    else if (hasControl(s, true)) out.push({ path, message: "must not contain control characters" });
+    else if (hasControl(s, !oneLine)) out.push({ path, message: "must not contain control characters" });
   };
   if (v.acceptance_criteria.length > MAX_VERDICT_CRITERIA) out.push({ path: "/acceptance_criteria", message: `more than ${MAX_VERDICT_CRITERIA} entries` });
   if (v.findings.length > MAX_FINDINGS) out.push({ path: "/findings", message: `more than ${MAX_FINDINGS} entries` });
-  over("/task_id", v.task_id, 200);
-  over("/head_sha", v.head_sha, L.sha);
-  over("/agent/model", v.agent.model, L.model);
+  over("/task_id", v.task_id, 200, true);
+  over("/head_sha", v.head_sha, L.sha, true);
+  over("/agent/model", v.agent.model, L.model, true);
   v.acceptance_criteria.slice(0, MAX_VERDICT_CRITERIA).forEach((c, i) => over(`/acceptance_criteria/${i}/evidence`, c.evidence, L.evidence));
   v.findings.slice(0, MAX_FINDINGS).forEach((f, i) => {
     over(`/findings/${i}/description`, f.description, L.description);
     over(`/findings/${i}/repro`, f.repro, L.repro);
-    if (f.file !== null) over(`/findings/${i}/file`, f.file, L.file);
+    if (f.file !== null) over(`/findings/${i}/file`, f.file, L.file, true);
   });
   return out;
 }
 
-function consistencyIssues(v: Verdict, task: Task, expectedHeadSha: string | undefined): ContractIssue[] {
+function consistencyIssues(v: Verdict, task: Task, expectedHeadSha: string): ContractIssue[] {
   const out: ContractIssue[] = [];
   const bad = (path: string, message: string): void => void out.push({ path, message });
 
   if (!TASK_ID_PATTERN.test(v.task_id)) bad("/task_id", "must look like <project>#<key>");
   if (v.task_id !== task.task_id) bad("/task_id", "does not match the task that was evaluated");
   if (!SHA.test(v.head_sha)) bad("/head_sha", "must be a full lowercase hex SHA");
-  if (expectedHeadSha !== undefined && v.head_sha !== expectedHeadSha) bad("/head_sha", "is not the commit the evaluator was given");
+  if (v.head_sha !== expectedHeadSha) bad("/head_sha", "is not the commit the evaluator was given");
   if (v.agent.model.trim() === "") bad("/agent/model", "must not be empty");
 
   const failedAcs = acIssues(v, task, bad);
@@ -80,13 +80,16 @@ function consistencyIssues(v: Verdict, task: Task, expectedHeadSha: string | und
   findingIssues(v, bad);
 
   const blocking = v.findings.some((f) => f.severity !== "minor");
+  // The skill forces a reject for any relaxation finding, whatever its severity, so the loader enforces it too.
+  const relaxation = v.findings.some((f) => f.criterion === "relaxation");
   if (v.decision === "accept") {
+    if (relaxation) bad("/decision", "is accept but a relaxation finding is open: any relaxation forces a reject");
     if (failedCriteria.length > 0) bad("/decision", `is accept but ${failedCriteria.join(", ")} failed`);
     if (failedAcs) bad("/decision", "is accept but an acceptance criterion failed");
     if (blocking) bad("/decision", "is accept but a critical or major finding is open");
   } else {
     if (failedCriteria.length === 0 && !failedAcs) bad("/decision", "is reject but every criterion passed");
-    if (v.findings.length === 0) bad("/findings", "a reject must carry at least one finding, so the implementer knows what to fix");
+    if (!blocking) bad("/findings", "a reject must carry at least one critical or major finding: minor findings alone never reject");
   }
   return out;
 }

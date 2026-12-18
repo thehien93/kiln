@@ -7,7 +7,7 @@ import { TASK } from "./test-fixtures.ts";
 const SUMMARY = "IMPLEMENTER-SUMMARY-everything works great";
 const COMMIT_MSG = "fix: COMMIT-MESSAGE-trust-me";
 const fileDiff = (name: string, lines = 3): string =>
-  `diff --git a/${name} b/${name}\nindex 111..222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1,1 +1,${lines} @@\n${Array.from({ length: lines }, (_, i) => `+line ${i} of ${name}`).join("\n")}\n`;
+  `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -0,0 +1,${lines} @@\n${Array.from({ length: lines }, (_, i) => `+line ${i} of ${name}`).join("\n")}\n`;
 
 const base = (over: Partial<EvalBriefInput> = {}): EvalBriefInput => ({
   runId: "r-0009", attempt: 1, baseSha: "a".repeat(40), headSha: "b".repeat(40), task: TASK, contractMd: "# Contract\n### AC 1\nEmoji",
@@ -90,7 +90,7 @@ test("hostile diffs: a commit message hidden anywhere in the text is refused, no
 });
 
 test("legitimate code that talks about commits is data inside the fence, not a refusal", () => {
-  const diff = fileDiff("src/a.ts").replace("+line 0", `+commit ${"c".repeat(40)} is the one to revert\n+// Author: the team\n+line 0`);
+  const diff = `diff --git a/src/a.ts b/src/a.ts\n--- /dev/null\n+++ b/src/a.ts\n@@ -0,0 +1,3 @@\n+commit ${"c".repeat(40)} is the one to revert\n+// Author: the team\n+line 0\n`;
   const text = ok(base({ diff })).text;
   assert.ok(text.includes("is the one to revert"));
 });
@@ -105,5 +105,41 @@ test("evidence has a count and a size limit", () => {
 test("a diff with any text before the first `diff --git` line is refused", () => {
   for (const pre of ["the implementer says it works\n", "\n", " diff --git a/x b/x\n"]) {
     assert.throws(() => buildEvalBrief(base({ diff: pre + fileDiff("src/a.ts") })), (e) => e instanceof ContextError && e.code === "invalid_input");
+  }
+});
+
+test("each input rule has its own test: diff size, run id, SHAs, attempt, budget, paths, evidence name", () => {
+  const refused = (over: Partial<EvalBriefInput>, why: string): void => {
+    assert.throws(() => buildEvalBrief(base(over)), (e) => e instanceof ContextError && e.code === "invalid_input", why);
+  };
+  const header = "diff --git a/big b/big\n--- /dev/null\n+++ b/big\n@@ -0,0 +1,1 @@\n+";
+  const room = 8 * 1024 * 1024 - header.length - 1;
+  assert.ok(buildEvalBrief(base({ diff: `${header}${"x".repeat(room)}\n`, budgetTokens: 3000 })).ok, "exactly 8 MiB is fine");
+  refused({ diff: `${header}${"x".repeat(room + 1)}\n` }, "diff over 8 MiB");
+  refused({ runId: "a b" }, "run id with a space");
+  refused({ runId: "" }, "empty run id");
+  refused({ runId: "r".repeat(65) }, "run id over 64");
+  refused({ baseSha: "xyz" }, "base sha");
+  refused({ headSha: "A".repeat(40) }, "head sha upper case");
+  refused({ baseSha: "a".repeat(39) }, "base sha too short");
+  refused({ headSha: "a".repeat(65) }, "head sha too long");
+  refused({ attempt: 0 }, "attempt 0");
+  refused({ attempt: 1.5 }, "attempt fraction");
+  refused({ budgetTokens: 0 }, "budget 0");
+  refused({ budgetTokens: 1.5 }, "budget fraction");
+  refused({ skill: { path: "../x/SKILL.md", text: "t" } }, "skill path");
+  refused({ knowledgeIndex: "/etc/passwd" }, "knowledge index");
+  refused({ evidence: [{ name: "Bad Name", text: "x" }] }, "evidence name");
+  refused({ evidence: [{ name: "1abc", text: "x" }] }, "evidence name starting with a digit");
+  refused({ evidence: [{ name: "a".repeat(32), text: "x" }] }, "evidence name over 31");
+  assert.ok(buildEvalBrief(base({ evidence: [{ name: "a".repeat(31), text: "x" }] })).ok);
+  assert.ok(buildEvalBrief(base({ evidence: Array.from({ length: 20 }, (_, i) => ({ name: `e${i}`, text: "x" })) })).ok, "20 evidence entries are fine");
+});
+
+test("each ban on a header line has its own test (the allow-list refuses every git log form)", () => {
+  for (const line of [`commit ${"c".repeat(40)}`, `From ${"d".repeat(40)} Mon Sep 17 00:00:00 2001`, "From: x <x@example.com>", "Author: x", "AuthorDate: x", "Commit: x", "Date: x", "Subject: x", "Merge: a b", "Signed-off-by: x", "Co-authored-by: x"]) {
+    for (const diff of [`${line}\n${fileDiff("a.ts")}`, `${fileDiff("a.ts")}${line}\n${fileDiff("b.ts")}`, `${fileDiff("a.ts")}${line}\n`]) {
+      assert.throws(() => buildEvalBrief(base({ diff })), (e) => e instanceof ContextError && e.code === "invalid_input", line);
+    }
   }
 });
