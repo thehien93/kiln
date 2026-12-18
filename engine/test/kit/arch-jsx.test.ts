@@ -109,7 +109,10 @@ test("B1: strings nested deeper than the bound make the file unchecked; the boun
   const wrap = [(x: string) => `"// ${x}"`, (x: string) => `'// ${x}'`, (x: string) => `\`// ${x}\``];
   const nested = (levels: number): string => {
     let text = "x";
-    for (let k = 0; k < levels; k++) text = (wrap[k % 3] as (x: string) => string)(text);
+    for (let k = 0; k < levels; k++) {
+      const w = wrap[k % 3];
+      if (w !== undefined) text = w(text);
+    }
     return `const a = ${text};`;
   };
   assert.ok(analyzeSource("a.jsx", nested(2 * (MAX_SPAN_DEPTH + 3))).unchecked.some((u) => u.includes("nested more than")), "too deep");
