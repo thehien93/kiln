@@ -93,7 +93,8 @@ async function assertRunning(slot: Slot): Promise<void> {
   if (r.exitCode !== 0) throw new DbError(`cannot ask docker about ${slot.db.name} (exit ${r.exitCode})`);
   const state = r.stdout.toString().trim();
   if (state === "") throw new InvalidSpecError(`slot ${slot.key} has no database container; create it with createSlot({ database: true })`);
-  if (state !== "running") throw new DbError(`database container ${slot.db.name} is ${state}, not running`);
+  // Anything but exactly "running" (exited, paused, restarting, dead, created, or output we do not recognise) fails closed as infra.
+  if (state !== "running") throw new DbError(`database container ${slot.db.name} is in state ${JSON.stringify(state.slice(0, 40))}, not running`);
 }
 
 function checkName(name: string): void {
@@ -115,7 +116,7 @@ export async function createRunDatabase(slot: Slot, opts: { name?: string } = {}
 
 /**
  * Creates and drops of one slot's databases are serialized in this process (the engine's task lock covers
- * other processes), so the look at the current state below cannot race another create. A crash between the
+ * other processes; tested in engine/test/workspace/db-fake.test.ts), so the look at the current state below cannot race another create. A crash between the
  * steps leaves at most a role without its database; that is recognised here and replaced. A database that
  * already exists is never replaced: the name is taken.
  */
@@ -123,6 +124,7 @@ async function createLocked(slot: Slot, name: string): Promise<RunDatabase> {
   await assertRunning(slot);
   const user = `u_${name}`;
   const state = await sql(slot.db, `SELECT (SELECT count(*) FROM pg_roles WHERE rolname = '${user}'), (SELECT count(*) FROM pg_database WHERE datname = '${name}');\n`);
+  if (!/^[01]\|[01]$/.test(state)) throw new DbError(`unexpected answer from the database about ${name}: ${JSON.stringify(state.slice(0, 40))}`);
   const [hasRole, hasDb] = state.split("|");
   if (hasDb !== "0") throw new InvalidSpecError(`database ${name} already exists in slot ${slot.key}; drop it first`);
   if (hasRole !== "0") await sql(slot.db, `DROP ROLE "${user}";\n`);
