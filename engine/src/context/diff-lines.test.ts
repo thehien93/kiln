@@ -74,7 +74,7 @@ test("free text before, between and after the sections is refused", () => {
     "SECRETonewordwithnospaces", "", " ", "+SECRET", "-SECRET", "@SECRET", "\\ SECRET", "index SECRET", "--- SECRET", "new file mode SECRET",
   ];
   for (const t of free) {
-    for (const [where, d] of [["before", `${t}\n${GOOD}`], ["between", GOOD + `${t}\n` + SECOND], ["after", GOOD + SECOND + `${t}\n`], ["after only section", `${GOOD}${t}\n`]] as const) {
+    for (const [where, d] of [["before", `${t}\n${GOOD}`], ["between", GOOD + `${t}\n` + SECOND], ["after", GOOD + SECOND + `${t}\n`], ["after the last section", `${GOOD}${t}\n`]] as const) {
       assert.notEqual(diffProblem(d), undefined, `${where}: ${JSON.stringify(t)}`);
     }
   }
@@ -97,7 +97,7 @@ test("a hunk shorter than its header says is refused", () => {
   assert.match(diffProblem(GOOD.replace("@@ -1,2 +1,2 @@", "@@ -1,5 +1,5 @@")) ?? "", /ends inside a hunk/);
 });
 
-test("the no-newline marker is only valid straight after a hunk line", () => {
+test("the no-newline marker is valid only straight after a hunk line", () => {
   assert.equal(diffProblem(GOOD + "\\ No newline at end of file\n"), undefined);
   assert.equal(diffProblem(GOOD + SECOND + "\\ No newline at end of file\n"), undefined);
   assert.notEqual(diffProblem(GOOD + "diff --git a/c b/c\n\\ No newline at end of file\n"), undefined);
