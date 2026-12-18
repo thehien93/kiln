@@ -163,3 +163,17 @@ test("a binary patch in the diff is refused with a reason that names the cause",
   assert.throws(() => buildEvalBrief(base({ diff })), (e) => e instanceof ContextError && /binary patch/.test(e.message));
 });
 
+
+test("M1: an omitted file whose name tries to fake a second entry is listed as one quoted line", () => {
+  const sec = (token: string, n = 40): string =>
+    `diff --git ${token.replace("%", "a/")} ${token.replace("%", "b/")}\n--- /dev/null\n+++ ${token.replace("%", "b/")}\n@@ -0,0 +1,${n} @@\n${Array.from({ length: n }, (_, i) => `+line ${i}`).join("\n")}\n`;
+  const sections = Array.from({ length: 30 }, (_, i) => sec(`%src/f${i}.ts`.replace("%", "%"), 40));
+  sections.push(sec('"%x.ts\\nsrc/f1.ts"'), sec('"%\\377.ts"'), sec('"%\\376.ts"'));
+  const r = ok(base({ diff: sections.join(""), budgetTokens: 3000 }));
+  const omitted = r.report.omittedDiffFiles;
+  assert.ok(omitted.includes('"x.ts\\nsrc/f1.ts"') && omitted.includes('"\\377.ts"') && omitted.includes('"\\376.ts"'), JSON.stringify(omitted));
+  assert.ok(omitted.every((n) => !/[\n\r\u2028\u2029]/.test(n)), "every name is one line");
+  assert.equal(new Set(omitted).size, omitted.length, "two names never look the same");
+  const block = /label=omitted id=([0-9a-f]{24})>>>\n[^\n]*\n([\s\S]*?)\n<<<KILN-END id=\1>>>/.exec(r.text);
+  assert.equal(block?.[2]?.split("\n").length, omitted.length, "the list in the brief has one line per omitted file");
+});

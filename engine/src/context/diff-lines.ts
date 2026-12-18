@@ -1,4 +1,4 @@
-import { binarySides, pathToken, prefixed, splitPair } from "./diff-paths.ts";
+import { binarySides, keyOf, pathToken, prefixed, splitPair } from "./diff-paths.ts";
 import type { Pair } from "./diff-paths.ts";
 
 /**
@@ -19,66 +19,92 @@ const HEADERS: readonly RegExp[] = [
   /^(?:deleted|new) file mode [0-7]{6}$/,
   /^similarity index \d{1,3}%$/,
 ];
-const RENAME = /^(rename|copy) (from|to) (.+)$/;
-const BINARY = /^Binary files (.+) differ$/;
-const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?$/;
+// `[^\n]`, not `.`: a line never holds \n (the diff is split on it), and `.` would skip \r, U+2028 and U+2029.
+const RENAME = /^(rename|copy) (from|to) ([^\n]+)$/;
+const BINARY = /^Binary files ([^\n]+) differ$/;
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: [^\n\r]*)?$/;
 const NO_NEWLINE = "\\ No newline at end of file";
 
-export type DiffSection = { /** Decoded path of the file after the change. */ file: string; text: string };
-type Phase = "start" | "ext" | "new" | "body" | "done";
-type State = { phase: Phase; cands: Pair[]; hunk: { old: number; new: number } | null; lastHunk: boolean; sections: DiffSection[]; from: number };
-
-const keep = (s: State, f: (p: Pair) => boolean): boolean => {
-  s.cands = s.cands.filter(f);
-  return s.cands.length > 0;
+export type DiffSection = {
+  /** The name after the change, on one line: quoted when it holds control or line-separating characters or bytes that are not valid UTF-8. */
+  file: string;
+  text: string;
 };
+type Phase = "start" | "ext" | "new" | "body" | "done";
+type Move = { kind: "rename" | "copy"; from: string | null; to: string | null };
+type State = { phase: Phase; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; sections: DiffSection[]; from: number };
+
+/** Drop the readings of `diff --git` that a later line contradicts. An empty list is refused when the section closes. */
+const keep = (s: State, f: (p: Pair) => boolean): void => {
+  s.cands = s.cands.filter(f);
+};
+
+function moveLine(s: State, kind: string, side: string, token: string): string | undefined {
+  const bytes = pathToken(token);
+  if (bytes === undefined) return "rename or copy path is not a valid git path";
+  const m = s.move ?? { kind: kind as Move["kind"], from: null, to: null };
+  const slot = side === "from" ? "from" : "to";
+  if (m.kind !== kind || m[slot] !== null) return "repeated or mixed rename and copy lines";
+  s.move = { ...m, [slot]: keyOf(bytes) };
+  return undefined;
+}
 
 function extHeader(s: State, line: string): string | undefined {
   if (HEADERS.some((r) => r.test(line))) return undefined;
   const r = RENAME.exec(line);
-  if (r !== null) {
-    const p = pathToken(r[3]!);
-    return p !== undefined && keep(s, (c) => (r[2] === "from" ? c.a : c.b) === p) ? undefined : "rename or copy path does not match diff --git";
-  }
+  if (r !== null) return moveLine(s, r[1]!, r[2]!, r[3]!);
   const b = BINARY.exec(line);
-  if (b !== null) {
-    return binaryProblem(s, b[1]!);
-  }
+  if (b !== null) return binaryProblem(s, b[1]!);
   return "not a git diff line";
 }
 
 function binaryProblem(s: State, rest: string): string | undefined {
   const sides = binarySides(rest);
-  const ok = keep(s, (c) => sides.some((x) => (x.a === null || x.a === c.a) && (x.b === null || x.b === c.b)));
-  if (!ok) return "Binary files paths do not match diff --git";
+  keep(s, (c) => sides.some((x) => (x.a === null || x.a === c.a) && (x.b === null || x.b === c.b)));
   s.phase = "done";
   return undefined;
 }
 
 function startSection(s: State, line: string, i: number, lines: readonly string[]): string | undefined {
-  if (s.phase !== "start") closeSection(s, lines, i);
+  if (s.phase !== "start") {
+    const p = closeSection(s, lines, i);
+    if (p !== undefined) return p;
+  }
   s.cands = splitPair(line.slice("diff --git ".length));
+  s.move = null;
   s.phase = "ext";
   s.from = i;
   return s.cands.length === 0 ? "diff --git does not name a/<path> and b/<path>" : undefined;
 }
 
-function closeSection(s: State, lines: readonly string[], end: number): void {
-  const last = s.cands[0];
-  s.sections.push({ file: last?.b ?? "", text: `${lines.slice(s.from, end).join("\n")}\n` });
+/**
+ * Git writes two different names in `diff --git` only for a rename or a copy, and those carry from/to lines. So a
+ * section without them has two equal names (the split is unique, by length), and a section with them takes its
+ * names from them and the header must say the same. Anything that still has no single reading is refused.
+ */
+function closeSection(s: State, lines: readonly string[], end: number): string | undefined {
+  const m = s.move;
+  const same = s.cands.filter((c) => (m === null ? c.a === c.b : c.a === m.from && c.b === m.to));
+  if (same.length === 0) return "the paths of this section do not agree: diff --git, ---, +++, rename, copy and Binary files must name the same files, and different names need rename or copy lines";
+  // At most one reading is left: the readings differ in where the first name ends, so their `a` names differ
+  // in length, and a section needs `a` equal to one fixed name (b, or the rename/copy source).
+  s.sections.push({ file: same[0]!.label, text: `${lines.slice(s.from, end).join("\n")}\n` });
+  return undefined;
 }
 
 function fileLine(s: State, line: string): string | undefined {
   const token = line.slice(4).replace(/\t$/, "");
   if (s.phase === "ext" && line.startsWith("--- ")) {
     const a = prefixed(token, "a/");
-    if (a === undefined || (a !== null && !keep(s, (c) => c.a === a))) return "`---` path does not match diff --git";
+    if (a === undefined) return "`---` is not followed by a valid a/<path> or /dev/null";
+    if (a !== null) keep(s, (c) => c.a === keyOf(a));
     s.phase = "new";
     return undefined;
   }
   if (s.phase === "new" && line.startsWith("+++ ")) {
     const b = prefixed(token, "b/");
-    if (b === undefined || (b !== null && !keep(s, (c) => c.b === b))) return "`+++` path does not match diff --git";
+    if (b === undefined) return "`+++` is not followed by a valid b/<path> or /dev/null";
+    if (b !== null) keep(s, (c) => c.b === keyOf(b));
     s.phase = "body";
     return undefined;
   }
@@ -120,7 +146,7 @@ export function parseDiff(diff: string): { problem: string; sections?: undefined
   if (diff === "") return { sections: [] };
   const lines = diff.split("\n");
   if (lines.pop() !== "") return { problem: "does not end with a newline" };
-  const s: State = { phase: "start", cands: [], hunk: null, lastHunk: false, sections: [], from: 0 };
+  const s: State = { phase: "start", cands: [], move: null, hunk: null, lastHunk: false, sections: [], from: 0 };
   for (const [i, line] of lines.entries()) {
     if (s.hunk !== null) {
       const r = hunkLine(s, line);
@@ -132,7 +158,8 @@ export function parseDiff(diff: string): { problem: string; sections?: undefined
   }
   if (s.hunk !== null && (s.hunk.old !== 0 || s.hunk.new !== 0)) return { problem: "ends inside a hunk whose header counts are not met" };
   if (s.phase === "new") return { problem: "ends after a `---` line" };
-  closeSection(s, lines, lines.length);
+  const closed = closeSection(s, lines, lines.length);
+  if (closed !== undefined) return { problem: closed };
   return { sections: s.sections };
 }
 

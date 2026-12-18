@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -25,12 +26,12 @@ function realDiff(setup: (dir: string) => void, change: (dir: string) => void, f
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const w = (dir: string, f: string, c: string | Buffer): void => writeFileSync(join(dir, f), c);
+const w = (dir: string, f: string, c: string | Buffer): void => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), c); };
 const lines = (n: number): string => Array.from({ length: n }, (_, i) => `line ${i}\n`).join("");
 const ok = (d: string): void => assert.equal(diffProblem(d), undefined, d.slice(0, 300));
 
 
-const mv = (d: string, a: string, b: string): void => renameSync(join(d, a), join(d, b));
+const mv = (d: string, a: string, b: string): void => { mkdirSync(dirname(join(d, b)), { recursive: true }); renameSync(join(d, a), join(d, b)); };
 
 test("every kind of real git diff is accepted", () => {
   const cases: [string, string][] = [
@@ -65,6 +66,9 @@ test("git's own --binary output is refused with a clear reason", () => {
 // Names that git prints C-quoted (the default core.quotePath) or with a trailing tab.
 const NAMES = ["é.txt", "q\"uote.txt", "back\\slash.txt", "tab\there.txt", "new\nline.txt", "my file.txt", "日本語.md", "emoji-😀.txt", "mix é \"q\" \\ x.txt"];
 
+// What the brief shows for a name: the name, or git's quoted spelling when it would break a line.
+const shown = (name: string): string => (/[\t\r\n\u2028\u2029]/.test(name) ? JSON.stringify(name) : name);
+
 test("quoted and spaced paths from real git are accepted and decoded: add, modify, delete, rename, binary", () => {
   for (const name of NAMES) {
     const add = realDiff((d) => w(d, "k", "k"), (d) => w(d, name, "one\n"));
@@ -76,7 +80,7 @@ test("quoted and spaced paths from real git are accepted and decoded: add, modif
     for (const [kind, d, expect] of [["add", add, name], ["modify", mod, name], ["delete", del, name], ["rename to", ren, name], ["rename from", renFrom, "plain.txt"], ["binary", bin, name]] as const) {
       const r = parseDiff(d);
       assert.equal(r.problem, undefined, `${kind} ${JSON.stringify(name)}: ${d.slice(0, 200)}`);
-      assert.equal(r.sections?.[0]?.file, expect, `${kind} ${JSON.stringify(name)}`);
+      assert.equal(r.sections?.[0]?.file, shown(expect), `${kind} ${JSON.stringify(name)}`);
     }
   }
 });
@@ -97,4 +101,38 @@ test("a diff of many files returns each decoded name in order", () => {
   assert.deepEqual(parseDiff(d).sections?.map((x) => x.file), ["plain.txt", "sp ace.txt", "é.txt"]);
   assert.equal(parseDiff(d).sections?.map((x) => x.text).join(""), d, "the sections cover the diff exactly");
   assert.equal(parseDiff("").sections?.length, 0);
+});
+
+const TRICKY = ["x b/y.txt", "a b/c b/d.txt", "b/b b/b"];
+
+test("F3: names that hold ' b/' resolve to the right file for every kind of change, on real git output", () => {
+  for (const name of TRICKY) {
+    const other = "p b/q.txt";
+    const cases: [string, string, string][] = [
+      ["chmod only", realDiff((d) => w(d, name, "x\n"), (d) => chmodSync(join(d, name), 0o755)), name],
+      ["add", realDiff((d) => w(d, "k", "k"), (d) => w(d, name, "x\n")), name],
+      ["delete", realDiff((d) => w(d, name, "x\n"), (d) => unlinkSync(join(d, name))), name],
+      ["empty file added", realDiff((d) => w(d, "k", "k"), (d) => w(d, name, "")), name],
+      ["modify", realDiff((d) => w(d, name, "x\n"), (d) => w(d, name, "y\n")), name],
+      ["binary", realDiff((d) => w(d, name, Buffer.from([0, 1, 2])), (d) => w(d, name, Buffer.from([0, 9, 2])), []), name],
+      ["rename to", realDiff((d) => w(d, other, lines(20)), (d) => mv(d, other, name), ["-M", "--full-index"]), name],
+      ["rename from", realDiff((d) => w(d, name, lines(20)), (d) => mv(d, name, other), ["-M", "--full-index"]), other],
+      ["rename, both names tricky", realDiff((d) => w(d, name, lines(20)), (d) => mv(d, name, "z b/z b/w.txt"), ["-M", "--full-index"]), "z b/z b/w.txt"],
+      ["copy", realDiff((d) => w(d, name, lines(20)), (d) => { mkdirSync(dirname(join(d, other)), { recursive: true }); copyFileSync(join(d, name), join(d, other)); w(d, name, lines(20) + "more\n"); }, ["-C", "--find-copies-harder", "--full-index"]), other],
+    ];
+    for (const [kind, d, expect] of cases) {
+      const r = parseDiff(d);
+      assert.equal(r.problem, undefined, `${kind} ${name}: ${d.slice(0, 160)}`);
+      assert.ok(r.sections?.some((x) => x.file === expect), `${kind} ${name}: got ${JSON.stringify(r.sections?.map((x) => x.file))}`);
+    }
+    assert.ok(cases[0]![1].includes("old mode") && cases[6]![1].includes("rename to") && cases[9]![1].includes("copy to"));
+  }
+});
+
+test("F1: a CRLF file: git strips the carriage return from the hunk header, so real output is accepted", () => {
+  const crlf = (n: number): string => `function f() {\r\n${Array.from({ length: n }, (_, i) => `  line ${i}\r\n`).join("")}}\r\n`;
+  const d = realDiff((dir) => w(dir, "a.js", crlf(30)), (dir) => w(dir, "a.js", crlf(30).replace("line 25", "changed")));
+  assert.match(d, /^@@ .* @@ function f\(\) \{$/m, "the hunk header has the function line without its carriage return");
+  assert.match(d, /line 24\r$/m, "the body lines keep theirs");
+  assert.equal(diffProblem(d), undefined);
 });
