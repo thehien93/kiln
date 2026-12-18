@@ -3,6 +3,7 @@ import { createContainer, startContainer } from "./container.ts";
 import type { ContainerHandle } from "./container.ts";
 import { docker, runDocker } from "./docker-cli.ts";
 import { redact } from "./env.ts";
+import { withKeyLock } from "./lock.ts";
 import { DbError, InvalidSpecError } from "./errors.ts";
 import type { Slot } from "./slot.ts";
 
@@ -18,6 +19,8 @@ export const RUNNER_DB = "runner";
 
 const PG_UID = 70;
 const DB_NAME = /^[a-z][a-z0-9_]{0,40}$/;
+/** Databases that exist in every cluster; a run database can never take one of these names. */
+const RESERVED = new Set(["postgres", "template0", "template1", TEMPLATE_DB]);
 const READY_TIMEOUT_MS = 60_000;
 
 export interface RunDatabase {
@@ -40,9 +43,10 @@ export function dbNames(key: string): { container: string; volume: string } {
   return { container: `kiln.${key}.db`, volume: `kiln.${key}.dbdata` };
 }
 
-async function sql(c: ContainerHandle, text: string, secrets: readonly string[] = []): Promise<void> {
-  const r = await runDocker(["exec", "-i", c.name, "psql", "-X", "-q", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", "-"], { bin: c.bin, stdin: text, timeoutMs: 30_000 });
+async function sql(c: ContainerHandle, text: string, secrets: readonly string[] = []): Promise<string> {
+  const r = await runDocker(["exec", "-i", c.name, "psql", "-X", "-q", "-A", "-t", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", "-"], { bin: c.bin, stdin: text, timeoutMs: 30_000 });
   if (r.exitCode !== 0) throw new DbError(`psql failed (exit ${r.exitCode}): ${redact(r.stderr.toString("utf8").trim(), secrets).slice(0, 1024)}`);
+  return r.stdout.toString("utf8").trim();
 }
 
 async function waitReady(c: ContainerHandle): Promise<void> {
@@ -79,9 +83,21 @@ export async function startDb(slot: Slot, labels: Record<string, string>, made: 
   await sql(slot.db, `CREATE DATABASE ${TEMPLATE_DB};\nALTER DATABASE ${TEMPLATE_DB} WITH IS_TEMPLATE true ALLOW_CONNECTIONS false;\nREVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;\n`);
 }
 
+/**
+ * The DB container must exist and run. A slot made without `database` has no such container: that is the
+ * caller's mistake (INVALID_SPEC). A container that is stopped or killed, or a docker that does not answer,
+ * is an infra failure (DbError), never a caller mistake.
+ */
 async function assertRunning(slot: Slot): Promise<void> {
-  const r = await runDocker(["inspect", "--format", "{{.State.Running}}", slot.db.name], { bin: slot.db.bin });
-  if (r.exitCode !== 0 || r.stdout.toString().trim() !== "true") throw new InvalidSpecError(`slot ${slot.key} has no running database; create it with createSlot({ database: true })`);
+  const r = await runDocker(["ps", "-a", "--no-trunc", "--filter", `name=^${slot.db.name}$`, "--format", "{{.State}}"], { bin: slot.db.bin, timeoutMs: 15_000 });
+  if (r.exitCode !== 0) throw new DbError(`cannot ask docker about ${slot.db.name} (exit ${r.exitCode})`);
+  const state = r.stdout.toString().trim();
+  if (state === "") throw new InvalidSpecError(`slot ${slot.key} has no database container; create it with createSlot({ database: true })`);
+  if (state !== "running") throw new DbError(`database container ${slot.db.name} is ${state}, not running`);
+}
+
+function checkName(name: string): void {
+  if (!DB_NAME.test(name) || RESERVED.has(name)) throw new InvalidSpecError(`database name must match ${DB_NAME} and not be postgres, template0, template1 or ${TEMPLATE_DB}: ${JSON.stringify(name)}`);
 }
 
 /**
@@ -93,22 +109,42 @@ async function assertRunning(slot: Slot): Promise<void> {
  */
 export async function createRunDatabase(slot: Slot, opts: { name?: string } = {}): Promise<RunDatabase> {
   const name = opts.name ?? `run_${randomBytes(6).toString("hex")}`;
-  if (!DB_NAME.test(name) || name === TEMPLATE_DB) throw new InvalidSpecError(`database name must match ${DB_NAME} and not be the template: ${JSON.stringify(name)}`);
+  checkName(name);
+  return await withKeyLock(`db:${slot.key}`, () => createLocked(slot, name));
+}
+
+/**
+ * Creates and drops of one slot's databases are serialized in this process (the engine's task lock covers
+ * other processes), so the look at the current state below cannot race another create. A crash between the
+ * steps leaves at most a role without its database; that is recognised here and replaced. A database that
+ * already exists is never replaced: the name is taken.
+ */
+async function createLocked(slot: Slot, name: string): Promise<RunDatabase> {
   await assertRunning(slot);
   const user = `u_${name}`;
+  const state = await sql(slot.db, `SELECT (SELECT count(*) FROM pg_roles WHERE rolname = '${user}'), (SELECT count(*) FROM pg_database WHERE datname = '${name}');\n`);
+  const [hasRole, hasDb] = state.split("|");
+  if (hasDb !== "0") throw new InvalidSpecError(`database ${name} already exists in slot ${slot.key}; drop it first`);
+  if (hasRole !== "0") await sql(slot.db, `DROP ROLE "${user}";\n`);
   const password = randomBytes(18).toString("hex");
-  // The role is the claim: creating it is atomic, and a name that is taken fails here before anything is changed.
-  // From then on cleanup removes only what this call made.
   await sql(slot.db, `CREATE ROLE "${user}" LOGIN PASSWORD '${password}';\n`, [password]);
-  await sql(slot.db, `CREATE DATABASE "${name}" TEMPLATE ${TEMPLATE_DB} OWNER "${user}";\nREVOKE ALL ON DATABASE "${name}" FROM PUBLIC;\n`, [password]).catch(async (e: unknown) => {
-    await dropRunDatabase(slot, name).catch(() => {});
+  try {
+    await sql(slot.db, `CREATE DATABASE "${name}" TEMPLATE ${TEMPLATE_DB} OWNER "${user}";\n`, [password]);
+  } catch (e) {
+    await sql(slot.db, `DROP ROLE IF EXISTS "${user}";\n`).catch(() => {});
     throw e;
-  });
+  }
+  try {
+    await sql(slot.db, `REVOKE ALL ON DATABASE "${name}" FROM PUBLIC;\n`);
+  } catch (e) {
+    await sql(slot.db, `DROP DATABASE IF EXISTS "${name}" WITH (FORCE);\nDROP ROLE IF EXISTS "${user}";\n`).catch(() => {});
+    throw e;
+  }
   return { name, user, url: `postgres://${user}:${password}@${DB_ALIAS}:${DB_PORT}/${name}`, drop: () => dropRunDatabase(slot, name) };
 }
 
-/** Drop a run database and its role, ending any connection to it. Idempotent. */
+/** Drop a run database and its role, ending any connection to it. Idempotent; also cleans what a crashed create left. */
 export async function dropRunDatabase(slot: Slot, name: string): Promise<void> {
-  if (!DB_NAME.test(name) || name === TEMPLATE_DB) throw new InvalidSpecError(`database name must match ${DB_NAME} and not be the template: ${JSON.stringify(name)}`);
-  await sql(slot.db, `DROP DATABASE IF EXISTS "${name}" WITH (FORCE);\nDROP ROLE IF EXISTS "u_${name}";\n`);
+  checkName(name);
+  await withKeyLock(`db:${slot.key}`, () => sql(slot.db, `DROP DATABASE IF EXISTS "${name}" WITH (FORCE);\nDROP ROLE IF EXISTS "u_${name}";\n`));
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
-import { createContainer, createRunDatabase, createSlot, destroySlot, execInContainer, gradingEnv, startContainer, DB_IMAGE } from "../../src/workspace/index.ts";
+import { createContainer, createRunDatabase, createSlot, destroySlot, dropRunDatabase, execInContainer, gradingEnv, startContainer, DB_IMAGE } from "../../src/workspace/index.ts";
 import type { ContainerHandle, RunDatabase, Slot } from "../../src/workspace/index.ts";
 import { docker } from "../../src/workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "./docker-helpers.ts";
@@ -14,8 +14,7 @@ const BASE = 3000;
 let t: TestEnv;
 let project: string;
 let slot: Slot;
-let grader: ContainerHandle;
-let gradeDb: RunDatabase;
+let counter = 0;
 
 const run = async (c: ContainerHandle, args: string[]): Promise<string> => (await execInContainer(c, { args, timeoutMs: 60_000 })).stdout.toString().trim();
 const get = (url: string): Promise<string> =>
@@ -23,6 +22,21 @@ const get = (url: string): Promise<string> =>
 const query = async (c: ContainerHandle, url: string, sql: string): Promise<{ rows?: string[][]; error?: string }> =>
   JSON.parse(await run(c, ["node", "-e", APP, "query", url, sql]));
 const psql = (sql: string): Promise<string> => run(slot.db, ["psql", "-X", "-At", "-U", "postgres", "-d", "postgres", "-c", sql]);
+/** A container shaped like the evaluator's app container, with its own fresh database, removed (by name) afterwards. */
+async function withGrader<T>(name: string, fn: (grader: ContainerHandle, db: RunDatabase) => Promise<T>): Promise<T> {
+  const db = await createRunDatabase(slot, { name });
+  const grader = await createContainer({
+    name: `kiln.${slot.key}.grader${counter++}`, image: t.image, labels: { ...slot.labels, "kiln.role": "grader" }, network: slot.network, networkAlias: "app",
+    env: gradingEnv(slot, db), user: "10001:10001", command: ["sleep", "infinity"],
+  });
+  await startContainer(grader);
+  try {
+    return await fn(grader, db);
+  } finally {
+    await docker(["rm", "-f", grader.name]).catch(() => {});
+    await db.drop();
+  }
+}
 const withDb = (url: string, name: string): string => url.replace(/\/[^/]+$/, `/${name}`);
 
 async function waitFor(url: string): Promise<void> {
@@ -40,12 +54,6 @@ before(async () => {
     projectId: project, slotId: t.newSlotId(), mirrorPath: t.mirror, env: {}, image: t.image, labels: t.labels,
     allowlist: [], database: true, ports: { app: BASE }, slotIndex: SLOT_INDEX,
   });
-  gradeDb = await createRunDatabase(slot, { name: "run_grade1" });
-  grader = (await createContainer({
-    name: `kiln.${slot.key}.grader`, image: t.image, labels: { ...slot.labels, "kiln.role": "grader" }, network: slot.network, networkAlias: "app",
-    env: gradingEnv(slot, gradeDb), user: "10001:10001", command: ["sleep", "infinity"],
-  }));
-  await startContainer(grader);
 }, { timeout: 25 * 60_000 });
 
 after(async () => {
@@ -62,80 +70,121 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
     assert.equal(env["DATABASE_URL"], slot.runnerDatabaseUrl);
     assert.match(env["DATABASE_URL"] ?? "", /^postgres:\/\/u_runner:[0-9a-f]+@db:5432\/runner$/);
     for (const k of ["NO_PROXY", "no_proxy"]) assert.equal(env[k], "localhost,127.0.0.1,db,app");
-    const genv = JSON.parse(await docker(["inspect", "--format", "{{json .Config.Env}}", grader.name])) as string[];
-    assert.ok(genv.includes(`PORT=${BASE + SLOT_INDEX * 10 + 1}`));
-    assert.ok(genv.includes("NO_PROXY=localhost,127.0.0.1,db,app"));
+    await withGrader("run_envchk", async (grader) => {
+      const genv = JSON.parse(await docker(["inspect", "--format", "{{json .Config.Env}}", grader.name])) as string[];
+      assert.ok(genv.includes(`PORT=${BASE + SLOT_INDEX * 10 + 1}`));
+      assert.ok(genv.includes("NO_PROXY=localhost,127.0.0.1,db,app"));
+    });
   });
 
   test("the evaluator's app runs next to the runner's app: different ports, different databases, neither sees the other's data", async () => {
-    const pRunner = slot.ports["app"] ?? 0;
-    const pGrader = slot.graderPorts["app"] ?? 0;
-    assert.notEqual(pRunner, pGrader);
-    // Two app-like processes, each with the env its container was created with: PORT and DATABASE_URL.
-    const a = execInContainer(slot.runner, { args: ["node", "-e", APP, "serve"], timeoutMs: 170_000 });
-    const b = execInContainer(grader, { args: ["node", "-e", APP, "serve"], timeoutMs: 170_000 });
-    const urlA = `http://localhost:${pRunner}`;
-    const urlB = `http://app:${pGrader}`;
-    try {
-      await waitFor(`${urlA}/db`);
-      await waitFor(`${urlB}/db`);
-      assert.equal(await get(`${urlA}/db`), '"runner"');
-      assert.equal(await get(`${urlB}/db`), '"run_grade1"');
-      assert.equal(await get(`${urlA}/put?v=runner-data`), "ok");
-      assert.equal(await get(`${urlB}/put?v=grader-data`), "ok");
-      assert.equal(await get(`${urlA}/rows`), '["runner-data"]');
-      assert.equal(await get(`${urlB}/rows`), '["grader-data"]');
-      // The runner can reach the graded app over the network, but only through its own port.
-      assert.equal(await get(`http://app:${pRunner}/db`), "ERR ECONNREFUSED");
-    } finally {
-      await get(`${urlA}/quit`);
-      await get(`${urlB}/quit`);
-      await Promise.all([a, b]);
-    }
+    await query(slot.runner, slot.runnerDatabaseUrl ?? "", "DROP TABLE IF EXISTS notes");
+    await withGrader("run_grade1", async (grader) => {
+      const pRunner = slot.ports["app"] ?? 0;
+      const pGrader = slot.graderPorts["app"] ?? 0;
+      assert.notEqual(pRunner, pGrader);
+      // Two app-like processes, each with the env its container was created with: PORT and DATABASE_URL.
+      const a = execInContainer(slot.runner, { args: ["node", "-e", APP, "serve"], timeoutMs: 170_000 });
+      const b = execInContainer(grader, { args: ["node", "-e", APP, "serve"], timeoutMs: 170_000 });
+      const urlA = `http://localhost:${pRunner}`;
+      const urlB = `http://app:${pGrader}`;
+      try {
+        await waitFor(`${urlA}/db`);
+        await waitFor(`${urlB}/db`);
+        assert.equal(await get(`${urlA}/db`), '"runner"');
+        assert.equal(await get(`${urlB}/db`), '"run_grade1"');
+        assert.equal(await get(`${urlA}/put?v=runner-data`), "ok");
+        assert.equal(await get(`${urlB}/put?v=grader-data`), "ok");
+        assert.equal(await get(`${urlA}/rows`), '["runner-data"]');
+        assert.equal(await get(`${urlB}/rows`), '["grader-data"]');
+        // The runner can reach the graded app over the network, but only through its own port.
+        assert.equal(await get(`http://app:${pRunner}/db`), "ERR ECONNREFUSED");
+      } finally {
+        await get(`${urlA}/quit`);
+        await get(`${urlB}/quit`);
+        await Promise.all([a, b]);
+      }
+    });
   });
 
   test("the runner's role cannot connect to the grading DB or the template, and the grader's role cannot connect to the runner's DB", async () => {
     const runnerUrl = slot.runnerDatabaseUrl ?? "";
     const own = await query(slot.runner, runnerUrl, "SELECT 1");
     assert.deepEqual(own.rows, [["1"]]);
-    for (const name of ["run_grade1", "kiln_template", "postgres"]) {
-      const r = await query(slot.runner, withDb(runnerUrl, name), "SELECT 1");
-      assert.match(r.error ?? "FAILED TO FAIL", /permission denied|not currently accepting|not allowed/i, name);
-    }
-    assert.match((await query(grader, withDb(gradeDb.url, "runner"), "SELECT 1")).error ?? "FAILED TO FAIL", /permission denied/i);
+    await withGrader("run_grade3", async (grader, db) => {
+      for (const name of ["run_grade3", "kiln_template", "postgres"]) {
+        const r = await query(slot.runner, withDb(runnerUrl, name), "SELECT 1");
+        assert.match(r.error ?? "FAILED TO FAIL", /permission denied|not currently accepting|not allowed/i, name);
+      }
+      assert.match((await query(grader, withDb(db.url, "runner"), "SELECT 1")).error ?? "FAILED TO FAIL", /permission denied/i);
+    });
     const wrongUser = await query(slot.runner, runnerUrl.replace("u_runner", "postgres"), "SELECT 1");
     assert.match(wrongUser.error ?? "FAILED TO FAIL", /authentication|password/i, "the superuser has no network login");
   });
 
   test("every grading run gets a fresh database from the clean template; drop removes the database and its role, the runner's stays", async () => {
+    const first = await createRunDatabase(slot, { name: "run_grade1" });
+    await query(slot.runner, first.url, "CREATE TABLE leftover (v text)");
     assert.equal(await psql("SELECT datname FROM pg_database WHERE datname = 'run_grade1'"), "run_grade1");
-    await gradeDb.drop();
-    await gradeDb.drop();
+    await first.drop();
+    await first.drop();
     assert.equal(await psql("SELECT count(*) FROM pg_database WHERE datname = 'run_grade1'"), "0");
     assert.equal(await psql("SELECT count(*) FROM pg_roles WHERE rolname = 'u_run_grade1'"), "0");
-    const second = await createRunDatabase(slot, { name: "run_grade2" });
-    const tables = await query(grader, second.url, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'");
+    const second = await createRunDatabase(slot, { name: "run_grade1" });
+    const tables = await query(slot.runner, second.url, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'");
     assert.deepEqual(tables.rows, [["0"]], "a new database does not inherit the tables of an earlier run");
     await second.drop();
-    const notes = await query(slot.runner, slot.runnerDatabaseUrl ?? "", "SELECT v FROM notes");
-    assert.deepEqual(notes.rows, [["runner-data"]]);
+    await query(slot.runner, slot.runnerDatabaseUrl ?? "", "CREATE TABLE IF NOT EXISTS keep (v text)");
+    await query(slot.runner, slot.runnerDatabaseUrl ?? "", "INSERT INTO keep VALUES ('still-here')");
+    const third = await createRunDatabase(slot);
+    await third.drop();
+    assert.deepEqual((await query(slot.runner, slot.runnerDatabaseUrl ?? "", "SELECT v FROM keep")).rows, [["still-here"]], "dropping a run database leaves the runner's");
   });
 
   test("bad database names are rejected", async () => {
-    for (const name of ["", "A", "x;drop", "a b", "kiln_template", "x".repeat(60)]) {
+    for (const name of ["", "A", "x;drop", "a b", "kiln_template", "postgres", "template0", "template1", "x".repeat(60)]) {
       await assert.rejects(createRunDatabase(slot, { name }), (e: Error) => (e as { code?: string }).code === "INVALID_SPEC", JSON.stringify(name));
     }
   });
 
-  test("a name that is taken fails without touching the existing database (the role is the atomic claim)", async () => {
+  test("a name that is taken fails without touching the existing database", async () => {
     const first = await createRunDatabase(slot, { name: "run_dup" });
     await query(slot.runner, first.url, "CREATE TABLE keep (v text)");
-    await assert.rejects(createRunDatabase(slot, { name: "run_dup" }), (e: Error) => (e as { code?: string }).code === "DB_FAILED");
-    assert.deepEqual((await query(slot.runner, first.url, "SELECT count(*) FROM keep")).rows, [["0"]], "the first database survived the failed second create");
+    await query(slot.runner, first.url, "INSERT INTO keep VALUES ('x')");
+    await assert.rejects(createRunDatabase(slot, { name: "run_dup" }), (e: Error) => (e as { code?: string }).code === "INVALID_SPEC");
+    assert.deepEqual((await query(slot.runner, first.url, "SELECT v FROM keep")).rows, [["x"]], "the first database survived the failed second create");
     await first.drop();
   });
 
-  test("a slot created without a database says so with INVALID_SPEC", async () => {
+  test("a crash between the steps of a create leaves nothing behind: a retry or a drop cleans the orphan", async () => {
+    // After step 1 (CREATE ROLE): only the role exists. A retry of the same name works and leaves no residue.
+    await psql(`CREATE ROLE "u_run_orphan1" LOGIN PASSWORD 'old'`);
+    const again = await createRunDatabase(slot, { name: "run_orphan1" });
+    assert.deepEqual((await query(slot.runner, again.url, "SELECT 1")).rows, [["1"]]);
+    await again.drop();
+    // After step 2 (CREATE DATABASE, before REVOKE): role and database exist. A retry says the name is taken; drop cleans it.
+    await psql(`CREATE ROLE "u_run_orphan2" LOGIN PASSWORD 'old'`);
+    await psql(`CREATE DATABASE "run_orphan2" TEMPLATE kiln_template OWNER "u_run_orphan2"`);
+    await assert.rejects(createRunDatabase(slot, { name: "run_orphan2" }), (e: Error) => (e as { code?: string }).code === "INVALID_SPEC");
+    await dropRunDatabase(slot, "run_orphan2");
+    const fresh = await createRunDatabase(slot, { name: "run_orphan2" });
+    await fresh.drop();
+    for (const n of ["run_orphan1", "run_orphan2"]) {
+      assert.equal(await psql(`SELECT (SELECT count(*) FROM pg_roles WHERE rolname = 'u_${n}') + (SELECT count(*) FROM pg_database WHERE datname = '${n}')`), "0", n);
+    }
+  });
+
+  test("a stopped DB container is an infra error (DB_FAILED), a slot without a DB container is INVALID_SPEC", async () => {
+    const stopped = await createRunDatabase(slot, { name: "run_stop" });
+    await docker(["stop", slot.db.name]);
+    try {
+      await assert.rejects(createRunDatabase(slot, { name: "run_stop2" }), (e: Error) => (e as { code?: string }).code === "DB_FAILED");
+      await assert.rejects(stopped.drop(), (e: Error) => (e as { code?: string }).code === "DB_FAILED");
+    } finally {
+      await docker(["start", slot.db.name]);
+    }
+    for (let i = 0; i < 60 && (await run(slot.db, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]).catch(() => "")) === ""; i++) await new Promise((r) => setTimeout(r, 500));
+    await stopped.drop();
     const bare = { ...slot, db: { ...slot.db, name: "kiln.no-such.db" } };
     await assert.rejects(createRunDatabase(bare), (e: Error) => (e as { code?: string }).code === "INVALID_SPEC");
   });

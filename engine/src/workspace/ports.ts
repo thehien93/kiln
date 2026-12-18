@@ -27,15 +27,25 @@ export function portFor(base: number, slotIndex: number, lane: number = RUNNER_L
   return port;
 }
 
-/** Ports of one slot for every name in `workspace.ports`, e.g. { app: 3000 } with slot 2 gives { app: 3020 }. */
+/** Lanes the engine uses. A base set is checked against all of them, whichever lane the caller asks for. */
+const USED_LANES = [RUNNER_LANE, GRADER_LANE];
+
+/**
+ * Ports of one slot for every name in `workspace.ports`, e.g. { app: 3000 } with slot 2 gives { app: 3020 }.
+ * Every (name, slot, lane) port is unique: two names collide when `base + 10*slot + lane` can be equal for
+ * some slots and lanes, that is when their bases differ by a multiple of 10 plus or minus a lane gap, so
+ * `{ app: 3000, ws: 3001 }` is refused (the runner's `ws` would be the grader's `app`).
+ */
 export function slotPorts(base: Readonly<Record<string, number>>, slotIndex: number, lane: number = RUNNER_LANE): Record<string, number> {
   const entries = Object.entries(base);
-  const residues = new Map<number, string>();
-  for (const [name, b] of entries) {
-    int(`port base of ${name}`, b, MIN_BASE, MAX_PORT);
-    const clash = residues.get(b % PORT_STRIDE);
-    if (clash !== undefined) throw new InvalidSpecError(`ports ${clash} and ${name} would collide in some slot: their bases differ by a multiple of ${PORT_STRIDE}`);
-    residues.set(b % PORT_STRIDE, name);
+  for (const [name, b] of entries) int(`port base of ${name}`, b, MIN_BASE, MAX_PORT);
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      const [n1, b1] = entries[i] ?? ["", 0];
+      const [n2, b2] = entries[j] ?? ["", 0];
+      const clash = USED_LANES.some((l1) => USED_LANES.some((l2) => (b1 + l1 - b2 - l2) % PORT_STRIDE === 0));
+      if (clash) throw new InvalidSpecError(`ports ${n1} and ${n2} would collide in some slot or lane (bases ${b1} and ${b2}); keep their bases at least 2 apart modulo ${PORT_STRIDE}`);
+    }
   }
   return Object.fromEntries(entries.map(([name, b]) => [name, portFor(b, slotIndex, lane)]));
 }
