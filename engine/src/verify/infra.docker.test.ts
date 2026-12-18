@@ -94,13 +94,16 @@ describe("what the install leaves behind", () => {
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 
-  test("a tree that cannot be emptied is a fail of the head at stage install, not infrastructure", async () => {
+  // W2-02: the integrity check (spec 7.4 step 3) now runs before writable_paths are emptied (step 4), and it cannot list a
+  // path longer than PATH_MAX, so this tree is stopped there, still as a fail of the head. The verdict (failed, head's fault,
+  // verify never ran) is unchanged; only the stage that catches it moved from `install` to `integrity`.
+  test("a tree that cannot be listed or emptied is a fail of the head, not infrastructure", async () => {
     const inst = "mkdir -p test-results && cd test-results\ni=0\nwhile [ $i -lt 40 ]; do n=$(printf 'd%.0s' $(seq 1 200)); mkdir $n && cd $n; i=$((i+1)); done\nexit 0\n";
     const sha = await e.fixture.commit({ "scripts/inst.sh": inst });
     const r = await e.run({ sha, commands: { setupInstall: "sh scripts/inst.sh", verify: "scripts/verify" } });
     assert.equal(r.outcome, "failed", `${r.reason}`);
-    assert.equal(r.stage, "install");
-    assert.match(r.reason, /cannot be emptied/);
+    assert.equal(r.stage, "integrity");
+    assert.match(r.integrity?.problems.join("\n") ?? "", /unreadable:ENAMETOOLONG/);
     assert.equal(r.evidence.state, "not_collected");
   });
 });

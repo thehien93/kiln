@@ -118,7 +118,7 @@ async function runInstallLike(ctx: RunCtx, vols: Volumes, role: string, argv: re
 }
 
 /**
- * Spec 7.4 step (4): empty `writable_paths` and make each a real directory (a mount point). Returns a reason
+ * Spec 7.4 step (4), which runs after the integrity check of step (3): empty `writable_paths` and make each a real directory (a mount point). Returns a reason
  * when the install left something that cannot be emptied (a fail of the head); undefined when done. Any
  * other failure of the helper is an infrastructure error (thrown).
  */
