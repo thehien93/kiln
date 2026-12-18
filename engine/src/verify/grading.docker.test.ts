@@ -172,9 +172,9 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
   });
   // pnpm 10 builds a dependency only when the head's own `onlyBuiltDependencies` allows it, so the head allows all three here:
   // nothing but the engine's environment stops their scripts at install, and the rebuild step is what builds the allowlisted ones.
-  const project = (): Record<string, string> => ({
+  const project = (allowBuilds = true): Record<string, string> => ({
     ...pnpmProject({ ...pkg("alpha"), ...pkg("beta"), ...pkg("gamma", "exit 1") }, {
-      name: "fx", version: "1.0.0", private: true, pnpm: { onlyBuiltDependencies: ["alpha", "beta", "gamma"] },
+      name: "fx", version: "1.0.0", private: true, ...(allowBuilds ? { pnpm: { onlyBuiltDependencies: ["alpha", "beta", "gamma"] } } : {}),
       dependencies: { alpha: "file:./vendor/alpha", beta: "file:./vendor/beta", gamma: "file:./vendor/gamma" },
     }),
     ".pnpmfile.cjs": "const fs = require('fs'); module.exports = { hooks: { readPackage(p) { fs.writeFileSync('PNPMFILE_RAN', '1'); return p; } } };\n",
@@ -184,6 +184,12 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
   test("install without --ignore-scripts: only the engine's env stops the dependency scripts and the head's .pnpmfile.cjs; rebuild builds alpha and not beta", async () => {
     const verify = check('test ! -e PNPMFILE_RAN || { echo pnpmfile ran; exit 1; }\ntest -e BUILT_ALPHA || { echo alpha not built; exit 1; }\ntest ! -e BUILT_BETA || { echo beta built; exit 1; }');
     const r = await grade("pnpm install --frozen-lockfile\n", verify, { rebuild: { manager: "pnpm", packages: ["alpha"] }, writablePaths: ["test-results"] }, project());
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+  });
+
+  test("rule allow-builds: the allowlist is what decides, not the head's own onlyBuiltDependencies (absent here): alpha is built, beta is not", async () => {
+    const verify = check('test -e BUILT_ALPHA || { echo alpha not built; exit 1; }\ntest ! -e BUILT_BETA || { echo beta built; exit 1; }');
+    const r = await grade("pnpm install --frozen-lockfile\n", verify, { rebuild: { manager: "pnpm", packages: ["alpha"] } }, project(false));
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 
