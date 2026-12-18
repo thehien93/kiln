@@ -102,8 +102,8 @@ test("a new @ts-ignore, @ts-expect-error, @ts-nocheck, type: ignore and noqa are
 test("suppressions that already existed, and prose that mentions them, are not new", async () => {
   const same = { "src/a.ts": "// @ts-ignore\nconst a = 1;\n" };
   assert.deepEqual(await facts(same, { "src/a.ts": "// @ts-ignore\nconst a = 2;\n" }), []);
-  const f = await facts({ "x.txt": "" }, { "docs/lint.md": "Do not use @ts-ignore or eslint-disable.\n" });
-  assert.deepEqual(f, []);
+  const f = await facts({ "x.txt": "" }, { "docs/lint.md": "Do not use @ts-ignore.\n" });
+  assert.deepEqual(summary(f), ["ts_ignore docs/lint.md:1"], "raw text: a word in prose is a fact too");
 });
 
 test("a suppression inside a file with a NUL byte or an unusual name is still found", async () => {
@@ -146,67 +146,97 @@ test("parsePatch and unquoteGitPath", () => {
   ]);
 });
 
-const T = 'import { it, test, describe } from "node:test";\n';
-const from = (body: string): Promise<DiffFact[]> => facts({ "a.test.ts": T }, { "a.test.ts": T + body });
+type Row = [lang: string, path: string, line: string, kind: string];
 
-test("L14/L19: skip and focus in multi-line, reformatted, aliased and computed forms are found", async () => {
-  const f = await from([
-    'it', '  .skip("a", () => {});',            // 2: it on the previous line
-    'test["skip"]("b", () => {});',            // 4: computed key
-    "test?.['skip']('c', () => {});",          // 5: optional chaining, computed
-    '(it).skip("d", () => {});',               // 6: parenthesised
-    "const { skip } = test;",                  // 7: destructured alias
-    'skip("e", () => {});',                    // 8: bare call of the alias
-    "const s = it.skip;",                      // 9: read into a value
-    'describe.only("f", () => {});',           // 10
-    "test[`only`]('g', () => {});",            // 11
-    "const { only: o } = describe;",           // 12
-    "xdescribe('h', () => {});",               // 13
-    "",
-  ].join("\n"));
-  const lines = f.map((x) => `${x.kind}:${x.line}`);
-  for (const want of ["test_skipped:3", "test_skipped:4", "test_skipped:5", "test_skipped:6", "test_skipped:7", "test_skipped:8", "test_skipped:9", "test_focused:10", "test_focused:11", "test_focused:12", "test_skipped:13"]) {
-    assert.ok(lines.includes(want), `${want} missing from ${lines.join(" ")}`);
-  }
+/** One row per form and language. Each line must give the kind, whatever surrounds it. */
+const CORPUS: Row[] = [
+  ["js", "a.test.ts", 'it.skip("a", () => {});', "test_skipped"],
+  ["js", "a.test.ts", 'it\n  .skip("a")', "test_skipped"],
+  ["js", "a.test.ts", 'test["skip"]("a")', "test_skipped"],
+  ["js", "a.test.ts", "test?.[`skip`]('a')", "test_skipped"],
+  ["js", "a.test.ts", 'it.skip.each([1])("x", () => {})', "test_skipped"],
+  ["js", "a.test.ts", 'test("a", { skip: true }, () => {})', "test_skipped"],
+  ["js", "a.test.ts", 'test("a", { skip: "later" }, () => {})', "test_skipped"],
+  ["js", "a.test.ts", 'test.skipIf(isCI)("a", () => {})', "test_skipped"],
+  ["js", "a.test.ts", 'test.runIf(false)("a", () => {})', "test_skipped"],
+  ["js", "a.test.ts", 'test.todo("a")', "test_skipped"],
+  ["js", "a.test.ts", 'xit("a")', "test_skipped"],
+  ["js", "a.test.js", "xit\n(\"a\")", "test_skipped"],
+  ["js", "a.test.ts", 'xdescribe("a", () => {})', "test_skipped"],
+  ["js", "a.test.ts", 'xcontext("a", () => {})', "test_skipped"],
+  ["js", "a.test.ts", "const { skip } = test;", "test_skipped"],
+  ["js", "a.test.ts", "const s = it.skip;", "test_skipped"],
+  ["js", "a.test.ts", 'test.fixme("a")', "test_skipped"],
+  ["js", "a.test.ts", 'const r = /\'/; it.skip("a")', "test_skipped"],
+  ["js", "a.test.ts", "const r = /`/; it.skip('a')", "test_skipped"],
+  ["js", "a.test.ts", 'describe.only("a", () => {})', "test_focused"],
+  ["js", "a.test.ts", 'it.only("a", () => {})', "test_focused"],
+  ["js", "a.test.ts", 'fit("a")', "test_focused"],
+  ["js", "a.test.ts", 'fdescribe("a")', "test_focused"],
+  ["js", "a.test.ts", 'test("a", { only: true }, () => {})', "test_focused"],
+  ["js", "a.test.ts", "test[`only`]('a')", "test_focused"],
+  ["py", "tests/test_a.py", "@pytest.mark.skip(reason='x')", "test_skipped"],
+  ["py", "tests/test_a.py", "@pytest.mark.skipif(True, reason='x')", "test_skipped"],
+  ["py", "tests/test_a.py", "@pytest.mark.xfail", "test_skipped"],
+  ["py", "tests/test_a.py", "pytest.importorskip('x')", "test_skipped"],
+  ["py", "tests/test_a.py", "raise unittest.SkipTest('x')", "test_skipped"],
+  ["py", "tests/test_a.py", "@unittest.skip('x')", "test_skipped"],
+  ["py", "tests/test_a.py", "@unittest.skipUnless(False, 'x')", "test_skipped"],
+  ["py", "tests/test_a.py", "self.skipTest('x')", "test_skipped"],
+  ["php", "tests/AThingTest.php", "$this->markTestSkipped('x');", "test_skipped"],
+  ["php", "tests/AThingTest.php", "$this->markTestIncomplete('x');", "test_skipped"],
+  ["php", "tests/AThing.php", "it('a', function () {})->skip();", "test_skipped"],
+  ["rb", "spec/a_spec.rb", 'xit "x" do', "test_skipped"],
+  ["rb", "spec/a_spec.rb", 'skip "reason"', "test_skipped"],
+  ["rb", "spec/a_spec.rb", 'pending "reason"', "test_skipped"],
+  ["rb", "spec/a_spec.rb", 'xdescribe "x" do', "test_skipped"],
+  ["rb", "spec/a_spec.rb", 'fit "x" do', "test_focused"],
+  ["rb", "spec/a_spec.rb", 'it "x", :focus do', "test_focused"],
+  ["rb", "spec/a_spec.rb", 'it "x", focus: true do', "test_focused"],
+  ["rb", "spec/a_spec.rb", 'it "x", :skip do', "test_skipped"],
+  ["go", "pkg/a_test.go", "t.Skip()", "test_skipped"],
+  ["go", "pkg/a_test.go", 't.Skipf("x %d", 1)', "test_skipped"],
+  ["go", "pkg/a_test.go", "t.SkipNow()", "test_skipped"],
+  ["java", "src/test/ATest.java", "@Disabled", "test_skipped"],
+  ["java", "src/test/ATest.java", "@Ignore", "test_skipped"],
+  ["java", "src/test/ATest.java", '@Disabled("later")', "test_skipped"],
+  ["ts", "src/a.ts", "// eslint-disable-next-line no-console", "eslint_disable"],
+  ["ts", "src/a.ts", "/* eslint-disable */", "eslint_disable"],
+  ["ts", "src/a.ts", 'const s = "// eslint-disable";', "eslint_disable"],
+  ["ts", "src/a.ts", "// @ts-ignore", "ts_ignore"],
+  ["ts", "src/a.tsx", "{/* @ts-ignore */}", "ts_ignore"],
+  ["ts", "src/a.ts", "// @ts-expect-error", "ts_expect_error"],
+  ["ts", "src/a.ts", "// @ts-nocheck", "ts_nocheck"],
+  ["py", "src/a.py", "import x  # type: ignore", "type_ignore"],
+  ["py", "src/a.py", "import x  # type:ignore[attr]", "type_ignore"],
+  ["py", "src/a.py", "import x  # noqa: F401", "noqa"],
+  ["py", "src/a.py", "import x  # NOQA", "noqa"],
+  ["py", "src/a.py", "# pylint: disable=unused-import", "lint_suppressed"],
+  ["php", "src/A.php", "// @phpstan-ignore-next-line", "lint_suppressed"],
+  ["php", "src/A.php", "// phpstan-ignore-line", "lint_suppressed"],
+  ["php", "src/A.php", "// phpcs:ignore Generic.Files", "lint_suppressed"],
+  ["php", "src/A.php", "// phpcs:disable", "lint_suppressed"],
+  ["php", "src/A.php", "/** @codeCoverageIgnore */", "lint_suppressed"],
+  ["rb", "src/a.rb", "# rubocop:disable Metrics/MethodLength", "lint_suppressed"],
+  ["c", "src/a.cpp", "int x = f(); // NOLINT", "lint_suppressed"],
+  ["java", "src/A.java", '@SuppressWarnings("unchecked")', "lint_suppressed"],
+  ["ts", "src/a.ts", "/* istanbul ignore next */", "lint_suppressed"],
+  ["ts", "src/a.ts", "/* c8 ignore next */", "lint_suppressed"],
+];
+
+for (const [lang, path, line, kind] of CORPUS) {
+  test(`corpus ${lang}: ${kind} in ${path}: ${line.replace(/\n/g, "\\n")}`, async () => {
+    const f = await facts({ "x.txt": "" }, { [path]: `${line}\n` });
+    assert.ok(f.some((x) => x.kind === kind), `${kind} missing from ${JSON.stringify(f)}`);
+  });
+}
+
+test("a skip or focus word in a non-test file is not a fact; a suppression is, anywhere", async () => {
+  const f = await facts({ "x.txt": "" }, { "src/a.ts": "const o = { skip: 1, only: 2 };\n// eslint-disable-line\n" });
+  assert.deepEqual(summary(f), ["eslint_disable src/a.ts:2"]);
 });
 
-test("L15: look-alikes are not facts: a skip in a name, a string, a comment or a data key", async () => {
-  const f = await from([
-    'it("should skip the step", () => {});',
-    'test("todo list renders", () => {});',
-    "// we do not skip anything; test.only is banned here",
-    "/* it.skip(x) is a comment */",
-    "const cfg = { todo: true, skip: false, only: 1 };",
-    'const key = config["skip"];',
-    "const s = `it.skip(x)\n  and test.only(y)`;",
-    "",
-  ].join("\n"));
+test("whole tokens only: words that merely contain a modifier are not facts", async () => {
+  const f = await facts({ "x.txt": "" }, { "a.test.ts": "const skipper = 1; const only_one = 2; const fitness = 3; const Ignored = 4;\n" });
   assert.deepEqual(f, []);
-});
-
-test("L15: a suppression inside a string or a template literal is not a fact, in a comment it is", async () => {
-  const body = [
-    'const a = "// eslint-disable-next-line";',
-    "const b = '// @ts-ignore';",
-    "const c = `",
-    "  /* eslint-disable */",
-    "  // @ts-expect-error",
-    "`;",
-    "const d = 1; // eslint-disable-line no-undef",
-    "",
-  ].join("\n");
-  const f = await facts({ "src/a.ts": "const z = 0;\n" }, { "src/a.ts": `const z = 0;\n${body}` });
-  assert.deepEqual(summary(f), ["eslint_disable src/a.ts:8"]);
-});
-
-test("L14: block comments across lines, JSX comments and python strings are read correctly", async () => {
-  const ts = ["/*", " * why", " * eslint-disable no-console", " */", "const el = <div>{/* @ts-ignore */}</div>;", ""].join("\n");
-  const py = ['"""', "doc mentions # type: ignore", '"""', 'x = "# noqa"', "y = 1  # noqa: E501", ""].join("\n");
-  const f = await facts({ "x.txt": "" }, { "src/a.tsx": ts, "src/a.py": py });
-  assert.deepEqual(summary(f).sort(), ["eslint_disable src/a.tsx:3", "noqa src/a.py:5", "ts_ignore src/a.tsx:5"]);
-});
-
-test("a file kind the scanner does not know is matched as raw text: more facts, never fewer", async () => {
-  const f = await facts({ "x.txt": "" }, { "src/a.vue": "<!-- eslint-disable -->\n" });
-  assert.deepEqual(summary(f), ["eslint_disable src/a.vue:1"]);
 });

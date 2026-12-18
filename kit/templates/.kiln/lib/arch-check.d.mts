@@ -6,4 +6,3 @@ export function parseRules(text: string): ArchRules;
 export function importsOf(path: string, text: string): { specifier: string; line: number }[];
 export function checkArch(root: string, parsed: ArchRules): { violations: ArchViolation[]; scanned: number };
 export function formatViolation(v: ArchViolation): string;
-export function hasIndirectRequire(path: string, text: string): boolean;

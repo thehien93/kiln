@@ -1,6 +1,8 @@
 /**
  * What the diff check looks for (spec 2, 7.2: deleted or skipped tests, new lint and type suppressions).
- * A fact is a finding, not a verdict: week 2 records facts in the dossier, and a later stage maps them to tier `high`.
+ * A fact is a finding, not a verdict: its only use is to send the change to a person. So the scan over-reports on
+ * purpose and never reads a file as code: every pattern runs on the raw text of an added line, with no lexer that a
+ * hostile change could confuse (L23, L27). A word inside a string or comment is still a fact.
  */
 export type DiffFactKind =
   | "test_deleted"
@@ -12,67 +14,42 @@ export type DiffFactKind =
   | "ts_expect_error"
   | "ts_nocheck"
   | "type_ignore"
-  | "noqa";
+  | "noqa"
+  | "lint_suppressed";
 
-const TEST_PATH_PATTERNS: readonly RegExp[] = [
-  /(^|\/)(tests?|__tests__|specs?|e2e)\//i,
-  /\.(test|spec)\.[cm]?[jt]sx?$/i,
-  /(^|\/)test_[^/]*\.py$/i,
-  /_test\.(py|go)$/i,
-  /(^|\/)[^/]*Test\.(php|java|kt)$/,
-  /_spec\.rb$/i,
-  /(^|\/)conftest\.py$/i,
-];
+/** Any path that names a test, a spec or an end-to-end suite anywhere in it. Broad on purpose: a miss hides a skipped test. */
+const TEST_PATH = /test|spec|e2e|cypress|__mocks__|fixture/i;
 
-/** Names of test files. conftest.py counts: deleting it removes fixtures, but adding `skip` there is the risk. */
 export function isTestPath(path: string): boolean {
-  return TEST_PATH_PATTERNS.some((p) => p.test(path));
+  return TEST_PATH.test(path);
 }
 
-const DOC_EXT = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-
-/** Suppression comments are only code when the file is not prose that talks about them. */
-export function isProsePath(path: string): boolean {
-  return DOC_EXT.test(path);
-}
-
-/** Matched against code with comments and string contents blanked, so the word "skip" in a test name or a comment never counts. */
-export const SKIP_PATTERNS: readonly RegExp[] = [
-  /\.(?:skip|todo|fixme)\b/, // it.skip, it?.skip, (it).skip, describe.skip, test.todo, test.fixme, this.skip(), also when `it` is on the previous line
-  /(?<![\w.$])(?<!function\s)(?:skip|todo|fixme)\s*\(/, // a bare call: `const { skip } = test; skip("x")`, `import { skip } from "node:test"`
-  /\{[^}]*\b(?:skip|todo|fixme)\b[^}]*\}\s*=\s*(?:it|test|describe|suite|context)\b/, // destructured alias
-  /\b(?:xit|xtest|xdescribe|xcontext|xspecify)\s*\(/,
-  /@pytest\.mark\.(?:skip|skipif|xfail)\b/,
-  /\bpytest\.(?:skip|xfail)\s*\(/,
-  /@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b/,
-  /\bself\.skipTest\s*\(/,
-  /\bmarkTestSkipped\s*\(/,
-  /\bmarkTestIncomplete\s*\(/,
-  /->skip\s*\(/, // Pest
-  /\bt\.Skip(?:f|Now)?\s*\(/,
-  /@(?:Disabled|Ignore)\b/,
+/** Modifier words that skip a test or leave it pending, as whole tokens, in every test framework we know. */
+export const SKIP_WORDS: readonly string[] = [
+  "skip", "todo", "pending", "xit", "xdescribe", "xcontext", "xtest", "xspecify", "xexample", "fixme", "xfail",
+  "skipIf", "skipif", "skipUnless", "skipTest", "runIf", "importorskip", "SkipTest", "expectedFailure",
+  "markTestSkipped", "markTestIncomplete", "Disabled", "Ignore",
 ];
+/** Modifier words that run only some tests. */
+export const FOCUS_WORDS: readonly string[] = ["only", "focus", "fit", "fdescribe", "fcontext", "ftest", "fspecify", "fexample"];
 
-export const FOCUS_PATTERNS: readonly RegExp[] = [
-  /\.only\b/,
-  /\{[^}]*\bonly\b[^}]*\}\s*=\s*(?:it|test|describe|suite|context)\b/,
-  /(?<![\w.$])(?<!function\s)only\s*\(/,
-  /\b(?:fit|fdescribe|fcontext)\s*\(/,
-];
+const BOUNDARY = "(?<![A-Za-z0-9_$])";
+const END = "(?![A-Za-z0-9_$])";
+const alternation = (words: readonly string[]): RegExp => new RegExp(`${BOUNDARY}(?:${words.join("|")})${END}`);
 
-/** Matched against code with strings kept (comments removed): `test["skip"]`, `it?.["only"]`, `` it[`skip`] ``. */
-export const COMPUTED_SKIP_PATTERN = /\b(?:it|test|describe|suite|context)\s*(?:\?\.)?\[\s*(["'`])(?:skip|todo|fixme)\1\s*\]/;
-export const COMPUTED_FOCUS_PATTERN = /\b(?:it|test|describe|suite|context)\s*(?:\?\.)?\[\s*(["'`])only\1\s*\]/;
+export const SKIP_PATTERNS: readonly RegExp[] = [alternation(SKIP_WORDS), new RegExp(`${BOUNDARY}t\\.Skip[A-Za-z]*${END}`)];
+export const FOCUS_PATTERNS: readonly RegExp[] = [alternation(FOCUS_WORDS)];
 
 export const SUPPRESSION_PATTERNS: readonly { kind: DiffFactKind; re: RegExp }[] = [
-  { kind: "eslint_disable", re: /eslint-disable/ },
-  { kind: "ts_ignore", re: /@ts-ignore\b/ },
-  { kind: "ts_expect_error", re: /@ts-expect-error\b/ },
-  { kind: "ts_nocheck", re: /@ts-nocheck\b/ },
-  { kind: "type_ignore", re: /#\s*type:\s*ignore\b/ },
-  { kind: "noqa", re: /#\s*noqa\b/i },
+  { kind: "eslint_disable", re: /eslint-disable/i },
+  { kind: "ts_ignore", re: /@ts-ignore/i },
+  { kind: "ts_expect_error", re: /@ts-expect-error/i },
+  { kind: "ts_nocheck", re: /@ts-nocheck/i },
+  { kind: "type_ignore", re: /type:\s*ignore/i },
+  { kind: "noqa", re: /noqa/i },
+  { kind: "lint_suppressed", re: /phpstan-ignore|phpcs:(?:ignore|disable)|pylint:\s*disable|rubocop:disable|NOLINT|@SuppressWarnings|codeCoverageIgnore|istanbul\s+ignore|c8\s+ignore/i },
 ];
 
 /** A line that declares a test case. Used only to compare how many a file lost with how many it gained. */
 export const TEST_DECLARATION =
-  /^\s*(?:(?:it|test)(?:\.\w+)*\s*\(|(?:async\s+)?def\s+test_|func\s+Test\w|(?:public\s+)?function\s+test\w|@Test\b|\bit\s*\()/;
+  /^\s*(?:(?:it|test|specify|scenario|example)(?:\.\w+)*\s*[("'`]|(?:async\s+)?def\s+test_|func\s+Test\w|(?:public\s+)?function\s+test\w|@Test\b|\bit\s*\()/;

@@ -4,12 +4,14 @@
 
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
-import { familyOf, lexLines } from "./source-lex.mjs";
+import { analyzeSource } from "./arch-imports.mjs";
 
 export const RULES_FILE = ".kiln/arch-rules.json";
 export const MAX_RULES_BYTES = 65536;
 export const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
-const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|php)$/i;
+const SCRIPT_EXT = /\.(?:[cm]?[jt]sx?|php)$/i;
+// Files that cannot import code. Everything else that a rule's `from` matches and that is not a script is unchecked (L23).
+const INERT_EXT = /\.(?:md|txt|json|ya?ml|css|scss|less|svg|png|jpe?g|gif|ico|webp|woff2?|ttf|eot|map|lock|snap|csv|pdf)$/i;
 const DEFAULT_EXCLUDE = ["**/node_modules/**", "vendor/**", ".git/**"];
 const RULE_KEYS = ["name", "from", "forbid", "message"];
 
@@ -65,96 +67,74 @@ export function parseRules(text) {
   return { rules, exclude: [...DEFAULT_EXCLUDE, ...exclude].map(globToRegExp) };
 }
 
-const Q = "([\"'`])([^\"'`\\n$]+)\\1"; // a quoted literal; a template literal with ${} is computed and not matched
-const IMPORT_FROM = /\b(?:import|export)\b[^'"`;]*?\bfrom\s*(["'])([^"'\n]+)\1/g;
-const IMPORT_BARE = /\bimport\s*(["'])([^"'\n]+)\1/g;
-const CALLS = [
-  new RegExp(`\\b(?:require|import)\\s*(?:\\?\\.\\s*)?\\(\\s*${Q}\\s*[,)]`, "g"), // require("x"), require?.("x"), import("x", opts)
-  new RegExp(`\\brequire\\s*\\.\\s*(?:call|apply)\\s*\\([^,()]*,\\s*\\[?\\s*${Q}`, "g"), // require.call(null, "x")
-  new RegExp(`\\brequire\\s*\\.\\s*bind\\s*\\([^()]*\\)\\s*\\(\\s*${Q}`, "g"), // require.bind(null)("x")
-  new RegExp(`(?:\\bcreateRequire\\s*\\([^()]*\\)|\\(\\s*\\d+\\s*,\\s*require\\s*\\)|\\bReflect\\s*\\.\\s*apply\\s*\\(\\s*require\\s*,[^,]*,\\s*\\[)\\s*\\(?\\s*${Q}`, "g"),
-  new RegExp(`\\bimport\\s*\\.\\s*meta\\s*\\.\\s*resolve\\s*\\(\\s*${Q}`, "g"),
-];
-const PHP_USE = /^\s*use\s+(?:function\s+|const\s+)?([\w\\]+)(?:\s+as\s+\w+)?\s*;/gm;
-// require or import read into a value: the import it makes cannot be seen, so a file that does it is unchecked
-const INDIRECT = /(?:[=,(:]|\breturn)\s*(?:require|createRequire)\s*(?:[;,)\]}]|$)/m;
-
-/**
- * Every import specifier of a source text, with its 1-based line. Comments are removed first (so a quote inside one
- * cannot end a match, and a commented-out import is not an import); strings are kept. An import whose name is computed
- * cannot be read and is not listed; `unreadable` is true when the text reads `require` into a value.
- */
+/** Edges and unchecked reasons of one file (arch-imports.mjs). Kept as `importsOf` for callers that need only the edges. */
 export function importsOf(path, text) {
-  const family = familyOf(path);
-  const clean = family === undefined ? text : lexLines(text, family).map((l) => l.strings).join("\n");
-  const out = [];
-  const php = /\.php$/i.test(path);
-  for (const re of php ? [PHP_USE] : [IMPORT_FROM, IMPORT_BARE, ...CALLS]) {
-    for (const m of clean.matchAll(re)) {
-      out.push({ specifier: php ? m[1] : m[2], line: clean.slice(0, m.index).split("\n").length });
+  return analyzeSource(path, text).edges;
+}
+
+/** The repo paths a relative specifier can mean, or the raw specifier for a package, alias or PHP namespace. A backslash counts as a slash. */
+function targetsOf(importer, specifier) {
+  const slashed = specifier.replace(/\\/g, "/");
+  const relative = slashed.startsWith("./") || slashed.startsWith("../") || slashed === "." || slashed === "..";
+  if (!relative) return [specifier];
+  const resolved = posix.normalize(posix.join(posix.dirname(importer), slashed));
+  const noExt = resolved.replace(/\.[cm]?[jt]sx?$/i, "");
+  return [...new Set([resolved, noExt, `${noExt}/index`])];
+}
+
+/** Every file and symlink under `dir` that is not excluded. A symlink is reported, never followed. */
+function* walk(root, dir, exclude) {
+  for (const entry of readdirSync(posix.join(root, dir), { withFileTypes: true })) {
+    const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
+    if (entry.isSymbolicLink()) yield { rel, kind: "symlink" };
+    else if (entry.isDirectory()) {
+      if (!exclude.some((re) => re.test(`${rel}/`) || re.test(rel))) yield* walk(root, rel, exclude);
+    } else if (!exclude.some((re) => re.test(rel))) yield { rel, kind: entry.isFile() ? "file" : "special" };
+  }
+}
+
+const unchecked = (file, message) => ({ rule: "(unchecked)", file, line: 0, specifier: "", message });
+
+function checkFile(root, file, applicable) {
+  let text;
+  try {
+    if (lstatSync(posix.join(root, file)).size > MAX_SOURCE_BYTES) throw new Error("file too large to check");
+    text = readFileSync(posix.join(root, file), "utf8");
+  } catch (error) {
+    return [unchecked(file, error.message)];
+  }
+  const { edges, unchecked: reasons } = analyzeSource(file, text);
+  const out = reasons.map((r) => unchecked(file, r));
+  for (const { specifier, line } of edges) {
+    const targets = targetsOf(file, specifier);
+    for (const rule of applicable) {
+      if (targets.some((t) => rule.forbid.test(t))) out.push({ rule: rule.name, file, line, specifier, message: rule.message });
     }
   }
   return out;
 }
 
-/** True when the file reads `require` or `createRequire` into a value, which hides the imports it makes. */
-export function hasIndirectRequire(path, text) {
-  if (/\.php$/i.test(path)) return false;
-  const family = familyOf(path);
-  const clean = family === undefined ? text : lexLines(text, family).map((l) => l.code).join("\n");
-  return INDIRECT.test(clean);
-}
-
-/** The repo paths a relative specifier can mean, or the raw specifier for a package, alias or PHP namespace. */
-function targetsOf(importer, specifier) {
-  if (!specifier.startsWith("./") && !specifier.startsWith("../") && specifier !== "." && specifier !== "..") return [specifier];
-  const resolved = posix.normalize(posix.join(posix.dirname(importer), specifier));
-  const noExt = resolved.replace(/\.[cm]?[jt]sx?$/i, "");
-  return [...new Set([resolved, noExt, `${noExt}/index`])];
-}
-
-function* walk(root, dir, exclude) {
-  for (const entry of readdirSync(posix.join(root, dir), { withFileTypes: true })) {
-    const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
-    if (entry.isSymbolicLink()) continue; // a link is never followed
-    if (entry.isDirectory()) {
-      if (!exclude.some((re) => re.test(`${rel}/`) || re.test(rel))) yield* walk(root, rel, exclude);
-    } else if (entry.isFile() && SOURCE_EXT.test(entry.name) && !exclude.some((re) => re.test(rel))) {
-      yield rel;
-    }
-  }
-}
-
-/** Violations of `parsed` (from parseRules) in the tree at `root`. A file it cannot read is a violation: unchecked is not passed. */
+/**
+ * Violations of `parsed` (from parseRules) in the tree at `root`. This is a gate and it fails closed: a symlink, a
+ * special file, a file of a kind it cannot read (any extension that is neither a script nor a known inert type) and a
+ * file it cannot parse are each a violation named "(unchecked)", never a pass.
+ */
 export function checkArch(root, parsed) {
   const violations = [];
   let scanned = 0;
-  for (const file of walk(root, "", parsed.exclude)) {
-    const applicable = parsed.rules.filter((r) => r.from.test(file));
+  for (const { rel: file, kind } of walk(root, "", parsed.exclude)) {
+    const applicable = parsed.rules.filter((r) => r.from.test(file) || (kind === "symlink" && r.from.test(`${file}/x`)));
     if (applicable.length === 0) continue;
-    scanned += 1;
-    let text;
-    try {
-      if (lstatSync(posix.join(root, file)).size > MAX_SOURCE_BYTES) throw new Error("file too large to check");
-      text = readFileSync(posix.join(root, file), "utf8");
-    } catch (error) {
-      violations.push({ rule: "(unchecked)", file, line: 0, specifier: "", message: error.message });
-      continue;
-    }
-    if (hasIndirectRequire(file, text)) {
-      violations.push({ rule: "(unchecked)", file, line: 0, specifier: "", message: "require is read into a value, so its imports cannot be checked" });
-    }
-    for (const { specifier, line } of importsOf(file, text)) {
-      const targets = targetsOf(file, specifier);
-      for (const rule of applicable) {
-        if (targets.some((t) => rule.forbid.test(t))) violations.push({ rule: rule.name, file, line, specifier, message: rule.message });
-      }
-    }
+    if (kind !== "file") violations.push(unchecked(file, `a ${kind} is never followed, so what it points at is not checked`));
+    else if (SCRIPT_EXT.test(file)) {
+      scanned += 1;
+      violations.push(...checkFile(root, file, applicable));
+    } else if (!INERT_EXT.test(file)) violations.push(unchecked(file, "a file type the check cannot read (add it to exclude if it cannot import code)"));
   }
   return { violations, scanned };
 }
 
 export function formatViolation(v) {
   const why = v.message === "" ? "" : ` (${v.message})`;
-  return `${v.file}:${v.line}: ${v.rule}: imports "${v.specifier}"${why}`;
+  return v.rule === "(unchecked)" ? `${v.file}: unchecked${why}` : `${v.file}:${v.line}: ${v.rule}: imports "${v.specifier}"${why}`;
 }

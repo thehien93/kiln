@@ -1,6 +1,6 @@
 // Splits source text into code, strings and comments, line by line, so a check can look at only one of them.
 // It is a small scanner, not a parser: it does not know regex literals, nested template literals or heredocs.
-// engine/src/gates/lex.ts is the same algorithm for the engine; engine/test/kit/lex-parity.test.ts keeps them equal.
+// Used by arch-imports.mjs. The engine diff check does not use it: it matches raw text only.
 
 const C_LIKE = new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "go", "java", "kt", "rs", "c", "h", "cpp", "cs", "swift", "scala"]);
 const HASH = new Set(["py", "rb", "sh", "yml", "yaml", "toml"]);
