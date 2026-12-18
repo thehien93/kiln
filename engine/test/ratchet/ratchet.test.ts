@@ -234,7 +234,7 @@ const WEAK: readonly string[] = [
   'test("x", c => { c["sk" + "ip"](); })', 'test("x", async c => { c["sk" + "ip"](); })', 'test("x", (c = other) => { c[name](); })',
   'test("x", (c) => { const u = c; u[name](); })', 'describe.x[mode]("x", f)', 'test("x", (c) => { c.mock.fn()[name](); })',
   'test("x", c => { c![name]!(); })', 'test("x", c => { (c[name])(); })', 'test("x", c => { c[name]`why`; })', 'test("x", c => { c[name]?.call(c); })',
-  'test("x", c => { c[name].apply(c, []); })', 'test("x", c => { c[name].bind(c)(); })', 'const k = "sk\\\r\nip";',
+  'test("x", c => { c[name].apply(c, []); })', 'test("x", c => { c[name].bind(c)(); })', 'const k = "sk\\\r\nip";', 'const f = test[mode];', 'run(describe?.[mode]);',
 ];
 // L15: the allowed forms and look-alikes that are not code (comments, longer strings, regex literals).
 const FINE: readonly string[] = [
