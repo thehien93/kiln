@@ -310,7 +310,7 @@ function tokenizeOnce(text, recover, templates) {
       }
     }
     if (kind === "regex" && scanRegex()) return;
-    if (kind === "regex" && !recover) problem("a regex literal that does not end on its line");
+    if (kind === "regex") problem("a regex literal that does not end on its line");
     push("p", "/");
     i++;
   }

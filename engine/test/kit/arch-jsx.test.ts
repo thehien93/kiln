@@ -2,6 +2,7 @@
 // ordinary React, Next.js and NestJS files must stay readable. Every opaque span is read as code again (arch-imports.mjs).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { REGEX_AFTER_KEYWORD } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { analyzeSource, MAX_SPAN_DEPTH } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
 import { type Source, miss, parseAll } from "./arch-oracle.ts";
 import { FIXTURES } from "./arch-fixtures.ts";
@@ -60,6 +61,16 @@ test("B1: the reproductions of the review: computed access, Reflect, an escape a
     const r = analyzeSource("a.tsx", text);
     assert.ok(r.unchecked.length > 0 || r.edges.some((e) => e.specifier === "forbidden"), text);
   }
+});
+
+test("B1: a loader word right after a keyword inside text is code, whatever the word: `return require;` is not prose", () => {
+  for (const kw of [...REGEX_AFTER_KEYWORD, "await", "yield", "export", "import", "of", "as"]) {
+    for (const word of ["require", "createRequire", "eval", "constructor"]) {
+      const text = `function f() { <p>don't</p>; ${kw} ${word}; <p>can't</p>; }`;
+      assert.ok(analyzeSource("a.tsx", text).unchecked.length > 0, text);
+    }
+  }
+  assert.deepEqual(analyzeSource("a.tsx", "// you will need to call it before the constructor, then require a restart\n").unchecked, [], "plain words around it are prose");
 });
 
 test("B1: a span that ends in the middle of a loader form is unchecked: `require(` or `import x from ` at its end", () => {

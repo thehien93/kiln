@@ -183,3 +183,16 @@ test("L67: a file name or specifier with control characters, line separators or 
   assert.equal(oneLine("src/a b.ts"), "src/a b.ts", "ordinary text is unchanged");
   assert.equal(oneLine("a\u2028b"), "a\\u2028b");
 });
+
+test("B1: recover mode (JSX-capable files) reports no problem and keeps reading, so the code after a stray opener is in the tokens", () => {
+  const rows: [string, string][] = [
+    ["stray /*", `a /* b\n${R}`], ["lone quote", `don't\n${R}`], ["lone double quote", `say "hi\n${R}`], ["lone backtick", `a \`b\n${R}`], ["unterminated ${", `x = \`a\${ b\n${R}`],
+    ["regex that does not end", `x = /abc\n${R}`], ["unknown character", `\u2603 ${R}`], ["html comment", `<!-- ${R}`], ["slash both ways", `a </b>'/.test(x); ${R}`],
+  ];
+  for (const [name, text] of rows) {
+    const r = tokenize(text, { recover: true });
+    assert.deepEqual(r.problems, [], name);
+    assert.ok(r.tokens.some((t) => t.t === "id" && t.v === "require"), `${name}: the require after it is read as code`);
+    assert.ok(tokenize(text).problems.length > 0, `${name}: the strict reading still refuses`);
+  }
+});
