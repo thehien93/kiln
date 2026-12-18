@@ -62,8 +62,14 @@ test("B2: a test turned into a line comment, and one swapped for an unrelated on
 });
 
 test("B2: a region that never closes is not a region, so a stray opener does not blank the file or hide a fact", async () => {
-  const f = await facts({ "a.test.ts": TESTS_BEFORE }, { "a.test.ts": `${TESTS_BEFORE}/* never closed\n` });
-  assert.deepEqual(f, []);
+  const f = await facts({ "a.test.ts": TESTS_BEFORE }, { "a.test.ts": `/* never closed\n${TESTS_BEFORE}` });
+  assert.deepEqual(f, [], "the file would not compile: the opener is not read as a region");
+  const py = await facts({ "tests/test_a.py": "def test_a(): pass\n" }, { "tests/test_a.py": '"""never closed\ndef test_a(): pass\n' });
+  assert.deepEqual(py, []);
+  const rb = await facts({ "spec/a_spec.rb": 'it "a" do\nend\n' }, { "spec/a_spec.rb": '=begin never ended\nit "a" do\nend\n' });
+  assert.deepEqual(rb, []);
+  const cs = await facts({ "T.cs": "[Fact]\npublic void A() {}\n" }, { "T.cs": "#if false\n[Fact]\npublic void A() {}\n" });
+  assert.deepEqual(cs, []);
 });
 
 test("B2: a test file whose text cannot be read is a fact of its own, and a new or deleted file is not compared", async () => {
@@ -74,3 +80,24 @@ test("B2: a test file whose text cannot be read is a fact of its own, and a new 
   assert.deepEqual(added, []);
 });
 
+
+test("B2: a # comment hides a test in Python and Ruby, and a quoted // or /* does not hide the rest of its line", async () => {
+  const py = await facts({ "tests/test_a.py": "def test_a(): pass\n" }, { "tests/test_a.py": "# def test_a(): pass\n" });
+  assert.deepEqual(kinds(py, "tests_commented_out"), ["tests_commented_out tests/test_a.py:1"]);
+  const rb = await facts({ "spec/a_spec.rb": 'it "a" do\nend\n' }, { "spec/a_spec.rb": '# it "a" do\nend\n' });
+  assert.deepEqual(kinds(rb, "tests_commented_out"), ["tests_commented_out spec/a_spec.rb:1"]);
+  const url = 'const u = "a // b"; it("a", () => {});\n';
+  const gone = await facts({ "a.test.ts": url }, { "a.test.ts": 'const u = "a // b";\n' });
+  assert.deepEqual(kinds(gone, "tests_removed"), ["tests_removed a.test.ts:1"], "a // inside a string is not a comment");
+  const star = await facts({ "a.test.ts": 'const g = "a/*"; it("a", () => {});\n' }, { "a.test.ts": 'const g = "a/*";\n' });
+  assert.deepEqual(kinds(star, "tests_removed"), ["tests_removed a.test.ts:1"], "a /* inside a string is not a comment");
+  const ts = await facts({ "a.test.ts": 'it("a", () => {});\n' }, { "a.test.ts": '# it("a", () => {});\n' });
+  assert.deepEqual(ts, [], "# is not a comment in TypeScript, so the declaration stays visible there");
+});
+
+test("B2: two tests with the same text count twice: removing one of them is a fact", async () => {
+  const two = 'it("same", () => {});\nit("same", () => {});\n';
+  const f = await facts({ "a.test.ts": two }, { "a.test.ts": 'it("same", () => {});\n' });
+  assert.deepEqual(kinds(f, "tests_removed"), ["tests_removed a.test.ts:1"]);
+  assert.match(f[0]?.text ?? "", /1 test declaration\(s\)/);
+});

@@ -5,7 +5,7 @@
 // Unterminated regions are not regions (the file would not compile or run), so a stray `/*` does not blank a file.
 
 export type Declaration = { key: string; line: number };
-export type Scanned = { visible: Declaration[]; all: Declaration[] };
+export type Scanned = { visible: Declaration[]; all: string[] }; // `all`: the key of every declaration, hidden or not
 
 /** A declaration of a test case: JS and Ruby calls (`it("a"`, `it "a"`), Python, Go, PHP and Java forms. */
 const DECLARATION =
@@ -19,11 +19,13 @@ type State = { block: boolean; triple: string | null; begin: boolean; ifDepth: n
 type Off = { block: boolean; triple: boolean; begin: boolean; ifFalse: boolean }; // region kinds that are not read (they never closed)
 const FRESH = (): State => ({ block: false, triple: null, begin: false, ifDepth: -1 });
 
-function declarationsOf(visibleLine: string, lineNo: number, into: Declaration[]): void {
+function declarationsOf(visibleLine: string, lineNo: number): Declaration[] {
+  const out: Declaration[] = [];
   DECLARATION.lastIndex = 0;
   for (let m = DECLARATION.exec(visibleLine); m !== null; m = DECLARATION.exec(visibleLine)) {
-    into.push({ key: visibleLine.slice(m.index, m.index + KEY_LENGTH).replace(/\s+/g, " ").trim(), line: lineNo });
+    out.push({ key: visibleLine.slice(m.index, m.index + KEY_LENGTH).replace(/\s+/g, " ").trim(), line: lineNo });
   }
+  return out;
 }
 
 /** The end index (exclusive) of the string that starts at `i` on this line, or -1 when it does not close on the line. */
@@ -114,8 +116,8 @@ function run(path: string, text: string, off: Off): { scanned: Scanned; state: S
   const state = FRESH();
   const scanned: Scanned = { visible: [], all: [] };
   text.split("\n").forEach((line, idx) => {
-    declarationsOf(hide(path, line, state, off), idx + 1, scanned.visible);
-    declarationsOf(line, idx + 1, scanned.all);
+    scanned.visible.push(...declarationsOf(hide(path, line, state, off), idx + 1));
+    scanned.all.push(...declarationsOf(line, idx + 1).map((d) => d.key));
   });
   return { scanned, state };
 }

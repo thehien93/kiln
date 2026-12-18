@@ -120,7 +120,7 @@ async function declarationFacts(gitDir: string, base: string, head: string, line
     const after = scanDeclarations(path, texts[1]);
     const visibleBefore = countKeys(before.visible);
     const visibleAfter = countKeys(after.visible);
-    const allAfter = countKeys(after.all);
+    const allAfter = countKeys(after.all.map((key) => ({ key, line: 0 })));
     const gone = { n: 0, line: 0, key: "" };
     const hidden = { n: 0, line: 0, key: "" };
     for (const [key, { count, line }] of visibleBefore) {
