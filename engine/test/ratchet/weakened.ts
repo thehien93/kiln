@@ -174,6 +174,35 @@ function guardedContextSkips(src: string, code: string, contexts: Set<string>, s
   }
 }
 
+/** Spellings that hide a word (L44): escapes in an identifier or a string, and a computed member of a test function or context. */
+function disguised(src: string, code: string, runners: Set<string>, contexts: Set<string>): Weakened[] {
+  const out: Weakened[] = [];
+  for (const m of code.matchAll(/\\/g)) out.push({ offset: m.index ?? 0, reason: "escape in an identifier" });
+  for (const m of code.matchAll(/(["'`])[_\s]*\1/g)) {
+    const at = m.index ?? 0;
+    const text = src.slice(at + 1, at + (m[0] as string).length - 1);
+    if (text.includes("\\") && /^\s*(?:skip|only|todo)\s*$/.test(decodeEscapes(text))) out.push({ offset: at, reason: "escaped word as a string" });
+  }
+  for (const m of code.matchAll(/(?:\?\.\s*)?\[/g)) {
+    const at = m.index ?? 0;
+    const name = objectBefore(code, at);
+    // `contexts` also holds look-alike callback parameters, so there only a computed member that is called counts.
+    const end = closeOf(code, at + (m[0] as string).length - 1);
+    if (runners.has(name) || (contexts.has(name) && /^\s*(?:\?\.\s*)?(?:\(|\.\s*(?:call|apply|bind)\b)/.test(code.slice(end, end + 40)))) out.push({ offset: at, reason: "computed member of a test function or context" });
+  }
+  return out;
+}
+
+/** The value of a JS string body: unicode, hex and octal escapes, line continuations, and `\\k` for `k`. */
+function decodeEscapes(text: string): string {
+  return text.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-7]{1,3})|(\r\n|[^]))/g, (_all, braced, four, hex, octal, other) => {
+    const point = braced ?? four ?? hex;
+    if (point !== undefined) return String.fromCodePoint(Math.min(parseInt(point, 16), 0x10ffff));
+    if (octal !== undefined) return String.fromCodePoint(parseInt(octal, 8));
+    return /^[\r\n\u2028\u2029]/.test(other) ? "" : other;
+  });
+}
+
 /**
  * Allow-list (L23): in a test file the words `skip`, `only` and `todo` may appear in code only in the allowed forms
  * (A, the `const` behind A, C). Every other use, and every string literal that is exactly one of the words, is a
@@ -184,7 +213,8 @@ export function findWeakened(src: string, exceptions: readonly string[] = []): W
   const runners = runnerNames(code);
   const scan: Scan = { allowed: new Set(), problems: [] };
   testCallOptions(src, code, runners, scan);
-  guardedContextSkips(src, code, contextNames(code, runners), scan);
+  const contexts = contextNames(code, runners);
+  guardedContextSkips(src, code, contexts, scan);
   const lines = src.split("\n");
   const excepted = (at: number): boolean => exceptions.includes((lines[lineOf(src, at) - 1] ?? "").trim());
   const out = new Map<number, string>();
@@ -198,6 +228,7 @@ export function findWeakened(src: string, exceptions: readonly string[] = []): W
     if (code[m.index ?? 0] !== m[1] || scan.allowed.has(at) || excepted(at) || out.has(at)) continue;
     out.set(at, `"${m[2]}" as a string`);
   }
+  for (const w of disguised(src, code, runners, contexts)) if (!excepted(w.offset) && !out.has(w.offset)) out.set(w.offset, w.reason);
   return [...out].map(([offset, reason]) => ({ offset, reason })).sort((x, y) => x.offset - y.offset);
 }
 

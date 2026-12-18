@@ -93,6 +93,17 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L31: "1a5a961cfc4b4391614910455c6553b178defcd08924e93d546014147b845dd5",
   L32: "77a403c0eeba96535884d3bec4e14af56a981763e7c12d8515843ab3679a61bb",
   L33: "0f006a166eae27815bd327c9f9d733133cdc9d14e25a73a836551675442ab9fc",
+  L34: "546eeb4b529375f0da42b47848f32cededd354956beffd7d049c0fb8065c75d3",
+  L35: "993ce34622ede5ccc6bc486864e13d4ae3f9a7b33246684e15251d4234758645",
+  L36: "dee377077c4e41aa566d9f0c97385bd280525fd77f93bade8d67fd9d491335a0",
+  L37: "87b78ad865dddea35c987e6bdfb13ed83aa27e304b34660df813aed70a71f87b",
+  L38: "87fd23a49194e306d8c26498e9a3c993df5147f91ae823599b8f0b92f678413b",
+  L39: "90206c6b32e7091d7f88933e4fb9c96c1a1cf6d3ea98541f40191c4aec57ac7a",
+  L40: "8b948922540ecd5109f38830f0307fcfe3fcf2cd7dd6ef0940d6dc3ffd5d647d",
+  L41: "e24e2001a3f6addfc609f490c70acd3b7b5f0c755589947e454497ecee8b75fb",
+  L42: "fdf44fa21562446736cc38fad666c7fcfb6941820c58893ab5eaa1c6857926f5",
+  L43: "1d62fb2404fd0c0d50766b2b6bcd8277aa786e4a2c20b5ddd3a332d0d8a81e43",
+  L44: "d9f697a100930fc6d417967cef8d660494132ef53e4bb34c1c570210e4eecc8c",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -211,6 +222,11 @@ const WEAK: readonly string[] = [
   'test("x", { skip: x && "\\t" }, f)', 'test("x", { skip: x && "\\u0020" }, f)', 'test("x", { skip: x && "\\n" }, f)',
   'test("x", { skip: x ? "\\x20" : false }, f)', 'test("x", (c) => { if (gone) c.skip("\\t"); })',
   'test("x", { only: !ci && "focus" }, f)', 'test("x", { todo: x && "later" }, f)', 'test("x", (c) => { if (gone) c.todo("later"); })',
+  // Final review of PR #93 (L44): spellings that hide the word.
+  'test("x", (t) => { t.\\u0073kip(); })', 'test("x", (t) => { t.\\u{73}kip("why"); })', 'const f = te\\u0073t;',
+  'const k = "s\\x6bip";', 'const k = "\\u0073kip";', 'const k = "\\u{73}kip";', "const k = 'on\\154y';", 'const k = "to\\do";', 'const k = `sk\\\nip`;',
+  'test["on" + "ly"]("x", f)', 'describe?.[mode]("x", f)', 'import { test as t2 } from "node:test"; t2[mode]("x", f)',
+  'test("x", (c) => { c["sk" + "ip"](); })', 'test("x", (c) => { c[name]?.("why"); })', 'test("x", (c) => { c[name].call(c); })',
 ];
 // L15: the allowed forms and look-alikes that are not code (comments, longer strings, regex literals).
 const FINE: readonly string[] = [
@@ -221,6 +237,9 @@ const FINE: readonly string[] = [
   'const t = "${test.only}";', 'test("x", { skip: process.env.CI === undefined && "needs CI" }, f)',
   'const skip = gone ? "no claude" : false;\ntest("x", { skip }, f)', 'const body = async (c) => { if (gone) c.skip("no binary"); };\ntest("x", body);',
   'test("x", { "skip": absent && "no docker" }, f)',
+  // L44 look-alikes: escapes in ordinary strings, templates and regex literals; indexing a callback parameter or another call's result.
+  'const s = "\\u001b[0m skip \\x1b";', 'const re = /\\u0073kip\\[/;', 'const s = `\\u001b${only1}\\n`;', 'test("x", () => { rows.map((r) => r[0]); })',
+  'test("x", () => { each(rows, (r) => r[key].length); })', 'const first = list[0];',
 ];
 
 // Data uses of the words: flagged, and accepted only when each line is a reviewed exception (WORD_EXCEPTIONS).
