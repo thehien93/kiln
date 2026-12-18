@@ -271,21 +271,45 @@ for (const [name, path, make] of SHAPES) {
   });
 }
 
-/** L43: every entry of every list in the loader check is proven by its own row, generated from the exported list. */
-test("L43: every loader identifier, loader string and global object of the lists makes the file unchecked on its own", () => {
-  for (const id of LOADER_IDS) assert.ok(analyzeSource("a.js", `const v = ${id};`).unchecked.length > 0, `identifier ${id}`);
-  for (const str of LOADER_STRINGS) assert.ok(analyzeSource("a.js", `const k = "${str}";`).unchecked.length > 0, `string ${str}`);
-  for (const g of GLOBAL_OBJECTS) assert.ok(analyzeSource("a.js", `${g}[k];`).unchecked.length > 0, `global ${g}`);
-  for (const g of GLOBAL_OBJECTS) assert.ok(analyzeSource("a.js", `${g}?.[k];`).unchecked.length > 0, `global ${g} optional`);
+/** L43: the lists are written out here, apart from the source, so removing or renaming an entry fails a test (a list read from the source would change with it). */
+const LISTS = {
+  ids: ["createRequire", "eval", "importScripts", "getBuiltinModule", "_load", "mainModule", "dlopen"],
+  strings: ["require", "createRequire", "eval", "importScripts", "getBuiltinModule", "_load", "mainModule", "binding", "dlopen", "Function", "constructor"],
+  globals: ["globalThis", "global", "window", "self", "process", "module", "Reflect", "exports"],
+  meta: ["url", "dirname", "filename", "env"],
+  regexKeywords: ["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"],
+  phpLoaders: ["require", "require_once", "include", "include_once"],
+  phpRunners: ["eval", "create_function"],
+};
+const sorted = (xs: Iterable<string>): string[] => [...xs].sort();
+
+test("L43: the exported lists are exactly the written-out lists", () => {
+  assert.deepEqual(sorted(LOADER_IDS), sorted(LISTS.ids));
+  assert.deepEqual(sorted(LOADER_STRINGS), sorted(LISTS.strings));
+  assert.deepEqual(sorted(GLOBAL_OBJECTS), sorted(LISTS.globals));
+  assert.deepEqual(sorted(META_ALLOWED), sorted(LISTS.meta));
+  assert.deepEqual(sorted(REGEX_AFTER_KEYWORD), sorted(LISTS.regexKeywords));
+  assert.deepEqual(sorted(PHP_LOADERS), sorted(LISTS.phpLoaders));
+  assert.deepEqual(sorted(PHP_CODE_RUNNERS), sorted(LISTS.phpRunners));
+});
+
+test("L43: every loader identifier, loader string and global object makes the file unchecked on its own", () => {
+  for (const id of LISTS.ids) assert.ok(analyzeSource("a.js", `const v = ${id};`).unchecked.length > 0, `identifier ${id}`);
+  for (const str of LISTS.strings) assert.ok(analyzeSource("a.js", `const k = "${str}";`).unchecked.length > 0, `string ${str}`);
+  for (const g of LISTS.globals) assert.ok(analyzeSource("a.js", `${g}[k];`).unchecked.length > 0, `global ${g}`);
+  for (const g of LISTS.globals) assert.ok(analyzeSource("a.js", `${g}?.[k];`).unchecked.length > 0, `global ${g} optional`);
+  assert.ok(analyzeSource("a.js", "const a = module.constructor;").unchecked.length > 0, "module.constructor");
+  assert.ok(analyzeSource("a.js", "const a = Function;\nnew Function('x');").unchecked.length > 0, "new Function");
+  assert.ok(analyzeSource("a.js", "process.binding('x');").unchecked.length > 0, "process.binding");
 });
 
 test("L43: every import.meta member of the allowed list is accepted, and nothing else is", () => {
-  for (const m of META_ALLOWED) assert.deepEqual(analyzeSource("a.js", `const v = import.meta.${m};`).unchecked, [], m);
+  for (const m of LISTS.meta) assert.deepEqual(analyzeSource("a.js", `const v = import.meta.${m};`).unchecked, [], m);
   for (const m of ["glob", "resolve", "hot", "main"]) assert.ok(analyzeSource("a.js", `const v = import.meta.${m};`).unchecked.length > 0, m);
 });
 
 test("L43: after each keyword of the list a slash starts a regex literal that can hold a quote", () => {
-  for (const kw of REGEX_AFTER_KEYWORD) {
+  for (const kw of LISTS.regexKeywords) {
     const r = analyzeSource("a.js", `${kw} /'/;\nimport x from "${BAD}";`);
     assert.deepEqual(r.unchecked, [], kw);
     assert.ok(r.edges.some((e) => e.specifier === BAD), kw);
@@ -293,11 +317,11 @@ test("L43: after each keyword of the list a slash starts a regex literal that ca
 });
 
 test("L43: every PHP loader and code runner of the lists is read as such", () => {
-  for (const kw of PHP_LOADERS) {
+  for (const kw of LISTS.phpLoaders) {
     assert.ok(analyzeSource("a.php", `<?php\n${kw} $path;`).unchecked.length > 0, `${kw} of a variable`);
     assert.ok(analyzeSource("a.php", `<?php\n${kw} "${BAD}.php";`).edges.some((e) => e.specifier === `${BAD}.php`), `${kw} of a literal`);
   }
-  for (const kw of PHP_CODE_RUNNERS) assert.ok(analyzeSource("a.php", `<?php\n${kw}($x);`).unchecked.length > 0, kw);
+  for (const kw of LISTS.phpRunners) assert.ok(analyzeSource("a.php", `<?php\n${kw}($x);`).unchecked.length > 0, kw);
   assert.ok(analyzeSource("a.php", "<?php\n$s = <<<EOT\nx\nEOT;\n").unchecked.length > 0, "heredoc");
   assert.deepEqual(analyzeSource("a.php", "<?php\nclass A { use T, U { a as b; } }\n$f = function () use ($x) {};").unchecked, [], "trait use and closure use");
 });

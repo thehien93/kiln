@@ -89,7 +89,6 @@ function analyzeTokens(tokens, edges, unchecked) {
       const ok = tokens[k + 2]?.v === "meta" && isP(tokens[k + 3], ".") && META_ALLOWED.has(tokens[k + 4]?.v);
       return ok ? undefined : bad(tokens[k], "import.meta used other than url, dirname, filename or env");
     }
-    if (isP(next, "?.")) return bad(tokens[k], "an optional import call");
     if (isStatic(next)) return edge(next);
     return parseFrom(k, "import");
   };

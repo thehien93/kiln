@@ -389,7 +389,7 @@ test("B4: test paths are whole path words: latest, specification, special and as
   for (const p of ["src/latest.ts", "src/specification.ts", "src/special.ts", "src/aspect.ts", "src/contest.ts"]) assert.equal(isTestPath(p), false, p);
   for (const p of [
     "tests/a.ts", "a.test.ts", "spec/x.rb", "a_spec.rb", "src/__tests__/x.ts", "foo/e2e/x.ts", "src/test/ATest.java", "test_a.py", "a_test.go",
-    "tests/conftest.py", "cypress/x.cy.ts", "specs/a.ts", "fixture/a.ts", "fixtures/a.ts", "mock/a.ts", "pytest/a.py", "FooSpec.scala", "src/main/__mocks__/a.ts", "pkg/unittest/a.py", "tests/AThing.php", "src/FooTests.cs",
+    "conftest.py", "cypress/x.cy.ts", "specs/a.ts", "fixture/a.ts", "fixtures/a.ts", "mock/a.ts", "pytest/a.py", "FooSpec.scala", "src/main/__mocks__/a.ts", "pkg/unittest/a.py", "tests/AThing.php", "src/FooTests.cs",
   ]) assert.equal(isTestPath(p), true, p);
 });
 
