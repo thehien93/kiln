@@ -3,6 +3,14 @@
 
 const REGEX_BEFORE = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
 
+/** A `/` after one of these words starts a regex literal; a property of the same name (`x.in / 2`) does not count. */
+const REGEX_AFTER_WORD = /(?<![\w$.])(?:return|typeof|case|in|instanceof|delete|void|throw|new|else|do|yield|await)\s*$/;
+
+function regexStarts(src: string, at: number, prev: string): boolean {
+  const before = src.slice(Math.max(0, at - 20), at);
+  return prev === "a" ? REGEX_AFTER_WORD.test(before) : REGEX_BEFORE.has(prev) && !/(?:\+\+|--)\s*$/.test(before);
+}
+
 /**
  * Same-length copy of `src` with comments turned into spaces and literal contents into `_` (delimiters kept).
  * The `${...}` expressions of a template stay code, so a test call hidden inside one is still seen.
@@ -45,7 +53,7 @@ function scanCode(src: string, start: number, inTemplate: boolean, fill: Fill): 
       fill(i + 1, stop - 1, "_");
       i = stop;
       prev = c;
-    } else if (c === "/" && REGEX_BEFORE.has(prev) && !/(?:\+\+|--)\s*$/.test(src.slice(Math.max(0, i - 8), i))) {
+    } else if (c === "/" && regexStarts(src, i, prev)) {
       const stop = endOfRegex(src, i);
       fill(i + 1, stop - 1, "_");
       i = stop;
@@ -80,7 +88,7 @@ function scanTemplate(src: string, start: number, fill: Fill): number {
 function endOfQuoted(src: string, start: number, q: string): number {
   let i = start + 1;
   while (i < src.length) {
-    if (src[i] === "\\") i += 2;
+    if (src[i] === "\\") i += src.startsWith("\r\n", i + 1) ? 3 : 2;
     else if (src[i] === q) return i + 1;
     else if (src[i] === "\n") return i;
     else i++;

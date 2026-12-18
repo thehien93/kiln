@@ -174,8 +174,14 @@ function guardedContextSkips(src: string, code: string, contexts: Set<string>, s
   }
 }
 
-/** Spellings that hide a word (L44): escapes in an identifier or a string, and a computed member of a test function or context. */
-function disguised(src: string, code: string, runners: Set<string>, contexts: Set<string>): Weakened[] {
+/** A call right after `]`: direct, optional, non-null, parenthesised, tagged template, or through call/apply/bind. */
+const CALLED = /^[\s)!]*(?:(?:\?\.\s*)?\(|`|(?:\?\.|\.)\s*(?:call|apply|bind)\b)/;
+
+/**
+ * Spellings that hide a word (L44): an escape in an identifier or a string, any computed member of a test function,
+ * and a call through a computed member of any object. The object is not guessed: each guess misses the next shape.
+ */
+function disguised(src: string, code: string, runners: Set<string>): Weakened[] {
   const out: Weakened[] = [];
   for (const m of code.matchAll(/\\/g)) out.push({ offset: m.index ?? 0, reason: "escape in an identifier" });
   for (const m of code.matchAll(/(["'`])[_\s]*\1/g)) {
@@ -185,10 +191,9 @@ function disguised(src: string, code: string, runners: Set<string>, contexts: Se
   }
   for (const m of code.matchAll(/(?:\?\.\s*)?\[/g)) {
     const at = m.index ?? 0;
-    const name = objectBefore(code, at);
-    // `contexts` also holds look-alike callback parameters, so there only a computed member that is called counts.
     const end = closeOf(code, at + (m[0] as string).length - 1);
-    if (runners.has(name) || (contexts.has(name) && /^\s*(?:\?\.\s*)?(?:\(|\.\s*(?:call|apply|bind)\b)/.test(code.slice(end, end + 40)))) out.push({ offset: at, reason: "computed member of a test function or context" });
+    if (runners.has(objectBefore(code, at))) out.push({ offset: at, reason: "computed member of a test function" });
+    else if (CALLED.test(code.slice(end, end + 80))) out.push({ offset: at, reason: "call through a computed member" });
   }
   return out;
 }
@@ -213,8 +218,7 @@ export function findWeakened(src: string, exceptions: readonly string[] = []): W
   const runners = runnerNames(code);
   const scan: Scan = { allowed: new Set(), problems: [] };
   testCallOptions(src, code, runners, scan);
-  const contexts = contextNames(code, runners);
-  guardedContextSkips(src, code, contexts, scan);
+  guardedContextSkips(src, code, contextNames(code, runners), scan);
   const lines = src.split("\n");
   const excepted = (at: number): boolean => exceptions.includes((lines[lineOf(src, at) - 1] ?? "").trim());
   const out = new Map<number, string>();
@@ -228,7 +232,7 @@ export function findWeakened(src: string, exceptions: readonly string[] = []): W
     if (code[m.index ?? 0] !== m[1] || scan.allowed.has(at) || excepted(at) || out.has(at)) continue;
     out.set(at, `"${m[2]}" as a string`);
   }
-  for (const w of disguised(src, code, runners, contexts)) if (!excepted(w.offset) && !out.has(w.offset)) out.set(w.offset, w.reason);
+  for (const w of disguised(src, code, runners)) if (!excepted(w.offset) && !out.has(w.offset)) out.set(w.offset, w.reason);
   return [...out].map(([offset, reason]) => ({ offset, reason })).sort((x, y) => x.offset - y.offset);
 }
 

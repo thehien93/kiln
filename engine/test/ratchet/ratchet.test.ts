@@ -103,7 +103,10 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L41: "e24e2001a3f6addfc609f490c70acd3b7b5f0c755589947e454497ecee8b75fb",
   L42: "fdf44fa21562446736cc38fad666c7fcfb6941820c58893ab5eaa1c6857926f5",
   L43: "1d62fb2404fd0c0d50766b2b6bcd8277aa786e4a2c20b5ddd3a332d0d8a81e43",
-  L44: "d9f697a100930fc6d417967cef8d660494132ef53e4bb34c1c570210e4eecc8c",
+  L44: "1df9abf3785a43ab38974d474b025be49aad3b9f5b7898325d007a57172e1c42",
+  L45: "6cd0be33495153f89ad38d88b9761e0883f129b4a4af8ad5fa98a0add5cadb41",
+  L46: "19573431450e76de0b906ebe7320fa3e612cd5c863e92fb284bd195d931e07cd",
+  L47: "fcf810dad4d218b9b2459ba22e48f021da6f89abd499ecf9641689bcab072f80",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -200,7 +203,7 @@ const WEAK: readonly string[] = [
   'test("x", { skip: true });', 'test({ skip: true }, f);', 'import { test as t } from "node:test"; t("x", { skip: true }, f);',
   'const t = test; t("x", { skip: true }, f);', 'run("x", { skip: true }, f)', 'const skip = true; test("x", { skip }, f);',
   'test("x", { only }, f)', 'test("x", { ["skip"]: true }, f)', 'test?.skip("x")', '(test).skip("x")', 'const { skip } = test; skip("x")',
-  'x = y++ / 2; test.only("x", f)', 'const s = t.skip; s("x")', 'test?.["only"]("x", f)',
+  'x = y++ / 2; test.only("x", f)', 'x = o.in / 2; test.only("x", f); y = 1 / 2', 'x = $in / 2; test.only("x", f); y = 1 / 2', 'const s = t.skip; s("x")', 'test?.["only"]("x", f)',
   'test("x", { skip: true && "r" }, f)', 'test("x", { skip: !!1 && "r" }, f)', 'if (true) t.skip("x");', '`${ test.only("x", f) }`',
   'const msg = `a ${b} ${test.skip("x")}`;',
   'import { test as t } from "node:test";\nconst o = { a: 1 };\nt("x", o, f)', 'const t = test;\nt("x", { ...o }, f)',
@@ -227,6 +230,11 @@ const WEAK: readonly string[] = [
   'const k = "s\\x6bip";', 'const k = "\\u0073kip";', 'const k = "\\u{73}kip";', "const k = 'on\\154y';", 'const k = "to\\do";', 'const k = `sk\\\nip`;',
   'test["on" + "ly"]("x", f)', 'describe?.[mode]("x", f)', 'import { test as t2 } from "node:test"; t2[mode]("x", f)',
   'test("x", (c) => { c["sk" + "ip"](); })', 'test("x", (c) => { c[name]?.("why"); })', 'test("x", (c) => { c[name].call(c); })',
+  // Review of PR #97 (L46): the object is not guessed, so every callback shape and alias is covered. L47: CRLF continuation.
+  'test("x", c => { c["sk" + "ip"](); })', 'test("x", async c => { c["sk" + "ip"](); })', 'test("x", (c = other) => { c[name](); })',
+  'test("x", (c) => { const u = c; u[name](); })', 'describe.x[mode]("x", f)', 'test("x", (c) => { c.mock.fn()[name](); })',
+  'test("x", c => { c![name]!(); })', 'test("x", c => { (c[name])(); })', 'test("x", c => { c[name]`why`; })', 'test("x", c => { c[name]?.call(c); })',
+  'test("x", c => { c[name].apply(c, []); })', 'test("x", c => { c[name].bind(c)(); })', 'const k = "sk\\\r\nip";',
 ];
 // L15: the allowed forms and look-alikes that are not code (comments, longer strings, regex literals).
 const FINE: readonly string[] = [
@@ -239,7 +247,9 @@ const FINE: readonly string[] = [
   'test("x", { "skip": absent && "no docker" }, f)',
   // L44 look-alikes: escapes in ordinary strings, templates and regex literals; indexing a callback parameter or another call's result.
   'const s = "\\u001b[0m skip \\x1b";', 'const re = /\\u0073kip\\[/;', 'const s = `\\u001b${only1}\\n`;', 'test("x", () => { rows.map((r) => r[0]); })',
-  'test("x", () => { each(rows, (r) => r[key].length); })', 'const first = list[0];',
+  'test("x", () => { each(rows, (r) => r[key].length); })', 'const first = list[0];', 'const rows = [a, b].map((r) => r.id);', 'assert.equal(byName[name], 1);',
+  // L47: a regex literal after each keyword that can precede one, and a division after a property of the same name.
+  ...["return", "typeof", "case", "in", "instanceof", "delete", "void", "throw", "new", "else", "do", "yield", "await"].map((word) => `${word} /\\d+ test.only(/;`),
 ];
 
 // Data uses of the words: flagged, and accepted only when each line is a reviewed exception (WORD_EXCEPTIONS).
