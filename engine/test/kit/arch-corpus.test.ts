@@ -52,6 +52,7 @@ const FOUND: [name: string, path: string, text: string][] = [
   ["php use function", "a.php", "<?php\nuse function App\\Bad\\f;"],
   ["php use const", "a.php", "<?php\nuse const App\\Bad\\C;"],
   ["php comma list", "a.php", "<?php\nuse A\\Ok, App\\Bad\\X;"],
+  ["php fully qualified name in a comment", "a.php", "<?php\n// \\App\\Bad\\X is not allowed here\n"],
   ["php fully qualified name", "a.php", "<?php\n$x = new \\App\\Bad\\X();"],
 ];
 
@@ -92,6 +93,9 @@ const UNCHECKED: [name: string, path: string, text: string][] = [
   ["require with cast", "a.ts", `require(<string>"${BAD}")`],
   ["module constructor load", "a.js", `module.constructor._load("${BAD}")`],
   ["php require of a computed path", "a.php", `<?php\nrequire_once __DIR__ . "/${BAD}.php";`],
+  ["import( inside a comment (token, wherever it is)", "a.ts", "// import(name) is how the loader works\nexport const a = 1;"],
+  ["import statement with a non-literal source", "a.ts", "import x from someVariable;"],
+  ["import of a template with a substitution", "a.ts", "import x from `../bad/${y}`;"],
   ["php include of a variable", "a.php", "<?php\ninclude $path;"],
   ["php use that the parser does not know", "a.php", "<?php\nuse A\\B\\{C, D}\\E;"],
   ["php use in a string heredoc-like position", "a.php", "<?php\nuse $x;"],
@@ -122,10 +126,14 @@ test("L2: a symlink under a rule's `from` is an explicit unchecked violation", (
   const p = installKit();
   try {
     write(p, "real/a.ts", "export const a = 1;\n");
-    mkdirSync(join(p.root, "src"), { recursive: true });
-    symlinkSync(join(p.root, "real"), join(p.root, "src", "domain"));
+    write(p, "src/domain/ok.ts", "export const ok = 1;\n");
+    symlinkSync(join(p.root, "real", "a.ts"), join(p.root, "src", "domain", "link.ts"));
     const v = checkArch(p.root, parseRules(JSON.stringify(RULES))).violations;
-    assert.deepEqual(v.map((x) => `${x.rule} ${x.file}`), ["(unchecked) src/domain"]);
+    assert.deepEqual(v.map((x) => `${x.rule} ${x.file}`), ["(unchecked) src/domain/link.ts"]);
+    mkdirSync(join(p.root, "src2"), { recursive: true });
+    symlinkSync(join(p.root, "real"), join(p.root, "src2", "domain"));
+    const dir = checkArch(p.root, parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: "src2/domain/**", forbid: "x" }] }))).violations;
+    assert.deepEqual(dir.map((x) => `${x.rule} ${x.file}`), ["(unchecked) src2/domain"]);
   } finally {
     p.cleanup();
   }
