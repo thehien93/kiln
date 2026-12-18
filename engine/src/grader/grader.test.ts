@@ -266,6 +266,102 @@ describe("manifests merge per field", () => {
   });
 });
 
+describe("review minors of #94", () => {
+  const modeOf = async (tree: string, path: string): Promise<string> =>
+    (await runGit(["ls-tree", tree, path], { gitDir: project.engineGit })).stdout.toString().split(" ")[0]!;
+
+  // L40, L43: the exception is the exact entry `pnpm-workspace.yaml` only; every other manifest name is iterated.
+  for (const name of ["package.json", "composer.json"]) {
+    test(`a project glob that is exactly ${name} guards it whole from base (#94 item 2, L40)`, async () => {
+      const field = name === "package.json" ? "dependencies" : "require";
+      const b = await commit({ [name]: JSON.stringify({ name: "a", scripts: { test: "real" }, [field]: { x: "1" } }) });
+      const h = await commit({ [name]: JSON.stringify({ name: "a", scripts: { test: "true" }, [field]: { x: "2" } }) });
+      const g = await grade(b, h, { projectGuardrails: [name] });
+      const m = JSON.parse(await show(g.tree, name));
+      assert.deepEqual(m[field], { x: "1" }, "the head's allowed field is not merged in");
+      assert.equal(m.scripts.test, "real");
+    });
+  }
+
+  test("a project glob pnpm-workspace.yaml still lets the per-field merge run (#94 item 2)", async () => {
+    const b = await commit({ "pnpm-workspace.yaml": "packages:\n  - a\nnodeLinker: isolated\n" });
+    const h = await commit({ "pnpm-workspace.yaml": "packages:\n  - a\n  - b\nnodeLinker: hoisted\n" });
+    const text = await show((await grade(b, h, { projectGuardrails: ["pnpm-workspace.yaml"] })).tree, "pnpm-workspace.yaml");
+    assert.match(text, /- b/);
+    assert.doesNotMatch(text, /hoisted/);
+  });
+
+  test("a deep glob naming a manifest guards it whole, not only the exact root entry (#94 item 2, L40)", async () => {
+    const b = await commit({ svc: { "package.json": JSON.stringify({ name: "a", version: "1" }) } });
+    const h = await commit({ svc: { "package.json": JSON.stringify({ name: "a", version: "2" }) } });
+    const g = await grade(b, h, { projectGuardrails: ["**/package.json"] });
+    assert.equal(JSON.parse(await show(g.tree, "svc/package.json")).version, "1");
+  });
+
+  // L41: the form is not chosen. A path is guarded if it matches raw, in NFC or in NFD; globs are tried in all three
+  // forms too. `?` and `[..]` count code points, so each row below needs a different form (see the comment in build.ts):
+  //   caf?/**        + NFD path: only the path's NFC form       caf[\u00e9]/**  + NFD path: path NFC form
+  //   cafe?/**       + NFC path: only the path's NFD form       caf[e\u0301]/** + NFC path: glob NFC form
+  //   caf[\u00e9]?/** + NFD path: only the glob's NFD form
+  const NFC = "caf\u00e9";
+  const NFD = "cafe\u0301";
+  const rows: readonly (readonly [string, string, string])[] = [
+    [NFD, `${NFC}/**`, "NFD head dir, NFC glob"], [NFC, `${NFD}/**`, "NFC head dir, NFD glob"],
+    [NFD, `${NFD}/**`, "NFD head dir, NFD glob"], [NFC, `${NFC}/**`, "NFC head dir, NFC glob"],
+    [NFD, "caf?/**", "NFD head dir, glob caf? (path NFC form)"], [NFD, "caf[\u00e9]/**", "NFD head dir, glob class in NFC (path NFC form)"],
+    [NFC, "cafe?/**", "NFC head dir, glob cafe? (path NFD form)"], [NFC, "caf[e\u0301]/**", "NFC head dir, glob class in NFD (glob NFC form)"],
+    [NFD, "caf[\u00e9]?/**", "NFD head dir, glob class in NFC then ? (glob NFD form)"],
+  ];
+  for (const [dirName, glob, label] of rows) {
+    test(`unicode: ${label} is guarded (#94 item 3, L41)`, async () => {
+      const b = await commit({ [NFC]: { x: "base\n" }, src: { a: "1" } });
+      const h = await commit({ [dirName]: { x: "head\n" }, src: { a: "1" } });
+      const g = await grade(b, h, { projectGuardrails: [glob] });
+      const files = (await runGit(["ls-tree", "-r", "--name-only", "-z", g.tree], { gitDir: project.engineGit })).stdout.toString().split("\0").filter(Boolean);
+      assert.deepEqual(files, [`${NFC}/x`, "src/a"], "only base's NFC file is left: the head's copy in the other form is gone");
+      assert.equal(await show(g.tree, `${NFC}/x`), "base\n");
+    });
+  }
+
+  test("a case-variant glob Package.json guards the manifest whole from base (#94 item 2, L40)", async () => {
+    const b = await commit({ "package.json": JSON.stringify({ name: "a", dependencies: { x: "1" } }) });
+    const h = await commit({ "package.json": JSON.stringify({ name: "a", dependencies: { x: "2" } }) });
+    const g = await grade(b, h, { projectGuardrails: ["Package.json"] });
+    assert.deepEqual(JSON.parse(await show(g.tree, "package.json")).dependencies, { x: "1" });
+  });
+
+  test("a regular manifest at base with a symlink at head is base's whole (#94 item 4)", async () => {
+    const content = JSON.stringify({ name: "a", scripts: { test: "real" } });
+    const b = await commit({ "package.json": content });
+    const h = await commit({ "package.json": entry("120000", "/etc/passwd") });
+    const g = await grade(b, h);
+    assert.equal(await modeOf(g.tree, "package.json"), "100644");
+    assert.equal(await show(g.tree, "package.json"), content);
+  });
+
+  test("a manifest absent at base with a symlink at head is dropped (#94 item 4)", async () => {
+    const b = await commit({ a: "1" });
+    const h = await commit({ a: "1", "package.json": entry("120000", "/etc/passwd") });
+    assert.deepEqual(await ls((await grade(b, h)).tree), ["a"]);
+  });
+
+  test("a symlinked pnpm-workspace.yaml at base with a regular head file is base's whole entry, mode kept (#94 item 4)", async () => {
+    const b = await commit({ "pnpm-workspace.yaml": entry("120000", "real.yaml"), "real.yaml": "packages:\n  - a\n" });
+    const h = await commit({ "pnpm-workspace.yaml": "packages:\n  - a\n  - evil\n", "real.yaml": "packages:\n  - a\n" });
+    const g = await grade(b, h);
+    assert.equal(await modeOf(g.tree, "pnpm-workspace.yaml"), "120000");
+    assert.equal(await show(g.tree, "pnpm-workspace.yaml"), "real.yaml");
+  });
+
+  test("a symlink base package.json with a regular head file is base's whole entry, mode kept (#94 item 4)", async () => {
+    const b = await commit({ "package.json": entry("120000", "real/package.json"), real: { "package.json": "{}" } });
+    const h = await commit({ "package.json": JSON.stringify({ name: "x", scripts: { test: "true" } }), real: { "package.json": "{}" } });
+    const g = await grade(b, h);
+    assert.equal(await modeOf(g.tree, "package.json"), "120000");
+    assert.equal(await show(g.tree, "package.json"), "real/package.json");
+  });
+});
+
 describe("a guardrail wins over the manifest merge", () => {
   const strict = JSON.stringify({ name: "cfg", main: "strict.js", scripts: { lint: "eslint ." } });
   const loose = JSON.stringify({ name: "cfg", main: "loose.js", scripts: { lint: "true" } });
