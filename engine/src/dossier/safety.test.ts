@@ -184,8 +184,8 @@ test("a file planted with the temp suffix shows up in the checksum report", () =
 
 test("the module runs no process: no non-test source imports child_process", () => {
   const dir = fileURLToPath(new URL(".", import.meta.url));
-  const skip = new Set(["child.ts", "fixtures.ts"]);
-  const sources = readdirSync(dir).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && !skip.has(n));
+  const excluded = new Set(["child.ts", "fixtures.ts"]);
+  const sources = readdirSync(dir).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && !excluded.has(n));
   assert.ok(sources.length >= 10);
   for (const n of sources) assert.doesNotMatch(readFileSync(join(dir, n), "utf8"), /child_process|docker|spawn\(|execFile/i, n);
 });
