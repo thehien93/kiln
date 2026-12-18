@@ -6,6 +6,8 @@ import { InvalidSpecError, ProxyStartError, SlotCreateError, SlotDestroyError, S
 import { ensureRunnerImage } from "./image.ts";
 import { withKeyLock } from "./lock.ts";
 import { bareRepoDir } from "./mirror.ts";
+import { createRunDatabase, DB_ALIAS, dbNames, RUNNER_DB, startDb } from "./db.ts";
+import { APP_ALIAS, GRADER_LANE, RUNNER_LANE, slotPorts } from "./ports.ts";
 
 const ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const ALLOW = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?:\d{1,5}$/;
@@ -37,6 +39,15 @@ export interface SlotOptions {
    * instead of asking the proxy, which refuses them.
    */
   noProxy?: readonly string[];
+  /**
+   * Create the slot's DB service (postgres on the slot network, alias `db`, own volume) and a database
+   * `runner` for the runner. Its DATABASE_URL goes into the runner env and "db" into NO_PROXY.
+   */
+  database?: boolean;
+  /** `workspace.ports`: base port per name. With `slotIndex` the runner env gets PORT (the "app" entry) and "app" goes into NO_PROXY. */
+  ports?: Readonly<Record<string, number>>;
+  /** Number of the slot (0, 1, ...). Ports are `base + slotIndex*10`. Required with `ports`. */
+  slotIndex?: number;
   /** Image tag; default is ensureRunnerImage(). */
   image?: string;
   /** Extra labels on every resource of the slot (tests use kiln.test=<id>). Cannot override kiln.* slot labels. */
@@ -52,6 +63,14 @@ export interface Slot {
   key: string;
   runner: ContainerHandle;
   proxy: ContainerHandle;
+  /** The DB service. Exists only for a slot created with `database: true`. */
+  db: ContainerHandle;
+  /** Ports of the runner's app per `ports` name (lane 0). Empty without `ports`. */
+  ports: Readonly<Record<string, number>>;
+  /** Ports of the graded app per name (lane 1): never equal to the runner's. See gradingEnv. */
+  graderPorts: Readonly<Record<string, number>>;
+  /** DATABASE_URL the runner got, for a slot created with `database: true`. */
+  runnerDatabaseUrl?: string;
   /** The --internal network of the slot: the only network of the runner. Containers of other kinds (#15) join it. */
   network: string;
   egressNetwork: string;
@@ -94,6 +113,7 @@ export function openSlot(projectId: string, slotId: string, opts: { bin?: string
     projectId, slotId, key,
     runner: { name: `${base}.runner`, bin: opts.bin, secrets },
     proxy: { name: `${base}.proxy`, bin: opts.bin, secrets: [] },
+    db: { name: dbNames(key).container, bin: opts.bin, secrets: [] }, ports: {}, graderPorts: {},
     network: `${base}.net`, egressNetwork: `${base}.out`, workVolume: `${base}.work`,
     labels: { ...opts.labels, "kiln.slot": key, "kiln.project": projectId },
   };
@@ -113,7 +133,7 @@ async function waitProxy(slot: Slot): Promise<void> {
 interface Made {
   containers: string[];
   networks: string[];
-  volume?: string;
+  volumes: string[];
 }
 
 async function startProxy(slot: Slot, image: string, allow: string[], labels: Record<string, string>, made: Made, bin?: string): Promise<void> {
@@ -128,10 +148,10 @@ async function startProxy(slot: Slot, image: string, allow: string[], labels: Re
   await waitProxy(slot);
 }
 
-async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>, made: Made): Promise<void> {
+async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>, made: Made, extraEnv: Record<string, string>): Promise<void> {
   const runner = await createContainer({
     name: slot.runner.name, image, labels, network: slot.network, bin: opts.bin,
-    env: { ...opts.env, ...proxyEnv(opts.noProxy) },
+    env: { ...opts.env, ...proxyEnv(opts.noProxy), ...extraEnv },
     user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/work", limits: opts.limits, command: ["sleep", "infinity"],
     mounts: [
       { type: "volume", source: slot.workVolume, target: "/work" },
@@ -164,7 +184,7 @@ async function removeMade(made: Made, bin?: string): Promise<boolean> {
   const rm = async (args: string[]): Promise<void> => { await docker(args, { bin }).catch(() => { ok = false; }); };
   for (const id of made.containers) await rm(["rm", "-f", "--volumes", id]);
   for (const id of made.networks) await rm(["network", "rm", id]);
-  if (made.volume) await rm(["volume", "rm", "--force", made.volume]);
+  for (const v of made.volumes) await rm(["volume", "rm", "--force", v]);
   return ok;
 }
 
@@ -173,7 +193,7 @@ async function verifyParts(made: Made, bin?: string): Promise<void> {
   const state = async (id: string): Promise<string> => (await runDocker(["inspect", "--format", "{{.State.Running}}", id], { bin })).stdout.toString().trim();
   for (const id of made.containers) if ((await state(id)) !== "true") throw new Error(`container ${id} is gone or stopped`);
   for (const id of made.networks) if (!(await exists("network", id, bin))) throw new Error(`network ${id} is gone`);
-  if (made.volume && !(await exists("volume", made.volume, bin))) throw new Error(`volume ${made.volume} is gone`);
+  for (const v of made.volumes) if (!(await exists("volume", v, bin))) throw new Error(`volume ${v} is gone`);
 }
 
 /**
@@ -191,37 +211,58 @@ export async function createSlot(opts: SlotOptions): Promise<Slot> {
   return await withKeyLock(`${opts.projectId}.${opts.slotId}`, () => createLocked(opts));
 }
 
+/** Ports, aliases and DATABASE_URL pieces of the options, validated before docker is called. */
+function planSlot(opts: SlotOptions): { ports: Record<string, number>; graderPorts: Record<string, number>; noProxy: string[] } {
+  const hasPorts = opts.ports !== undefined;
+  if (hasPorts !== (opts.slotIndex !== undefined)) throw new InvalidSpecError("ports and slotIndex go together");
+  const ports = hasPorts ? slotPorts(opts.ports ?? {}, opts.slotIndex ?? 0, RUNNER_LANE) : {};
+  const graderPorts = hasPorts ? slotPorts(opts.ports ?? {}, opts.slotIndex ?? 0, GRADER_LANE) : {};
+  const noProxy = [...(opts.noProxy ?? []), ...(opts.database ? [DB_ALIAS] : []), ...(hasPorts ? [APP_ALIAS] : [])];
+  for (const n of noProxy) {
+    if (!/^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(n)) throw new InvalidSpecError(`noProxy entry must be a host name: ${JSON.stringify(n)}`);
+  }
+  return { ports, graderPorts, noProxy: [...new Set(noProxy)] };
+}
+
 async function createLocked(opts: SlotOptions): Promise<Slot> {
   validateEnv(opts.env);
   checkLimits({ ...DEFAULT_LIMITS, ...opts.limits });
-  for (const n of opts.noProxy ?? []) {
-    if (!/^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(n)) throw new InvalidSpecError(`noProxy entry must be a host name: ${JSON.stringify(n)}`);
-  }
+  const plan = planSlot(opts);
   const allow = normalizeAllowlist(opts.allowlist);
   const mirror = await bareRepoDir(opts.mirrorPath);
-  const slot = openSlot(opts.projectId, opts.slotId, { bin: opts.bin, env: opts.env, labels: opts.labels });
+  const base = openSlot(opts.projectId, opts.slotId, { bin: opts.bin, env: opts.env, labels: opts.labels });
+  const slot: Slot = { ...base, ports: plan.ports, graderPorts: plan.graderPorts };
   const image = opts.image ?? (await ensureRunnerImage({ bin: opts.bin, labels: opts.labels }));
   const lab = (role: string): Record<string, string> => ({ ...slot.labels, "kiln.role": role });
   const labelArgs = (role: string): string[] => Object.entries(lab(role)).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
-  const made: Made = { containers: [], networks: [] };
+  const made: Made = { containers: [], networks: [], volumes: [] };
   const bin = opts.bin;
   made.networks.push(await claim(slot, ["--internal", "-o", "com.docker.network.bridge.inhibit_ipv4=true", ...labelArgs("net")], bin));
+  let runnerDatabaseUrl: string | undefined;
   try {
-    for (const [kind, name] of [["container", slot.proxy.name], ["container", slot.runner.name], ["volume", slot.workVolume], ["network", slot.egressNetwork]] as const) {
+    const names: Array<readonly ["container" | "volume" | "network", string]> = [["container", slot.proxy.name], ["container", slot.runner.name], ["volume", slot.workVolume], ["network", slot.egressNetwork]];
+    if (opts.database) names.push(["container", slot.db.name], ["volume", dbNames(slot.key).volume]);
+    for (const [kind, name] of names) {
       if (await exists(kind, name, bin)) throw new SlotNameConflictError(`${kind} ${name}`);
     }
     made.networks.push(await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], { bin }));
     await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], { bin });
-    made.volume = slot.workVolume;
+    made.volumes.push(slot.workVolume);
     await startProxy(slot, image, allow, lab("proxy"), made, bin);
-    await startRunner(slot, image, mirror, opts, lab("runner"), made);
+    if (opts.database) {
+      await startDb(slot, lab("db"), made, bin);
+      runnerDatabaseUrl = (await createRunDatabase(slot, { name: RUNNER_DB })).url;
+    }
+    const extra: Record<string, string> = { ...(runnerDatabaseUrl ? { DATABASE_URL: runnerDatabaseUrl } : {}) };
+    if (plan.ports["app"] !== undefined) extra["PORT"] = String(plan.ports["app"]);
+    await startRunner(slot, image, mirror, { ...opts, noProxy: plan.noProxy }, lab("runner"), made, extra);
     await verifyParts(made, bin);
   } catch (e) {
     const cleaned = await removeMade(made, bin);
     if (e instanceof SlotNameConflictError) throw e;
     throw new SlotCreateError(`creating slot ${slot.key} failed: ${e instanceof Error ? e.message : String(e)}`, !cleaned);
   }
-  return slot;
+  return { ...slot, runnerDatabaseUrl };
 }
 
 async function ids(args: string[], bin?: string): Promise<string[]> {
