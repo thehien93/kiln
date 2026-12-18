@@ -316,12 +316,17 @@ async function corpusFacts(rows: readonly Row[]): Promise<DiffFact[][]> {
   return rows.map((_, i) => f.filter((x) => x.path.startsWith(`r${i}/`)));
 }
 
-test("every corpus row gives the fact it names, and its own rule matches the line", async () => {
-  const perRow = await corpusFacts(CORPUS);
-  CORPUS.forEach(([id, path, line, kind], i) => {
+test("every corpus row is matched by the rule it names", () => {
+  CORPUS.forEach(([id, , line], i) => {
     const rule = ALL_RULES.find((r) => r.id === id);
     assert.ok(rule, `row ${i} names an unknown rule ${id}`);
     assert.ok(line.split("\n").some((l) => rule.re.test(l)), `rule ${id} does not match its row ${JSON.stringify(line)}`);
+  });
+});
+
+test("every corpus row gives the fact it names through diffCheck", async () => {
+  const perRow = await corpusFacts(CORPUS);
+  CORPUS.forEach(([id, path, , kind], i) => {
     assert.ok(perRow[i]?.some((x) => x.kind === kind), `${id} in ${path}: ${kind} missing from ${JSON.stringify(perRow[i])}`);
   });
 });
