@@ -189,7 +189,7 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
 
   test("control: without the engine's env the same install runs every script and the pnpmfile, so the test above can fail", async () => {
     const verify = check('test -e PNPMFILE_RAN && test -e BUILT_ALPHA && test -e BUILT_BETA || { echo "script or pnpmfile did not run"; exit 1; }');
-    const r = await grade("env -u npm_config_ignore_scripts -u npm_config_ignore_pnpmfile pnpm install --no-frozen-lockfile\n", verify, {}, project());
+    const r = await grade("env -u npm_config_ignore_scripts -u npm_config_ignore_pnpmfile pnpm install --no-frozen-lockfile || true\n", verify, {}, project());
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 

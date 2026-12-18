@@ -45,7 +45,7 @@ function project(): FixtureFiles {
 }
 
 let e: VerifyEnv;
-before(async () => { e = await setupVerifyEnv({}, { allowlist: ["registry.npmjs.org:443"], database: true }); }, { timeout: 25 * 60_000 });
+before(async () => { e = await setupVerifyEnv({}, { allowlist: ["registry.npmjs.org:443", "binaries.prisma.sh:443"], database: true }); }, { timeout: 25 * 60_000 });
 after(async () => {
   const id = e.t.id;
   await e.cleanup();
@@ -58,7 +58,7 @@ describe("I11: a Prisma project verifies, and its app starts against a fresh, mi
     const sha = await e.fixture.commit({ ...project(), Makefile: MAKEFILE }, { ...passingChecks(), tiers });
     const run = async (): Promise<Awaited<ReturnType<VerifyEnv["run"]>>> => await e.run({
       sha, database: true, dependencyPaths: ["node_modules"], writablePaths: ["generated", "node_modules/.cache", "test-results", ".cache"],
-      installTimeoutMs: 8 * 60_000, commands: { setupInstall: "make -f Makefile setup-install", verify: "scripts/verify" },
+      installTimeoutMs: 8 * 60_000, rebuildTimeoutMs: 8 * 60_000, rebuild: { manager: "pnpm", packages: ["@prisma/engines", "prisma"] }, commands: { setupInstall: "make -f Makefile setup-install", verify: "scripts/verify" },
     });
     const first = await run();
     assert.equal(first.outcome, "passed", `${first.stage}: ${first.reason}\n${first.logTail}\n${JSON.stringify(first.briefResult)}`);
