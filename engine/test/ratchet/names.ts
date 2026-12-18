@@ -68,13 +68,18 @@ export function constantOf(name: string, names: Names): { declaration: VariableD
 
 const isFn = (n: Node): n is Fn => isArrowFunction(n) || isFunctionExpression(n) || isFunctionDeclaration(n);
 
-/** True when `id` is a test context: a parameter typed `TestContext`, or the first parameter of a test's body. */
-export function isContext(id: Node, names: Names): boolean {
+/**
+ * True when `id` is a test context: a parameter typed `TestContext`, or the first parameter of a test's body. With
+ * `sure`, no local in that function may have the same name, so `id` cannot be something else.
+ */
+export function isContext(id: Node, names: Names, sure = false): boolean {
   if (!isIdentifier(id)) return false;
   for (let n: Node | undefined = id.parent; n !== undefined; n = n.parent) {
     if (!isFn(n)) continue;
     const fn = n;
     const param = fn.parameters.find((p) => isIdentifier(p.name) && p.name.text === id.text);
+    const shadowed = (names.declared.get(id.text) ?? []).some((d) => !isParameterDeclaration(d) && d.pos >= fn.pos && d.end <= fn.end);
+    if (param !== undefined && sure && shadowed) return false;
     if (param !== undefined) return typedContext(param) || (fn.parameters[0] === param && isTestBody(fn, names));
   }
   return false;
