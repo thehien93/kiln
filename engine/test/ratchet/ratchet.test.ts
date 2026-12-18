@@ -108,6 +108,18 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L46: "19573431450e76de0b906ebe7320fa3e612cd5c863e92fb284bd195d931e07cd",
   L47: "d2f3a958bda912c5b27cf877830c889957c9d5c6054e897f1856b261074d7d49",
   L48: "9ba3cc5de48b53aafcbaa9f97758f69ad9db76a70f3049569e1849cde182b860",
+  L49: "39536215d26d9860b83acb297d01f6d5c81e941f20e6a92ddd2a23bafd50f319",
+  L50: "76f768cfc3b142fb43650f5f266e3830ad93c4acbdaa28f56b179c2d0400f934",
+  L51: "663aeb1c3f63e573c2d0f4d2357c06cd9d5e28ef8c5c656c306000ecc7a60a15",
+  L52: "671d24dedca054364760a0067f9dbcd100d0973349c111e6e918e3d0e3ac79bf",
+  L53: "6ad57b5dba1a02d6eb5a0c26bab0cd5c01b41dbde67507942f669586dbfbdd05",
+  L54: "57d91689e07d27dfb2bb6f6085ee2449aec644252869cd50f5aecd13fa052e80",
+  L55: "7745e07e188a3b2d9395576a23211a78a32676029875e71b5220040f0a5c2129",
+  L56: "67efdb3add88f7a772ad0a072949b0c6533f6b7677f7d022592828f6935412c0",
+  L57: "359601354d39e7d05fc5173643bf36362aa1618de0e464960c19ee7b86cd2be5",
+  L58: "f5032cac53e6bd43f23c85872fc4d8ec7722eaed9154ae4329dcc73fbb831f1a",
+  L59: "a60edb49345e422db5e928e591417f07b0f2f4ee7db2d77aed736b2b4f56da0e",
+  L60: "04a9bb35f685594c05a3a58fcaba2c08b4498fc506d56e13f25eb2f7d3b93632",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -252,7 +264,14 @@ const WEAK: readonly string[] = [
   'let skip = gone && "no docker"; skip = true; test("x", { skip }, f)', 'const skip = gone && "no docker"; function g(skip) { test("x", { skip }, f); }',
   'test("x", (c) => { if (gone) c?.skip("no docker"); })', 'test("x", (c) => { if (gone) { run(); c.skip("no docker"); } })', 'test("x", (c) => { if (gone) run(); else c.skip("no docker"); })',
   'test("x", (c) => { if (gone) c.skip(undefined); })', 'test("x", (c) => { if (gone) c.skip("no docker", 1); })', 'function g(c) { if (gone) c.skip("no docker"); }',
-  'import it2 from "node:test"; it2("x", { ...o }, f)', 'import * as nt from "node:test"; nt.test("x", { ...o }, f)', 'test("x", { [name]: true }, f)', 'const f = test[mode];', 'run(describe?.[mode]);',
+  'import it2 from "node:test"; it2("x", { ...o }, f)', 'import * as nt from "node:test"; nt.test("x", { ...o }, f)', 'test("x", { [name]: true }, f)',
+  // L24: one case per rule that only this rule flags (each was a surviving mutation).
+  'const k = `${"sk"}ip`;', 'const k = " skip ";', 'test("x", { skip: NaN && "no docker" }, f)', 'test("x", { skip: Infinity && "no docker" }, f)',
+  'test("x", { skip: gone ? "no docker" : true }, f)', 'test("x", { skip: true ? "no docker" : false }, f)', 'test("x", { skip: gone || "no docker" }, f)',
+  'const o = { timeout: 1 }; test("x", o)', 'test("x", options(), f)', 'it("x", { ...o }, f)', 'suite("x", { ...o }, f)', 'test.concurrent("x", { ...o }, f)',
+  'let why = gone && "no docker"; test("x", { skip: why }, f)', 'const why = gone && "no docker"; function g(why) { test("x", { skip: why }, f); }',
+  'test("x", (c) => { if (true) c.skip("no docker"); })', 'test("x", (c) => { if (gone) c.skip(why ?? ""); })', 'test("x", (c, d) => { if (gone) d.skip("no docker"); })',
+  '(u[name] || a)();', '(a ? b : u[name])();', 'u[name].call(u);', 'u[name].apply(u, []);', 'u[name].bind(u)();', 'u[name]`why`;', 'run.bind(u[name])();', 'const f = test[mode];', 'run(describe?.[mode]);',
 ];
 // L15: the allowed forms and look-alikes that are not code (comments, longer strings, regex literals).
 const FINE: readonly string[] = [
@@ -270,13 +289,14 @@ const FINE: readonly string[] = [
   'function f(s) { return /test.only(/.test(s); }', 'const b = typeof /test.only(/;', 'for (const c of /test.only(/.source) g(c);',
   'switch (s) { case /skip/.source: break; }', 'const o = { in: 1 }; const r = o.in / 2; const q = "skip it" + r / 2;', 'handlers["open"](); list[0]();',
   'test("x", c => { if (gone) c.skip("no binary"); })', 'test("x", async c => { if (gone) { c.skip(String(err)); } })',
-  'import test from "node:test"; test("x", { skip: absent && "no docker" }, f)',
+  'import test from "node:test"; test("x", { skip: absent && "no docker" }, f)', 'test("x", { skip: absent ? "no docker" : undefined }, f)',
+  'const n = "sk" < "ip";', 'function g(c: TestContext) { if (gone) c.skip("no docker"); }', 'function body(c) { if (gone) c.skip("no docker"); }\ntest("x", body);',
 ];
 
 // Data uses of the words: flagged, and accepted only when each line is a reviewed exception (WORD_EXCEPTIONS).
 const NEEDS_EXCEPTION: readonly string[] = [
   'scanTree(root, { skip: ["node_modules/"] })', 'const rows = [{ todo: "a" }, { only: 1 }];', 'assert.equal(summary.skip, 0)',
-  'function opts({ skip }) { return skip; }', 'const { skip } = parse(args);\nassert.equal(skip, 2);',
+  'function opts({ skip }) { return skip; }', 'const { skip } = parse(args);\nassert.equal(skip, 2);', 'class A { #skip = 1; }',
 ];
 
 const scan = (sources: readonly string[], exceptions: (text: string) => readonly string[] = () => []) =>
@@ -292,6 +312,7 @@ test("the weakened-test scan catches every L14 form and leaves legitimate code a
 
 test("a source with a syntax error is a finding, and each result belongs to its own source (L28)", () => {
   assert.deepEqual(scan(["test(((", "const k = 'on\\154y';", "const a = 1;", 'test.only("x", f)']).map((found) => found.map((w) => w.reason)), [[DOES_NOT_PARSE], [DOES_NOT_PARSE], [], ["only outside an allowed form"]]);
+  assert.throws(() => scan(["\ufeffconst a = 1;"]), /did not return source 0/, "a source the compiler reads differently is an error, not a clean result");
 });
 
 test("a data use of the words passes only as a reviewed exception, line by line (L23)", () => {
