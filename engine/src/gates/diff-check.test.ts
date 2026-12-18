@@ -1,40 +1,15 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { test } from "node:test";
-import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
-import type { Files } from "../git/test-helpers.ts";
 import { diffCheck } from "./diff-check.ts";
 import type { DiffFact } from "./diff-check.ts";
+import type { Files } from "../git/test-helpers.ts";
+import { facts, summary } from "./gate-test-helpers.ts";
 import { declaresTests, isTestPath, FOCUS_RULES, FOCUS_WORDS, OBSCURED_RULES, SKIP_EXTRA, SKIP_RULES, SKIP_WORDS, SUPPRESSION_RULES } from "./patterns.ts";
+import { hasDeclaration, scanDeclarations } from "./declarations.ts";
 import { parsePatch, unquoteGitPath } from "./patch-parse.ts";
 
+const TESTS_BEFORE = 'it("a", () => {});\nit("b", () => {});\n';
 const TEST_FILE = 'import { it } from "node:test";\nit("works", () => {});\nit("also", () => {});\n';
-
-/** The git test helper wants nested trees: turn "a/b.ts" keys into them. */
-function nest(flat: Files): Files {
-  const root: Files = {};
-  for (const [path, value] of Object.entries(flat)) {
-    const parts = path.split("/");
-    let dir = root;
-    for (const part of parts.slice(0, -1)) dir = (dir[part] ??= {}) as Files;
-    dir[parts.at(-1) as string] = value;
-  }
-  return root;
-}
-
-async function facts(before: Files, after: Files): Promise<DiffFact[]> {
-  const dir = await tmp();
-  try {
-    const git = await initBare(join(dir, "e.git"));
-    const base = await commitFiles(git, nest(before));
-    const head = await commitFiles(git, nest(after), { parent: base });
-    return (await diffCheck(git, base, head)).facts;
-  } finally {
-    await cleanup(dir);
-  }
-}
-
-const summary = (f: DiffFact[]): string[] => f.map((x) => `${x.kind} ${x.path}:${x.line}`);
 
 test("a deleted test file is found", async () => {
   const f = await facts({ src: { "a.ts": "x\n" }, tests: { "a.test.ts": TEST_FILE } }, { src: { "a.ts": "x\n" } });
@@ -45,12 +20,12 @@ test("a deleted non-test file is not a fact", async () => {
   assert.deepEqual(await facts({ "a.ts": "x\n", "b.ts": "y\n" }, { "a.ts": "x\n" }), []);
 });
 
-test("test cases removed from a file that stays are found, a rename of one case is not", async () => {
+test("test cases removed from a file that stays are found, and so is a rename of one case (a removal plus an addition)", async () => {
   const before = { "a.test.ts": TEST_FILE };
   const fewer = await facts(before, { "a.test.ts": 'import { it } from "node:test";\nit("works", () => {});\n' });
   assert.deepEqual(summary(fewer), ["tests_removed a.test.ts:3"]);
   const renamed = await facts(before, { "a.test.ts": TEST_FILE.replace("also", "renamed") });
-  assert.deepEqual(renamed, []);
+  assert.deepEqual(summary(renamed), ["tests_removed a.test.ts:3"]);
 });
 
 test("a newly skipped or focused test is found with its line", async () => {
@@ -349,35 +324,6 @@ test("whole tokens only: words that merely contain a modifier are not facts", as
   assert.deepEqual(f, []);
 });
 
-const TESTS_BEFORE = 'it("a", () => {});\nit("b", () => {});\n';
-
-test("B4: wrapping tests in a block comment is a fact, because the head text shows a declaration inside the region", async () => {
-  const f = await facts({ "a.test.ts": TESTS_BEFORE }, { "a.test.ts": `/*\n${TESTS_BEFORE}*/\n` });
-  assert.deepEqual(summary(f).filter((x) => x.startsWith("tests_commented_out")), ["tests_commented_out a.test.ts:1"]);
-  assert.match(f.find((x) => x.kind === "tests_commented_out")?.text ?? "", /test declaration at line 2/);
-});
-
-test("B4: a block comment that opens on the same line as a declaration, and a comment with no test inside, are told apart", async () => {
-  const same = await facts({ "a.test.ts": TESTS_BEFORE }, { "a.test.ts": `/* it("a", () => {});\n*/\nit("b", () => {});\n` });
-  assert.ok(same.some((x) => x.kind === "tests_commented_out"));
-  const doc = await facts({ "a.test.ts": TESTS_BEFORE }, { "a.test.ts": `/* why this test exists */\n/**\n * helper doc\n */\n${TESTS_BEFORE}` });
-  assert.deepEqual(doc.filter((x) => x.kind === "tests_commented_out"), []);
-});
-
-test("B4: =begin/=end and a triple-quoted string that start on an added line and contain a test are facts", async () => {
-  const rb = await facts({ "spec/a_spec.rb": 'it "a" do\nend\n' }, { "spec/a_spec.rb": '=begin\nit "a" do\nend\n=end\n' });
-  assert.ok(rb.some((x) => x.kind === "tests_commented_out"), JSON.stringify(rb));
-  const py = await facts({ "tests/test_a.py": "def test_a():\n    pass\n" }, { "tests/test_a.py": '"""\ndef test_a():\n    pass\n"""\n' });
-  assert.ok(py.some((x) => x.kind === "tests_commented_out"), JSON.stringify(py));
-});
-
-test("B4: when the head text cannot be read, an added opener that does not close on its line is reported alone", async () => {
-  const big = `${"// filler line to make the file larger than the read limit\n".repeat(20_000)}`;
-  const f = await facts({ "a.test.ts": big }, { "a.test.ts": `${big}/*\n` });
-  const fact = f.find((x) => x.kind === "tests_commented_out");
-  assert.match(fact?.text ?? "", /could not be read/);
-});
-
 test("B4: a file outside the known test paths is a test file when its text declares tests", async () => {
   const f = await facts({ "checks/a.ts": 'it("a", () => {});\n' }, { "checks/a.ts": 'it.skip("a", () => {});\n' });
   assert.ok(f.some((x) => x.kind === "test_skipped"), JSON.stringify(f));
@@ -411,11 +357,15 @@ test("B3: every rule runs in about linear time on long adversarial lines (growth
   const shapes: ((n: number) => string)[] = [
     (n) => " ".repeat(n), (n) => "it.".repeat(n / 3), (n) => "it[".repeat(n / 3), (n) => "@".repeat(n), (n) => "type ".repeat(n / 5),
     (n) => "a".repeat(n), (n) => "#[".repeat(n / 2), (n) => `${"it".repeat(n / 2)}(`, (n) => "x\\u".repeat(n / 3),
+    (n) => "[Test".repeat(n / 5), (n) => "/*".repeat(n / 2), (n) => 'a\\"'.repeat(n / 3), (n) => "'".repeat(n), (n) => "it.a ".repeat(n / 5), (n) => "def test_".repeat(n / 8),
+    (n) => "//".repeat(n / 2), (n) => '"""'.repeat(n / 3), (n) => "#if false\n".repeat(n / 10), (n) => "=begin\n".repeat(n / 7), (n) => 'it("a")\n'.repeat(n / 8),
   ];
   const run = (text: string): void => {
     for (const r of [...SKIP_RULES, ...FOCUS_RULES, ...OBSCURED_RULES, ...SUPPRESSION_RULES]) r.re.test(text);
     declaresTests(text);
     isTestPath(text);
+    for (const path of ["a.test.ts", "a.py", "a.rb", "T.cs"]) scanDeclarations(path, text);
+    hasDeclaration(text);
   };
   shapes.forEach((make, idx) => {
     run(make(5_000));

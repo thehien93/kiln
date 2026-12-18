@@ -8,6 +8,32 @@
 const isNameStart = (c) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "\\" || c > "\x7f";
 const isNamePart = (c) => isNameStart(c) || (c >= "0" && c <= "9");
 
+const PHP_SPACE = new Set([" ", "\t", "\v", "\f"]); // PHP's own whitespace; a character above U+007F is a name character in PHP, as in isNameStart
+
+/** Index after the quoted string that starts at `i` (a quote of kind `q`). A `{$ ... }` or `${ ... }` in a double-quoted or backtick string may hold quotes of its own. Linear: each character is visited once. */
+function skipQuoted(text, i, q) {
+  const n = text.length;
+  i++;
+  while (i < n && text[i] !== q) {
+    if (text[i] === "\\") i++;
+    else if (q !== "'" && (text[i] === "{" ? text[i + 1] === "$" : text[i] === "$" && text[i + 1] === "{")) i = skipInterpolation(text, text[i] === "{" ? i : i + 1);
+    i++;
+  }
+  return i;
+}
+
+/** Index of the `}` that closes the interpolation whose `{` is at `i`. */
+function skipInterpolation(text, i) {
+  let depth = 0;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i;
+    else if (c === "'" || c === '"' || c === "`") i = skipQuoted(text, i, c);
+  }
+  return i;
+}
+
 function tokenizePhp(text) {
   const tokens = [];
   const comments = [];
@@ -28,31 +54,28 @@ function tokenizePhp(text) {
     }
     const c = text[i];
     const d = text[i + 1];
-    if (c === "\n") {
+    if (c === "\n" || c === "\r") {
       line++;
-      i++;
-    } else if (/\s/.test(c)) i++;
+      i += c === "\r" && d === "\n" ? 2 : 1;
+    } else if (PHP_SPACE.has(c)) i++;
     else if (c === "?" && d === ">") {
       php = false;
       i += 2;
     } else if ((c === "/" && d === "/") || (c === "#" && d !== "[")) {
       const start = i;
-      while (i < n && text[i] !== "\n" && !(text[i] === "?" && text[i + 1] === ">")) i++;
+      while (i < n && text[i] !== "\n" && text[i] !== "\r" && !(text[i] === "?" && text[i + 1] === ">")) i++;
       comments.push({ body: text.slice(start, i), line });
     } else if (c === "/" && d === "*") {
       const end = text.indexOf("*/", i + 2);
       if (end === -1) problems.push(`line ${line}: an unterminated comment`);
       comments.push({ body: text.slice(i, end === -1 ? n : end), line });
-      for (let k = i; k < (end === -1 ? n : end); k++) if (text[k] === "\n") line++;
+      for (let k = i; k < (end === -1 ? n : end); k++) if (text[k] === "\n" || (text[k] === "\r" && text[k + 1] !== "\n")) line++;
       i = end === -1 ? n : end + 2;
     } else if (c === "'" || c === '"' || c === "`") {
       const start = i;
-      i++;
-      while (i < n && text[i] !== c) {
-        if (text[i] === "\\") i++;
-        if (text[i] === "\n") line++;
-        i++;
-      }
+      i = skipQuoted(text, i, c);
+      for (let k = start; k < Math.min(i, n); k++) if (text[k] === "\n" || (text[k] === "\r" && text[k + 1] !== "\n")) line++;
+      if (c === "`") problems.push(`line ${line}: a backtick shell command, which runs code the check cannot read`);
       if (i >= n) problems.push(`line ${line}: an unterminated string`);
       tokens.push({ t: "s", v: text.slice(start + 1, i), q: c, line });
       i++;

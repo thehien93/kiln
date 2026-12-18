@@ -12,7 +12,7 @@
 // Node built-ins only. It reads text and never runs it.
 
 import { analyzePhp } from "./arch-php.mjs";
-import { tokenize } from "./arch-tokens.mjs";
+import { SPAN_WORDS, tokenize } from "./arch-tokens.mjs";
 
 export function decodeJsString(raw) {
   let out = "";
@@ -59,7 +59,7 @@ export const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self",
 const isP = (t, v) => t !== undefined && t.t === "p" && t.v === v;
 const isStatic = (t) => t !== undefined && t.t === "s" && t.q !== undefined;
 
-function analyzeTokens(tokens, edges, unchecked) {
+function analyzeTokens(tokens, edges, unchecked, lenient = false) {
   const edge = (tok) => edges.push({ specifier: cleanSpecifier(tok.v), line: tok.line });
   const bad = (tok, why) => unchecked.push(`line ${tok.line}: ${why}`);
 
@@ -69,14 +69,14 @@ function analyzeTokens(tokens, edges, unchecked) {
       const t = tokens[j];
       if (t.t === "p" && (t.v === "{" || t.v === "(")) depth++;
       else if (t.t === "p" && (t.v === "}" || t.v === ")")) depth--;
-      else if (t.t === "p" && t.v === ";" && depth <= 0) return keyword === "import" ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
+      else if (t.t === "p" && t.v === ";" && depth <= 0) return keyword === "import" && !lenient ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
       else if (depth <= 0 && t.t === "p" && t.v === "=" && keyword === "import") return undefined; // import a = require("x")
       else if (t.t === "id" && (t.v === "import" || t.v === "export") && !isP(tokens[j - 1], ".")) break; // the next statement: each token is read by one scan only, so the time stays linear
       else if (depth <= 0 && t.t === "id" && t.v === "from" && tokens[j + 1]?.t === "s") {
         return isStatic(tokens[j + 1]) ? edge(tokens[j + 1]) : bad(tokens[j + 1], "an import source the check cannot read");
       } else if (depth <= 0 && t.t === "id" && t.v === "from" && tokens[j + 1]?.t === "tpl") return bad(tokens[j + 1], "an import source built from a template");
     }
-    return keyword === "import" ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
+    return keyword === "import" && !lenient ? bad(tokens[k], "an import statement the check cannot parse") : undefined;
   };
 
   const importWord = (k) => {
@@ -93,10 +93,17 @@ function analyzeTokens(tokens, edges, unchecked) {
     return parseFrom(k, "import");
   };
 
+  // `.constructor` reaches `Function` from any value (`f.constructor("code")()`), so it is unchecked on any receiver, as a
+  // member, a destructured name or a key. Allowed: `.constructor.name` and a class `constructor(`.
+  const constructorWord = (k, member) => {
+    const harmless = member && isP(tokens[k + 1], ".") && tokens[k + 2]?.v === "name";
+    if (member ? !harmless : !isP(tokens[k + 1], "(")) bad(tokens[k], "constructor used other than .constructor.name or a class constructor(");
+  };
+
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.t === "s") {
-      if (LOADER_STRINGS.has(decodeJsString(t.v))) bad(t, "a string that names a module loader");
+      if (!lenient && LOADER_STRINGS.has(decodeJsString(t.v))) bad(t, "a string that names a module loader");
       continue;
     }
     if (t.t !== "id") continue;
@@ -109,32 +116,48 @@ function analyzeTokens(tokens, edges, unchecked) {
     else if (t.v === "export") parseFrom(k, "export");
     else if (t.v === "require") {
       if (!member && isP(tokens[k + 1], "(") && isStatic(tokens[k + 2]) && isP(tokens[k + 3], ")")) edge(tokens[k + 2]);
-      else bad(t, "require used other than require(\"literal\")");
+      else if (!lenient || isP(tokens[k + 1], "(")) bad(t, "require used other than require(\"literal\")");
     } else if (LOADER_IDS.has(t.v)) bad(t, `a loader the check cannot follow (${t.v})`);
     else if (t.v === "Function" && (isP(tokens[k + 1], "(") || tokens[k - 1]?.v === "new")) bad(t, "the Function constructor");
     else if (t.v === "binding" && member && tokens[k - 2]?.v === "process") bad(t, "process.binding");
     else if (GLOBAL_OBJECTS.has(t.v) && (isP(tokens[k + 1], "[") || (isP(tokens[k + 1], "?.") && isP(tokens[k + 2], "[")))) bad(t, `computed access on ${t.v}`);
-    else if (t.v === "module" && isP(tokens[k + 1], ".") && tokens[k + 2]?.v === "constructor") bad(t, "module.constructor");
+    else if (t.v === "constructor") constructorWord(k, member);
   }
 }
 
-function analyzeScript(text) {
-  const { tokens, comments, problems } = tokenize(text);
+/**
+ * Files that can hold JSX: .jsx and .tsx by name, and .js because Babel presets, Next.js and create-react-app read JSX in it.
+ * Not .ts, .mts, .cts (`<T>x` is a type assertion there, so JSX is a syntax error) and not .mjs or .cjs (no common toolchain
+ * reads JSX in them without an explicit loader setting; a project that does names them in `exclude` or renames them).
+ */
+export const JSX_FILE = /\.(jsx|tsx|js)$/i;
+
+const hasLoaderWord = (s) => SPAN_WORDS.some((w) => s.includes(w));
+
+// In a file that can hold JSX, text such as `don't ... can't` or `http://x` can be read as a string or a comment and so hide
+// code (`{require("x")}`). A loader word inside any string, comment, regex or template is therefore looked at as code, and
+// what it does there that is not a plain import makes the file unchecked.
+function analyzeScript(path, text) {
+  const { tokens, opaque, problems } = tokenize(text);
   const edges = [];
   const unchecked = problems.map((p) => `cannot read the file: ${p}`);
   analyzeTokens(tokens, edges, unchecked);
-  for (const c of comments) {
-    const inner = tokenize(c.body);
+  const jsx = JSX_FILE.test(path);
+  for (const o of opaque) {
+    const body = text.slice(o.start, o.end);
+    if (o.kind !== "comment" && !(jsx && hasLoaderWord(body))) continue;
     const found = [];
-    analyzeTokens(inner.tokens, found, []);
-    for (const e of found) edges.push({ specifier: e.specifier, line: c.line + e.line - 1 });
+    const why = [];
+    analyzeTokens(tokenize(body).tokens, found, why, true);
+    for (const e of found) edges.push({ specifier: e.specifier, line: o.line + e.line - 1 });
+    if (jsx) for (const w of why) unchecked.push(`${w} (inside a ${o.kind}, in a file that can hold JSX)`);
   }
   return { edges, unchecked };
 }
 
 /** `{edges: [{specifier, line}], unchecked: [reason]}` for one source file. Edges are de-duplicated. */
 export function analyzeSource(path, text) {
-  const { edges, unchecked } = /\.php$/i.test(path) ? analyzePhp(text) : analyzeScript(text);
+  const { edges, unchecked } = /\.php$/i.test(path) ? analyzePhp(text) : analyzeScript(path, text);
   const seen = new Set();
   const unique = edges.filter((e) => !seen.has(`${e.specifier}@${e.line}`) && seen.add(`${e.specifier}@${e.line}`));
   return { edges: unique, unchecked };

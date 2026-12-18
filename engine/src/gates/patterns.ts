@@ -9,6 +9,7 @@ export type DiffFactKind =
   | "test_deleted"
   | "tests_removed"
   | "tests_commented_out"
+  | "tests_unreadable"
   | "test_skipped"
   | "test_focused"
   | "test_obscured"
@@ -34,7 +35,7 @@ export function isTestPath(path: string): boolean {
 
 /** A test file by its text: it calls a test framework's declaration functions, whatever its path. */
 export function declaresTests(text: string): boolean {
-  return /(?<![\w$.])(?:describe|it|test|suite|context|specify|scenario)\s*(?:\.\w+\s*)*\(|def test_|func Test\w|@Test\b|function test\w|#\[Test\]/.test(text);
+  return /(?<![\w$.])(?:describe|it|test|suite|context|specify|scenario)\s*(?:\.\w+\s*)*\(|def test_|func Test\w|@(?:Test|ParameterizedTest|RepeatedTest)\b|function test\w|#\[(?:Test|test)\]|\[(?:Test|TestMethod|Fact|Theory|TestCase)\b|void\s+test\w+\s*\(/.test(text);
 }
 
 /** Modifier words that skip a test or leave it pending, matched as whole tokens. */
@@ -111,7 +112,3 @@ export const SUPPRESSION_RULES: readonly SuppressionRule[] = [
   { id: "prettier-ignore", kind: "lint_suppressed", re: /prettier-ignore/i },
   { id: "lint-ignore", kind: "lint_suppressed", re: /lint:ignore/i },
 ];
-
-/** A line that declares a test case. Used only to compare how many a file lost with how many it gained. */
-export const TEST_DECLARATION =
-  /^\s*(?:(?:it|test|specify|scenario|example)(?:\.\w+)*\s*[("'`]|(?:async\s+)?def\s+test_|func\s+Test\w|(?:public\s+)?function\s+test\w|@Test\b|\bit\s*\()/;

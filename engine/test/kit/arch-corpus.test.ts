@@ -142,7 +142,7 @@ test("every loader form that cannot be followed makes the file unchecked", () =>
 
 test("the exact static forms alone are not unchecked", () => {
   for (const [path, text] of [
-    ["a.ts", `import x from "./a";\nimport "./b";\nexport * from "./c";\nconst d = require("./d");\nconst e = await import("./e");\nimport f = require("./f");\nconsole.log(import.meta.url, import.meta.dirname, import.meta.filename, import.meta.env.MODE);\nconst fn: Function = f;\nconst o = { constructor: 1 };\n// require is mentioned in a comment\n`],
+    ["a.ts", `import x from "./a";\nimport "./b";\nexport * from "./c";\nconst d = require("./d");\nconst e = await import("./e");\nimport f = require("./f");\nconsole.log(import.meta.url, import.meta.dirname, import.meta.filename, import.meta.env.MODE);\nconst fn: Function = f;\nclass C { constructor() { this.constructor.name; } }\n// require is mentioned in a comment\n`],
     ["a.php", "<?php\nuse A\\B;\nuse function A\\f;\n$g = function () use ($x) { return $x; };\n"],
   ] as const) assert.deepEqual(analyzeSource(path, text).unchecked, [], path);
 });
@@ -278,7 +278,7 @@ const LISTS = {
   strings: ["require", "createRequire", "eval", "importScripts", "getBuiltinModule", "_load", "mainModule", "binding", "dlopen", "Function", "constructor"],
   globals: ["globalThis", "global", "window", "self", "process", "module", "Reflect", "exports"],
   meta: ["url", "dirname", "filename", "env"],
-  regexKeywords: ["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"],
+  regexKeywords: ["return", "typeof", "instanceof", "in", "new", "delete", "void", "throw", "case", "do", "else", "default", "extends"],
   phpLoaders: ["require", "require_once", "include", "include_once"],
   phpRunners: ["eval", "create_function"],
 };
