@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analyzeSource } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
+import { formatViolation, oneLine } from "../../../kit/templates/.kiln/lib/arch-check.mjs";
 import { AMBIGUOUS_BEFORE, CONTROL_HEADS, REGEX_AFTER_KEYWORD, SOFT_KEYWORDS, SPAN_WORDS, tokenize } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 
 const R = 'require("forbidden")';
@@ -169,4 +170,15 @@ test("PHP: what the reader refuses or reads, by form (no PHP oracle exists here,
   for (const [name, body, spec] of read) assert.ok(php(body).edges.some((e) => e.specifier === spec), name);
   assert.deepEqual(php("// c\u2028 require $x;").unchecked, [], "U+2028 does not end a PHP comment, so the rest is still a comment");
   assert.deepEqual(analyzeSource("a.php", "<html><?php use A\\B; ?> text ?> <?= $x ?>").unchecked, [], "text outside the tags is not code");
+});
+
+test("L67: a file name or specifier with control characters, line separators or bidi marks cannot split or disguise a violation line", () => {
+  const nasty = "a\nb\u2028c\u2029d\u202ee\u2066f\u0000g\u0085h\rI\u200bj";
+  for (const v of [
+    { file: nasty, line: 3, rule: "r", specifier: nasty, message: nasty },
+    { file: nasty, line: 0, rule: "(unchecked)", specifier: "", message: nasty },
+    { file: "", line: 0, rule: "(no-files)", specifier: "", message: nasty },
+  ]) assert.doesNotMatch(formatViolation(v), /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066\u200b]/);
+  assert.equal(oneLine("src/a b.ts"), "src/a b.ts", "ordinary text is unchanged");
+  assert.equal(oneLine("a\u2028b"), "a\\u2028b");
 });

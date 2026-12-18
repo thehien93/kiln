@@ -143,8 +143,14 @@ export function checkArch(root, parsed) {
   return { violations, scanned };
 }
 
+/** A name from a file or a specifier on one line, with control characters, line separators and bidi marks written as \uXXXX (L67). */
+export function oneLine(text) {
+  return String(text).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 export function formatViolation(v) {
-  const why = v.message === "" ? "" : ` (${v.message})`;
-  if (v.rule === "(no-files)") return `${v.message}`;
-  return v.rule === "(unchecked)" ? `${v.file}: unchecked${why}` : `${v.file}:${v.line}: ${v.rule}: imports "${v.specifier}"${why}`;
+  const why = v.message === "" ? "" : ` (${oneLine(v.message)})`;
+  if (v.rule === "(no-files)") return oneLine(v.message);
+  const file = oneLine(v.file);
+  return v.rule === "(unchecked)" ? `${file}: unchecked${why}` : `${file}:${v.line}: ${oneLine(v.rule)}: imports "${oneLine(v.specifier)}"${why}`;
 }
