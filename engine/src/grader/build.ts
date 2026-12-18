@@ -66,10 +66,32 @@ function compileList(globs: readonly string[], code: "invalid_guardrail_list" | 
   }
 }
 
+/**
+ * The one glob entry that does not stop a manifest's per-field merge: the kit's `pnpm-workspace.yaml` (spec 7.3).
+ * It is keyed by this exact string (L40). Any other glob that names a manifest (`package.json`, `composer.json`,
+ * `**\/package.json`, a case variant) guards the file whole from base.
+ */
+const MERGE_EXCEPTION_GLOB = "pnpm-workspace.yaml";
+
+/**
+ * Unicode form (L41): a name in NFC and the same name in NFD are one file on some filesystems (macOS), so a path is
+ * guarded when it matches in its raw form, its NFC form or its NFD form. The set holds every glob in all three
+ * forms, and `guardedBy` tries every form of the path: a glob or a name in either form is caught.
+ */
+const forms = (s: string): string[] => [s, s.normalize("NFC"), s.normalize("NFD")];
+
+function compileUnicodeForms(globs: readonly string[]): GlobSet {
+  return compileGlobSet([...new Set(globs.flatMap(forms))]);
+}
+
 /** A path the glob matcher refuses (a backslash, `~`, `..`) is never read as unguarded. */
 function guardedBy(set: GlobSet, path: string): string | undefined {
   try {
-    return matchGuardrail(set, path);
+    for (const form of forms(path)) {
+      const hit = matchGuardrail(set, form);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
   } catch (err) {
     throw toGraderError(err, "invalid_path");
   }
@@ -95,9 +117,8 @@ async function assemble(i: GraderInput): Promise<{ listing: Listing; changed: st
   compileList(projectGlobs, "invalid_guardrail_list");
   compileList(i.projectGuardrails ?? [], "invalid_input");
   const all = [...kitGlobs, ...projectGlobs, ...(i.projectGuardrails ?? [])];
-  const set = compileGlobSet(all);
-  // A glob that names a merged manifest itself (`pnpm-workspace.yaml`) does not stop its per-field merge; any other glob does.
-  const withoutOwn = compileGlobSet(all.filter((g) => !Object.hasOwn(MANIFEST_KINDS, g.toLowerCase())));
+  const set = compileUnicodeForms(all);
+  const withoutOwn = compileUnicodeForms(all.filter((g) => g !== MERGE_EXCEPTION_GLOB));
   const out: Listing = new Map(head);
 
   const takeBase = (path: string): void => {
@@ -108,7 +129,11 @@ async function assemble(i: GraderInput): Promise<{ listing: Listing; changed: st
   for (const path of new Set([...head.keys(), ...base.keys()])) {
     const name = baseName(path);
     const rule = manifestRule(name);
-    if (rule === "merge" && guardedBy(withoutOwn, path) === undefined) {
+    const baseEntry = base.get(path);
+    if (rule === "merge" && baseEntry !== undefined && !REGULAR.has(baseEntry.mode)) {
+      // Base has a symlink here: it cannot be split, so base's entry is kept whole with its mode (L35).
+      takeBase(path);
+    } else if (rule === "merge" && guardedBy(withoutOwn, path) === undefined) {
       const m = mergeManifest(MANIFEST_KINDS[name]!, fields[name] ?? [], await readRegular(gitDir, base.get(path)), await readRegular(gitDir, head.get(path)));
       if (m.use === "base") out.set(path, base.get(path)!);
       else if (m.use === "none") out.delete(path);

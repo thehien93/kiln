@@ -266,6 +266,61 @@ describe("manifests merge per field", () => {
   });
 });
 
+describe("review minors of #94", () => {
+  const modeOf = async (tree: string, path: string): Promise<string> =>
+    (await runGit(["ls-tree", tree, path], { gitDir: project.engineGit })).stdout.toString().split(" ")[0]!;
+
+  // L40, L43: the exception is the exact entry `pnpm-workspace.yaml` only; every other manifest name is iterated.
+  for (const name of ["package.json", "composer.json"]) {
+    test(`a project glob that is exactly ${name} guards it whole from base (#94 item 2, L40)`, async () => {
+      const field = name === "package.json" ? "dependencies" : "require";
+      const b = await commit({ [name]: JSON.stringify({ name: "a", scripts: { test: "real" }, [field]: { x: "1" } }) });
+      const h = await commit({ [name]: JSON.stringify({ name: "a", scripts: { test: "true" }, [field]: { x: "2" } }) });
+      const g = await grade(b, h, { projectGuardrails: [name] });
+      const m = JSON.parse(await show(g.tree, name));
+      assert.deepEqual(m[field], { x: "1" }, "the head's allowed field is not merged in");
+      assert.equal(m.scripts.test, "real");
+    });
+  }
+
+  test("a project glob pnpm-workspace.yaml still lets the per-field merge run (#94 item 2)", async () => {
+    const b = await commit({ "pnpm-workspace.yaml": "packages:\n  - a\nnodeLinker: isolated\n" });
+    const h = await commit({ "pnpm-workspace.yaml": "packages:\n  - a\n  - b\nnodeLinker: hoisted\n" });
+    const text = await show((await grade(b, h, { projectGuardrails: ["pnpm-workspace.yaml"] })).tree, "pnpm-workspace.yaml");
+    assert.match(text, /- b/);
+    assert.doesNotMatch(text, /hoisted/);
+  });
+
+  test("a deep glob naming a manifest guards it whole, not only the exact root entry (#94 item 2, L40)", async () => {
+    const b = await commit({ svc: { "package.json": JSON.stringify({ name: "a", version: "1" }) } });
+    const h = await commit({ svc: { "package.json": JSON.stringify({ name: "a", version: "2" }) } });
+    const g = await grade(b, h, { projectGuardrails: ["**/package.json"] });
+    assert.equal(JSON.parse(await show(g.tree, "svc/package.json")).version, "1");
+  });
+
+  // L41: the form is not chosen. A path is guarded if it matches raw, in NFC or in NFD.
+  const NFC = "caf\u00e9";
+  const NFD = "cafe\u0301";
+  for (const [dirName, glob, label] of [[NFD, `${NFC}/**`, "NFD head dir, NFC glob"], [NFC, `${NFD}/**`, "NFC head dir, NFD glob"], [NFD, `${NFD}/**`, "NFD head dir, NFD glob"], [NFC, `${NFC}/**`, "NFC head dir, NFC glob"]] as const) {
+    test(`unicode: ${label} is guarded (#94 item 3, L41)`, async () => {
+      const b = await commit({ [NFC]: { x: "base\n" }, src: { a: "1" } });
+      const h = await commit({ [dirName]: { x: "head\n" }, src: { a: "1" } });
+      const g = await grade(b, h, { projectGuardrails: [glob] });
+      const files = (await runGit(["ls-tree", "-r", "--name-only", "-z", g.tree], { gitDir: project.engineGit })).stdout.toString().split("\0").filter(Boolean);
+      assert.deepEqual(files, [`${NFC}/x`, "src/a"], "only base's NFC file is left: the head's copy in the other form is gone");
+      assert.equal(await show(g.tree, `${NFC}/x`), "base\n");
+    });
+  }
+
+  test("a symlink base package.json with a regular head file is base's whole entry, mode kept (#94 item 4)", async () => {
+    const b = await commit({ "package.json": entry("120000", "real/package.json"), real: { "package.json": "{}" } });
+    const h = await commit({ "package.json": JSON.stringify({ name: "x", scripts: { test: "true" } }), real: { "package.json": "{}" } });
+    const g = await grade(b, h);
+    assert.equal(await modeOf(g.tree, "package.json"), "120000");
+    assert.equal(await show(g.tree, "package.json"), "real/package.json");
+  });
+});
+
 describe("a guardrail wins over the manifest merge", () => {
   const strict = JSON.stringify({ name: "cfg", main: "strict.js", scripts: { lint: "eslint ." } });
   const loose = JSON.stringify({ name: "cfg", main: "loose.js", scripts: { lint: "true" } });
