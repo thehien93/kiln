@@ -1,0 +1,138 @@
+import { RUNNER_UID } from "../workspace/index.ts";
+import { runDocker } from "../workspace/docker-cli.ts";
+import { ContractError } from "../contract/errors.ts";
+import type { GlobSet } from "../guardrails/index.ts";
+import { makeContainer, removeContainer } from "./docker-run.ts";
+import type { RunCtx } from "./docker-run.ts";
+import { isGuarded } from "./grader-files.ts";
+
+/** Limits of the check. A head that goes over them is refused (a verdict), not passed. */
+export const INTEGRITY_LIMITS = { maxEntries: 300_000, maxOutputBytes: 64 * 1024 * 1024, timeoutMs: 10 * 60_000, maxProblems: 20 } as const;
+
+export interface IntegrityPlan {
+  /** Guardrail globs of the graded version (kit, project, caller). */
+  globs: GlobSet;
+  /** Guardrail files and manifests of the graded version: what `/grader` holds. */
+  expected: ReadonlySet<string>;
+  /** Symlinks of the graded tree: a link anywhere else was made after the export. */
+  symlinks: ReadonlySet<string>;
+  /** Skipped by the helper (spec 7.4 step 3). */
+  dependencyPaths: readonly string[];
+  /** Checked for guardrail-like files too (spec: "also in writable_paths"), but may hold links and caches. */
+  writablePaths: readonly string[];
+}
+
+export interface Listed {
+  entries: { path: string | undefined; type: string }[];
+  /** Records `X`: a file of /grader that is not there unchanged, a dependency path that is not a directory, an unreadable path. */
+  flagged: { path: string | undefined; reason: string }[];
+  count: number;
+}
+
+const STRICT = new TextDecoder("utf-8", { fatal: true });
+const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function decodePath(text: string): string | undefined {
+  if (!B64.test(text) || Buffer.from(text, "base64").toString("base64") !== text) throw new Error("integrity helper: a path is not base64");
+  try {
+    return STRICT.decode(Buffer.from(text, "base64"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Parse what kiln-integrity.mjs printed. A line this parser does not know, or a missing or wrong END, is a fault of
+ * the helper or of docker (a bare Error, which the caller turns into an infrastructure error), never a pass.
+ */
+export function parseIntegrityOutput(out: Buffer): Listed {
+  const lines = out.toString("latin1").split("\n");
+  if (lines.pop() !== "") throw new Error("integrity helper: output does not end with a newline");
+  const listed: Listed = { entries: [], flagged: [], count: -1 };
+  for (const line of lines) {
+    const f = line.split(" ");
+    const [kind, path] = f;
+    if (kind === "E" && f.length === 6 && /^[fdlo]$/.test(f[2]!) && /^[0-7]{1,5}$/.test(f[3]!) && /^\d+$/.test(f[4]!) && /^\d+$/.test(f[5]!) && path !== undefined) {
+      listed.entries.push({ path: decodePath(path), type: f[2]! });
+    } else if (kind === "X" && f.length === 3 && /^[a-z]+(:[A-Z0-9]+)?$/.test(f[2]!) && path !== undefined) {
+      listed.flagged.push({ path: decodePath(path), reason: f[2]! });
+    } else if (kind === "END" && f.length === 2 && /^\d+$/.test(path ?? "") && listed.count < 0) {
+      listed.count = Number(path);
+    } else {
+      throw new Error(`integrity helper: unknown output line ${JSON.stringify(line.slice(0, 60))}`);
+    }
+  }
+  if (listed.count !== listed.entries.length || lines.at(-1)?.startsWith("END ") !== true) throw new Error("integrity helper: END is missing or does not match the records");
+  return listed;
+}
+
+const inside = (paths: readonly string[], p: string): boolean => paths.some((w) => p === w || p.startsWith(`${w}/`));
+const show = (p: string | undefined): string => (p === undefined ? "<name that is not UTF-8>" : JSON.stringify(p.slice(0, 100)));
+
+/**
+ * The verdict on a listing, as a list of problems (empty = intact). Fails closed: a name that is not UTF-8
+ * cannot be matched against the globs, so it is a problem; a path the glob matcher refuses is a problem; a
+ * guarded path that /grader does not hold (a file the head or an install added) is a problem whatever its type,
+ * a symlink or a device included; a special file or a link made after the export is a problem outside writable
+ * paths; and so is any `.git`.
+ */
+export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
+  const problems: string[] = [];
+  for (const f of listed.flagged) problems.push(`${show(f.path)}: ${f.reason}`);
+  for (const { path, type } of listed.entries) {
+    if (path === undefined) {
+      problems.push(`${show(path)}: a name that is not valid UTF-8 cannot be compared with the guardrail globs`);
+      continue;
+    }
+    const writable = inside(plan.writablePaths, path);
+    let guarded: boolean;
+    try {
+      guarded = isGuarded(plan.globs, path);
+    } catch (e) {
+      if (!(e instanceof ContractError)) throw e;
+      problems.push(`${show(path)}: a path the guardrail matcher refuses`);
+      continue;
+    }
+    if (guarded && type !== "d" && !plan.expected.has(path)) problems.push(`${show(path)}: a ${type === "f" ? "file" : type === "l" ? "symlink" : "special file"} that matches a guardrail glob or is a manifest, and the graded version does not have it`);
+    else if (type === "o" && !writable) problems.push(`${show(path)}: a special file (FIFO, device or socket)`);
+    else if (type === "l" && !writable && !plan.symlinks.has(path)) problems.push(`${show(path)}: a symlink that the graded tree does not have`);
+    if (!writable && path.split("/").some((p) => p.toLowerCase() === ".git")) problems.push(`${show(path)}: a .git that the graded tree does not have`);
+  }
+  return problems;
+}
+
+export interface IntegrityResult {
+  ok: boolean;
+  /** At most INTEGRITY_LIMITS.maxProblems, for people and logs. */
+  problems: string[];
+  /** How many there were. */
+  total: number;
+}
+
+/**
+ * Spec 7.4 steps (3) and (6): a helper container with the checkout and `/grader` read-only, no network, and no code
+ * of the head, lists the checkout with lstat and compares every file of /grader byte for byte. Then the engine
+ * judges the listing (judgeListing). Every kind of doubt about the head is a problem. Doubt about our own helper
+ * (a crash, an unknown output, a timeout, docker) throws: an infrastructure error, never a failed grade.
+ */
+export async function runIntegrity(ctx: RunCtx, vols: { checkout: string; grader: string }, plan: IntegrityPlan, phase: string): Promise<IntegrityResult> {
+  const { maxEntries, maxOutputBytes, timeoutMs, maxProblems } = INTEGRITY_LIMITS;
+  const helper = await makeContainer(ctx, `integrity-${phase}`, {
+    network: "none", user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/",
+    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout", readonly: true }, { type: "volume", source: vols.grader, target: "/grader", readonly: true }],
+    command: ["node", "/opt/kiln/kiln-integrity.mjs", "/checkout", "/grader", String(maxEntries), String(maxOutputBytes), ...plan.dependencyPaths],
+  });
+  try {
+    const r = await runDocker(["start", "-a", helper.name], { bin: ctx.bin, timeoutMs, maxOutputBytes: maxOutputBytes + 1024 * 1024 });
+    if (r.timedOut) throw new Error("integrity helper timed out");
+    if (r.exitCode === 20 || r.exitCode === 21) return finish([`the checkout has ${r.exitCode === 20 ? `more than ${maxEntries} entries` : `a listing larger than ${maxOutputBytes} bytes`}`], maxProblems);
+    if (r.exitCode !== 0 || r.truncated) throw new Error(`integrity helper failed (exit ${r.exitCode}${r.truncated ? ", output cut" : ""}): ${r.stderr.toString().slice(0, 300)}`);
+    return finish(judgeListing(parseIntegrityOutput(r.stdout), plan), maxProblems);
+  } finally {
+    await removeContainer(ctx, helper).catch(() => {});
+  }
+}
+
+function finish(problems: string[], max: number): IntegrityResult {
+  return { ok: problems.length === 0, problems: problems.slice(0, max), total: problems.length };
+}

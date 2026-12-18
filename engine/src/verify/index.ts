@@ -7,13 +7,24 @@
 // - `git archive` output is held in memory (runGit buffers stdout) and handed to `docker exec -i` as one
 //   Buffer, so peak memory is about the export cap plus 64 MiB. Streaming would need streaming stdin in
 //   execInContainer and a streaming git runner, both outside this issue.
+// - Lock scope (L56): the lock behind the per-run database (workspace/db.ts) covers ONE engine process. The engine
+//   keeps a single process per slot, and nothing in this module protects two processes grading in the same slot.
+// - The integrity check lists at most 300000 entries and 64 MiB of listing outside dependency_paths; a head over
+//   that fails. A nested `node_modules` must be named in dependency_paths to be skipped; one that is not is
+//   listed, and any `tsconfig.json` or other guarded name in it fails the run (spec 7.4 step 3).
+// - A guardrail file whose name has a comma, quote or newline cannot be bind-mounted: such a head is refused.
 // - A hostile head can make its own process exit 137 (kill -9 of itself). That is graded as a fail; only a
 //   `kill` event from the docker API (docker kill or stop by someone else) is treated as infrastructure.
-export { ExportRejectedError, VerifyError, VerifyInfraError, VerifyInputError } from "./errors.ts";
+export { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyError, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
 export { verifyHead } from "./run.ts";
-export type { VerifyOptions, VerifyOutcome, VerifyReport, VerifyStage } from "./run.ts";
+export type { IntegrityFinding, VerifyOptions, VerifyOutcome, VerifyReport, VerifyStage } from "./run.ts";
 export { cleanupVerify } from "./docker-run.ts";
-export { exportTree, ATTRIBUTES, EXPORT_LIMITS } from "./export.ts";
+export { exportTree, exportTreeObject, ATTRIBUTES, EXPORT_LIMITS } from "./export.ts";
+export { planGraderFiles, isGuarded, MAX_GUARDED_FILES } from "./grader-files.ts";
+export type { GraderFiles, GraderFilesInput } from "./grader-files.ts";
+export { INTEGRITY_LIMITS, judgeListing, parseIntegrityOutput, runIntegrity } from "./integrity.ts";
+export type { IntegrityPlan, IntegrityResult, Listed } from "./integrity.ts";
+export { PACKAGE_MANAGERS, guardMounts, rebuildArgv } from "./steps.ts";
 export type { Export, ExportOptions } from "./export.ts";
 export { checkTar } from "./tar-check.ts";
 export type { TarLimits, TarSummary } from "./tar-check.ts";

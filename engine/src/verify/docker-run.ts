@@ -11,6 +11,8 @@ export interface RunCtx {
   image: string;
   limits?: Partial<Limits>;
   made: { containers: string[]; volumes: string[] };
+  /** Undo steps of things that live outside docker resources of this run (the run database). Run first by cleanupCtx. */
+  undo?: Array<() => Promise<void>>;
   /** Timeout of the `docker events` query after a failed exit; default 20 s. Tests shorten it. */
   eventsTimeoutMs?: number;
 }
@@ -111,6 +113,7 @@ async function killedFromOutside(ctx: RunCtx, c: ContainerHandle, sinceSec: numb
 /** Remove everything this run created, by id. Returns false when something is left. */
 export async function cleanupCtx(ctx: RunCtx): Promise<boolean> {
   let ok = true;
+  for (const undo of [...(ctx.undo ?? [])].reverse()) await undo().catch(() => { ok = false; });
   for (const id of [...ctx.made.containers].reverse()) {
     await removeContainer(ctx, { name: id, secrets: [] }).catch(() => { ok = false; });
   }

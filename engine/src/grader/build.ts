@@ -44,7 +44,7 @@ const MAX_GUARDRAIL_LIST_BYTES = 64 * 1024;
  * `kit/guardrail-paths`. It only adds to the kit list. A missing file is an empty list; anything that is not a
  * regular file there is an error, not an empty list.
  */
-async function baseProjectGuardrails(gitDir: string, base: Listing): Promise<string[]> {
+export async function baseProjectGuardrails(gitDir: string, base: Listing): Promise<string[]> {
   const e = base.get(PROJECT_GUARDRAILS);
   if (e === undefined) return [];
   if (!REGULAR.has(e.mode)) throw new GraderError("invalid_guardrail_list", `${PROJECT_GUARDRAILS} at base is not a regular file`);

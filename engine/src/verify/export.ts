@@ -45,11 +45,20 @@ async function ensureAttributes(project: ProjectGit): Promise<void> {
  * only data; it is not extracted here. The tar is checked as hostile input before it is returned.
  */
 export async function exportTree(project: ProjectGit, sha: string, opts: ExportOptions = {}): Promise<Export> {
-  assertSha(sha);
+  return await archive(project, sha, opts, true);
+}
+
+/** The same export for a tree object written in engine.git (the /grader tree of grader-files.ts), which is not a commit. */
+export async function exportTreeObject(project: ProjectGit, treeId: string, opts: ExportOptions = {}): Promise<Export> {
+  return await archive(project, treeId, opts, false);
+}
+
+async function archive(project: ProjectGit, oid: string, opts: ExportOptions, commit: boolean): Promise<Export> {
+  const sha = assertSha(oid);
   const maxBytes = opts.maxBytes ?? EXPORT_LIMITS.maxBytes;
   if (!Number.isInteger(maxBytes) || maxBytes < 1024) throw new VerifyInputError("maxBytes must be an integer of at least 1024");
   await withLock(project.lockPath, async () => {
-    if (!(await hasCommit(project.engineGit, sha))) throw new VerifyInputError(`commit ${sha} is not in engine.git`);
+    if (commit && !(await hasCommit(project.engineGit, sha))) throw new VerifyInputError(`commit ${sha} is not in engine.git`);
     await ensureAttributes(project);
   });
   const r = await runGit(["archive", "--format=tar", sha], { gitDir: project.engineGit, maxOutputBytes: maxBytes + 64 * 1024 * 1024 }).catch((e: unknown) => {

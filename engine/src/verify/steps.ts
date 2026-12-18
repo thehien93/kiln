@@ -1,7 +1,7 @@
-import { RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
+import { DB_ALIAS, RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Mount } from "../workspace/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
-import { ExportRejectedError } from "./errors.ts";
+import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { tarFailureIsContent } from "./tar-check.ts";
 import { makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
@@ -22,8 +22,17 @@ const execArgv = (argv: readonly string[]): string[] => ["sh", "-c", 'exec "$0" 
 export interface Volumes {
   checkout: string;
   evidence: string;
+  /** The guardrail files and manifests of the graded version (`/grader`, spec 7.4). Only the helpers and the per-file mounts read it. */
+  grader: string;
   /** Directories of the checkout volume that stay writable in the verify container. */
   writable: readonly string[];
+  /** Repo-relative guardrail files, each bind-mounted read-only from `grader` over its place in the checkout. */
+  guarded: readonly string[];
+}
+
+/** One read-only mount per guardrail file, from the grader volume. The bytes are the engine's, whatever the checkout holds. */
+export function guardMounts(vols: Volumes): Mount[] {
+  return vols.guarded.map((p): Mount => ({ type: "volume", source: vols.grader, target: `/checkout/${p}`, subpath: p, readonly: true }));
 }
 
 /** Spec 7.4: before the grading container, stop every process of the runner (the runner is left stopped). */
@@ -36,15 +45,16 @@ export async function quiesceRunner(ctx: RunCtx): Promise<void> {
  * fills it gets ENOSPC at 16 MiB and cannot fill the host's disk. A tmpfs volume lives only while a
  * container uses it, so `keeper` holds it until the evidence has been read.
  */
-export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[]): Promise<{ volumes: Volumes; keeper: ContainerHandle }> {
+export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[], guarded: readonly string[]): Promise<{ volumes: Volumes; keeper: ContainerHandle }> {
   const checkout = await makeVolume(ctx, "checkout");
+  const grader = await makeVolume(ctx, "grader");
   const evidence = await makeVolume(ctx, "evidence", ["type=tmpfs", "device=tmpfs", `o=size=${EVIDENCE_SIZE_MB}m,uid=${RUNNER_UID},gid=${RUNNER_UID},mode=0700`]);
   const keeper = await makeContainer(ctx, "keeper", {
     network: "none", user: USER, command: ["sleep", "infinity"],
     mounts: [{ type: "volume", source: evidence, target: EVIDENCE_DIR, readonly: true }],
   });
   await startContainer(keeper);
-  return { volumes: { checkout, evidence, writable: writablePaths }, keeper };
+  return { volumes: { checkout, evidence, grader, writable: writablePaths, guarded }, keeper };
 }
 
 /**
@@ -52,10 +62,10 @@ export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[
  * volume, no network, a read-only root and no capabilities. The tar was already checked on the host
  * (checkTar); GNU tar adds its own refusals (absolute names, `..`) and `--no-same-owner`.
  */
-export async function extractTree(ctx: RunCtx, vols: Volumes, tar: Buffer): Promise<void> {
-  const box = await makeContainer(ctx, "extract", {
+export async function extractTree(ctx: RunCtx, volume: string, tar: Buffer, role = "extract"): Promise<void> {
+  const box = await makeContainer(ctx, role, {
     network: "none", user: USER, workdir: "/checkout", command: ["sleep", "infinity"],
-    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }], tmpfs: [{ target: "/tmp", sizeMb: 64, uid: RUNNER_UID }],
+    mounts: [{ type: "volume", source: volume, target: "/checkout" }], tmpfs: [{ target: "/tmp", sizeMb: 64, uid: RUNNER_UID }],
   });
   await startContainer(box);
   const r = await execInContainer(box, { args: ["tar", "-x", "-f", "-", "-C", "/checkout", "--no-same-owner", "--no-same-permissions"], stdin: tar, timeoutMs: 10 * 60_000, maxOutputBytes: 64 * 1024 });
@@ -67,11 +77,40 @@ export async function extractTree(ctx: RunCtx, vols: Volumes, tar: Buffer): Prom
   }
 }
 
-/** Spec 7.4 step (1): `setup_install` with the egress allowlist (the slot network and its proxy) and a writable checkout. */
+/**
+ * Spec 7.4 step (1): `setup_install` with the egress allowlist (the slot network and its proxy) and a writable
+ * checkout whose guardrail files are the read-only ones of `/grader`. The engine forces "no lifecycle scripts, no
+ * pnpmfile" through the environment too, so a Makefile that forgets the flag still cannot run a dependency's
+ * script or the head's `.pnpmfile.cjs`; the build of the allowlisted packages is the separate step runRebuild.
+ */
 export async function runInstall(ctx: RunCtx, vols: Volumes, argv: readonly string[], timeoutMs: number): Promise<MainResult> {
-  const c = await makeContainer(ctx, "install", {
-    network: ctx.slot.network, user: USER, workdir: "/checkout", env: { ...BASE_ENV, ...proxyEnv() }, tmpfs: TMPFS,
-    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }], command: execArgv(argv),
+  return await runInstallLike(ctx, vols, "install", argv, timeoutMs, { npm_config_ignore_scripts: "true", npm_config_ignore_pnpmfile: "true" });
+}
+
+/** Names of an npm package: the allowlist is a list of these and nothing else (it becomes arguments of `<pm> rebuild`). */
+const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+export const PACKAGE_MANAGERS: readonly string[] = ["pnpm", "npm"];
+
+export function rebuildArgv(manager: string, packages: readonly string[]): string[] {
+  if (!PACKAGE_MANAGERS.includes(manager)) throw new VerifyInputError(`rebuild manager must be one of ${PACKAGE_MANAGERS.join(", ")}`);
+  for (const p of packages) if (!PACKAGE_NAME.test(p) || p.length > 214) throw new VerifyInputError(`rebuild allowlist entry is not a package name: ${JSON.stringify(p.slice(0, 60))}`);
+  return [manager, "rebuild", ...packages];
+}
+
+/**
+ * Spec 7.4 step (1), second part: build only the allowlisted packages (their install scripts run here, with the
+ * egress allowlist and no secret). The pnpmfile stays off. The allowlist comes from the project config at base.
+ */
+export async function runRebuild(ctx: RunCtx, vols: Volumes, argv: readonly string[], timeoutMs: number): Promise<MainResult> {
+  // pnpm 10 builds a dependency only if the head's own `onlyBuiltDependencies` says so, a field the head controls. The
+  // allowlist is the argument list of `pnpm rebuild <names>` (it builds exactly those and no other), so pnpm is told to allow any build.
+  return await runInstallLike(ctx, vols, "rebuild", argv, timeoutMs, { npm_config_ignore_pnpmfile: "true", npm_config_dangerously_allow_all_builds: "true" });
+}
+
+async function runInstallLike(ctx: RunCtx, vols: Volumes, role: string, argv: readonly string[], timeoutMs: number, extra: Record<string, string>): Promise<MainResult> {
+  const c = await makeContainer(ctx, role, {
+    network: ctx.slot.network, user: USER, workdir: "/checkout", env: { ...BASE_ENV, ...proxyEnv(), ...extra }, tmpfs: TMPFS,
+    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }, ...guardMounts(vols)], command: execArgv(argv),
   });
   const r = await runMain(ctx, c, timeoutMs);
   await removeContainer(ctx, c); // step (2): kill every process the install left
@@ -109,6 +148,8 @@ export interface VerifyRun {
   timeoutMs: number;
   /** Default false: no network at all. true joins the slot network with the egress proxy. */
   network: boolean;
+  /** DATABASE_URL of the fresh run database: the container joins the slot network (the DB is on it), without proxy variables unless `network`. */
+  databaseUrl?: string;
 }
 
 /**
@@ -119,11 +160,12 @@ export async function runVerify(ctx: RunCtx, vols: Volumes, run: VerifyRun): Pro
   const mounts: Mount[] = [
     { type: "volume", source: vols.checkout, target: "/checkout", readonly: true },
     ...vols.writable.map((p): Mount => ({ type: "volume", source: vols.checkout, target: `/checkout/${p}`, subpath: p })),
+    ...guardMounts(vols),
     { type: "volume", source: vols.evidence, target: EVIDENCE_DIR },
   ];
   const c = await makeContainer(ctx, "verify", {
-    network: run.network ? ctx.slot.network : "none", user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts,
-    env: { ...BASE_ENV, KILN_EVIDENCE_DIR: EVIDENCE_DIR, ...(run.network ? proxyEnv() : {}) }, command: execArgv(run.argv),
+    network: run.network || run.databaseUrl !== undefined ? ctx.slot.network : "none", user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts,
+    env: { ...BASE_ENV, KILN_EVIDENCE_DIR: EVIDENCE_DIR, ...(run.network ? proxyEnv([DB_ALIAS]) : {}), ...(run.databaseUrl === undefined ? {} : { DATABASE_URL: run.databaseUrl }) }, command: execArgv(run.argv),
   });
   const r = await runMain(ctx, c, run.timeoutMs);
   await removeContainer(ctx, c); // every process is dead before the evidence is read
