@@ -10,8 +10,11 @@ import { ExportRejectedError } from "./errors.ts";
 import { exportTreeObject } from "./export.ts";
 import type { Export, ExportOptions } from "./export.ts";
 
-/** Most guardrail files that are bind-mounted one by one. More is refused: a head cannot make the container spec unbounded. */
-export const MAX_GUARDED_FILES = 4096;
+/**
+ * Most guardrail files that are bind-mounted one by one. More is refused: a head cannot make the container spec unbounded.
+ * Each mount is about 200 bytes of `docker create` arguments, and macOS allows 1 MiB of arguments, so 2048 stays well under it.
+ */
+export const MAX_GUARDED_FILES = 2048;
 const REGULAR = new Set(["100644", "100755"]);
 /** What `docker create --mount` cannot carry (core `BAD_PATH`). A guarded file with such a name cannot be mounted, so the head is refused. */
 const UNMOUNTABLE = /[,"\n\r\0]/;

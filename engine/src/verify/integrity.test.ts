@@ -8,6 +8,7 @@ import { KIT_DIR, compileGlobSet, loadGuardrailPaths } from "../guardrails/index
 import { judgeListing, parseIntegrityOutput, show } from "./integrity.ts";
 import type { IntegrityPlan, Listed } from "./integrity.ts";
 import { VERIFY_IMAGE_DIR } from "./image.ts";
+const { isHeadFault } = (await import(join(VERIFY_IMAGE_DIR, "kiln-integrity-faults.mjs"))) as { isHeadFault: (c: unknown) => boolean };
 
 const HELPER = join(VERIFY_IMAGE_DIR, "kiln-integrity.mjs");
 const b64 = (s: string | Buffer): string => Buffer.from(s).toString("base64");
@@ -74,6 +75,11 @@ test("L67: a name shown in a problem is one line and cannot look like another na
     assert.ok(!out.includes(c) && /\\u[0-9a-f]{4}/.test(out), JSON.stringify(c));
   }
   assert.ok(!judgeListing(listed([e("tsconfig.json\u2028x", "l")]), plan()).join("").includes("\u2028"));
+});
+
+test("L7: a file system error that a hostile tree can cause is a fail of the head; every other code (EIO, EMFILE, ENOSPC, EROFS, ENOMEM, none) is the machine and exits 4", () => {
+  for (const c of ["EACCES", "EPERM", "ENAMETOOLONG", "ELOOP", "ENOTDIR", "ENOENT", "EISDIR"]) assert.equal(isHeadFault(c), true, c);
+  for (const c of ["EIO", "EMFILE", "ENFILE", "ENOSPC", "EROFS", "ENOMEM", "EBUSY", "EAGAIN", "ETIMEDOUT", undefined, 13, ""]) assert.equal(isHeadFault(c), false, String(c));
 });
 
 describe("parseIntegrityOutput: anything it does not recognise throws", () => {

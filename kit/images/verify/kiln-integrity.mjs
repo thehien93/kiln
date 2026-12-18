@@ -11,10 +11,12 @@
 // The decision is the engine's: it matches the E records against the guardrail globs. Entries below a dependency
 // path are not listed (their content is bound by the lockfile, spec 7.3), but the dependency path itself must be a
 // real directory.
-// Exit codes: 0 done (END printed), 2 bad usage or an unusable <grader> (infrastructure), 20 more entries than allowed,
+// Exit codes: 0 done (END printed), 2 bad usage or an unusable <grader> (infrastructure), 4 a host I/O error (EIO, EMFILE,
+// ENOSPC ... anything that the head's tree cannot cause: infrastructure, never a verdict), 20 more entries than allowed,
 // 21 more output than allowed. Anything else is a failure of this helper (infrastructure).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { isHeadFault } from "./kiln-integrity-faults.mjs";
 
 const [checkout, grader, maxEntriesText, maxBytesText, ...skipArgs] = process.argv.slice(2);
 const maxEntries = Number(maxEntriesText);
@@ -56,6 +58,15 @@ function writeSyncAll(buf) {
   }
 }
 
+function unreadable(path, error) {
+  if (!isHeadFault(error.code)) {
+    flush();
+    process.stderr.write(`host I/O error at ${JSON.stringify(String(path).slice(0, 80))}: ${error.code ?? error.message}\n`);
+    process.exit(4);
+  }
+  emit(`X ${b64(path)} unreadable:${error.code}`);
+}
+
 const b64 = (rel) => Buffer.from(rel).toString("base64");
 
 function typeOf(stat) {
@@ -74,7 +85,7 @@ function walk(rel) {
   try {
     names = readdirSync(abs(rel), { encoding: "buffer" });
   } catch (error) {
-    emit(`X ${b64(rel.length === 0 ? "." : rel)} unreadable:${error.code ?? "error"}`);
+    unreadable(rel.length === 0 ? "." : rel, error);
     return;
   }
   for (const name of names.sort(Buffer.compare)) {
@@ -83,7 +94,7 @@ function walk(rel) {
     try {
       stat = lstatSync(abs(path));
     } catch (error) {
-      emit(`X ${b64(path)} unreadable:${error.code ?? "error"}`);
+      unreadable(path, error);
       continue;
     }
     if (skipKeys.has(path.toString("latin1"))) {
@@ -140,7 +151,8 @@ function compareFile(rel) {
   try {
     found = lstatNoFollow(rel);
   } catch (error) {
-    emit(`X ${b64(rel)} ${error.code === "ENOENT" || error.code === "ENOTDIR" ? "missing" : `unreadable:${error.code ?? "error"}`}`);
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") emit(`X ${b64(rel)} missing`);
+    else unreadable(rel, error);
     return;
   }
   if (found?.parent) return emit(`X ${b64(rel)} parent`);
@@ -153,7 +165,7 @@ function compareFile(rel) {
     const diff = sameBytes(join(checkout, rel), join(grader, rel));
     if (diff !== "") emit(`X ${b64(rel)} ${diff}`);
   } catch (error) {
-    emit(`X ${b64(rel)} unreadable:${error.code ?? "error"}`);
+    unreadable(rel, error);
   }
 }
 

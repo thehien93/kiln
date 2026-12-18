@@ -72,7 +72,7 @@ describe("planGraderFiles on real git trees (L49)", () => {
     const n = (await planGraderFiles({ project: fx.project, sha: fx.sha })).paths.length;
     assert.equal((await planGraderFiles({ project: fx.project, sha: fx.sha, maxFiles: n })).paths.length, n);
     await assert.rejects(planGraderFiles({ project: fx.project, sha: fx.sha, maxFiles: n - 1 }), (err: unknown) => err instanceof ExportRejectedError && /more than the/.test(err.message));
-    assert.equal(MAX_GUARDED_FILES, 4096);
+    assert.equal(MAX_GUARDED_FILES, 2048);
     assert.equal((await planGraderFiles({ project: fx.project, sha: fx.sha, maxFiles: 10 ** 9 })).paths.length, n, "a higher value is capped at MAX_GUARDED_FILES, which this commit is under");
   });
   test("a malformed project list in the commit, or one that is not a regular file, is a policy verdict, not a pass and not infra", async () => {
