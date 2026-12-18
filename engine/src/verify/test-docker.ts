@@ -26,11 +26,18 @@ export const CANARY = ["sk", "ant", "api03", "CANARY-verify-must-not-see-0123456
 
 export const WRITABLE = ["test-results/", "coverage", "node_modules/.cache"];
 
-export async function setupVerifyEnv(extra: FixtureFiles = {}): Promise<VerifyEnv> {
+export interface EnvOptions {
+  /** Egress `host:port` entries of the slot proxy (a test that installs from the registry). */
+  allowlist?: string[];
+  /** Create the slot DB service (postgres) for `database: true` runs. */
+  database?: boolean;
+}
+
+export async function setupVerifyEnv(extra: FixtureFiles = {}, opts: EnvOptions = {}): Promise<VerifyEnv> {
   const t = await setupTestEnv();
   const project = `t${t.id}`;
   const image = await ensureVerifyImage({ tag: `kiln-verify-test:${t.id}`, labels: t.labels });
-  const slot = await createSlot({ projectId: project, slotId: t.newSlotId(), mirrorPath: t.mirror, env: { ANTHROPIC_API_KEY: CANARY }, allowlist: [], image: t.image, labels: t.labels });
+  const slot = await createSlot({ projectId: project, slotId: t.newSlotId(), mirrorPath: t.mirror, env: { ANTHROPIC_API_KEY: CANARY }, allowlist: opts.allowlist ?? [], image: t.image, labels: t.labels, ...(opts.database ? { database: true } : {}) });
   const fixture = await buildFixture(extra);
   const run = (o: Partial<VerifyOptions> = {}): Promise<VerifyReport> => verifyHead({
     slot, project: fixture.project, sha: fixture.sha, image, labels: t.labels,

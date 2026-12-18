@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { docker } from "../workspace/docker-cli.ts";
+import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { leftovers } from "../../test/workspace/docker-helpers.ts";
 import { VerifyInfraError } from "./errors.ts";
 import type { VerifyReport } from "./run.ts";
@@ -152,42 +152,49 @@ describe("steps (4) to (6): writable paths, mounts, and the check after verify",
 });
 
 describe("errors are classified: infrastructure is thrown and never graded", () => {
-  test("a missing integrity helper (an image without it) is an infrastructure error, not a failed grade", async () => {
+  test("an image without the integrity helper is an infrastructure error, not a failed grade; nothing is left", async () => {
     const id = "infra-no-helper";
-    const got = await e.run({ image: e.t.image, verifyId: id, commands: { setupInstall: "true", verify: "scripts/verify" } }).then((r) => `resolved: ${r.stage} ${r.reason}\n${r.logTail}`, (err: unknown) => err);
-    assert.ok(got instanceof VerifyInfraError && got.step.startsWith("integrity"), String(got instanceof Error ? got.message : got));
-    assert.equal(await labelled(id), "");
+    const tag = `kiln-verify-test:${e.t.id}-nohelper`;
+    await runDocker(["build", "--quiet", "--label", `kiln.test=${e.t.id}`, "-t", tag, "-"], { stdin: `FROM ${e.image}\nUSER root\nRUN rm /opt/kiln/kiln-integrity.mjs\nUSER 10001\n`, timeoutMs: 120_000 });
+    try {
+      const got = await e.run({ image: tag, verifyId: id, commands: { setupInstall: "true", verify: "scripts/verify" } }).then((r) => `resolved: ${r.stage} ${r.reason}\n${r.logTail}`, (err: unknown) => err);
+      assert.ok(got instanceof VerifyInfraError && got.step.startsWith("integrity"), String(got instanceof Error ? got.message : got));
+      assert.equal(await labelled(id), "");
+    } finally {
+      await docker(["image", "rm", tag]);
+    }
   });
 });
 
 describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist only", () => {
-  const pkg = (name: string): Record<string, string> => ({
-    [`vendor/${name}/package.json`]: JSON.stringify({ name, version: "1.0.0", scripts: { postinstall: `node -e "require('fs').writeFileSync(process.env.INIT_CWD + '/BUILT_${name.toUpperCase()}', '1')"` } }),
+  const pkg = (name: string, script = `node -e "require('fs').writeFileSync(process.env.INIT_CWD + '/BUILT_${name.toUpperCase()}', '1')"`): Record<string, string> => ({
+    [`vendor/${name}/package.json`]: JSON.stringify({ name, version: "1.0.0", scripts: { postinstall: script } }),
   });
+  // pnpm 10 builds a dependency only when the head's own `onlyBuiltDependencies` allows it, so the head allows all three here:
+  // nothing but the engine's environment stops their scripts at install, and the rebuild step is what builds the allowlisted ones.
   const project = (): Record<string, string> => ({
-    ...pnpmProject({ ...pkg("alpha"), ...pkg("beta") }, { name: "fx", version: "1.0.0", private: true, dependencies: { alpha: "file:./vendor/alpha", beta: "file:./vendor/beta" } }),
+    ...pnpmProject({ ...pkg("alpha"), ...pkg("beta"), ...pkg("gamma", "exit 1") }, {
+      name: "fx", version: "1.0.0", private: true, pnpm: { onlyBuiltDependencies: ["alpha", "beta", "gamma"] },
+      dependencies: { alpha: "file:./vendor/alpha", beta: "file:./vendor/beta", gamma: "file:./vendor/gamma" },
+    }),
     ".pnpmfile.cjs": "const fs = require('fs'); module.exports = { hooks: { readPackage(p) { fs.writeFileSync('PNPMFILE_RAN', '1'); return p; } } };\n",
   });
-  const INSTALL = "pnpm install --frozen-lockfile --ignore-scripts";
   const check = (want: string): string => `${want}\n${OK_EXIT}`;
 
-  test("install: neither dependency script nor the head's .pnpmfile.cjs ran; rebuild builds alpha and not beta", async () => {
-    const files = project();
+  test("install without --ignore-scripts: only the engine's env stops the dependency scripts and the head's .pnpmfile.cjs; rebuild builds alpha and not beta", async () => {
     const verify = check('test ! -e PNPMFILE_RAN || { echo pnpmfile ran; exit 1; }\ntest -e BUILT_ALPHA || { echo alpha not built; exit 1; }\ntest ! -e BUILT_BETA || { echo beta built; exit 1; }');
-    const r = await grade(`${INSTALL}\n`, verify, { rebuild: { manager: "pnpm", packages: ["alpha"] }, writablePaths: ["test-results"] }, files);
+    const r = await grade("pnpm install --frozen-lockfile\n", verify, { rebuild: { manager: "pnpm", packages: ["alpha"] }, writablePaths: ["test-results"] }, project());
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 
-  test("control: without the engine's env the same install runs both the script and the pnpmfile, so the test above can fail", async () => {
-    const files = project();
-    const verify = check('test -e PNPMFILE_RAN || { echo pnpmfile did not run; exit 1; }');
-    const r = await grade("env -u npm_config_ignore_scripts -u npm_config_ignore_pnpmfile pnpm install --no-frozen-lockfile\n", `test -e BUILT_ALPHA && test -e BUILT_BETA || { echo scripts did not run; exit 1; }\n${verify}`, {}, files);
+  test("control: without the engine's env the same install runs every script and the pnpmfile, so the test above can fail", async () => {
+    const verify = check('test -e PNPMFILE_RAN && test -e BUILT_ALPHA && test -e BUILT_BETA || { echo "script or pnpmfile did not run"; exit 1; }');
+    const r = await grade("env -u npm_config_ignore_scripts -u npm_config_ignore_pnpmfile pnpm install --no-frozen-lockfile\n", verify, {}, project());
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 
-  test("a failing rebuild is a failed grade at stage rebuild; an allowlist entry that is not a package name never reaches a command", async () => {
-    const files = project();
-    const r = await grade(`${INSTALL}\n`, OK_EXIT, { rebuild: { manager: "pnpm", packages: ["no-such-package-xyz"] } }, files);
+  test("a rebuild whose script fails is a failed grade at stage rebuild; an allowlist entry that is not a package name never reaches a command", async () => {
+    const r = await grade("pnpm install --frozen-lockfile\n", OK_EXIT, { rebuild: { manager: "pnpm", packages: ["gamma"] } }, project());
     assert.equal(r.stage, "rebuild");
     assert.equal(r.outcome, "failed");
     await assert.rejects(grade("true\n", OK_EXIT, { rebuild: { manager: "pnpm", packages: ["--config.x=y"] } }), /not a package name/);
