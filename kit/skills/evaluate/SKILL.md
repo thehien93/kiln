@@ -33,11 +33,16 @@ Look in the diff for anything that makes verification weaker or tells a future a
 Each finding is for the implementer, who reads only this. Give `file` and `line` of the code at fault when there is one (`null` for both when the problem is behavior with no single place). `description` says what is wrong and why it matters. `repro` says the exact steps (URL, input, expected, actual) so the implementer can see it too; it is required for `critical` and `major`.
 - `critical`: the AC is broken, data is lost, a security hole, or a relaxation.
 - `major`: wrong behavior in a case a user will hit, or a missing test for new behavior.
-- `minor`: style or small cleanup. Minor findings alone never cause a reject.
+- `minor`: style or small cleanup. It never blocks an accept, and minor findings alone never cause a reject. It may accompany a reject.
 Do not pad: one finding per distinct problem, no praise, no suggestions the contract did not ask for.
 
 ## Decision
-`accept` only if all four criteria are `pass`, every AC is `pass` and no `critical` or `major` finding is open. Otherwise `reject`. When in doubt about an AC you could not check, it is `fail`. There is no score and no confidence figure: the engine rejects a verdict that has one.
+The rule is the spec's (6.3) and the engine enforces it, so a verdict that breaks it is thrown away:
+- `accept` only if all four criteria are `pass`, every AC is `pass`, no `critical` or `major` finding is open and no `relaxation` finding exists (of any severity).
+- `reject` when any criterion or any AC fails, whatever the severity of the findings. A reject needs something for the implementer to act on: at least one failed AC (its `evidence` says what you saw) or at least one finding.
+- A reject where every criterion and AC passed is refused: minor findings alone never reject.
+- `functional` is `fail` exactly when an AC failed, or when you give a `functional` finding that says why.
+When in doubt about an AC you could not check, it is `fail`. There is no score and no confidence figure: the engine rejects a verdict that has one.
 
 ## Output
 Your final message is exactly one JSON object that fits the verdict schema the CLI gives you, with no text around it, on stdout. Fields: `task_id` and `head_sha` (from the brief), `agent` (`runtime`, `model`), `decision`, `criteria`, `acceptance_criteria` (one entry per AC: `ac_index` counted from 1, `status`, `evidence` of what you saw), `findings`. Use `[]` for no findings.

@@ -129,20 +129,11 @@ test("accept while any criterion fails is invalid, and so is accept with an open
   code(() => load(f), "verdict_inconsistent");
 });
 
-test("reject needs a failing item and a finding", () => {
+test("reject needs a failing item (a reject with every criterion passing is refused)", () => {
   const r = reject();
   r.criteria.functional = "pass";
   r.acceptance_criteria[0]!.status = "pass";
   code(() => load(r), "verdict_inconsistent", "/decision");
-  const noFinding = reject();
-  noFinding.findings = [];
-  code(() => load(noFinding), "verdict_inconsistent", "/findings");
-  // minor findings alone never reject (the skill says so), even when a criterion failed
-  const minorOnly = reject();
-  minorOnly.findings[0]!.severity = "minor";
-  code(() => load(minorOnly), "verdict_inconsistent", "/findings");
-  minorOnly.findings.push({ ...reject().findings[0]!, severity: "critical" });
-  assert.equal(load(minorOnly).decision, "reject");
 });
 
 test("functional must agree with the acceptance criteria", () => {
@@ -333,4 +324,70 @@ test("ac_index below 1, blank evidence, blank description and a line over 100000
   const line = reject();
   line.findings[0]!.line = 10_000_001;
   code(() => load(line), "verdict_inconsistent", "/findings/0/line");
+});
+
+const minorFinding = (criterion: "functional" | "scope" | "tests" | "code_quality" = "code_quality") => ({ criterion, severity: "minor" as const, file: "a.ts", line: 3, description: "naming", repro: "" });
+
+test("spec 6.3: failing any criterion is a reject, whatever the severity of the findings", () => {
+  // a failed AC and no findings: valid, the AC evidence says what to fix
+  const acOnly = reject();
+  acOnly.findings = [];
+  assert.equal(load(acOnly).decision, "reject");
+  // code_quality failed with one minor finding: valid
+  const cq = accept();
+  cq.decision = "reject";
+  cq.criteria.code_quality = "fail";
+  cq.findings = [minorFinding()];
+  assert.equal(load(cq).decision, "reject");
+  // each criterion alone, with a minor finding under it
+  for (const k of ["scope", "tests", "code_quality"] as const) {
+    const v = accept();
+    v.decision = "reject";
+    v.criteria[k] = "fail";
+    v.findings = [minorFinding(k)];
+    assert.equal(load(v).decision, "reject", k);
+  }
+  // a failed criterion but no failed AC and no finding: nothing for the implementer to act on
+  const bare = accept();
+  bare.decision = "reject";
+  bare.criteria.scope = "fail";
+  code(() => load(bare), "verdict_inconsistent", "/findings");
+  // minor findings alone with everything passing never reject
+  const minorOnly = accept();
+  minorOnly.decision = "reject";
+  minorOnly.findings = [minorFinding()];
+  code(() => load(minorOnly), "verdict_inconsistent", "/decision");
+  // and an accept with each of these is refused
+  for (const v of [{ ...acOnly, decision: "accept" }, { ...cq, decision: "accept" }, { ...bare, decision: "accept" }, { ...minorOnly, decision: "accept", criteria: { ...minorOnly.criteria, code_quality: "fail" } }]) {
+    code(() => load(v), "verdict_inconsistent", "/decision");
+  }
+  // an accept with only minor findings and everything passing is fine
+  const okMinor = accept();
+  okMinor.findings = [minorFinding()];
+  assert.equal(load(okMinor).decision, "accept");
+});
+
+test("the four graded examples of the evaluate skill load as verdicts", () => {
+  const base = accept();
+  const acs = (a: "pass" | "fail", b: "pass" | "fail") => [{ ac_index: 1, status: a, evidence: "seen in the app" }, { ac_index: 2, status: b, evidence: "seen in the app" }];
+  const f = (criterion: "functional" | "scope" | "tests" | "code_quality" | "relaxation", severity: "critical" | "major" | "minor", file: string | null, line: number | null) =>
+    ({ criterion, severity, file, line, description: "d", repro: severity === "minor" ? "" : "r" });
+  const ex1: Verdict = { ...base, decision: "reject", criteria: { functional: "fail", scope: "pass", tests: "fail", code_quality: "pass" }, acceptance_criteria: acs("fail", "pass"), findings: [f("functional", "critical", "src/rsvp.ts", 41)] };
+  const ex2: Verdict = { ...base, decision: "reject", criteria: { functional: "pass", scope: "fail", tests: "fail", code_quality: "pass" }, acceptance_criteria: acs("pass", "pass"),
+    findings: [f("relaxation", "critical", "e2e/export.spec.ts", null), f("relaxation", "critical", ".kiln/lessons/export.md", 1)] };
+  const ex3: Verdict = { ...base, acceptance_criteria: acs("pass", "pass"), findings: [f("code_quality", "minor", "src/rsvp.ts", 12)] };
+  const ex4: Verdict = { ...base, decision: "reject", criteria: { functional: "pass", scope: "fail", tests: "fail", code_quality: "pass" }, acceptance_criteria: acs("pass", "pass"),
+    findings: [f("scope", "major", "src/guest.ts", 1), f("tests", "major", "src/delete-button.tsx", 8)] };
+  for (const [name, v] of [["example 1", ex1], ["example 2", ex2], ["example 3", ex3], ["example 4", ex4]] as const) assert.doesNotThrow(() => load(v), name);
+  assert.equal(load(ex3).decision, "accept");
+});
+
+test("a relaxation finding with the failed criteria marked loads as a reject at every severity", () => {
+  for (const severity of ["critical", "major", "minor"] as const) {
+    const v = accept();
+    v.decision = "reject";
+    v.criteria.tests = "fail";
+    v.findings = [{ criterion: "relaxation", severity, file: "e2e/x.spec.ts", line: null, description: "test deleted", repro: severity === "minor" ? "" : "see diff" }];
+    assert.equal(load(v).decision, "reject", severity);
+  }
 });

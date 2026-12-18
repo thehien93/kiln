@@ -88,8 +88,10 @@ function consistencyIssues(v: Verdict, task: Task, expectedHeadSha: string): Con
     if (failedAcs) bad("/decision", "is accept but an acceptance criterion failed");
     if (blocking) bad("/decision", "is accept but a critical or major finding is open");
   } else {
-    if (failedCriteria.length === 0 && !failedAcs) bad("/decision", "is reject but every criterion passed");
-    if (!blocking) bad("/findings", "a reject must carry at least one critical or major finding: minor findings alone never reject");
+    if (failedCriteria.length === 0 && !failedAcs) bad("/decision", "is reject but every criterion passed: minor findings alone never reject");
+    // Spec 6.3: failing any criterion is a reject, whatever the severity of the findings. The implementer must get
+    // something to act on: a failed AC (its evidence says what was seen) or a finding.
+    if (!failedAcs && v.findings.length === 0) bad("/findings", "a reject needs a failed acceptance criterion or at least one finding, so the implementer knows what to fix");
   }
   return out;
 }

@@ -35,3 +35,12 @@ test("the skill forbids editing, Bash and reading the implementer's own account,
 test("evaluate is not a worker skill: it is never copied into an implementer's home", () => {
   assert.ok(!WORKER_SKILLS.includes("evaluate"));
 });
+
+test("the skill states the same decision rule as the loader", () => {
+  const decision = text.split(/^## Decision$/m)[1]?.split(/^## /m)[0] ?? "";
+  assert.match(decision, /`reject` when any criterion or any AC fails, whatever the severity/);
+  assert.match(decision, /at least one failed AC .* or at least one finding/);
+  assert.match(decision, /minor findings alone never reject/);
+  assert.match(decision, /no `relaxation` finding exists \(of any severity\)/);
+  assert.match(decision, /no `critical` or `major` finding is open/);
+});

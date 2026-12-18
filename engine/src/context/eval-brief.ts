@@ -2,7 +2,7 @@ import type { Task, VerifyResult } from "../contract/index.ts";
 import { taskText } from "./brief-render.ts";
 import { DEFAULT_BUDGET_TOKENS } from "./brief.ts";
 import type { BriefError } from "./brief.ts";
-import { diffProblem } from "./diff-lines.ts";
+import { parseDiff } from "./diff-lines.ts";
 import { ContextError } from "./errors.ts";
 import { clip, fence, sanitize } from "./fence.ts";
 import { LIMITS, condenseVerify, safePointer } from "./sections.ts";
@@ -52,15 +52,9 @@ const EVIDENCE_NAME = /^[a-z][a-z0-9._-]{0,30}$/;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_EVIDENCE_ENTRIES = 20;
 const MAX_EVIDENCE_TEXT_BYTES = 256 * 1024;
-/** One diff section per file, in the order git printed them. */
-function splitDiff(diff: string): { file: string; text: string }[] {
-  const parts = diff.split(/^(?=diff --git )/m).filter((p) => p !== "");
-  return parts.map((text) => ({ file: /^diff --git a\/(.*?) b\/.*$/m.exec(text)?.[1] ?? "(unknown)", text }));
-}
-
 function checkDiff(diff: string): void {
   if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) throw new ContextError("invalid_input", `diff is over ${MAX_DIFF_BYTES} bytes`);
-  const problem = diffProblem(diff);
+  const { problem } = parseDiff(diff);
   if (problem !== undefined) throw new ContextError("invalid_input", `diff is not plain \`git diff\` output (${problem}): a commit message or other text would reach the evaluator`);
 }
 
@@ -126,7 +120,7 @@ function render(i: EvalBriefInput, evidence: readonly { name: string; text: stri
  */
 export function buildEvalBrief(input: EvalBriefInput): EvalBriefResult {
   const budget = validate(input);
-  const files = splitDiff(input.diff);
+  const files = parseDiff(input.diff).sections ?? [];
   const allEvidence = evidenceBlocks(input);
   const fits = (ev: number, kept: number): string | null => {
     const omitted = files.slice(kept).map((f) => f.file);
