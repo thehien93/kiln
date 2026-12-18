@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { AGENT_INSTRUCTION_GLOBS, KIT_DIR, loadGuardrailPaths, loadManifestFields } from "../../src/guardrails/index.ts";
-import { findWeakened, lineOf } from "./weakened.ts";
+import { DOES_NOT_PARSE, findWeakened, lineOf } from "./weakened.ts";
 
 // Ratchet (docs/lessons/review-lessons.md G1, G2): guardrails only get stricter. These pinned lists may only
 // change in the direction the comment says; a PR that edits them the other way is rejected in review.
@@ -93,6 +93,33 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L31: "1a5a961cfc4b4391614910455c6553b178defcd08924e93d546014147b845dd5",
   L32: "77a403c0eeba96535884d3bec4e14af56a981763e7c12d8515843ab3679a61bb",
   L33: "0f006a166eae27815bd327c9f9d733133cdc9d14e25a73a836551675442ab9fc",
+  L34: "546eeb4b529375f0da42b47848f32cededd354956beffd7d049c0fb8065c75d3",
+  L35: "993ce34622ede5ccc6bc486864e13d4ae3f9a7b33246684e15251d4234758645",
+  L36: "dee377077c4e41aa566d9f0c97385bd280525fd77f93bade8d67fd9d491335a0",
+  L37: "87b78ad865dddea35c987e6bdfb13ed83aa27e304b34660df813aed70a71f87b",
+  L38: "87fd23a49194e306d8c26498e9a3c993df5147f91ae823599b8f0b92f678413b",
+  L39: "90206c6b32e7091d7f88933e4fb9c96c1a1cf6d3ea98541f40191c4aec57ac7a",
+  L40: "8b948922540ecd5109f38830f0307fcfe3fcf2cd7dd6ef0940d6dc3ffd5d647d",
+  L41: "e24e2001a3f6addfc609f490c70acd3b7b5f0c755589947e454497ecee8b75fb",
+  L42: "fdf44fa21562446736cc38fad666c7fcfb6941820c58893ab5eaa1c6857926f5",
+  L43: "1d62fb2404fd0c0d50766b2b6bcd8277aa786e4a2c20b5ddd3a332d0d8a81e43",
+  L44: "1df9abf3785a43ab38974d474b025be49aad3b9f5b7898325d007a57172e1c42",
+  L45: "6cd0be33495153f89ad38d88b9761e0883f129b4a4af8ad5fa98a0add5cadb41",
+  L46: "19573431450e76de0b906ebe7320fa3e612cd5c863e92fb284bd195d931e07cd",
+  L47: "d2f3a958bda912c5b27cf877830c889957c9d5c6054e897f1856b261074d7d49",
+  L48: "9ba3cc5de48b53aafcbaa9f97758f69ad9db76a70f3049569e1849cde182b860",
+  L49: "39536215d26d9860b83acb297d01f6d5c81e941f20e6a92ddd2a23bafd50f319",
+  L50: "76f768cfc3b142fb43650f5f266e3830ad93c4acbdaa28f56b179c2d0400f934",
+  L51: "663aeb1c3f63e573c2d0f4d2357c06cd9d5e28ef8c5c656c306000ecc7a60a15",
+  L52: "671d24dedca054364760a0067f9dbcd100d0973349c111e6e918e3d0e3ac79bf",
+  L53: "6ad57b5dba1a02d6eb5a0c26bab0cd5c01b41dbde67507942f669586dbfbdd05",
+  L54: "57d91689e07d27dfb2bb6f6085ee2449aec644252869cd50f5aecd13fa052e80",
+  L55: "7745e07e188a3b2d9395576a23211a78a32676029875e71b5220040f0a5c2129",
+  L56: "67efdb3add88f7a772ad0a072949b0c6533f6b7677f7d022592828f6935412c0",
+  L57: "359601354d39e7d05fc5173643bf36362aa1618de0e464960c19ee7b86cd2be5",
+  L58: "f5032cac53e6bd43f23c85872fc4d8ec7722eaed9154ae4329dcc73fbb831f1a",
+  L59: "a60edb49345e422db5e928e591417f07b0f2f4ee7db2d77aed736b2b4f56da0e",
+  L60: "04a9bb35f685594c05a3a58fcaba2c08b4498fc506d56e13f25eb2f7d3b93632",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -167,10 +194,14 @@ const WORD_EXCEPTIONS: Readonly<Record<string, readonly string[]>> = {
 };
 
 test("no engine test is focused, skipped without a condition and a reason, or left as todo (G2)", () => {
-  const hits = testFiles(join(ROOT, "engine")).flatMap((file) => {
-    const src = readFileSync(file, "utf8");
+  const files = testFiles(join(ROOT, "engine")).map((file) => {
     const path = relative(ROOT, file);
-    return findWeakened(src, WORD_EXCEPTIONS[path] ?? []).map((w) => `${path}:${lineOf(src, w.offset)} ${w.reason}`);
+    return { path, text: readFileSync(file, "utf8"), exceptions: WORD_EXCEPTIONS[path] ?? [] };
+  });
+  assert.ok(files.length > 50, "the scan found the engine tests");
+  const hits = findWeakened(files).flatMap((found, i) => {
+    const file = files[i] as { path: string; text: string };
+    return found.map((w) => `${file.path}:${lineOf(file.text, w.offset)} ${w.reason}`);
   });
   assert.deepEqual(hits, []);
 });
@@ -189,7 +220,7 @@ const WEAK: readonly string[] = [
   'test("x", { skip: true });', 'test({ skip: true }, f);', 'import { test as t } from "node:test"; t("x", { skip: true }, f);',
   'const t = test; t("x", { skip: true }, f);', 'run("x", { skip: true }, f)', 'const skip = true; test("x", { skip }, f);',
   'test("x", { only }, f)', 'test("x", { ["skip"]: true }, f)', 'test?.skip("x")', '(test).skip("x")', 'const { skip } = test; skip("x")',
-  'x = y++ / 2; test.only("x", f)', 'const s = t.skip; s("x")', 'test?.["only"]("x", f)',
+  'x = y++ / 2; test.only("x", f)', 'x = o.in / 2; test.only("x", f); y = 1 / 2', 'x = $in / 2; test.only("x", f); y = 1 / 2', 'const s = t.skip; s("x")', 'test?.["only"]("x", f)',
   'test("x", { skip: true && "r" }, f)', 'test("x", { skip: !!1 && "r" }, f)', 'if (true) t.skip("x");', '`${ test.only("x", f) }`',
   'const msg = `a ${b} ${test.skip("x")}`;',
   'import { test as t } from "node:test";\nconst o = { a: 1 };\nt("x", o, f)', 'const t = test;\nt("x", { ...o }, f)',
@@ -211,6 +242,36 @@ const WEAK: readonly string[] = [
   'test("x", { skip: x && "\\t" }, f)', 'test("x", { skip: x && "\\u0020" }, f)', 'test("x", { skip: x && "\\n" }, f)',
   'test("x", { skip: x ? "\\x20" : false }, f)', 'test("x", (c) => { if (gone) c.skip("\\t"); })',
   'test("x", { only: !ci && "focus" }, f)', 'test("x", { todo: x && "later" }, f)', 'test("x", (c) => { if (gone) c.todo("later"); })',
+  // Final review of PR #93 (L44): spellings that hide the word.
+  'test("x", (t) => { t.\\u0073kip(); })', 'test("x", (t) => { t.\\u{73}kip("why"); })', 'const f = te\\u0073t;',
+  'const k = "s\\x6bip";', 'const k = "\\u0073kip";', 'const k = "\\u{73}kip";', 'const k = "to\\do";', 'const k = `sk\\\nip`;',
+  'test["on" + "ly"]("x", f)', 'describe?.[mode]("x", f)', 'import { test as t2 } from "node:test"; t2[mode]("x", f)',
+  'test("x", (c) => { c["sk" + "ip"](); })', 'test("x", (c) => { c[name]?.("why"); })', 'test("x", (c) => { c[name].call(c); })',
+  // Review of PR #97 (L46): the object is not guessed, so every callback shape and alias is covered. L47: CRLF continuation.
+  'test("x", c => { c["sk" + "ip"](); })', 'test("x", async c => { c["sk" + "ip"](); })', 'test("x", (c = other) => { c[name](); })',
+  'test("x", (c) => { const u = c; u[name](); })', 'describe.x[mode]("x", f)', 'test("x", (c) => { c.mock.fn()[name](); })',
+  'test("x", c => { c![name]!(); })', 'test("x", c => { (c[name])(); })', 'test("x", c => { c[name]`why`; })', 'test("x", c => { c[name]?.call(c); })',
+  'test("x", c => { c[name].apply(c, []); })', 'test("x", c => { c[name].bind(c)(); })', 'const k = "sk\\\r\nip";',
+  // Second review of PR #97 (L47, L48): code that a lexer took for a regex literal, casts, generics, long gaps, indirect calls.
+  ...["obj. in", "obj.\n in", "o?. delete", "o./*c*/in", "x.\nreturn", "\u00e9in", "obj.\r\n in"].map((left) => `const a = ${left} / 2; test.only("x", f); const b = 1 / 2;`),
+  'class A { #in = 4; m() { const a = this.#in / 2; test.only("x", f); return 1 / 2; } }',
+  ...[79, 80, 81, 5000].map((gap) => `test("x", (c) => { c[name]${" ".repeat(gap)}(); })`), 'test("x", (c) => { u[name]/* ' + "long ".repeat(50) + '*/(); })',
+  '(u[name] as any)();', '(u[name] satisfies F)();', '(<any>u[name])();', 'u[name]<string>();', 'new u[name];', '(0, u[name])();', '(a ? u[name] : b)();', '(a || u[name])();',
+  'Function.prototype.call.call(u[name], u);', 'Reflect.apply(u[name], u, []);', 'Reflect.construct(u[name], []);',
+  'test("x", c => { const g = c[name]; g(); })', 'test("x", c => { [c[name]].map((g) => g()); })', 'const { [name]: g } = u; g();',
+  'const k = "sk" + "ip";', 'const k = `sk${"ip"}`;', 'const k = ("on" + `l`) + "y";',
+  // The value behind a key is known only for a name declared once, by const.
+  'let skip = gone && "no docker"; skip = true; test("x", { skip }, f)', 'const skip = gone && "no docker"; function g(skip) { test("x", { skip }, f); }',
+  'test("x", (c) => { if (gone) c?.skip("no docker"); })', 'test("x", (c) => { if (gone) { run(); c.skip("no docker"); } })', 'test("x", (c) => { if (gone) run(); else c.skip("no docker"); })',
+  'test("x", (c) => { if (gone) c.skip(undefined); })', 'test("x", (c) => { if (gone) c.skip("no docker", 1); })', 'function g(c) { if (gone) c.skip("no docker"); }',
+  'import it2 from "node:test"; it2("x", { ...o }, f)', 'import * as nt from "node:test"; nt.test("x", { ...o }, f)', 'test("x", { [name]: true }, f)',
+  // L24: one case per rule that only this rule flags (each was a surviving mutation).
+  'const k = `${"sk"}ip`;', 'const k = " skip ";', 'test("x", { skip: NaN && "no docker" }, f)', 'test("x", { skip: Infinity && "no docker" }, f)',
+  'test("x", { skip: gone ? "no docker" : true }, f)', 'test("x", { skip: true ? "no docker" : false }, f)', 'test("x", { skip: gone || "no docker" }, f)',
+  'const o = { timeout: 1 }; test("x", o)', 'test("x", options(), f)', 'it("x", { ...o }, f)', 'suite("x", { ...o }, f)', 'test.concurrent("x", { ...o }, f)',
+  'let why = gone && "no docker"; test("x", { skip: why }, f)', 'const why = gone && "no docker"; function g(why) { test("x", { skip: why }, f); }',
+  'test("x", (c) => { if (true) c.skip("no docker"); })', 'test("x", (c) => { if (gone) c.skip(why ?? ""); })', 'test("x", (c, d) => { if (gone) d.skip("no docker"); })',
+  '(u[name] || a)();', '(a ? b : u[name])();', 'u[name].call(u);', 'u[name].apply(u, []);', 'u[name].bind(u)();', 'u[name]`why`;', 'run.bind(u[name])();', 'const f = test[mode];', 'run(describe?.[mode]);',
 ];
 // L15: the allowed forms and look-alikes that are not code (comments, longer strings, regex literals).
 const FINE: readonly string[] = [
@@ -221,22 +282,42 @@ const FINE: readonly string[] = [
   'const t = "${test.only}";', 'test("x", { skip: process.env.CI === undefined && "needs CI" }, f)',
   'const skip = gone ? "no claude" : false;\ntest("x", { skip }, f)', 'const body = async (c) => { if (gone) c.skip("no binary"); };\ntest("x", body);',
   'test("x", { "skip": absent && "no docker" }, f)',
+  // L44 look-alikes: escapes in ordinary strings, templates and regex literals; indexing a callback parameter or another call's result.
+  'const s = "\\u001b[0m skip \\x1b";', 'const re = /\\u0073kip\\[/;', 'const s = `\\u001b${only1}\\n`;', 'test("x", () => { rows.map((r) => r[0]); })',
+  'test("x", () => { each(rows, (r) => r[key].length); })', 'const first = list[0];', 'const rows = [a, b].map((r) => r.id);', 'assert.equal(byName[name], 1);',
+  // L47: regex literals where a hand-written lexer went wrong; a literal key; a bare-parameter context.
+  'function f(s) { return /test.only(/.test(s); }', 'const b = typeof /test.only(/;', 'for (const c of /test.only(/.source) g(c);',
+  'switch (s) { case /skip/.source: break; }', 'const o = { in: 1 }; const r = o.in / 2; const q = "skip it" + r / 2;', 'handlers["open"](); list[0]();',
+  'test("x", c => { if (gone) c.skip("no binary"); })', 'test("x", async c => { if (gone) { c.skip(String(err)); } })',
+  'import test from "node:test"; test("x", { skip: absent && "no docker" }, f)', 'test("x", { skip: absent ? "no docker" : undefined }, f)',
+  'const n = "sk" < "ip";', 'function g(c: TestContext) { if (gone) c.skip("no docker"); }', 'function body(c) { if (gone) c.skip("no docker"); }\ntest("x", body);',
 ];
 
 // Data uses of the words: flagged, and accepted only when each line is a reviewed exception (WORD_EXCEPTIONS).
 const NEEDS_EXCEPTION: readonly string[] = [
   'scanTree(root, { skip: ["node_modules/"] })', 'const rows = [{ todo: "a" }, { only: 1 }];', 'assert.equal(summary.skip, 0)',
-  'function opts({ skip }) { return skip; }', 'const { skip } = parse(args);\nassert.equal(skip, 2);',
+  'function opts({ skip }) { return skip; }', 'const { skip } = parse(args);\nassert.equal(skip, 2);', 'class A { #skip = 1; }',
 ];
 
+const scan = (sources: readonly string[], exceptions: (text: string) => readonly string[] = () => []) =>
+  findWeakened(sources.map((text) => ({ text, exceptions: exceptions(text) })));
+
 test("the weakened-test scan catches every L14 form and leaves legitimate code alone (L15)", () => {
-  assert.deepEqual(WEAK.filter((src) => findWeakened(src).length === 0), []);
-  assert.deepEqual(FINE.filter((src) => findWeakened(src).length > 0), []);
+  const weak = scan(WEAK);
+  assert.deepEqual(WEAK.filter((_src, i) => weak[i]?.length === 0), []);
+  assert.deepEqual(WEAK.filter((_src, i) => weak[i]?.[0]?.reason === DOES_NOT_PARSE), [], "a case that does not parse proves nothing");
+  const fine = scan(FINE);
+  assert.deepEqual(FINE.filter((_src, i) => fine[i]?.length !== 0), []);
+});
+
+test("a source with a syntax error is a finding, and each result belongs to its own source (L28)", () => {
+  assert.deepEqual(scan(["test(((", "const k = 'on\\154y';", "const a = 1;", 'test.only("x", f)']).map((found) => found.map((w) => w.reason)), [[DOES_NOT_PARSE], [DOES_NOT_PARSE], [], ["only outside an allowed form"]]);
+  assert.throws(() => scan(["\ufeffconst a = 1;"]), /did not return source 0/, "a source the compiler reads differently is an error, not a clean result");
 });
 
 test("a data use of the words passes only as a reviewed exception, line by line (L23)", () => {
-  assert.deepEqual(NEEDS_EXCEPTION.filter((src) => findWeakened(src).length === 0), []);
   const lines = (src: string): string[] => src.split("\n").map((l) => l.trim());
-  assert.deepEqual(NEEDS_EXCEPTION.filter((src) => findWeakened(src, lines(src)).length > 0), []);
-  for (const src of WEAK) assert.ok(findWeakened(src, ["unrelated line"]).length > 0, src);
+  assert.deepEqual(scan(NEEDS_EXCEPTION).filter((found) => found.length === 0), []);
+  assert.deepEqual(scan(NEEDS_EXCEPTION, lines).filter((found) => found.length > 0), []);
+  assert.deepEqual(scan(WEAK, () => ["unrelated line"]).filter((found) => found.length === 0), []);
 });
