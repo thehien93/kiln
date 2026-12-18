@@ -89,3 +89,10 @@ export class SlotNameConflictError extends WorkspaceError {
     super("SLOT_NAME_CONFLICT", `${what} has the name of this slot but is not labelled for it; refusing to use or remove it`);
   }
 }
+
+/** Infra error (never a verdict on the graded code): the DB service did not become ready, or a statement on it failed. */
+export class DbError extends WorkspaceError {
+  constructor(message: string) {
+    super("DB_FAILED", message);
+  }
+}
