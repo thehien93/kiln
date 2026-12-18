@@ -6,6 +6,7 @@ import type { ProjectGit } from "../git/index.ts";
 import { cleanup, commitFiles, entry, tmp } from "../git/test-helpers.ts";
 import type { Files } from "../git/test-helpers.ts";
 import { GRADER_ERROR_CLASS, GraderError, buildGraderTree, commitGraderTree, hasDuplicateKeys, mergeManifest, touchesGuardrail } from "./index.ts";
+import { MANIFEST_KINDS } from "./manifest.ts";
 
 let dir: string;
 let project: ProjectGit;
@@ -352,6 +353,18 @@ describe("review minors of #94", () => {
     assert.equal(await modeOf(g.tree, "pnpm-workspace.yaml"), "120000");
     assert.equal(await show(g.tree, "pnpm-workspace.yaml"), "real.yaml");
   });
+
+  // L39, L43: reads the list itself, so a manifest kind added later is covered too.
+  for (const name of Object.keys(MANIFEST_KINDS)) {
+    test(`a symlinked ${name} at base is base's whole entry, whatever the head has (L35, L39)`, async () => {
+      const b = await commit({ [name]: entry("120000", "real") });
+      for (const head of [{ [name]: "{}" }, { [name]: entry("120000", "evil") }, { a: "1" }]) {
+        const g = await grade(b, await commit(head));
+        assert.equal(await modeOf(g.tree, name), "120000");
+        assert.equal(await show(g.tree, name), "real");
+      }
+    });
+  }
 
   test("a symlink base package.json with a regular head file is base's whole entry, mode kept (#94 item 4)", async () => {
     const b = await commit({ "package.json": entry("120000", "real/package.json"), real: { "package.json": "{}" } });
