@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { createProjectRepos, readFileAt, resolveCommit, runGit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
@@ -57,6 +58,40 @@ describe("guardrail files come from base", () => {
     const g = await grade(base, head);
     assert.deepEqual(await ls(g.tree), ["pkgs/x/index.js", "src/a"]);
     assert.equal(g.touched, true);
+  });
+
+  // One sample path per glob of the kit's "Other stacks" section; the test checks the table against the file (L43).
+  const OTHER_STACKS: Readonly<Record<string, string>> = {
+    "**/.cargo/config": ".cargo/config", "**/.cargo/config.toml": ".cargo/config.toml", "**/clippy.toml": "clippy.toml",
+    "**/.clippy.toml": ".clippy.toml", "**/rustfmt.toml": "rustfmt.toml", "**/.rustfmt.toml": ".rustfmt.toml",
+    "**/rust-toolchain": "rust-toolchain", "**/rust-toolchain.toml": "rust-toolchain.toml", "**/bunfig.toml": "bunfig.toml",
+    "**/deno.json": "deno.json", "**/deno.jsonc": "deno.jsonc", "**/go.work": "go.work", "**/.golangci.*": ".golangci.yml",
+    "**/Rakefile": "Rakefile", "**/Rakefile.rb": "Rakefile.rb", "**/.rspec": ".rspec", "**/.rspec-local": ".rspec-local",
+    "**/.rubocop*.yml": ".rubocop.yml", "**/.bundle/config": ".bundle/config", "**/.ruby-version": ".ruby-version",
+    "**/noxfile.py": "noxfile.py", "**/.python-version": ".python-version", "**/justfile": "justfile",
+    "**/.justfile": ".justfile", "**/Taskfile*.yml": "Taskfile.yml", "**/Taskfile*.yaml": "Taskfile.yaml",
+  };
+
+  test("tool config of other stacks comes from base at any depth, one file per glob of the kit section (#94, L42, L43)", async () => {
+    const kit = readFileSync(new URL("../../../kit/guardrail-paths", import.meta.url), "utf8").split("\n");
+    const start = kit.findIndex((l) => l.startsWith("# Other stacks"));
+    const end = kit.findIndex((l, i) => i > start && l.trim() === "");
+    assert.ok(start >= 0 && end > start, "the kit has an Other stacks section");
+    assert.deepEqual(kit.slice(start, end).filter((l) => !l.startsWith("#")).sort(), Object.keys(OTHER_STACKS).sort());
+    const tree = (v: string): Files => {
+      const out: Record<string, unknown> = {};
+      for (const path of Object.values(OTHER_STACKS)) {
+        const [d, f] = path.split("/");
+        if (f === undefined) out[d as string] = v;
+        else out[d as string] = { ...(out[d as string] as object | undefined), [f]: v };
+      }
+      return out as Files;
+    };
+    const base = await commit({ svc: tree("b\n"), src: { a: "1" } });
+    const head = await commit({ svc: tree("h\n"), src: { a: "1" }, deep: { x: { ...tree("h\n"), "keep.js": "keep" } } });
+    const g = await grade(base, head);
+    for (const path of Object.values(OTHER_STACKS)) assert.equal(await show(g.tree, `svc/${path}`), "b\n", path);
+    assert.deepEqual(await ls(g.tree), [...Object.values(OTHER_STACKS).map((x) => `svc/${x}`), "deep/x/keep.js", "src/a"].sort());
   });
 
   const LIST = ".kiln/guardrail-paths";
