@@ -9,7 +9,9 @@ import { GraderError } from "../grader/errors.ts";
 import { ContractError } from "../contract/errors.ts";
 import { DbError, InvalidSpecError, SlotCreateError } from "../workspace/index.ts";
 import { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
-import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, isInertLinkTarget, planGraderFiles } from "./grader-files.ts";
+import { exportTreeObject } from "./export.ts";
+import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
+import { MAX_LINK_HOPS } from "./guarded-links.ts";
 import { toVerifyError } from "./report.ts";
 import { buildFixture } from "./test-fixture.ts";
 import type { Fixture } from "./test-fixture.ts";
@@ -53,20 +55,63 @@ describe("planGraderFiles on real git trees (L49)", () => {
   test("symlinks of the tree are recorded, and a guarded path that is a symlink or a submodule refuses the head", async () => {
     const ok = await fx.commit({ "docs/link": ["120000", "readme.md"] });
     assert.ok((await planGraderFiles({ project: fx.project, sha: ok })).symlinks.has("docs/link"));
-    for (const [name, tuple] of [["tsconfig.json", ["120000", "/tmp/x"]], [".eslintrc.json", ["120000", "src/real.json"]], ["babel.config.js", ["120000", ""]], ["jest.config.js", ["160000", "a".repeat(40)]]] as const) {
+    for (const [name, tuple] of [["jest.config.js", ["160000", "a".repeat(40)]]] as const) {
       const sha = await fx.commit({ [name]: [...tuple] });
       await assert.rejects(planGraderFiles({ project: fx.project, sha }), (err: unknown) => err instanceof ExportRejectedError && /not a regular file/.test(err.message), name);
     }
   });
-  test("a guardrail-named symlink with an inert target (a host path, the read-only image) is kept, not mounted; into a writable place it refuses the head", async () => {
-    const sha = await fx.commit({ ".kiln/verify.json": ["120000", "/host/secret"], "tsconfig.json": ["120000", "/etc/passwd"] });
+  const b64 = (t: string): string => Buffer.from(t).toString("base64");
+  const refused = (sha: string, re: RegExp, label: string): Promise<void> => assert.rejects(planGraderFiles({ project: fx.project, sha }), (err: unknown) => err instanceof ExportRejectedError && re.test(err.message), label);
+
+  test("rule 2 (the reproductions): a guardrail symlink that leaves the repository is graded as absent, whatever the target is on any host", async () => {
+    const targets: Array<[string, string]> = [
+      [".kiln/verify.json", "/tmp/kiln-abc/secret"], [".eslintrc.json", "/var/run/x"], [".eslintrc.yml", "/var/lock/x"], ["tsconfig.json", "/etc/passwd"],
+      [".eslintrc.js", "/opt/kiln/kiln-walk.mjs"], ["jest.config.js", "/usr/local/lib/node_modules/x/index.js"], ["babel.config.js", "../../outside.js"], [".claude/rel.md", "../../../x"],
+    ];
+    const sha = await fx.commit({ "src/keep.ts": "x\n", ...Object.fromEntries(targets.map(([n, t]) => [n, ["120000", t] as [string, string]])) });
     const g = await planGraderFiles({ project: fx.project, sha });
-    assert.deepEqual([...g.guardedLinks], [[".kiln/verify.json", Buffer.from("/host/secret").toString("base64")], ["tsconfig.json", Buffer.from("/etc/passwd").toString("base64")]]);
-    assert.ok(!g.paths.includes(".kiln/verify.json") && !g.mounts.includes(".kiln/verify.json"));
+    assert.deepEqual([...g.absent].sort(), [...targets].sort());
+    assert.equal(g.guardedLinks.size, 0);
+    for (const [n] of targets) assert.ok(!g.paths.includes(n) && !g.mounts.includes(n), n);
+    assert.equal(g.notes.length, targets.length);
+    assert.match(g.notes[0]!, /graded as absent: ".*" is a symlink out of the repository \(-> ".*"\)/);
+    assert.deepEqual(tarNames((await exportTreeObject(fx.project, g.checkoutTree!)).tar).filter((n) => targets.some(([t]) => t === n)), [], "the checkout tree has none of them");
+    assert.ok(tarNames((await exportTreeObject(fx.project, g.checkoutTree!)).tar).includes("src/keep.ts"));
+    assert.equal(await planGraderFiles({ project: fx.project, sha: fx.sha }).then((x) => x.checkoutTree), undefined, "no such link: the commit is exported as it is");
   });
-  test("isInertLinkTarget: each writable root, a relative target that stays in the checkout, escapes by .., the root itself and the empty target", () => {
-    for (const t of ["/checkout/a", "/grader/a", "/evidence/x", "/tmp/x", "/home/kiln/x", "/dev/shm/x", "/proc/self/x", "/sys/x", "/run/x", "/mnt/x", "/var/tmp/x", "/tmp", "/", "", "a.json", "../a.json", "../../../tmp/x", "/etc/../tmp/x"]) assert.equal(isInertLinkTarget("sub/l", t), false, t);
-    for (const t of ["/etc/passwd", "/host/secret", "/usr/lib/x", "../../../etc/passwd", "/var/log/x", "/tmpx/y"]) assert.equal(isInertLinkTarget("sub/l", t), true, t);
+  test("rule 1: a link that ends at a guarded regular file of the tree is kept as a link (CLAUDE.md -> AGENTS.md), through chains and parents that are links", async () => {
+    const sha = await fx.commit({
+      "CLAUDE.md": ["120000", "AGENTS.md"], ".claude/b.md": ["120000", "../AGENTS.md"], ".claude/c.md": ["120000", "b.md"],
+      ".claude/skills": ["120000", "real"], ".claude/real/a.md": "x\n", ".claude/viaparent.md": ["120000", "skills/a.md"],
+    });
+    const g = await planGraderFiles({ project: fx.project, sha });
+    assert.deepEqual([...g.guardedLinks.keys()].sort(), [".claude/b.md", ".claude/c.md", ".claude/skills", ".claude/viaparent.md", "CLAUDE.md"]);
+    assert.equal(g.guardedLinks.get("CLAUDE.md"), b64("AGENTS.md"));
+    assert.equal(g.absent.size, 0);
+    assert.ok(g.paths.includes("AGENTS.md") && g.paths.includes(".claude/real/a.md") && !g.paths.includes("CLAUDE.md"));
+  });
+  test("rule 1: the hop limit is 16 links; 16 pass and 17 are a loop", async () => {
+    const chain = (n: number): Record<string, [string, string]> => ({
+      ...Object.fromEntries(Array.from({ length: n }, (_, i) => [`.claude/c${i}`, ["120000", i === n - 1 ? "../AGENTS.md" : `c${i + 1}`] as [string, string]])),
+    });
+    assert.ok((await planGraderFiles({ project: fx.project, sha: await fx.commit(chain(MAX_LINK_HOPS + 1)) })).guardedLinks.has(".claude/c0"), "c0 meets 16 more links");
+    await refused(await fx.commit(chain(MAX_LINK_HOPS + 2)), /loops/, "17 hops");
+  });
+  test("rule 3: a link inside the repository that ends at something not guarded, missing, a submodule, a loop or the root is refused with its reason", async () => {
+    const cases: Array<[Record<string, string | [string, string]>, RegExp]> = [
+      [{ "tsconfig.json": ["120000", "docs/readme.md"], "docs/readme.md": "x\n" }, /not guarded/],
+      [{ "tsconfig.json": ["120000", "nothing.json"] }, /does not exist/],
+      [{ "tsconfig.json": ["120000", ".claude/sub"], ".claude/sub": ["160000", "a".repeat(40)] }, /submodule|not a regular file/],
+      [{ ".claude/l1": ["120000", "l2"], ".claude/l2": ["120000", "l1"] }, /loops/],
+      [{ "tsconfig.json": ["120000", "."] }, /root of the repository/],
+      [{ "tsconfig.json": ["120000", "src"], "src/a.ts": "x\n" }, /directory that holds an entry that is not a guarded regular file: "src\/a\.ts"/],
+      [{ ".claude/d": ["120000", "real"], ".claude/real/ok.md": "x\n", ".claude/real/inner": ["120000", "../../AGENTS.md"] }, /directory that holds an entry that is not a guarded regular file: ".claude\/real\/inner"/],
+    ];
+    for (const [files, re] of cases) await refused(await fx.commit(files), re, JSON.stringify(Object.keys(files)));
+  });
+  test("a manifest that is a symlink out of the repository is refused (a missing manifest changes what is installed); one that ends at a guarded file is kept", async () => {
+    await refused(await fx.commit({ "package.json": ["120000", "/etc/hostname"] }), /manifest that is a symlink out of the repository/, "out");
+    assert.ok((await planGraderFiles({ project: fx.project, sha: await fx.commit({ "package.json": ["120000", ".kiln/checks.json"] }) })).guardedLinks.has("package.json"));
   });
   test("a guarded name that cannot be mounted (comma, quote, newline) refuses the head", async () => {
     for (const name of [".claude/a,b.md", '.claude/a"b.md', ".claude/a\nb.md", ".claude/a\rb.md"]) {

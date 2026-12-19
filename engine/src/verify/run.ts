@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { assertSha } from "../git/index.ts";
+import { assertSha, hasCommit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DEFAULT_LIMITS, checkLimits, createRunDatabase } from "../workspace/index.ts";
 import type { Limits, Slot } from "../workspace/index.ts";
@@ -7,7 +7,7 @@ import { claimId, cleanupCtx, runDatabaseName } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 import { readEvidence } from "./evidence.ts";
 import { ExportRejectedError, VerifyError, VerifyInfraError, VerifyInputError } from "./errors.ts";
-import { exportTree } from "./export.ts";
+import { exportTree, exportTreeObject } from "./export.ts";
 import type { ExportOptions } from "./export.ts";
 import { assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
 import type { GraderFiles } from "./grader-files.ts";
@@ -95,6 +95,8 @@ interface Plan {
   rebuildMs: number;
   verifyMs: number;
   id: string;
+  /** Visible notes of this run (a guardrail name graded as absent): added to the reason and to `notes` of the report. */
+  notes: string[];
 }
 
 function plan(o: VerifyOptions): Plan {
@@ -107,7 +109,7 @@ function plan(o: VerifyOptions): Plan {
   assertDependencyOutsideWritable(dependency, writable);
   return {
     install: commandArgv(o.commands.setupInstall, "setup_install"), verify: commandArgv(o.commands.verify, "verify"), rebuild,
-    writable, dependency,
+    writable, dependency, notes: [],
     id: assertVerifyId(o.verifyId ?? randomBytes(6).toString("hex")),
     installMs: timeout(o.installTimeoutMs, 15 * MIN, "installTimeoutMs"), rebuildMs: timeout(o.rebuildTimeoutMs, 15 * MIN, "rebuildTimeoutMs"),
     verifyMs: timeout(o.verifyTimeoutMs, 30 * MIN, "verifyTimeoutMs"),
@@ -117,9 +119,10 @@ function plan(o: VerifyOptions): Plan {
 function report(p: Plan, o: VerifyOptions, started: number, r: Partial<VerifyReport> & Pick<VerifyReport, "outcome" | "stage" | "reason">): VerifyReport {
   const evidence = r.evidence ?? { state: "not_collected" };
   const passed = r.outcome === "passed";
+  const reason = p.notes.length === 0 ? r.reason : `${r.reason}; ${p.notes.join("; ")}`;
   return {
-    passed, sha: o.sha, verifyId: p.id, exitCode: null, oomKilled: false, logTail: "", cleanupFailed: false, vetoed: false, ...r, evidence,
-    briefResult: brief(passed, r.reason, evidence), durationMs: Date.now() - started,
+    passed, sha: o.sha, verifyId: p.id, exitCode: null, oomKilled: false, logTail: "", cleanupFailed: false, vetoed: false, ...r, evidence, reason,
+    ...(p.notes.length === 0 ? {} : { notes: [...p.notes] }), briefResult: brief(passed, reason, evidence), durationMs: Date.now() - started,
   };
 }
 
@@ -185,7 +188,7 @@ async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, fil
   const { volumes, keeper } = await step(p.id, "create-volumes", () => createVolumes(ctx, p.writable, files.mounts));
   await step(p.id, "extract", () => extractTree(ctx, volumes.checkout, tar));
   if (files.paths.length > 0) await step(p.id, "extract-grader", () => extractTree(ctx, volumes.grader, files.files.tar, "extract-grader"));
-  const integrity: IntegrityPlan = { globs: files.globs, expected: new Set(files.paths), symlinks: files.symlinks, guardedLinks: files.guardedLinks, dependencyPaths: p.dependency, writablePaths: p.writable };
+  const integrity: IntegrityPlan = { globs: files.globs, expected: new Set(files.paths), symlinks: files.symlinks, guardedLinks: files.guardedLinks, absent: new Set(files.absent.keys()), dependencyPaths: p.dependency, writablePaths: p.writable };
   const r: Run = { ctx, o, p, started, vols: volumes, integrity };
   return (await prepareCheckout(r)) ?? (await gradeVerify(r, keeper));
 }
@@ -218,10 +221,13 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
   let exported: Awaited<ReturnType<typeof exportTree>>;
   let files: GraderFiles;
   try {
-    exported = await exportTree(o.project, o.sha, o.export);
+    if (!(await hasCommit(o.project.engineGit, o.sha))) throw new VerifyInputError(`commit ${o.sha} is not in engine.git`);
     files = await planGraderFiles({ project: o.project, sha: o.sha, ...(o.projectGuardrails ? { projectGuardrails: o.projectGuardrails } : {}), ...(o.kitDir ? { kitDir: o.kitDir } : {}), ...(o.export ? { export: o.export } : {}) });
-    assertGuardedOutside(files.paths, p.writable, "writable path");
-    assertGuardedOutside(files.paths, p.dependency, "dependency path");
+    p.notes.push(...files.notes);
+    exported = files.checkoutTree === undefined ? await exportTree(o.project, o.sha, o.export) : await exportTreeObject(o.project, files.checkoutTree, o.export);
+    const named = [...files.paths, ...files.guardedLinks.keys(), ...files.absent.keys()];
+    assertGuardedOutside(named, p.writable, "writable path");
+    assertGuardedOutside(named, p.dependency, "dependency path");
   } catch (e) {
     const err = toVerifyError("export", p.id, e);
     if (err instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: err.message });

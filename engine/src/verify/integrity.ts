@@ -34,6 +34,8 @@ export interface IntegrityPlan {
   symlinks: ReadonlySet<string>;
   /** Guardrail-named symlinks of the graded tree whose target is inert (see isInertLinkTarget): path to base64 of the target. They are not mounted; the checkout must keep the same target. */
   guardedLinks: ReadonlyMap<string, string>;
+  /** Names graded as absent (guardrail symlinks out of the repository): nothing may exist there, before or after verify. */
+  absent: ReadonlySet<string>;
   /** Skipped by the helper (spec 7.4 step 3). */
   dependencyPaths: readonly string[];
   /** Checked for guardrail-like files too (spec: "also in writable_paths"), but may hold links and caches. */
@@ -120,6 +122,10 @@ export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
   for (const { path, type } of listed.entries) {
     if (path === undefined) {
       problems.push(`${show(path)}: a name that is not valid UTF-8 cannot be compared with the guardrail globs`);
+      continue;
+    }
+    if (plan.absent.has(path)) {
+      problems.push(`${show(path)}: a name that is graded as absent (a guardrail symlink out of the repository) exists in the checkout`);
       continue;
     }
     const writable = inside(plan.writablePaths, path);

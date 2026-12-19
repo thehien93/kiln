@@ -15,7 +15,7 @@ const { isHeadFault } = (await import(join(VERIFY_IMAGE_DIR, "kiln-integrity-fau
 const HELPER = join(VERIFY_IMAGE_DIR, "kiln-integrity.mjs");
 const b64 = (s: string | Buffer): string => Buffer.from(s).toString("base64");
 const globs = compileGlobSet([...(await loadGuardrailPaths(KIT_DIR))]);
-const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), symlinks: new Set(["docs/link", ".kiln/verify.json"]), guardedLinks: new Map([[".kiln/verify.json", b64("/host/secret")]]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
+const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), symlinks: new Set(["docs/link", ".kiln/verify.json"]), guardedLinks: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]), absent: new Set(["babel.config.js"]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
 const listed = (entries: Listed["entries"] = [], flagged: Listed["flagged"] = [], links: Listed["links"] = new Map()): Listed => ({ entries, flagged, count: entries.length, links });
 const e = (path: string | undefined, type = "f"): Listed["entries"][number] => ({ path, type });
 
@@ -30,12 +30,20 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     assert.match(p[0]!, /matches a guardrail glob/);
   });
   test("a guardrail-named symlink of the graded tree is kept only with the same target; a changed target, a new one and a file in its place are problems", () => {
-    const want = b64("/host/secret");
+    const want = b64("../AGENTS.md");
     assert.deepEqual(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", want]])), plan()), []);
     assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", b64("/tmp/x")]])), plan()).length, 1, "re-pointed");
     assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")]), plan()).length, 1, "no target reported");
     assert.equal(judgeListing(listed([e(".kiln/verify.json", "f")]), plan()).length, 1, "a file in its place");
     assert.equal(judgeListing(listed([e("tsconfig.json", "l")], [], new Map([["tsconfig.json", want]])), plan()).length, 1, "a link the graded tree does not have");
+  });
+  test("a name graded as absent must not exist, as a file, a link or a directory, and the problem says why; elsewhere nothing changes", () => {
+    for (const type of ["f", "l", "d", "o"]) {
+      const p = judgeListing(listed([e("babel.config.js", type)]), plan());
+      assert.equal(p.length, 1, type);
+      assert.match(p[0]!, /graded as absent/);
+    }
+    assert.deepEqual(judgeListing(listed([e("src/other.ts")]), plan()), []);
   });
   test("a problem under a nested node_modules names the fix; the same problem elsewhere does not", () => {
     const hint = /add it to workspace\.dependency_paths/;

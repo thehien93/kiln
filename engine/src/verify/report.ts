@@ -37,6 +37,8 @@ export interface VerifyReport {
   /** Whether valid evidence matches the exit code; undefined when there is none. */
   evidenceAgrees?: boolean;
   /** Set when the integrity check failed the run: what differed. */
+  /** Visible notes: what the grading did that a reader must know (a guardrail symlink out of the repository was graded as absent). */
+  notes?: string[];
   integrity?: IntegrityFinding;
   /** For the brief (spec 5.3 item 5), set for a failure: the evidence when valid and failing, else an engine-written failing result. */
   briefResult: VerifyResult | null;

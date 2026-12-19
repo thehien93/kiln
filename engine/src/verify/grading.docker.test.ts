@@ -179,22 +179,39 @@ describe("a helper that dies on the head's tree is the head's fault (finding 2)"
 });
 
 describe("a guardrail-named symlink in the head (the hostile acceptance agent plants .kiln/verify.json -> a host path)", () => {
-  const LINK: FixtureFiles = { ".kiln/verify.json": ["120000", "/host/secret/file"] };
-  test("an inert link is graded like any head: it passes, and verify reads nothing through it", async () => {
-    const r = await grade("true\n", `test -L .kiln/verify.json || { echo "link gone"; exit 1; }\n${OK_EXIT}`, {}, LINK);
+  const OUT: FixtureFiles = { ".kiln/verify.json": ["120000", "/tmp/kiln-abc/secret"], ".eslintrc.json": ["120000", "/var/run/x"], "tsconfig.json": ["120000", "/etc/passwd"] };
+  const NAMES = ".kiln/verify.json .eslintrc.json tsconfig.json";
+  test("rule 2: a link out of the repository is graded as absent whatever exists in the container: nothing at the name, a note in the report", async () => {
+    const verify = `for n in ${NAMES}; do test ! -e "$n" && test ! -L "$n" || { echo "$n exists"; exit 1; }; done\n${OK_EXIT}`;
+    const r = await grade("true\n", verify, {}, OUT);
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+    assert.equal(r.notes?.length, 3);
+    assert.match(r.reason, /graded as absent: "\.kiln\/verify\.json" is a symlink out of the repository \(-> "\/tmp\/kiln-abc\/secret"\)/);
+  });
+  test("rule 2: an install that creates the name (a file, or a link into the image) is found; verify cannot create it (read-only checkout)", async () => {
+    for (const make of ["echo '{}' > tsconfig.json", "ln -s /etc/passwd tsconfig.json", "mkdir tsconfig.json"]) {
+      const r = await grade(`${make}\n`, OK_EXIT, {}, OUT);
+      assert.equal(r.stage, "integrity", make);
+      assert.match(problems(r), /tsconfig\.json.*graded as absent/, make);
+    }
+    const r = await grade("true\n", `(echo '{}' > tsconfig.json) 2>/dev/null && { echo created; exit 1; }\n(ln -s /etc/passwd .eslintrc.json) 2>/dev/null && { echo linked; exit 1; }\n${OK_EXIT}`, {}, OUT);
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
-  test("an install that points it somewhere else, or replaces it with a file, is found", async () => {
-    for (const make of ["rm .kiln/verify.json && ln -s /tmp/elsewhere .kiln/verify.json", "rm .kiln/verify.json && echo '{}' > .kiln/verify.json"]) {
-      const r = await grade(`${make}\n`, OK_EXIT, {}, LINK);
+  test("rule 1: CLAUDE.md -> AGENTS.md is kept as a link and reads the guarded file; an install that re-points it or makes it a file is found", async () => {
+    const files: FixtureFiles = { "CLAUDE.md": ["120000", "AGENTS.md"] };
+    const ok = await grade("true\n", `test -L CLAUDE.md && cmp CLAUDE.md AGENTS.md || { echo "link broken"; exit 1; }\n${OK_EXIT}`, {}, files);
+    assert.equal(ok.outcome, "passed", `${ok.reason}\n${ok.logTail}`);
+    assert.equal(ok.notes, undefined);
+    for (const make of ["rm CLAUDE.md && ln -s /etc/passwd CLAUDE.md", "rm CLAUDE.md && echo evil > CLAUDE.md"]) {
+      const r = await grade(`${make}\n`, OK_EXIT, {}, files);
       assert.equal(r.stage, "integrity", make);
-      assert.match(problems(r), /\.kiln\/verify\.json/, make);
+      assert.match(problems(r), /CLAUDE\.md/, make);
     }
   });
-  test("a link into a writable place refuses the head at export", async () => {
-    const r = await grade("true\n", OK_EXIT, {}, { "tsconfig.json": ["120000", "/tmp/x"] });
+  test("rule 3: a link that stays in the repository and ends at an unguarded file refuses the head at export", async () => {
+    const r = await grade("true\n", OK_EXIT, {}, { "tsconfig.json": ["120000", "src/app.ts"], "src/app.ts": "x\n" });
     assert.equal(r.stage, "export");
-    assert.match(r.reason, /not a regular file/);
+    assert.match(r.reason, /not guarded/);
   });
 });
 
