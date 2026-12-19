@@ -1,5 +1,3 @@
-import { sanitize } from "./fence.ts";
-
 /**
  * Path tokens of `git diff` headers. Git prints a path plain, or C-quoted when it holds a control character, a
  * double quote, a backslash or (with the default core.quotePath) a byte above 0x7f. Only git's own quoting is
@@ -13,6 +11,8 @@ import { sanitize } from "./fence.ts";
 const ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, '"': 34 };
 const OCTAL = /^[0-3][0-7]{2}$/;
 const UNSAFE_PLAIN = /[\u0000-\u001f\u007f"\\]/;
+// Printable ASCII except `"` and `\`, not starting or ending with a space; tested on the latin1 reading, so a byte above 0x7e never matches.
+const RAW_LABEL = /^[\x21\x23-\x5b\x5d-\x7e](?:[\x20\x21\x23-\x5b\x5d-\x7e]*[\x21\x23-\x5b\x5d-\x7e])?$/;
 const SHOWN_ESCAPES: Readonly<Record<number, string>> = { 7: "\\a", 8: "\\b", 9: "\\t", 10: "\\n", 11: "\\v", 12: "\\f", 13: "\\r", 34: '\\"', 92: "\\\\" };
 
 function unquote(token: string): Buffer | undefined {
@@ -52,21 +52,20 @@ export function prefixed(token: string, prefix: "a/" | "b/"): Buffer | null | un
 export const keyOf = (bytes: Buffer): string => bytes.toString("latin1");
 
 /**
- * How a name is shown in a list, a log or the brief. One scheme, one reading back: a name is shown raw only when it
- * is valid UTF-8 and holds no quote, no backslash, no control, hidden or line-separating character and no leading
- * or trailing space. Every other name is shown in git's quoted spelling with `"` and `\` escaped and non-ASCII
- * bytes as octal. A raw label never starts with a quote and a quoted one always does, and the quoted spelling is a
- * bijection on bytes (`pathToken` reads it back), so two different names never show the same label.
+ * How a name is shown in a list, a log or the brief. One scheme, one reading back. A name is shown raw only when every
+ * byte is printable ASCII (0x20-0x7e) with no `"` and no `\`, and it has no leading or trailing space. Every other
+ * name, in particular every name with a non-ASCII character, is shown in git's quoted spelling with `"` and `\`
+ * escaped and every byte above 0x7e as octal.
+ *
+ * Decision (#102): quote every non-ASCII name instead of listing look-alike characters. NFC and NFD forms, U+00A0,
+ * Cyrillic look-alikes, U+3164, U+2800, U+034F and bidi or zero-width characters all look like something else to a
+ * reader, and a list of them is never complete. Git does the same by default (core.quotePath). The price: a Vietnamese or
+ * Japanese file name is shown as octal escapes in the brief; the label still decodes back to the name (`pathToken`).
+ * A raw label never starts with a quote and a quoted one always does, and the quoted spelling is a bijection on
+ * bytes, so two different names never show the same label.
  */
 export function labelOf(bytes: Buffer): string {
-  let text: string | null = null;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    text = null;
-  }
-  // sanitize drops controls, \r, U+2028, U+2029, bidi and zero-width characters, so any of them differs; it keeps \t and \n.
-  if (text !== null && sanitize(text) === text && !/["\\\t\n]/.test(text) && text.trim() === text) return text;
+  if (RAW_LABEL.test(bytes.toString("latin1"))) return bytes.toString("latin1");
   let out = '"';
   for (const b of bytes) out += SHOWN_ESCAPES[b] ?? (b < 0x20 || b >= 0x7f ? `\\${b.toString(8).padStart(3, "0")}` : String.fromCharCode(b));
   return `${out}"`;

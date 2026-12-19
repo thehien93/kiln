@@ -8,16 +8,45 @@ import type { Pair } from "./diff-paths.ts";
  * sections, is refused, so free text cannot ride along. The caller must NOT pass `--binary`: a `GIT binary patch`
  * is refused, because its data lines cannot be checked. Plain `git diff` prints `Binary files ... differ`.
  *
+ * Each section must also have a shape git prints (`SHAPES` below): header lines at most once and in git's order, ending
+ * in hunks, a `Binary files` line, or a header-only form git really prints. A section cut after any other line is refused.
+ * Cut points that look complete cannot be seen, and the caller must make sure `git diff` exited 0 and its output was not
+ * cut: after `new mode` (a mode change), after the index line of a new or deleted file (an empty file), between two
+ * hunks, before a `\ No newline` marker whose hunk counts are met, between two sections, and the empty diff.
+ *
  * The paths of one section must agree: the `diff --git` names with `---`, `+++`, `rename`, `copy` and `Binary files`.
  * What it cannot see (L20): hunk lines are code, the text after the closing `@@` is git's function-context
  * guess from the implementer's file, and a file name is whatever the implementer chose. All of them are data; the
  * brief puts the diff in a fence and never reads them as instructions.
  */
-const HEADERS: readonly RegExp[] = [
-  /^index [0-9a-f]{4,64}\.\.[0-9a-f]{4,64}(?: [0-7]{6})?$/,
-  /^(?:old|new) mode [0-7]{6}$/,
-  /^(?:deleted|new) file mode [0-7]{6}$/,
-  /^similarity index \d{1,3}%$/,
+const HEADERS: readonly { token: string; re: RegExp }[] = [
+  { token: "idx", re: /^index [0-9a-f]{4,64}\.\.[0-9a-f]{4,64}(?: [0-7]{6})?$/ },
+  { token: "oldmode", re: /^old mode [0-7]{6}$/ },
+  { token: "newmode", re: /^new mode [0-7]{6}$/ },
+  { token: "filemode", re: /^(?:deleted|new) file mode [0-7]{6}$/ },
+  { token: "sim100", re: /^similarity index 100%$/ },
+  { token: "sim", re: /^similarity index \d{1,3}%$/ },
+];
+/**
+ * The shapes of one section, as the sequence of its lines (`diff --git` and the hunk lines left out). Derived from real
+ * `git diff` output in `diff-lines-shapes.test.ts` (mode change, with and without content; rename and copy, with and
+ * without edits and mode change; empty file added or deleted; symlink, submodule, binary; names git quotes). Each
+ * line appears at most once and in this order, so a header that git prints twice or out of order is refused.
+ *
+ *   header only:  oldmode newmode | [oldmode newmode] sim100 from to | filemode idx
+ *   with content: [oldmode newmode [sim from to] | filemode | sim from to] idx ( --- +++ hunk+ | Binary files )
+ *
+ * `filemode` is `new file mode` or `deleted file mode`: every shape treats them alike, and a section with both has two
+ * `filemode` tokens, which no shape has.
+ *
+ * `sim100` is the similarity of a pure rename or copy; a rename or copy that changed content has a lower similarity and
+ * the index line. Anything else, including a section cut after any line, is refused.
+ */
+const SHAPES: readonly RegExp[] = [
+  /^oldmode newmode$/,
+  /^(?:oldmode newmode )?sim100 from to$/,
+  /^filemode idx$/,
+  /^(?:(?:oldmode newmode )?(?:sim(?:100)? from to )?|filemode )idx (?:--- \+\+\+ hunk|bin)$/,
 ];
 // `[^\n]`, not `.`: a line never holds \n (the diff is split on it), and `.` would skip \r, U+2028 and U+2029. The text after `@@` may hold U+2028/9 but not \r.
 const RENAME = /^(rename|copy) (from|to) ([^\n]+)$/;
@@ -32,7 +61,7 @@ export type DiffSection = {
 };
 type Phase = "start" | "ext" | "new" | "body" | "done";
 type Move = { kind: "rename" | "copy"; from: string | null; to: string | null };
-type State = { phase: Phase; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; sections: DiffSection[]; from: number };
+type State = { phase: Phase; tokens: string[]; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; sections: DiffSection[]; from: number };
 
 /** Drop the readings of `diff --git` that a later line contradicts. An empty list is refused when the section closes. */
 const keep = (s: State, f: (p: Pair) => boolean): void => {
@@ -46,11 +75,16 @@ function moveLine(s: State, kind: string, side: string, token: string): string |
   const slot = side === "from" ? "from" : "to";
   if (m.kind !== kind || m[slot] !== null) return "repeated or mixed rename and copy lines";
   s.move = { ...m, [slot]: keyOf(bytes) };
+  s.tokens.push(slot);
   return undefined;
 }
 
 function extHeader(s: State, line: string): string | undefined {
-  if (HEADERS.some((r) => r.test(line))) return undefined;
+  const h = HEADERS.find((x) => x.re.test(line));
+  if (h !== undefined) {
+    s.tokens.push(h.token);
+    return undefined;
+  }
   const r = RENAME.exec(line);
   if (r !== null) return moveLine(s, r[1]!, r[2]!, r[3]!);
   const b = BINARY.exec(line);
@@ -61,6 +95,7 @@ function extHeader(s: State, line: string): string | undefined {
 function binaryProblem(s: State, rest: string): string | undefined {
   const sides = binarySides(rest);
   keep(s, (c) => sides.some((x) => (x.a === null || x.a === c.a) && (x.b === null || x.b === c.b)));
+  s.tokens.push("bin");
   s.phase = "done";
   return undefined;
 }
@@ -73,6 +108,7 @@ function startSection(s: State, line: string, i: number, lines: readonly string[
   }
   s.cands = splitPair(line.slice("diff --git ".length));
   s.move = null;
+  s.tokens = [];
   s.phase = "ext";
   s.from = i;
   return s.cands.length === 0 ? "diff --git does not name a/<path> and b/<path>" : undefined;
@@ -84,6 +120,8 @@ function startSection(s: State, line: string, i: number, lines: readonly string[
  * names from them and the header must say the same. Anything that still has no single reading is refused.
  */
 function closeSection(s: State, lines: readonly string[], end: number): string | undefined {
+  const shape = s.tokens.join(" ");
+  if (!SHAPES.some((r) => r.test(shape))) return `this section is not a shape git prints (its lines, in order: ${shape === "" ? "none" : shape})`;
   const m = s.move;
   const same = s.cands.filter((c) => (m === null ? c.a === c.b : c.a === m.from && c.b === m.to));
   if (same.length === 0) return "the paths of this section do not agree: diff --git, ---, +++, rename, copy and Binary files must name the same files, and different names need rename or copy lines";
@@ -99,6 +137,7 @@ function fileLine(s: State, line: string): string | undefined {
     const a = prefixed(token, "a/");
     if (a === undefined) return "`---` is not followed by a valid a/<path> or /dev/null";
     if (a !== null) keep(s, (c) => c.a === keyOf(a));
+    s.tokens.push("---");
     s.phase = "new";
     return undefined;
   }
@@ -106,6 +145,7 @@ function fileLine(s: State, line: string): string | undefined {
     const b = prefixed(token, "b/");
     if (b === undefined) return "`+++` is not followed by a valid b/<path> or /dev/null";
     if (b !== null) keep(s, (c) => c.b === keyOf(b));
+    s.tokens.push("+++");
     s.phase = "body";
     return undefined;
   }
@@ -139,6 +179,7 @@ function lineProblem(s: State, line: string, i: number, lines: readonly string[]
   const h = HUNK.exec(line);
   if (h === null) return "not a git diff line";
   s.hunk = { old: Number(h[1] ?? 1), new: Number(h[2] ?? 1) };
+  if (s.tokens[s.tokens.length - 1] !== "hunk") s.tokens.push("hunk");
   return undefined;
 }
 
@@ -147,7 +188,7 @@ export function parseDiff(diff: string): { problem: string; sections?: undefined
   if (diff === "") return { sections: [] };
   const lines = diff.split("\n");
   if (lines.pop() !== "") return { problem: "does not end with a newline" };
-  const s: State = { phase: "start", cands: [], move: null, hunk: null, lastHunk: false, sections: [], from: 0 };
+  const s: State = { phase: "start", tokens: [], cands: [], move: null, hunk: null, lastHunk: false, sections: [], from: 0 };
   for (const [i, line] of lines.entries()) {
     if (s.hunk !== null) {
       const r = hunkLine(s, line);
