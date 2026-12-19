@@ -111,9 +111,11 @@ function analyzeTokens(tokens, edges, unchecked, span = false, base = 1, jsx = f
   };
 
   // `.constructor` reaches `Function` from any value (`f.constructor("code")()`), so it is unchecked on any receiver, as a
-  // member, a destructured name or a key. Allowed: `.constructor.name` and a class `constructor(`.
+  // member, a destructured name or a key. Allowed: `.constructor.name`, `.constructor` directly followed by `==`, `===`, `!=` or
+  // `!==` (it cannot be called there), and a class `constructor(`.
   const constructorWord = (k, member) => {
-    const harmless = member && isP(tokens[k + 1], ".") && tokens[k + 2]?.v === "name";
+    const compared = (isP(tokens[k + 1], "=") && isP(tokens[k + 2], "=")) || (isP(tokens[k + 1], "!") && isP(tokens[k + 2], "="));
+    const harmless = member && ((isP(tokens[k + 1], ".") && tokens[k + 2]?.v === "name") || compared); // `.constructor.name`, `o.constructor === Object`
     if (member ? !harmless : !isP(tokens[k + 1], "(")) bad(tokens[k], "constructor used other than .constructor.name or a class constructor(");
   };
 

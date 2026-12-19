@@ -1,7 +1,7 @@
 // An oracle for the arch tokenizer (L47, L66): the TypeScript compiler's own parser says which loader forms a program
 // holds, and the kit analysis must report each as an edge or make the file unchecked. Nothing is read from disk.
 import {
-  type CallExpression, type Node, SyntaxKind, isCallExpression, isElementAccessExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isNewExpression,
+  type CallExpression, type Node, SyntaxKind, isBinaryExpression, isCallExpression, isElementAccessExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isNewExpression,
   isImportEqualsDeclaration, isNoSubstitutionTemplateLiteral, isPropertyAccessExpression, isStringLiteral,
 } from "typescript/unstable/ast";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
@@ -46,6 +46,10 @@ export function sightingsOf(root: Node): Sighting[] {
   const accounted = new Set<Node>();
   const harmless = new Set<Node>(); // `.constructor` followed by `.name`
   const nodes = descendants(root);
+  const EQUALITY = new Set([SyntaxKind.EqualsEqualsToken, SyntaxKind.EqualsEqualsEqualsToken, SyntaxKind.ExclamationEqualsToken, SyntaxKind.ExclamationEqualsEqualsToken]);
+  for (const n of nodes) {
+    if (isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && isPropertyAccessExpression(n.left) && n.left.name.text === "constructor") harmless.add(n.left.name);
+  }
   for (const n of nodes) {
     if (isPropertyAccessExpression(n) && n.name.text === "name" && isPropertyAccessExpression(n.expression) && n.expression.name.text === "constructor") harmless.add(n.expression.name);
   }

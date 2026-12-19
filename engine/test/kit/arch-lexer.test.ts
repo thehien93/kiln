@@ -196,3 +196,12 @@ test("B1: recover mode (JSX-capable files) reports no problem and keeps reading,
     assert.ok(tokenize(text).problems.length > 0, `${name}: the strict reading still refuses`);
   }
 });
+
+test("B1d: `.constructor` directly followed by ==, ===, != or !== is allowed (it cannot be called there); nothing else is", () => {
+  for (const text of ["x = o.constructor === Object;", "x = o.constructor !== Y;", "x = o.constructor == Y;", "x = o.constructor != Y;", "if (a.b.constructor === c) {}"]) {
+    assert.ok(!unchecked("a.ts", text) && !unchecked("a.tsx", text), text);
+  }
+  for (const text of ["x = Object === o.constructor;", "o.constructor = 1;", "o.constructor(1);", "x = o.constructor ? 1 : 2;", "x = o.constructor >= 1;", "x = o.constructor => 1;", "o.constructor === Object && o.constructor('x')()", "x = o.constructor\n=== Y; a = o.constructor ;"]) {
+    assert.ok(unchecked("a.ts", text), text);
+  }
+});
