@@ -50,6 +50,6 @@ describe("a frozen install that fails because of the pnpmfile checksum says so (
     assert.match(d.reason, /install exited 1; the lockfile was made with a pnpmfile but the engine installs without one/);
     assert.equal(describeStage("install", fail("ERR_PNPM_OUTDATED_LOCKFILE")).reason, "install exited 1");
     assert.equal(describeStage("rebuild", fail("pnpmfileChecksum")).reason, "rebuild exited 1");
-    assert.equal(describeStage("install", { ...fail("pnpmfileChecksum"), exitCode: 0 }).outcome, "passed");
+    assert.equal(describeStage("install", { exitCode: 0, timedOut: false, oomKilled: false, logTail: "pnpmfileChecksum" }).outcome, "passed");
   });
 });
