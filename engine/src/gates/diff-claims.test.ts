@@ -28,6 +28,9 @@ pin("a comment syntax that is not read (Erlang %) is not seen", "test/a_test.erl
 pin("a comment syntax that is not read (Lisp ;) is not seen", "test/a.lisp", '(it "a" (lambda () 1))\n', '; (it "a" (lambda () 1))\n', []);
 pin("a comment syntax that is not read (Fortran !) is not seen", "test/a.f90", 'call it("a")\n', '! call it("a")\n', []);
 pin("a skip alias through a binding is reported by the binding rule, a runner filter is not seen", "a.test.ts", A, `${A}// runner: --testNamePattern=x\n`, []);
+pin("a test wrapped in a multi-line ordinary string (Rust) is not seen", "a.rs", "#[test]\nfn a() {}\n", 'const S: &str = "\n#[test]\nfn a() {}\n";\n', []);
+pin("a test wrapped in a multi-line ordinary string (PHP) is not seen", "a.php", "<?php\nfunction testA() {}\n", "<?php\n$s = '\nfunction testA() {}\n';\n", []);
+pin("a regex literal that holds a backtick above the tests gives tests_commented_out (an over-report)", "a.test.ts", 'it("a", () => {});\n', 'const r = /`/;\nit("a", () => {});\n', ["tests_commented_out a.test.ts:1"]);
 
 test("README (diff check limits): skipIf(true) is reported as a word, and so is a computed condition; a computed member is reported", async () => {
   const skipped = await facts({ "a.test.ts": A }, { "a.test.ts": `test.skipIf(true)("a", () => {});\n${A}` });

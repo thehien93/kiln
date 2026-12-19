@@ -160,6 +160,67 @@ export const JSX_FILE = /\.(jsx|tsx|js)$/i;
 export const MAX_SPAN_DEPTH = 6;
 const MAX_REASONS = 20;
 
+const NO_IDENTITY = new Set([..."bfnrtvxu0123456789\\"]); // an escape of these characters means something else, so it is no spelling of them
+const HEXD = /^[0-9a-fA-F]$/;
+const lineTerminatorLen = (t, i) => (t[i] === "\r" && t[i + 1] === "\n" ? 2 : t[i] === "\n" || t[i] === "\r" || t[i] === "\u2028" || t[i] === "\u2029" ? 1 : 0);
+
+/** Length of one spelling of `ch` at `i` (the character itself or any escape of it), or 0. */
+function spellingLen(t, i, ch) {
+  if (t[i] === ch) return 1;
+  if (t[i] !== "\\") return 0;
+  const code = ch.charCodeAt(0);
+  const d = t[i + 1];
+  if (d === "x") return HEXD.test(t[i + 2] ?? "-") && HEXD.test(t[i + 3] ?? "-") && parseInt(t.slice(i + 2, i + 4), 16) === code ? 4 : 0;
+  if (d === "u" && t[i + 2] !== "{") return /^[0-9a-fA-F]{4}$/.test(t.slice(i + 2, i + 6)) && parseInt(t.slice(i + 2, i + 6), 16) === code ? 6 : 0;
+  if (d === "u") {
+    let j = i + 3;
+    while (t[j] === "0") j++;
+    const from = j;
+    while (j - from < 7 && HEXD.test(t[j] ?? "-")) j++;
+    return t[j] === "}" && j > from && parseInt(t.slice(from, j), 16) === code ? j - i + 1 : 0;
+  }
+  if (d >= "0" && d <= "7") {
+    const m = /^[0-7]{1,3}/.exec(t.slice(i + 1, i + 4))[0];
+    const digits = d <= "3" ? m : m.slice(0, 2);
+    return parseInt(digits, 8) === code ? digits.length + 1 : 0;
+  }
+  return d === ch && !NO_IDENTITY.has(ch) ? 2 : 0;
+}
+
+/**
+ * The loader words (`LOADER_WORDS`, the one list) that appear in `text` at some position written with at least one escape (F1 of
+ * the review of PR #89): each character of the word may be itself or any escape spelling of it (\xHH, \uHHHH, \u{0*H}, octal, an
+ * identity escape where JavaScript has one), with any number of line continuations (LF, CR, CRLF, U+2028, U+2029) between
+ * characters. It runs on the RAW text and judges each occurrence alone, at every position and whatever the backslashes in front
+ * of it (`"\\x72equire"` counts too: the fail-closed direction), so nothing else in the file can change the answer.
+ */
+export function spelledWords(text) {
+  if (!text.includes("\\")) return [];
+  const found = new Set();
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "\\" && !FIRST_CHARS.has(text[i])) continue;
+    for (const w of LOADER_WORDS) {
+      if (found.has(w) || (text[i] !== "\\" && text[i] !== w[0])) continue;
+      const end = matchSpelled(text, i, w);
+      if (end !== -1 && text.slice(i, end) !== w) found.add(w);
+    }
+  }
+  return [...found];
+}
+
+/** The end of the spelling of `w` that starts at `i`, or -1. */
+function matchSpelled(text, i, w) {
+  let pos = i;
+  for (let k = 0; k < w.length; k++) {
+    if (k > 0) for (let n = lineTerminatorLen(text, pos + 1); text[pos] === "\\" && n > 0; n = lineTerminatorLen(text, pos + 1)) pos += 1 + n;
+    const len = spellingLen(text, pos, w[k]);
+    if (len === 0) return -1;
+    pos += len;
+  }
+  return pos;
+}
+const FIRST_CHARS = new Set([...LOADER_WORDS].map((w) => w[0]));
+
 /**
  * B1 of the review of PR #89. In a file that can hold JSX, `don't`, `http://x` and `a </b>'/.test(x)` are read as strings,
  * comments or regexes although they are text, so code after them can hide. Whatever the reading, hidden code is inside SOME
@@ -168,58 +229,6 @@ const MAX_REASONS = 20;
  * whether a span is looked at (L62). The tokenizer never gives up here (`recover`), because everything it skipped is a span
  * or is read as code.
  */
-/**
- * Every escape of a JS string decoded: \xHH, \uHHHH, \u{H...}, legacy octal, a line continuation (CRLF, LF, CR, U+2028,
- * U+2029) and an identity escape (`re\quire` is `require`). Run on the RAW text of a file that can hold JSX, so what a
- * misread quote or backslash does to the tokens cannot matter (F1 of the review of PR #89).
- */
-const HEX = { 2: /^[0-9a-fA-F]{2}$/, 4: /^[0-9a-fA-F]{4}$/ };
-export function decodeEscapes(raw) {
-  const out = [];
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i];
-    const d = raw[i + 1];
-    if (c !== "\\" || d === undefined) {
-      out.push(c);
-      continue;
-    }
-    i++;
-    const hex = (n) => (HEX[n].test(raw.slice(i + 1, i + 1 + n)) ? String.fromCharCode(parseInt(raw.slice(i + 1, i + 1 + n), 16)) : undefined);
-    const brace = d === "u" && raw[i + 1] === "{" ? /^\{([0-9a-fA-F]{1,8})\}/.exec(raw.slice(i + 1, i + 14)) : null;
-    if (brace !== null && parseInt(brace[1], 16) <= 0x10ffff) {
-      out.push(String.fromCodePoint(parseInt(brace[1], 16)));
-      i += brace[0].length;
-    } else if (d === "u" && hex(4) !== undefined) {
-      out.push(hex(4));
-      i += 4;
-    } else if (d === "x" && hex(2) !== undefined) {
-      out.push(hex(2));
-      i += 2;
-    } else if (d >= "0" && d <= "7") {
-      const m = /^[0-7]{1,3}/.exec(raw.slice(i, i + 3))[0];
-      const digits = d <= "3" ? m : m.slice(0, 2);
-      out.push(String.fromCharCode(parseInt(digits, 8)));
-      i += digits.length - 1;
-    } else if (d === "\r") i += raw[i + 1] === "\n" ? 1 : 0;
-    else if (d === "\n" || d === "\u2028" || d === "\u2029") continue;
-    else out.push({ n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v" }[d] ?? d);
-  }
-  return out.join("");
-}
-
-const countOf = (s, w) => {
-  let n = 0;
-  for (let at = s.indexOf(w); at !== -1; at = s.indexOf(w, at + w.length)) n++;
-  return n;
-};
-
-/** Loader words that the escapes of `text` spell and the raw text does not: `m["\\x72equire"]`, `r\\<newline>equire`, `re\\quire`. */
-function escapedWords(text) {
-  if (!text.includes("\\")) return [];
-  const decoded = decodeEscapes(text);
-  return [...LOADER_WORDS].filter((w) => countOf(decoded, w) > countOf(text, w));
-}
-
 function readJsx(text, depth, base, out) {
   const { tokens, opaque } = tokenize(text, { recover: true });
   const found = [];
@@ -238,7 +247,7 @@ function readJsx(text, depth, base, out) {
 function analyzeScript(path, text) {
   if (JSX_FILE.test(path)) {
     const out = { edges: [], unchecked: [] };
-    for (const w of escapedWords(text)) out.unchecked.push(`an escape spells ${w}, in a file that can hold JSX (the text is not trusted to be a string or code)`);
+    for (const w of spelledWords(text)) out.unchecked.push(`an escape spells ${w}, in a file that can hold JSX (the text is not trusted to be a string or code)`);
     readJsx(text, 0, 1, out);
     return out;
   }

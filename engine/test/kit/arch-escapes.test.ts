@@ -3,7 +3,7 @@
 // misreading of quotes can matter. Every kind of text that recover mode drops is tested below to still reach a reader.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyzeSource, decodeEscapes, LOADER_STRINGS } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
+import { analyzeSource, spelledWords, LOADER_STRINGS } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
 import { tokenize } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { type Source, miss, parseAll } from "./arch-oracle.ts";
 import { FIXTURES } from "./arch-fixtures.ts";
@@ -71,15 +71,19 @@ test("F1: the review's reproductions, on the same line as a stray quote", () => 
   ]) assert.ok(analyzeSource("a.jsx", text).unchecked.length > 0, text);
 });
 
-test("F1: decodeEscapes: \\xHH, \\uHHHH, \\u{...}, octal, every line continuation, identity escapes; an invalid escape is the plain letter", () => {
-  assert.equal(decodeEscapes("\\x72\\u0065\\u{71}\\165\\151\\162\\145"), "require");
-  for (const [label, t] of TERMINATORS) assert.equal(decodeEscapes(`re\\${t}quire`), "require", label);
-  assert.equal(decodeEscapes("re\\quire"), "require");
-  assert.equal(decodeEscapes("\\x7"), "x7", "an incomplete \\x is the letter x");
-  assert.equal(decodeEscapes("\\uZZ\\u{110000}\\u12"), "uZZu{110000}u12");
-  assert.equal(decodeEscapes("a\\\\x72"), "a\\x72", "an escaped backslash is not an escape of what follows");
-  assert.equal(decodeEscapes("\\n\\t\\0"), "\n\t\0");
-  assert.equal(decodeEscapes("\\"), "\\", "a trailing backslash stays");
+test("F1: spelledWords: every escape form of a character, every line continuation; plain text and escapes that are not spellings give nothing", () => {
+  for (const [label, text] of [
+    ["hex", "\\x72equire"], ["hex lower digit letter", "\\x5floa" + "d"], ["hex upper digit letter", "\\x6DainModule"], ["u4", "\\u0072equire"], ["u4 digits upper", "\\u005Fload"], ["brace", "\\u{72}equire"], ["brace zeros", "\\u{000072}equire"], ["octal", "\\162equire"],
+    ["identity", "re\\quire"], ["two escapes", "\\x72\\x65quire"], ["all escaped", "\\162\\145\\161\\165\\151\\162\\145"], ["Function F", "\\x46unction"],
+    ["_load", "\\x5Fload"], ["underscore octal", "\\137load"],
+  ] as [string, string][]) assert.notDeepEqual(spelledWords(text), [], label);
+  for (const [label, t] of TERMINATORS) assert.deepEqual(spelledWords(`re\\${t}quire`), ["require"], label);
+  assert.deepEqual(spelledWords("r\\\n\\\r\n\\\u2028equire"), ["require"], "several continuations in a row");
+  assert.deepEqual(spelledWords("\\\\x72equire"), ["require"], "a doubled backslash is not decided: it counts (fail closed)");
+  assert.deepEqual(spelledWords("\\x65val"), ["eval"], "hex digits in both cases");
+  assert.deepEqual(spelledWords("\\x45val"), [], "an escape of another character (E) is not a spelling of e");
+  for (const plain of ["require", "// \\require", '"\\nrequire"', '"\\trequire"', "\\x7", "\\u{110000}", "\\uZZ", "a\\x72", "\\bequire", "\\ueval", "x\\\ny", "\\"]) assert.deepEqual(spelledWords(plain), [], plain);
+  assert.deepEqual(spelledWords("\\q\\u{0}"), [], "no word");
 });
 
 test("F1: an escape that does not spell a loader word is not a reason: the 20 fixtures stay readable; prose with escapes is fine", () => {
