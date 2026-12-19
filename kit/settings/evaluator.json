@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(//work/**)",
+      "Glob(//work/**)",
+      "Grep(//work/**)"
+    ],
+    "deny": [
+      "Bash",
+      "BashOutput",
+      "KillShell",
+      "Edit",
+      "MultiEdit",
+      "Write",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Task",
+      "Read(//work/.git/**)",
+      "Read(//work/.kiln/**)"
+    ]
+  },
+  "disableAllHooks": true,
+  "enableAllProjectMcpServers": false,
+  "apiKeyHelper": "/opt/kiln/api-key-helper"
+}

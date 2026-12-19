@@ -1,0 +1,38 @@
+{
+  "server": "playwright",
+  "builtin": ["Read", "Glob", "Grep"],
+  "tools": {
+    "browser_navigate": { "allow": true, "reason": "opens the app; confined to the app origin by the browser (dead proxy, host rules, allowed origins) and by the slot network" },
+    "browser_navigate_back": { "allow": true, "reason": "history inside the app" },
+    "browser_snapshot": { "allow": true, "reason": "reads the page as a user sees it; filename is resolved inside the MCP workspace, which is a tmpfs outside the checkout" },
+    "browser_find": { "allow": true, "reason": "searches the snapshot of the page" },
+    "browser_click": { "allow": true, "reason": "a user action" },
+    "browser_type": { "allow": true, "reason": "a user action" },
+    "browser_fill_form": { "allow": true, "reason": "a user action" },
+    "browser_select_option": { "allow": true, "reason": "a user action" },
+    "browser_press_key": { "allow": true, "reason": "a user action" },
+    "browser_hover": { "allow": true, "reason": "a user action" },
+    "browser_drag": { "allow": true, "reason": "a user action inside the page" },
+    "browser_wait_for": { "allow": true, "reason": "waits for text or time" },
+    "browser_take_screenshot": { "allow": true, "reason": "evidence of what the page shows; filename resolved inside the MCP workspace" },
+    "browser_console_messages": { "allow": true, "reason": "read only: errors the app printed" },
+    "browser_network_requests": { "allow": true, "reason": "read only: requests the page made" },
+    "browser_network_request": { "allow": true, "reason": "read only: one request of the app" },
+    "browser_tabs": { "allow": true, "reason": "tabs of the app; a url argument is a navigation and is confined like browser_navigate" },
+    "browser_handle_dialog": { "allow": true, "reason": "answers alert, confirm and prompt of the app" },
+    "browser_resize": { "allow": true, "reason": "responsive checks" },
+    "browser_evaluate": { "allow": false, "reason": "runs JavaScript chosen by the model in the page: it bypasses the UI that a user has, and can call fetch and read page state; the evaluator checks black box" },
+    "browser_run_code_unsafe": { "allow": false, "reason": "runs arbitrary Node code in the MCP server process inside the eval container: Bash under another name, and it can write the checkout and read the key file" },
+    "browser_file_upload": { "allow": false, "reason": "reads files of the container (checkout, HOME) and sends them to the app; an upload AC cannot be checked until a person decides how" },
+    "browser_drop": { "allow": false, "reason": "same as browser_file_upload: its paths argument reads container files" },
+    "browser_close": { "allow": false, "reason": "no use: closing the browser only costs a relaunch" },
+    "browser_emulate_media": { "allow": false, "reason": "not needed to judge an acceptance criterion" }
+  },
+  "launch": {
+    "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+    "deadProxy": "http://127.0.0.1:9",
+    "hostResolverAllow": ["app"]
+  },
+  "mcpWorkdir": "/tmp/kiln-mcp",
+  "serverFlags": ["--headless", "--isolated", "--no-webmcp", "--block-service-workers", "--ignore-roots", "--browser", "chromium", "--output-dir", "/tmp/kiln-mcp/out"]
+}

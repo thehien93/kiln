@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { EVALUATE_CODES, EvaluateFailure, classifyEvaluate } from "./errors.ts";
+import type { EvaluateCode } from "./errors.ts";
+
+const dir = fileURLToPath(new URL(".", import.meta.url));
+
+test("every code used in this module is classified, and the table has no stale code", () => {
+  const used = new Set<string>();
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(".ts") || f.endsWith(".test.ts")) continue;
+    for (const m of readFileSync(`${dir}${f}`, "utf8").matchAll(/new EvaluateFailure\(\s*"([a-z_]+)"/g)) used.add(m[1]!);
+  }
+  for (const c of used) assert.ok(c in EVALUATE_CODES, `${c} is not classified`);
+  for (const c of Object.keys(EVALUATE_CODES)) assert.ok(used.has(c), `${c} is never raised: remove it or raise it`);
+  assert.throws(() => classifyEvaluate("not_a_code" as EvaluateCode), /not classified/);
+});
+
+test("each code keeps its class (spec 4.2 and 4.4): an infra failure is never a verdict", () => {
+  const expected: Record<EvaluateCode, string> = {
+    evaluator_same_as_implementer: "policy", evaluator_model_unknown: "config", checkout_changed: "policy", checkout_unverifiable: "infra",
+    budget_exceeded: "policy", cli_not_started: "config", auth_failed: "config", model_config: "config", rate_limited: "infra", api_error: "infra",
+    timed_out: "infra", stalled: "infra", cli_crashed: "infra", context_exceeded: "infra", output_too_large: "infra", verdict_missing: "infra",
+    verdict_invalid: "infra", docker_failed: "infra", checkout_failed: "infra", cleanup_failed: "infra",
+  };
+  assert.deepEqual(Object.keys(expected).sort(), Object.keys(EVALUATE_CODES).sort());
+  for (const [c, cls] of Object.entries(expected)) assert.equal(classifyEvaluate(c as EvaluateCode), cls, c);
+  assert.equal(new EvaluateFailure("checkout_changed", "x").class, "policy");
+});
