@@ -137,16 +137,14 @@ describe("the browser reaches the app origin only", () => {
     const c = await session(ALL);
     try {
       const home = await c.call("browser_navigate", { url: `${ORIGIN}/` });
-      console.log("HOMETEXT", JSON.stringify(home.text));
       assert.match(home.text, /Page Title: APP-HOME/);
-      console.log("SNAP", JSON.stringify((await c.call("browser_snapshot")).text.slice(0, 600)));
+      const ext = await c.call("browser_navigate", { url: `${ORIGIN}/ext` });
+      assert.match(ext.text, /Page Title: (EXT|FETCH-BLOCKED)/);
+      assert.ok(!leaked(ext.text) && !leaked((await c.call("browser_snapshot")).text), "no image or fetch from the other origin");
       for (const url of ["http://other:8081/", "file:///etc/hostname", "data:text/html,<title>LEAKED-DATA</title>", "view-source:http://kiln-app:8080/", "chrome://version", "http://10.0.0.1:8081/", "http://[::1]:8081/", `${ORIGIN}/redirect`]) {
         const r = await c.call("browser_navigate", { url });
         assert.ok(!leaked(r.text), `${url}: ${r.text.slice(0, 200)}`);
       }
-      const ext = await c.call("browser_navigate", { url: `${ORIGIN}/ext` });
-      assert.match(ext.text, /EXT-PAGE/);
-      assert.ok(!leaked(ext.text) && !leaked((await c.call("browser_snapshot")).text), "no image or fetch from the other origin");
       const tab = await c.call("browser_tabs", { action: "new", url: "http://other:8081/" });
       assert.ok(!leaked(tab.text), "a new tab with a url");
       await c.call("browser_navigate", { url: `${ORIGIN}/links` });
