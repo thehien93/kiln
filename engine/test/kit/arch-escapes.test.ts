@@ -108,3 +108,12 @@ test("F1: what recover mode drops still reaches a reader: a quote, `/*`, a backt
     assert.ok(analyzeSource("a.jsx", `const a = <i>"</i>; m[${spelled}](); <i>'</i>`).unchecked.length > 0, spelled);
   }
 });
+
+test("F1: a loader name directly before or after a string is code, on either side (quotes of a key paired with other quotes)", () => {
+  for (const name of LOADER_STRINGS) {
+    assert.ok(analyzeSource("a.jsx", `a[ ${name}"x"]`).unchecked.length > 0, `${name} before a string`);
+    assert.ok(analyzeSource("a.jsx", `a["x" ${name}]`).unchecked.length > 0, `${name} after a string`);
+    assert.ok(analyzeSource("a.jsx", `a[\`x\` ${name}]`).unchecked.length > 0, `${name} after a template`);
+  }
+  assert.deepEqual(analyzeSource("a.jsx", 'const binding = "x"; <input binding="y" />; const Function2 = `a`;').unchecked, [], "a name with a string only after an operator is a plain use");
+});

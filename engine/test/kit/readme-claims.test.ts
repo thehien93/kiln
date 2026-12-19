@@ -60,3 +60,14 @@ rows("PHP: names are case-insensitive for forbid, the forms of the PHP paragraph
   ["<?php\n$x = <<<EOT\na\nEOT;", "unchecked"], ["<?php\n`ls`;", "unchecked"], ["<?php\n$f(1); call_user_func('a'); class_alias('A', 'B'); $c = 'X'; new $c;", "clean"],
   ["<?php\nrequire $x;", "unchecked"], ["<?php\n// see \\App\\Infrastructure\\Db\n", "edge:App\\Infrastructure\\Db"], ["<?php\n$s = 'App\\\\Infrastructure\\\\Db';", "edge:App\\Infrastructure\\Db"],
 ]);
+
+rows("JSX-capable files: prose that makes the file unchecked (named in the README), and prose that does not", "a.tsx", [
+  ["// (the constructor) is called first\nexport const a = 1;", "unchecked"], ["/** Calls eval-free parser. */\nexport const a = 1;", "unchecked"], ['throw new Error("module not found; require() failed");', "unchecked"],
+  ["/* the Function(...) form is banned */", "unchecked"], ["const re = /require\\(['\"](.+)['\"]\\)/g;", "unchecked"], ['const s = "eval"; // the word eval', "unchecked"],
+  ["// the constructor. then more\nexport const a = 1;", "unchecked"], ["// the constructor, then more\nexport const a = 1;", "clean"], ["// this will require a restart\nexport const a = 1;", "clean"], ['const msg = "this will require a restart";', "clean"],
+  ["// TODO: replace require with import\nexport const a = 1;", "clean"], ["export function f(o: object) { return o.constructor === Object; }", "clean"],
+]);
+rows("outside JSX-capable files the same prose is fine, except a string that names a loader", "a.ts", [
+  ["// (the constructor) is called first\nexport const a = 1;", "clean"], ["/** Calls eval-free parser. */\nexport const a = 1;", "clean"], ["/* the Function(...) form is banned */", "clean"],
+  ['const s = "eval";', "unchecked"],
+]);
