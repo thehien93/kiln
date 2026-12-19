@@ -10,9 +10,20 @@ import type { Pair } from "./diff-paths.ts";
  *
  * Each section must also have a shape git prints (`SHAPES` below): header lines at most once and in git's order, ending
  * in hunks, a `Binary files` line, or a header-only form git really prints. A section cut after any other line is refused.
- * Cut points that look complete cannot be seen, and the caller must make sure `git diff` exited 0 and its output was not
- * cut: after `new mode` (a mode change), after the index line of a new or deleted file (an empty file), between two
- * hunks, before a `\ No newline` marker whose hunk counts are met, between two sections, and the empty diff.
+ *
+ * Cut points that look complete cannot be seen. They are derived from `SHAPES`, not listed by hand: every proper prefix of
+ * a shape that is itself a shape (and, for a rename or copy, still holds its from/to lines, or the header names two files
+ * and the section is refused). `UNSEEN_CUTS` lists them and a test computes them from `SHAPES` and compares. They are:
+ * after `new mode` (a mode change), after `similarity index 100%`, `rename|copy from`, `rename|copy to` with or without a
+ * mode change in front (a pure rename or copy, while git printed an index line and hunks of a file whose lines were only
+ * reordered), after the index line of a new or deleted file (an empty file, while a `Binary files` line or hunks followed),
+ * and, outside the headers, between two hunks, before a `\ No newline` marker whose hunk counts are met, between two
+ * sections, and the empty diff.
+ *
+ * So the caller must make sure `git diff` exited 0 and its output was not cut. As a second check at no risk, each
+ * section reports `added`, `removed` and `binary`: they are the columns of `git diff --numstat` (same options, same order,
+ * one row per file, so a type change, which is a deleted and a new section of the same name, is one row; a binary file is `-` `-`; for a section without `contentChanged` a `-` `-` row also matches 0 and 0, since a mode change of a binary file has no `Binary files` line). A cut that drops hunks, a binary line or whole sections changes them.
+ * The only cut this does not show is the one before a `\ No newline` marker, which no numstat column counts.
  *
  * The paths of one section must agree: the `diff --git` names with `---`, `+++`, `rename`, `copy` and `Binary files`.
  * What it cannot see (L20): hunk lines are code, the text after the closing `@@` is git's function-context
@@ -29,25 +40,27 @@ const HEADERS: readonly { token: string; re: RegExp }[] = [
 ];
 /**
  * The shapes of one section, as the sequence of its lines (`diff --git` and the hunk lines left out). Derived from real
- * `git diff` output in `diff-lines-shapes.test.ts` (mode change, with and without content; rename and copy, with and
- * without edits and mode change; empty file added or deleted; symlink, submodule, binary; names git quotes). Each
- * line appears at most once and in this order, so a header that git prints twice or out of order is refused.
+ * `git diff` output in `diff-lines-shapes.test.ts` (mode change, with and without content; rename and copy, pure, with
+ * edits, with reordered lines, with mode change; empty file added or deleted; symlink, submodule, binary; names git
+ * quotes). Each line appears at most once and in this order, so a header that git prints twice or out of order is refused.
  *
  *   header only:  oldmode newmode | [oldmode newmode] sim100 from to | filemode idx
- *   with content: [oldmode newmode [sim from to] | filemode | sim from to] idx ( --- +++ hunk+ | Binary files )
+ *   with content: [oldmode newmode] [sim|sim100 from to] idx ( --- +++ hunk+ | Binary files )  or  filemode idx ( ... )
  *
  * `filemode` is `new file mode` or `deleted file mode`: every shape treats them alike, and a section with both has two
- * `filemode` tokens, which no shape has.
- *
- * `sim100` is the similarity of a pure rename or copy; a rename or copy that changed content has a lower similarity and
- * the index line. Anything else, including a section cut after any line, is refused.
+ * `filemode` tokens, which no shape has. `sim100` is a similarity of 100%: git prints it for a pure rename or copy, and
+ * also with an index line and hunks when the file only had lines reordered.
  */
-const SHAPES: readonly RegExp[] = [
-  /^oldmode newmode$/,
-  /^(?:oldmode newmode )?sim100 from to$/,
-  /^filemode idx$/,
-  /^(?:(?:oldmode newmode )?(?:sim(?:100)? from to )?|filemode )idx (?:--- \+\+\+ hunk|bin)$/,
-];
+const MODE = ["oldmode", "newmode"];
+const move = (sim: string): string[] => [sim, "from", "to"];
+const CONTENT_TAILS = [["idx", "---", "+++", "hunk"], ["idx", "bin"]];
+const CONTENT_FRONTS = [[], MODE, ["filemode"], move("sim"), move("sim100"), [...MODE, ...move("sim")], [...MODE, ...move("sim100")]];
+export const SHAPES: ReadonlySet<string> = new Set([
+  MODE, move("sim100"), [...MODE, ...move("sim100")], ["filemode", "idx"],
+  ...CONTENT_FRONTS.flatMap((front) => CONTENT_TAILS.map((tail) => [...front, ...tail])),
+].map((tokens) => tokens.join(" ")));
+/** The header-only prefixes of a shape that look like a whole section when the diff is cut there (derived and checked in `diff-lines-shapes.test.ts`). */
+export const UNSEEN_CUTS: readonly string[] = ["oldmode newmode", "sim100 from to", "oldmode newmode sim100 from to", "filemode idx"];
 // `[^\n]`, not `.`: a line never holds \n (the diff is split on it), and `.` would skip \r, U+2028 and U+2029. The text after `@@` may hold U+2028/9 but not \r.
 const RENAME = /^(rename|copy) (from|to) ([^\n]+)$/;
 const BINARY = /^Binary files ([^\n]+) differ$/;
@@ -58,10 +71,17 @@ export type DiffSection = {
   /** The name after the change, on one line: quoted when it holds control or line-separating characters or bytes that are not valid UTF-8. */
   file: string;
   text: string;
+  /** Changed lines, the columns of `git diff --numstat` for this file: `+` lines and `-` lines of its hunks. */
+  added: number;
+  removed: number;
+  /** A `Binary files` line (`-` `-` in numstat). */
+  binary: boolean;
+  /** The section has an `index` line: content differs. A section without one (mode change, pure rename or copy) cannot say whether the file is binary, and numstat prints `-` `-` for a binary file there. */
+  contentChanged: boolean;
 };
 type Phase = "start" | "ext" | "new" | "body" | "done";
 type Move = { kind: "rename" | "copy"; from: string | null; to: string | null };
-type State = { phase: Phase; tokens: string[]; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; sections: DiffSection[]; from: number };
+type State = { phase: Phase; tokens: string[]; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; added: number; removed: number; sections: DiffSection[]; from: number };
 
 /** Drop the readings of `diff --git` that a later line contradicts. An empty list is refused when the section closes. */
 const keep = (s: State, f: (p: Pair) => boolean): void => {
@@ -109,6 +129,8 @@ function startSection(s: State, line: string, i: number, lines: readonly string[
   s.cands = splitPair(line.slice("diff --git ".length));
   s.move = null;
   s.tokens = [];
+  s.added = 0;
+  s.removed = 0;
   s.phase = "ext";
   s.from = i;
   return s.cands.length === 0 ? "diff --git does not name a/<path> and b/<path>" : undefined;
@@ -121,13 +143,13 @@ function startSection(s: State, line: string, i: number, lines: readonly string[
  */
 function closeSection(s: State, lines: readonly string[], end: number): string | undefined {
   const shape = s.tokens.join(" ");
-  if (!SHAPES.some((r) => r.test(shape))) return `this section is not a shape git prints (its lines, in order: ${shape === "" ? "none" : shape})`;
+  if (!SHAPES.has(shape)) return `this section is not a shape git prints (its lines, in order: ${shape === "" ? "none" : shape})`;
   const m = s.move;
   const same = s.cands.filter((c) => (m === null ? c.a === c.b : c.a === m.from && c.b === m.to));
   if (same.length === 0) return "the paths of this section do not agree: diff --git, ---, +++, rename, copy and Binary files must name the same files, and different names need rename or copy lines";
   // At most one reading is left: the readings differ in where the first name ends, so their `a` names differ
   // in length, and a section needs `a` equal to one fixed name (b, or the rename/copy source).
-  s.sections.push({ file: same[0]!.label, text: `${lines.slice(s.from, end).join("\n")}\n` });
+  s.sections.push({ file: same[0]!.label, text: `${lines.slice(s.from, end).join("\n")}\n`, added: s.added, removed: s.removed, binary: s.tokens.includes("bin"), contentChanged: s.tokens.includes("idx") });
   return undefined;
 }
 
@@ -159,6 +181,8 @@ function hunkLine(s: State, line: string): "taken" | "ended" | string {
   if (c === " " || c === "-" || c === "+") {
     if (c !== "+") h.old--;
     if (c !== "-") h.new--;
+    if (c === "+") s.added++;
+    if (c === "-") s.removed++;
     s.lastHunk = true;
     return "taken";
   }
@@ -188,7 +212,7 @@ export function parseDiff(diff: string): { problem: string; sections?: undefined
   if (diff === "") return { sections: [] };
   const lines = diff.split("\n");
   if (lines.pop() !== "") return { problem: "does not end with a newline" };
-  const s: State = { phase: "start", tokens: [], cands: [], move: null, hunk: null, lastHunk: false, sections: [], from: 0 };
+  const s: State = { phase: "start", tokens: [], cands: [], move: null, hunk: null, lastHunk: false, added: 0, removed: 0, sections: [], from: 0 };
   for (const [i, line] of lines.entries()) {
     if (s.hunk !== null) {
       const r = hunkLine(s, line);

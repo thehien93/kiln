@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { diffProblem, parseDiff } from "./diff-lines.ts";
+import { diffProblem, parseDiff, SHAPES, UNSEEN_CUTS } from "./diff-lines.ts";
 
 // The shapes of a diff section, from real `git diff` output (L82): every kind git prints is accepted, and a diff cut
 // after every line is refused except at the cut points that look complete (listed in the last tests, L77, L85).
@@ -12,7 +12,7 @@ const ID = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit
 type Git = (...a: string[]) => string;
 type Kind = { name: string; setup: (d: string, g: Git) => void; change: (d: string, g: Git) => void; flags?: string[]; files: string[] };
 
-function realDiff(k: Kind): string {
+function realDiff(k: Kind): { diff: string; numstat: string } {
   const dir = mkdtempSync(join(tmpdir(), "kiln-shape-"));
   try {
     const g: Git = (...a) => execFileSync("git", [...ID, ...a], { cwd: dir, encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: dir }, stdio: ["ignore", "pipe", "ignore"] });
@@ -23,7 +23,8 @@ function realDiff(k: Kind): string {
     k.change(dir, g);
     g("add", "-A");
     g("commit", "-q", "-m", "SECRET commit message");
-    return g("diff", ...(k.flags ?? ["--full-index"]), "HEAD~1", "HEAD");
+    const flags = k.flags ?? ["--full-index"];
+    return { diff: g("diff", ...flags, "HEAD~1", "HEAD"), numstat: g("diff", "--numstat", ...flags.filter((f) => f !== "--full-index"), "HEAD~1", "HEAD") };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -41,6 +42,7 @@ const nested = (d: string, msg: string): void => {
   g("add", "-A");
   g("commit", "-q", "-m", msg);
 };
+const reorder = (n: number): string => lines(30).replace("line 5\nline 6\n", "line 6\nline 5\n");
 const MOVE = ["-M", "--full-index"];
 const COPY = ["-C", "--find-copies-harder", "--full-index"];
 
@@ -51,6 +53,10 @@ const KINDS: Kind[] = [
   { name: "rename with edits", setup: (d) => w(d, "a", lines(20)), change: (d) => { mv(d, "a", "b"); w(d, "b", lines(21)); }, flags: MOVE, files: ["b"] },
   { name: "rename with mode change", setup: (d) => w(d, "a", lines(20)), change: (d) => { mv(d, "a", "b"); chmodSync(join(d, "b"), 0o755); }, flags: MOVE, files: ["b"] },
   { name: "rename with mode change and edits", setup: (d) => w(d, "a", lines(20)), change: (d) => { mv(d, "a", "b"); chmodSync(join(d, "b"), 0o755); w(d, "b", lines(21)); }, flags: MOVE, files: ["b"] },
+  { name: "rename with reordered lines (100% similar, with index and hunks)", setup: (d) => w(d, "a", lines(30)), change: (d) => { mv(d, "a", "b"); w(d, "b", reorder(30)); }, flags: MOVE, files: ["b"] },
+  { name: "rename with reordered lines and mode change", setup: (d) => w(d, "a", lines(30)), change: (d) => { mv(d, "a", "b"); w(d, "b", reorder(30)); chmodSync(join(d, "b"), 0o755); }, flags: MOVE, files: ["b"] },
+  { name: "copy with reordered lines (100% similar, with index and hunks)", setup: (d) => w(d, "a", lines(30)), change: (d) => { w(d, "b", reorder(30)); }, flags: COPY, files: ["b"] },
+  { name: "copy with reordered lines and mode change", setup: (d) => w(d, "a", lines(30)), change: (d) => { w(d, "b", reorder(30)); chmodSync(join(d, "b"), 0o755); }, flags: COPY, files: ["b"] },
   { name: "pure copy", setup: (d) => w(d, "a", lines(20)), change: (d) => copyFileSync(join(d, "a"), join(d, "b")), flags: COPY, files: ["b"] },
   { name: "copy with edits", setup: (d) => w(d, "a", lines(20)), change: (d) => { copyFileSync(join(d, "a"), join(d, "b")); w(d, "b", lines(21)); }, flags: COPY, files: ["b"] },
   { name: "empty file added", setup: (d) => w(d, "k", "k"), change: (d) => w(d, "e", ""), files: ["e"] },
@@ -80,13 +86,21 @@ const KINDS: Kind[] = [
   { name: "several files in one diff", setup: (d) => { w(d, "a", lines(10)); w(d, "b", lines(10)); }, change: (d) => { w(d, "a", lines(11)); unlinkSync(join(d, "b")); w(d, "c", "c\n"); chmodSync(join(d, "a"), 0o755); }, files: ["a", "b", "c"] },
 ];
 
-const REAL = new Map<string, string>(KINDS.map((k) => [k.name, realDiff(k)]));
+const DONE = KINDS.map((k) => [k.name, realDiff(k)] as const);
+const REAL = new Map<string, string>(DONE.map(([n, r]) => [n, r.diff]));
+const NUMSTAT = new Map<string, string>(DONE.map(([n, r]) => [n, r.numstat]));
 
 test("the corpus holds the shapes it claims: a rename or copy that carries Binary files, a type change, a submodule", () => {
   assert.match(REAL.get("binary rename with edits")!, /^similarity index \d+%\nrename from b\nrename to c\nindex .*\nBinary files a\/b and b\/c differ\n/m);
   assert.match(REAL.get("binary copy with edits")!, /^copy from b\ncopy to c\nindex .*\nBinary files a\/b and b\/c differ\n/m);
   assert.match(REAL.get("submodule changed")!, /^-Subproject commit [0-9a-f]{40}\n\+Subproject commit [0-9a-f]{40}\n/m);
   assert.match(REAL.get("file to symlink (type change)")!, /deleted file mode 100644[\s\S]*new file mode 120000/);
+  for (const n of ["rename with reordered lines (100% similar, with index and hunks)", "copy with reordered lines (100% similar, with index and hunks)"]) {
+    assert.match(REAL.get(n)!, /^similarity index 100%\n(?:rename|copy) from a\n(?:rename|copy) to b\nindex .*\n--- a\/a\n\+\+\+ b\/b\n@@/m, n);
+  }
+  for (const n of ["rename with reordered lines and mode change", "copy with reordered lines and mode change"]) {
+    assert.match(REAL.get(n)!, /^old mode 100644\nnew mode 100755\nsimilarity index 100%\n(?:rename|copy) from a\n(?:rename|copy) to b\nindex /m, n);
+  }
   assert.match(REAL.get("mode change only")!, /^old mode 100644\nnew mode 100755\n$/m);
 });
 
@@ -99,43 +113,75 @@ test("every kind of real git diff section is accepted, with its file name", () =
   }
 });
 
-// The cut points that look complete, computed from the real lines and not from the parser: before the next `diff --git`,
-// before the next `@@` after a hunk, before a `\ No newline` marker once the hunk counts are met, after `new mode`
-// (a mode change is a complete section on its own, unless the header names two different files) and after the index line of a `new file mode` or `deleted file mode`
-// header (an empty file added or deleted is a complete section on its own). Everything else is refused.
-function looksComplete(all: readonly string[], k: number): boolean {
-  if (k === all.length || all[k]!.startsWith("diff --git ")) return true;
-  const prev = all[k - 1]!;
+// The cut points that look complete are derived, not listed: a cut is invisible when the section so far is itself a
+// shape in `SHAPES` (and, when the whole section is a rename or copy, still holds its from/to lines: otherwise the
+// header names two files and the section is refused), or when it falls between two sections, between two hunks, or
+// before a `\ No newline` marker whose hunk counts are met. The tokens of the prefix are read from the real lines here.
+const TOKENS: [RegExp, string][] = [
+  [/^index /, "idx"], [/^old mode /, "oldmode"], [/^new mode /, "newmode"], [/^(?:new|deleted) file mode /, "filemode"], [/^similarity index 100%$/, "sim100"],
+  [/^similarity index /, "sim"], [/^(?:rename|copy) from /, "from"], [/^(?:rename|copy) to /, "to"], [/^--- /, "---"], [/^\+\+\+ /, "+++"], [/^@@/, "hunk"], [/^Binary files /, "bin"],
+];
+const tokensOf = (section: readonly string[]): string[] => {
+  const out: string[] = [];
+  for (const l of section.slice(1)) {
+    const t = TOKENS.find(([re]) => re.test(l));
+    if (t === undefined) break; // a hunk body line
+    if (t[1] !== "hunk" || !out.includes("hunk")) out.push(t[1]);
+    if (t[1] === "hunk") break;
+  }
+  return out;
+};
+function looksComplete(all: readonly string[], k: number): string | null {
+  if (k === all.length || all[k]!.startsWith("diff --git ")) return "section boundary";
   const start = all.slice(0, k).map((l, i) => (l.startsWith("diff --git ") ? i : -1)).filter((i) => i >= 0).pop()!;
   const end = all.findIndex((l, i) => i > start && l.startsWith("diff --git "));
-  const renames = all.slice(start, end < 0 ? all.length : end).some((l) => /^(rename|copy) from /.test(l)); // the names of the header differ: not a mode change
-  if (prev.startsWith("new mode ") && !renames) return true;
-  if (prev.startsWith("index ") && /^(new|deleted) file mode /.test(all[k - 2]!)) return true;
-  let open = 0;
-  let inBody = false;
-  for (const l of all.slice(0, k)) {
-    const h = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
-    if (h !== null) { open = Number(h[1] ?? 1) + Number(h[2] ?? 1); inBody = true; } // the sum reaches 0 only when both sides are met: see below
-    else if (inBody && /^[ +-]/.test(l)) open -= l[0] === " " ? 2 : 1;
+  const whole = all.slice(start, end < 0 ? all.length : end);
+  const prefix = all.slice(start, k);
+  if (!prefix.some((l) => l.startsWith("@@"))) {
+    const t = tokensOf(prefix);
+    const wholeMoves = tokensOf(whole).includes("from");
+    return SHAPES.has(t.join(" ")) && (!wholeMoves || t.includes("from")) ? t.join(" ") : null;
   }
-  const bodyPrev = inBody && /^[ +-]/.test(prev) && !/^(\+\+\+|---) /.test(prev);
-  const next = all[k]!;
-  if (next.startsWith("@@")) return bodyPrev && open === 0;
-  return next === "\\ No newline at end of file" && bodyPrev && open === 0;
+  let open = 0;
+  for (const l of prefix) {
+    const h = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
+    if (h !== null) open = Number(h[1] ?? 1) + Number(h[2] ?? 1);
+    else if (/^[ +-]/.test(l)) open -= l[0] === " " ? 2 : 1;
+  }
+  const prev = all[k - 1]!;
+  const bodyPrev = /^[ +-]/.test(prev) && !/^(\+\+\+|---) /.test(prev);
+  if (all[k]!.startsWith("@@")) return bodyPrev && open === 0 ? "between hunks" : null;
+  return all[k] === "\\ No newline at end of file" && bodyPrev && open === 0 ? "before the no-newline marker" : null;
 }
 
-test("a real diff cut after every line is refused, except at the cut points that look complete", () => {
+test("a real diff cut after every line is refused, except at the cut points derived from SHAPES", () => {
   let refusedCuts = 0;
+  const seen = new Set<string>();
   for (const [name, d] of REAL) {
     const all = d.split("\n").slice(0, -1);
     for (let k = 1; k <= all.length; k++) {
       const cut = all.slice(0, k).join("\n") + "\n";
       const problem = diffProblem(cut);
-      if (looksComplete(all, k)) assert.equal(problem, undefined, `${name} cut after line ${k} (${all[k - 1]}) looks complete`);
+      const why = looksComplete(all, k);
+      if (why !== null) { assert.equal(problem, undefined, `${name} cut after line ${k} (${all[k - 1]}) looks complete (${why})`); seen.add(why); }
       else { assert.notEqual(problem, undefined, `${name} cut after line ${k} (${all[k - 1]}) must be refused`); refusedCuts++; }
     }
   }
   assert.ok(refusedCuts > 200, `only ${refusedCuts} cut points were refused: the corpus is too small`);
+  for (const c of UNSEEN_CUTS) assert.ok(seen.has(c), `the documented cut point "${c}" never occurs in the corpus`);
+});
+
+test("the documented cut points are exactly the proper prefixes of a shape that are shapes themselves", () => {
+  const derived = new Set<string>();
+  for (const shape of SHAPES) {
+    const t = shape.split(" ");
+    for (let n = 1; n < t.length; n++) {
+      const prefix = t.slice(0, n).join(" ");
+      // a prefix of a rename or copy without its from/to lines names two different files in the header: refused
+      if (SHAPES.has(prefix) && (!t.includes("from") || t.slice(0, n).includes("from"))) derived.add(prefix);
+    }
+  }
+  assert.deepEqual([...derived].sort(), [...UNSEEN_CUTS].sort());
 });
 
 test("the cut points that look complete, named: between sections, between hunks, before the no-newline marker, and the empty diff", () => {
@@ -151,6 +197,14 @@ test("the cut points that look complete, named: between sections, between hunks,
   assert.equal(diffProblem(mode.slice(0, mode.indexOf("index "))), undefined, "a cut after `new mode` looks like a mode change");
   const empty = REAL.get("file added")!;
   assert.equal(diffProblem(empty.slice(0, empty.indexOf("--- "))), undefined, "a cut after the index line of a new file looks like an empty file");
+  const reordered = REAL.get("rename with reordered lines (100% similar, with index and hunks)")!;
+  assert.deepEqual(parseDiff(reordered.slice(0, reordered.indexOf("\nindex ") + 1)).sections?.map((x) => [x.file, x.added, x.removed]), [["b", 0, 0]], "a cut after `rename to` of a reordered rename reads as a pure rename");
+  const reorderedMode = REAL.get("rename with reordered lines and mode change")!;
+  assert.equal(diffProblem(reorderedMode.slice(0, reorderedMode.indexOf("\nindex ") + 1)), undefined, "the same with a mode change in front");
+  const copy = REAL.get("copy with reordered lines (100% similar, with index and hunks)")!;
+  assert.equal(diffProblem(copy.slice(0, copy.indexOf("\nindex ") + 1)), undefined, "and for a copy");
+  const binNew = REAL.get("binary added")!;
+  assert.equal(diffProblem(binNew.slice(0, binNew.indexOf("Binary files"))), undefined, "a cut before the Binary files line of a new file looks like an empty file");
   assert.deepEqual(parseDiff("").sections, [], "an empty diff has no sections");
 });
 
@@ -218,4 +272,46 @@ test("a section git never prints is refused: repeated, out of order, missing or 
     assert.notEqual(diffProblem(j("diff --git a/z b/z", IDX, "--- a/z", "+++ b/z", "@@ -1 +1 @@", "-a", "+b") + d), undefined, `${why}, as the last section`);
   }
   assert.match(diffProblem(j(D, IDX, IDX, ...T)) ?? "", /not a shape git prints.*idx idx/);
+});
+
+// numstat has one row per file: a type change (file to symlink) is two sections (deleted, new) and one row, so
+// consecutive sections of the same name are added together, and a binary side is `-`.
+type Sec = { file: string; added: number; removed: number; binary: boolean; contentChanged: boolean };
+const columns = (sections: readonly Sec[]): string[][] => {
+  const rows: Sec[] = [];
+  for (const x of sections) {
+    const last = rows[rows.length - 1];
+    if (last !== undefined && last.file === x.file) rows[rows.length - 1] = { file: x.file, added: last.added + x.added, removed: last.removed + x.removed, binary: last.binary || x.binary, contentChanged: last.contentChanged || x.contentChanged };
+    else rows.push(x);
+  }
+  // a mode change of a binary file has no `Binary files` line, and numstat prints `-` for it: both readings match there
+  return rows.map((x) => (x.binary ? ["-\t-"] : !x.contentChanged && x.added === 0 && x.removed === 0 ? ["0\t0", "-\t-"] : [`${x.added}\t${x.removed}`]));
+};
+
+test("second check: the added, removed and binary columns of each section are those of git diff --numstat, row by row", () => {
+  for (const [name, d] of REAL) {
+    const rows = NUMSTAT.get(name)!.split("\n").filter((l) => l !== "").map((l) => l.split("\t").slice(0, 2).join("\t"));
+    const cols = columns(parseDiff(d).sections!);
+    assert.equal(cols.length, rows.length, name);
+    cols.forEach((accept, i) => assert.ok(accept.includes(rows[i]!), `${name} row ${i}: numstat ${rows[i]}, section ${accept}`));
+  }
+});
+
+test("second check: every cut that drops lines, a binary line or a section changes the numstat columns, except the no-newline marker", () => {
+  let showing = 0;
+  for (const [name, d] of REAL) {
+    const all = d.split("\n").slice(0, -1);
+    const full = parseDiff(d).sections!.map((x) => [x.added, x.removed, x.binary, x.contentChanged].join());
+    for (let k = 1; k < all.length; k++) {
+      if (looksComplete(all, k) === null) continue;
+      const cut = parseDiff(all.slice(0, k).join("\n") + "\n").sections!.map((x) => [x.added, x.removed, x.binary, x.contentChanged].join());
+      const markerOnly = all.slice(k).every((l) => l === "\\ No newline at end of file" || l === "") ;
+      if (markerOnly) assert.deepEqual(cut, full, `${name} cut before a trailing marker keeps every column`);
+      else if (all.slice(k).some((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l)) || all.slice(k).some((l) => l.startsWith("diff --git ") || l.startsWith("Binary files "))) {
+        assert.notDeepEqual(cut, full, `${name} cut after line ${k} must change a numstat column or the number of rows`);
+        showing++;
+      }
+    }
+  }
+  assert.ok(showing > 20, `only ${showing} cuts were compared`);
 });
