@@ -28,6 +28,13 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     assert.equal(p.length, 1);
     assert.match(p[0]!, /matches a guardrail glob/);
   });
+  test("a problem under a nested node_modules names the fix; the same problem elsewhere does not", () => {
+    const hint = /add it to workspace\.dependency_paths/;
+    assert.match(judgeListing(listed([e("packages/a/node_modules/x", "l")]), plan())[0]!, hint);
+    assert.match(judgeListing(listed([e("packages/a/node_modules/x/tsconfig.json")]), plan())[0]!, hint);
+    assert.doesNotMatch(judgeListing(listed([e("packages/a/lib/x", "l")]), plan())[0]!, hint);
+    assert.doesNotMatch(judgeListing(listed([e("src/tsconfig.json")]), plan())[0]!, hint);
+  });
   test("rule extra-guarded-file: also a manifest that the graded version does not have, and a guarded file inside writable_paths", () => {
     assert.equal(judgeListing(listed([e("packages/a/package.json")]), plan()).length, 1);
     assert.equal(judgeListing(listed([e("test-results/tsconfig.json")]), plan()).length, 1);
@@ -90,9 +97,14 @@ describe("parseIntegrityOutput: anything it does not recognise throws", () => {
     assert.deepEqual(r.entries.map((x) => x.path), ["é/ü.txt", undefined]);
     assert.equal(parseIntegrityOutput(Buffer.from(ok)).flagged[0]!.reason, "mode");
   });
+  test("each of the four types is read", () => {
+    for (const t of ["f", "d", "l", "o"]) assert.equal(parseIntegrityOutput(Buffer.from(`E ${b64("a")} ${t} 644 1 3\nEND 1\n`)).entries[0]!.type, t);
+  });
+  // The base64 pattern allows `=` only at the end, but a pattern that let `=` appear anywhere would change nothing: the
+  // round trip (decode, encode, compare) refuses every such text first. An equivalent mutant, so no test can tell the two apart.
   const bad: Array<[string, string]> = [
     ["no END", `E ${b64("a")} f 644 1 3\n`], ["END count differs", `E ${b64("a")} f 644 1 3\nEND 2\n`], ["no trailing newline", "END 0"],
-    ["unknown record", `Z ${b64("a")} f\nEND 0\n`], ["unknown type", `E ${b64("a")} s 644 1 3\nEND 1\n`], ["bad mode", `E ${b64("a")} f 9 1 3\nEND 1\n`],
+    ["unknown record", `Z ${b64("a")} f\nEND 0\n`], ["unknown type", `E ${b64("a")} s 644 1 3\nEND 1\n`], ["unknown type x", `E ${b64("a")} x 644 1 3\nEND 1\n`], ["two-letter type", `E ${b64("a")} fd 644 1 3\nEND 1\n`], ["bad mode", `E ${b64("a")} f 9 1 3\nEND 1\n`],
     ["path not base64", "E a/b f 644 1 3\nEND 1\n"], ["record after END", `END 0\nE ${b64("a")} f 644 1 3\n`], ["two END", "END 0\nEND 0\n"], ["extra field", `E ${b64("a")} f 644 1 3 x\nEND 1\n`],
     ["bad reason", `X ${b64("a")} Bad Reason\nEND 0\n`], ["empty output", ""],
   ];

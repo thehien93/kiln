@@ -42,6 +42,7 @@ test("bad arguments are refused before docker is called", async () => {
     ["dependency path that is a writable path", { writablePaths: ["x"], dependencyPaths: ["x"] }],
     ["id", { verifyId: "A B" }],
     ["timeout", { verifyTimeoutMs: 5 }],
+    ["timeout above a day", { installTimeoutMs: 24 * 60 * 60_000 + 1 }],
     ["limits", { limits: { memory: "0" } }],
   ];
   for (const [what, over] of cases) await assert.rejects(verifyHead(opts(over)), (e: unknown) => e instanceof Error && !(e instanceof VerifyInfraError), what);

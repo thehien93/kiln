@@ -32,6 +32,8 @@ export interface Listed {
 }
 
 const STRICT = new TextDecoder("utf-8", { fatal: true });
+// The pattern is a first filter; the round trip in decodePath is what makes the base64 strict (a `=` inside the text passes the pattern if it
+// were loosened, and the round trip still refuses it).
 const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function decodePath(text: string): string | undefined {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { VerifyInputError } from "./errors.ts";
 import type { MainResult } from "./docker-run.ts";
+import { describe as describeStage } from "./report.ts";
 import { PACKAGE_MANAGERS, guardMounts, interpretPrepare, rebuildArgv } from "./steps.ts";
 
 describe("rebuildArgv: the allowlist becomes arguments, so each entry must be a plain package name", () => {
@@ -37,5 +38,17 @@ describe("interpretPrepare: what the helper's end means for a tree that the head
     assert.throws(() => interpretPrepare(r({ exitCode: 4, logTail: "EIO" }), "a writable path"), /host I\/O error/);
     assert.throws(() => interpretPrepare(r({ exitCode: 1 }), "a writable path"), /failed \(exit 1\)/);
     assert.throws(() => interpretPrepare(r({ exitCode: 137 }), "a writable path"), /failed \(exit 137\)/);
+  });
+});
+
+describe("a frozen install that fails because of the pnpmfile checksum says so (advice only; the verdict is the exit code)", () => {
+  const fail = (logTail: string): MainResult => ({ exitCode: 1, timedOut: false, oomKilled: false, logTail });
+  test("ERR_PNPM_LOCKFILE_CONFIG_MISMATCH at install adds the reason; other logs and other stages do not", () => {
+    const d = describeStage("install", fail("ERR_PNPM_LOCKFILE_CONFIG_MISMATCH  Cannot proceed with the frozen installation. The current \"pnpmfileChecksum\" differs"));
+    assert.equal(d.outcome, "failed");
+    assert.match(d.reason, /install exited 1; the lockfile was made with a pnpmfile but the engine installs without one/);
+    assert.equal(describeStage("install", fail("ERR_PNPM_OUTDATED_LOCKFILE")).reason, "install exited 1");
+    assert.equal(describeStage("rebuild", fail("pnpmfileChecksum")).reason, "rebuild exited 1");
+    assert.equal(describeStage("install", { ...fail("pnpmfileChecksum"), exitCode: 0 }).outcome, "passed");
   });
 });
