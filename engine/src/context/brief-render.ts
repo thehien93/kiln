@@ -79,7 +79,7 @@ function role(p: Parts): string {
   ].join("\n");
 }
 
-function taskText(t: Task): string {
+export function taskText(t: Task): string {
   const list = (xs: readonly string[] | undefined): string => (xs ?? []).map((x) => `- ${x}`).join("\n");
   return [
     `task_id: ${t.task_id}`, `type: ${t.type}`, `title: ${t.title}`, "objective:", t.objective, "acceptance_criteria:", list(t.acceptance_criteria),
