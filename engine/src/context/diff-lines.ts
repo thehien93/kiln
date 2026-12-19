@@ -1,0 +1,170 @@
+import { binarySides, keyOf, pathToken, prefixed, splitPair } from "./diff-paths.ts";
+import type { Pair } from "./diff-paths.ts";
+
+/**
+ * An allow-list check of `git diff` text (spec 5.6: the evaluator gets a diff, never a commit message). Every
+ * line must be one git prints in a diff, in the order git prints it: `diff --git`, extended headers, `---`/`+++`,
+ * then `@@` hunks whose lines are counted against their header. Anything else, in front of, between or after the
+ * sections, is refused, so free text cannot ride along. The caller must NOT pass `--binary`: a `GIT binary patch`
+ * is refused, because its data lines cannot be checked. Plain `git diff` prints `Binary files ... differ`.
+ *
+ * The paths of one section must agree: the `diff --git` names with `---`, `+++`, `rename`, `copy` and `Binary files`.
+ * What it cannot see (L20): hunk lines are code, the text after the closing `@@` is git's function-context
+ * guess from the implementer's file, and a file name is whatever the implementer chose. All of them are data; the
+ * brief puts the diff in a fence and never reads them as instructions.
+ */
+const HEADERS: readonly RegExp[] = [
+  /^index [0-9a-f]{4,64}\.\.[0-9a-f]{4,64}(?: [0-7]{6})?$/,
+  /^(?:old|new) mode [0-7]{6}$/,
+  /^(?:deleted|new) file mode [0-7]{6}$/,
+  /^similarity index \d{1,3}%$/,
+];
+// `[^\n]`, not `.`: a line never holds \n (the diff is split on it), and `.` would skip \r, U+2028 and U+2029. The text after `@@` may hold U+2028/9 but not \r.
+const RENAME = /^(rename|copy) (from|to) ([^\n]+)$/;
+const BINARY = /^Binary files ([^\n]+) differ$/;
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: [^\r]*)?$/;
+const NO_NEWLINE = "\\ No newline at end of file";
+
+export type DiffSection = {
+  /** The name after the change, on one line: quoted when it holds control or line-separating characters or bytes that are not valid UTF-8. */
+  file: string;
+  text: string;
+};
+type Phase = "start" | "ext" | "new" | "body" | "done";
+type Move = { kind: "rename" | "copy"; from: string | null; to: string | null };
+type State = { phase: Phase; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; sections: DiffSection[]; from: number };
+
+/** Drop the readings of `diff --git` that a later line contradicts. An empty list is refused when the section closes. */
+const keep = (s: State, f: (p: Pair) => boolean): void => {
+  s.cands = s.cands.filter(f);
+};
+
+function moveLine(s: State, kind: string, side: string, token: string): string | undefined {
+  const bytes = pathToken(token);
+  if (bytes === undefined) return "rename or copy path is not a valid git path";
+  const m = s.move ?? { kind: kind as Move["kind"], from: null, to: null };
+  const slot = side === "from" ? "from" : "to";
+  if (m.kind !== kind || m[slot] !== null) return "repeated or mixed rename and copy lines";
+  s.move = { ...m, [slot]: keyOf(bytes) };
+  return undefined;
+}
+
+function extHeader(s: State, line: string): string | undefined {
+  if (HEADERS.some((r) => r.test(line))) return undefined;
+  const r = RENAME.exec(line);
+  if (r !== null) return moveLine(s, r[1]!, r[2]!, r[3]!);
+  const b = BINARY.exec(line);
+  if (b !== null) return binaryProblem(s, b[1]!);
+  return "not a git diff line";
+}
+
+function binaryProblem(s: State, rest: string): string | undefined {
+  const sides = binarySides(rest);
+  keep(s, (c) => sides.some((x) => (x.a === null || x.a === c.a) && (x.b === null || x.b === c.b)));
+  s.phase = "done";
+  return undefined;
+}
+
+function startSection(s: State, line: string, i: number, lines: readonly string[]): string | undefined {
+  if (s.phase === "new") return "a `---` line must be followed by `+++`";
+  if (s.phase !== "start") {
+    const p = closeSection(s, lines, i);
+    if (p !== undefined) return p;
+  }
+  s.cands = splitPair(line.slice("diff --git ".length));
+  s.move = null;
+  s.phase = "ext";
+  s.from = i;
+  return s.cands.length === 0 ? "diff --git does not name a/<path> and b/<path>" : undefined;
+}
+
+/**
+ * Git writes two different names in `diff --git` only for a rename or a copy, and those carry from/to lines. So a
+ * section without them has two equal names (the split is unique, by length), and a section with them takes its
+ * names from them and the header must say the same. Anything that still has no single reading is refused.
+ */
+function closeSection(s: State, lines: readonly string[], end: number): string | undefined {
+  const m = s.move;
+  const same = s.cands.filter((c) => (m === null ? c.a === c.b : c.a === m.from && c.b === m.to));
+  if (same.length === 0) return "the paths of this section do not agree: diff --git, ---, +++, rename, copy and Binary files must name the same files, and different names need rename or copy lines";
+  // At most one reading is left: the readings differ in where the first name ends, so their `a` names differ
+  // in length, and a section needs `a` equal to one fixed name (b, or the rename/copy source).
+  s.sections.push({ file: same[0]!.label, text: `${lines.slice(s.from, end).join("\n")}\n` });
+  return undefined;
+}
+
+function fileLine(s: State, line: string): string | undefined {
+  const token = line.slice(4).replace(/\t$/, "");
+  if (s.phase === "ext" && line.startsWith("--- ")) {
+    const a = prefixed(token, "a/");
+    if (a === undefined) return "`---` is not followed by a valid a/<path> or /dev/null";
+    if (a !== null) keep(s, (c) => c.a === keyOf(a));
+    s.phase = "new";
+    return undefined;
+  }
+  if (s.phase === "new" && line.startsWith("+++ ")) {
+    const b = prefixed(token, "b/");
+    if (b === undefined) return "`+++` is not followed by a valid b/<path> or /dev/null";
+    if (b !== null) keep(s, (c) => c.b === keyOf(b));
+    s.phase = "body";
+    return undefined;
+  }
+  return "not a git diff line";
+}
+
+function hunkLine(s: State, line: string): "taken" | "ended" | string {
+  const h = s.hunk!;
+  if (line === NO_NEWLINE && s.lastHunk) { s.lastHunk = false; return "taken"; }
+  const c = line[0];
+  if (c === " " || c === "-" || c === "+") {
+    if (c !== "+") h.old--;
+    if (c !== "-") h.new--;
+    s.lastHunk = true;
+    return "taken";
+  }
+  if (h.old !== 0 || h.new !== 0) return "hunk lines do not match the counts of its header";
+  s.hunk = null;
+  s.lastHunk = false;
+  return "ended";
+}
+
+function lineProblem(s: State, line: string, i: number, lines: readonly string[]): string | undefined {
+  if (line === "GIT binary patch") return "a binary patch (git diff --binary) is not supported: pass plain `git diff`, which prints `Binary files ... differ`";
+  if (line.startsWith("diff --git ")) return startSection(s, line, i, lines);
+  if (s.phase === "start") return "the diff must start with `diff --git`";
+  if (s.phase === "done") return "not a git diff line";
+  if (line.startsWith("--- ") || line.startsWith("+++ ")) return fileLine(s, line);
+  if (s.phase === "ext") return extHeader(s, line);
+  if (s.phase === "new") return "a `---` line must be followed by `+++`";
+  const h = HUNK.exec(line);
+  if (h === null) return "not a git diff line";
+  s.hunk = { old: Number(h[1] ?? 1), new: Number(h[2] ?? 1) };
+  return undefined;
+}
+
+/** The sections of a valid diff, or the reason the first offending line is not git diff text. */
+export function parseDiff(diff: string): { problem: string; sections?: undefined } | { problem?: undefined; sections: DiffSection[] } {
+  if (diff === "") return { sections: [] };
+  const lines = diff.split("\n");
+  if (lines.pop() !== "") return { problem: "does not end with a newline" };
+  const s: State = { phase: "start", cands: [], move: null, hunk: null, lastHunk: false, sections: [], from: 0 };
+  for (const [i, line] of lines.entries()) {
+    if (s.hunk !== null) {
+      const r = hunkLine(s, line);
+      if (r === "taken") continue;
+      if (r !== "ended") return { problem: `line ${i + 1}: ${r}` };
+    }
+    const p = lineProblem(s, line, i, lines);
+    if (p !== undefined) return { problem: `line ${i + 1}: ${p}` };
+  }
+  if (s.hunk !== null && (s.hunk.old !== 0 || s.hunk.new !== 0)) return { problem: "ends inside a hunk whose header counts are not met" };
+  if (s.phase === "new") return { problem: "ends after a `---` line" };
+  const closed = closeSection(s, lines, lines.length);
+  if (closed !== undefined) return { problem: closed };
+  return { sections: s.sections };
+}
+
+/** Reason the diff is not plain git diff text, or undefined when it is. */
+export function diffProblem(diff: string): string | undefined {
+  return parseDiff(diff).problem;
+}

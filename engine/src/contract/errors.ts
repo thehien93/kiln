@@ -19,6 +19,7 @@ export type ContractErrorCode =
   | "plan_invalid"
   | "handoff_invalid"
   | "verify_inconsistent"
+  | "verdict_inconsistent"
   | "secret_ref_invalid"
   | "limits_invalid";
 
