@@ -15,6 +15,11 @@ export type EvaluateClass = "policy" | "config" | "infra";
  * though `CONTRACT_ERROR_CLASS` calls `schema_invalid` and `verdict_inconsistent` policy (that map is for files a
  * person wrote, and for output the engine will not retry). Neither map is consulted for these.
  */
+/*
+ * Spec 4.2, EVALUATING rows: a verdict that fails the schema, a crash, a stall or a timeout is an infra failure (same
+ * state, infra+1), never a reject and never an accept. This differs from CONTRACT_ERROR_CLASS (contract/), which calls
+ * an invalid verdict "policy"; the coordinator decided the spec wins here, so `verdict_invalid` is infra.
+ */
 export const EVALUATE_CODES = {
   evaluator_same_as_implementer: "policy",
   evaluator_model_unknown: "config",

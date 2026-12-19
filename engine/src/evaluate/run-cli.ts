@@ -24,12 +24,8 @@ export type CliRequest = {
   clock?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(h: unknown): void };
 };
 
+type StopReason = "timed_out" | "stalled" | "output_too_large";
 export type CliOutput = { verdictText: string; costUsd?: number };
-
-const FINAL_CODES: Record<Exclude<Final["outcome"], "ok">, EvaluateCode> = {
-  budget: "budget_exceeded", rate_limited: "rate_limited", api_error: "api_error", output_invalid: "verdict_missing",
-  auth: "auth_failed", config_error: "model_config", context_exceeded: "context_exceeded",
-};
 
 const oneLine = (s: string): string => s.replace(/[^\x20-\x7e]+/g, " ").trim().slice(0, 200);
 
@@ -42,8 +38,8 @@ export async function runEvaluatorCli(exec: ExecFn, req: CliRequest): Promise<Cl
   const timers = req.clock ?? { setTimeout: (f: () => void, ms: number) => setTimeout(f, ms), clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout) };
   const maxStdout = req.maxStdoutBytes ?? MAX_STDOUT_BYTES;
   const handle = await exec({ argv: req.argv, env: req.env, stdin: req.stdin, cwd: req.cwd });
-  let stopped: EvaluateCode | undefined;
-  const stop = (code: EvaluateCode): void => {
+  let stopped: StopReason | undefined;
+  const stop = (code: StopReason): void => {
     stopped ??= code;
     handle.kill("SIGKILL");
   };
@@ -53,6 +49,7 @@ export async function runEvaluatorCli(exec: ExecFn, req: CliRequest): Promise<Cl
   const splitter = new LineSplitter(MAX_LINE_BYTES);
   let final: { final: Final; costUsd?: number } | undefined;
   let bytes = 0;
+  let crashed = false;
   const feed = (text: string): void => {
     let ev: unknown;
     try {
@@ -79,20 +76,42 @@ export async function runEvaluatorCli(exec: ExecFn, req: CliRequest): Promise<Cl
   try {
     await Promise.all([drain, sink]);
   } catch {
-    stop("cli_crashed");
+    crashed = true;
   }
   const exit = await handle.exit;
   timers.clearTimeout(whole);
   timers.clearTimeout(stall);
+  if (crashed && stopped === undefined) throw new EvaluateFailure("cli_crashed", "reading the CLI output failed");
   return result(final, stopped, exit);
 }
 
-function result(final: { final: Final; costUsd?: number } | undefined, stopped: EvaluateCode | undefined, exit: { code: number | null; signal: string | null; startError?: string }): CliOutput {
-  if (stopped !== undefined) throw new EvaluateFailure(stopped, `the evaluator run was stopped: ${stopped}`);
+/** One literal code per outcome, so errors.test.ts sees each of them raised. */
+function failed(outcome: Exclude<Final["outcome"], "ok">, m: string): EvaluateFailure {
+  switch (outcome) {
+    case "budget": return new EvaluateFailure("budget_exceeded", m);
+    case "rate_limited": return new EvaluateFailure("rate_limited", m);
+    case "api_error": return new EvaluateFailure("api_error", m);
+    case "output_invalid": return new EvaluateFailure("verdict_missing", m);
+    case "auth": return new EvaluateFailure("auth_failed", m);
+    case "config_error": return new EvaluateFailure("model_config", m);
+    case "context_exceeded": return new EvaluateFailure("context_exceeded", m);
+  }
+}
+
+function stoppedFailure(r: StopReason): EvaluateFailure {
+  switch (r) {
+    case "timed_out": return new EvaluateFailure("timed_out", "the evaluator run went over its time limit and was killed");
+    case "stalled": return new EvaluateFailure("stalled", "the evaluator run fell silent and was killed");
+    case "output_too_large": return new EvaluateFailure("output_too_large", "the evaluator wrote more than the output limit and was killed");
+  }
+}
+
+function result(final: { final: Final; costUsd?: number } | undefined, stopped: StopReason | undefined, exit: { code: number | null; signal: string | null; startError?: string }): CliOutput {
+  if (stopped !== undefined) throw stoppedFailure(stopped);
   if (exit.startError !== undefined) throw new EvaluateFailure("cli_not_started", `the CLI could not be started: ${oneLine(exit.startError)}`);
   if (final !== undefined) {
     const f = final.final;
-    if (f.outcome !== "ok") throw new EvaluateFailure(FINAL_CODES[f.outcome], `the CLI ended with ${f.outcome}: ${oneLine(f.message ?? "")}`);
+    if (f.outcome !== "ok") throw failed(f.outcome, `the CLI ended with ${f.outcome}: ${oneLine(f.message ?? "")}`);
     if (f.handoffText === undefined || f.handoffText.trim() === "") throw new EvaluateFailure("verdict_missing", "the final event has no structured output");
     return { verdictText: f.handoffText, ...(final.costUsd === undefined ? {} : { costUsd: final.costUsd }) };
   }

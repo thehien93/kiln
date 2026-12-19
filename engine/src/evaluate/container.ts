@@ -1,0 +1,92 @@
+import { spawn } from "node:child_process";
+import { createContainer, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
+import type { ContainerHandle, Slot } from "../workspace/index.ts";
+import { dockerEnv, docker } from "../workspace/docker-cli.ts";
+import { cloneWorkspace } from "../transfer/index.ts";
+import type { ExecExit, ExecFn } from "../adapters/agent/index.ts";
+import type { ProjectGit } from "../git/index.ts";
+import { TransferError } from "../transfer/index.ts";
+import { EVAL_CHECKOUT, EVAL_FILES, EVAL_HOME } from "./config.ts";
+import { EvaluateFailure } from "./errors.ts";
+
+const UID = 10001;
+/** The only env the evaluator container has. No token, no key, no proxy: the model key reaches the CLI through apiKeyHelper. */
+export const EVAL_ENV: Readonly<Record<string, string>> = {
+  PATH: "/usr/local/bin:/usr/bin:/bin", HOME: EVAL_HOME, LANG: "C.UTF-8", PLAYWRIGHT_BROWSERS_PATH: "/opt/pw-browsers", DISABLE_AUTOUPDATER: "1",
+};
+
+export type EvalBox = { container: ContainerHandle; volume: string; slot: Slot };
+
+const names = (slot: Slot): { container: string; volume: string } => ({ container: `kiln.${slot.key}.eval`, volume: `kiln.${slot.key}.eval-work` });
+
+/**
+ * The evaluator's own container (spec 7.4 container eval): its OWN volume, the mirror read-only, a tmpfs HOME and
+ * /tmp, the slot network. No mount of the runner's volume, `$KILN_HOME`, engine.git, the host HOME or the docker
+ * socket. Everything carries the slot labels, so `destroySlot` removes it on every path.
+ */
+export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: string; extraAlias?: string }): Promise<EvalBox> {
+  const n = names(slot);
+  try {
+    await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume]);
+    const container = await createContainer({
+      name: n.container, image: o.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,
+      ...(o.extraAlias === undefined ? {} : { networkAlias: o.extraAlias }),
+      user: `${UID}:${UID}`, workdir: EVAL_CHECKOUT, env: EVAL_ENV, command: ["sleep", "infinity"],
+      mounts: [{ type: "volume", source: n.volume, target: EVAL_CHECKOUT }, { type: "bind", source: o.mirrorPath, target: "/mirror.git", readonly: true }],
+      tmpfs: [{ target: EVAL_HOME, sizeMb: 256, uid: UID }, { target: "/tmp", sizeMb: 512, uid: UID }],
+    });
+    await startContainer(container);
+    return { container, volume: n.volume, slot };
+  } catch (e) {
+    throw new EvaluateFailure("docker_failed", `the eval container could not be started: ${String((e as Error).message).slice(0, 200)}`);
+  }
+}
+
+/** The evaluator's own checkout of exactly `sha`, cloned from the read-only mirror inside the container. */
+export async function cloneEvalCheckout(project: ProjectGit, box: EvalBox, sha: string, base: string): Promise<void> {
+  try {
+    await cloneWorkspace(project, box.container, { sha, base, onNonEmpty: "refuse" });
+  } catch (e) {
+    if (e instanceof TransferError) throw new EvaluateFailure("checkout_failed", `the evaluator checkout failed: ${e.code}`);
+    throw e;
+  }
+}
+
+/** Write a file into the HOME tmpfs through stdin (never through an argument), mode 0600. */
+export async function putHomeFile(c: ContainerHandle, path: string, content: string): Promise<void> {
+  const r = await execInContainer(c, { args: ["sh", "-c", 'umask 077 && mkdir -p -- "$(dirname -- "$1")" && cat > "$1"', "sh", path], stdin: content, timeoutMs: 30_000 });
+  if (r.exitCode !== 0) throw new EvaluateFailure("docker_failed", `could not write ${path} into the eval container`);
+}
+
+/** Kit files and the key. The key goes only into `EVAL_FILES.key`, read by apiKeyHelper, never into an env. */
+export async function installKit(c: ContainerHandle, files: { settings: string; mcp: string; playwright: string; key: string }): Promise<void> {
+  await putHomeFile(c, EVAL_FILES.settings, files.settings);
+  await putHomeFile(c, EVAL_FILES.mcp, files.mcp);
+  await putHomeFile(c, EVAL_FILES.playwright, files.playwright);
+  await putHomeFile(c, EVAL_FILES.key, files.key);
+}
+
+/** An ExecFn that runs argv in the container as `docker exec -i ... env -i K=V ... argv`: exactly this env, the prompt on stdin. */
+export function containerExec(c: ContainerHandle): ExecFn {
+  return async (req) => {
+    const envArgs = Object.entries(req.env).map(([k, v]) => `${k}=${v}`);
+    const args = ["exec", "-i", ...(req.cwd === undefined ? [] : ["--workdir", req.cwd]), c.name, "env", "-i", ...envArgs, ...req.argv];
+    const child = spawn("docker", args, { env: dockerEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    const exit = new Promise<ExecExit>((resolve) => {
+      child.on("error", (e) => resolve({ code: null, signal: null, startError: `${e.name}: ${(e as NodeJS.ErrnoException).code ?? e.message}` }));
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    for (const s of [child.stdin, child.stdout, child.stderr]) s.on("error", () => {});
+    child.stdin.end(req.stdin);
+    return { stdout: child.stdout, stderr: child.stderr, exit, kill: () => void killContainerProcesses(c, { restart: false }).catch(() => {}) };
+  };
+}
+
+/** Stop everything in the eval container and keep it stopped, so nothing can write while the checkout is read. */
+export async function freezeEval(box: EvalBox): Promise<void> {
+  try {
+    await killContainerProcesses(box.container, { restart: false });
+  } catch (e) {
+    throw new EvaluateFailure("checkout_unverifiable", `the eval container could not be stopped: ${String((e as Error).message).slice(0, 200)}`);
+  }
+}
