@@ -142,8 +142,8 @@ describe("steps (4) to (6): writable paths, mounts, and the check after verify",
     assert.equal(r.integrity, undefined);
   });
 
-  test("a guarded head path that is a symlink refuses the head at export; nothing was created", async () => {
-    const sha = await e.fixture.commit({ "tsconfig.json": ["120000", "/tmp/passwd"] });
+  test("a guarded head path that is a submodule refuses the head at export; nothing was created", async () => {
+    const sha = await e.fixture.commit({ "tsconfig.json": ["160000", "a".repeat(40)] });
     const r = await e.run({ sha, verifyId: "policy-guarded-link" });
     assert.equal(r.outcome, "failed");
     assert.equal(r.stage, "export");

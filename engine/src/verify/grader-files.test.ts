@@ -11,7 +11,6 @@ import { DbError, InvalidSpecError, SlotCreateError } from "../workspace/index.t
 import { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
 import { exportTreeObject } from "./export.ts";
 import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
-import { MAX_LINK_HOPS } from "./guarded-links.ts";
 import { toVerifyError } from "./report.ts";
 import { buildFixture } from "./test-fixture.ts";
 import type { Fixture } from "./test-fixture.ts";
@@ -66,7 +65,7 @@ describe("planGraderFiles on real git trees (L49)", () => {
   test("rule 2 (the reproductions): a guardrail symlink that leaves the repository is graded as absent, whatever the target is on any host", async () => {
     const targets: Array<[string, string]> = [
       [".kiln/verify.json", "/tmp/kiln-abc/secret"], [".eslintrc.json", "/var/run/x"], [".eslintrc.yml", "/var/lock/x"], ["tsconfig.json", "/etc/passwd"],
-      [".eslintrc.js", "/opt/kiln/kiln-walk.mjs"], ["jest.config.js", "/usr/local/lib/node_modules/x/index.js"], ["babel.config.js", "../../outside.js"], [".claude/rel.md", "../../../x"],
+      [".eslintrc.js", "/opt/kiln/kiln-walk.mjs"], ["jest.config.js", "/usr/local/lib/node_modules/x/index.js"], ["babel.config.js", "../../outside.js"], [".claude/rel.md", "../../../x"], [".claude/viaabs.md", "rel.md"],
     ];
     const sha = await fx.commit({ "src/keep.ts": "x\n", ...Object.fromEntries(targets.map(([n, t]) => [n, ["120000", t] as [string, string]])) });
     const g = await planGraderFiles({ project: fx.project, sha });
@@ -94,8 +93,8 @@ describe("planGraderFiles on real git trees (L49)", () => {
     const chain = (n: number): Record<string, [string, string]> => ({
       ...Object.fromEntries(Array.from({ length: n }, (_, i) => [`.claude/c${i}`, ["120000", i === n - 1 ? "../AGENTS.md" : `c${i + 1}`] as [string, string]])),
     });
-    assert.ok((await planGraderFiles({ project: fx.project, sha: await fx.commit(chain(MAX_LINK_HOPS + 1)) })).guardedLinks.has(".claude/c0"), "c0 meets 16 more links");
-    await refused(await fx.commit(chain(MAX_LINK_HOPS + 2)), /loops/, "17 hops");
+    assert.ok((await planGraderFiles({ project: fx.project, sha: await fx.commit(chain(17)) })).guardedLinks.has(".claude/c0"), "c0 meets 16 more links");
+    await refused(await fx.commit(chain(18)), /loops/, "17 hops");
   });
   test("rule 3: a link inside the repository that ends at something not guarded, missing, a submodule, a loop or the root is refused with its reason", async () => {
     const cases: Array<[Record<string, string | [string, string]>, RegExp]> = [
