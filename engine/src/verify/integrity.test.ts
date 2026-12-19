@@ -97,6 +97,11 @@ describe("parseIntegrityOutput: anything it does not recognise throws", () => {
     assert.deepEqual(r.entries.map((x) => x.path), ["é/ü.txt", undefined]);
     assert.equal(parseIntegrityOutput(Buffer.from(ok)).flagged[0]!.reason, "mode");
   });
+  test("L77: the output cut off after any line is refused, so a helper that died halfway never reads as a pass", () => {
+    const lines = ok.split("\n").slice(0, -1);
+    for (let n = 0; n < lines.length; n++) assert.throws(() => parseIntegrityOutput(Buffer.from(lines.slice(0, n).map((l) => `${l}\n`).join(""))), /integrity helper/, `cut after ${n} lines`);
+    assert.ok(parseIntegrityOutput(Buffer.from(ok)));
+  });
   test("each of the four types is read", () => {
     for (const t of ["f", "d", "l", "o"]) assert.equal(parseIntegrityOutput(Buffer.from(`E ${b64("a")} ${t} 644 1 3\nEND 1\n`)).entries[0]!.type, t);
   });
