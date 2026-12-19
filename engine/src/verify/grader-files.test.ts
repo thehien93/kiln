@@ -9,7 +9,7 @@ import { GraderError } from "../grader/errors.ts";
 import { ContractError } from "../contract/errors.ts";
 import { DbError, InvalidSpecError, SlotCreateError } from "../workspace/index.ts";
 import { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
-import { MAX_GUARDED_FILES, planGraderFiles } from "./grader-files.ts";
+import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
 import { toVerifyError } from "./report.ts";
 import { buildFixture } from "./test-fixture.ts";
 import type { Fixture } from "./test-fixture.ts";
@@ -59,10 +59,19 @@ describe("planGraderFiles on real git trees (L49)", () => {
     }
   });
   test("a guarded name that cannot be mounted (comma, quote, newline) refuses the head", async () => {
-    for (const name of [".claude/a,b.md", '.claude/a"b.md', ".claude/a\nb.md"]) {
+    for (const name of [".claude/a,b.md", '.claude/a"b.md', ".claude/a\nb.md", ".claude/a\rb.md"]) {
       const sha = await fx.commit({ [name]: "x\n" });
       await assert.rejects(planGraderFiles({ project: fx.project, sha }), (err: unknown) => err instanceof ExportRejectedError && /cannot be mounted/.test(err.message), JSON.stringify(name));
     }
+  });
+  test("UNMOUNTABLE has each character of its class, and only those (NUL cannot be committed to git, so it is tested on the pattern)", () => {
+    for (const c of [",", '"', "\n", "\r", "\0"]) assert.ok(UNMOUNTABLE.test(`a${c}b`), JSON.stringify(c));
+    for (const c of ["a", " ", "'", ";", "=", "\t", "/", "-", "\u00e9"]) assert.ok(!UNMOUNTABLE.test(`a${c}b`), JSON.stringify(c));
+  });
+  test("assertGuardedOutside refuses a guarded path inside an emptied path, and not a sibling that shares the prefix", () => {
+    assert.throws(() => assertGuardedOutside(["node_modules/x/package.json"], ["node_modules"], "dependency path"), (err: unknown) => err instanceof ExportRejectedError && /inside dependency path "node_modules"/.test(err.message));
+    assert.throws(() => assertGuardedOutside(["out"], ["out"], "writable path"), ExportRejectedError);
+    assert.doesNotThrow(() => assertGuardedOutside(["node_modules2/package.json", "package.json"], ["node_modules"], "dependency path"));
   });
   test("a path with a backslash is refused, never read as unguarded", async () => {
     const sha = await fx.commit({ "a\\b.txt": "x\n" });
@@ -74,6 +83,17 @@ describe("planGraderFiles on real git trees (L49)", () => {
     await assert.rejects(planGraderFiles({ project: fx.project, sha: fx.sha, maxFiles: n - 1 }), (err: unknown) => err instanceof ExportRejectedError && /more than the/.test(err.message));
     assert.equal(MAX_GUARDED_FILES, 2048);
     assert.equal((await planGraderFiles({ project: fx.project, sha: fx.sha, maxFiles: 10 ** 9 })).paths.length, n, "a higher value is capped at MAX_GUARDED_FILES, which this commit is under");
+  });
+  test("a commit above the cap is refused with the default cap and with a caller value far above it (the clamp)", async () => {
+    // One blob shared by 2049 names, built with git plumbing: 2049 hash-object calls would take a minute and a half.
+    const git = (args: string[], input?: string): string => execFileSync("git", ["--git-dir", fx.project.engineGit, ...args], { encoding: "utf8", input }).trim();
+    const blob = git(["hash-object", "-w", "--stdin"], "x\n");
+    const bulk = git(["mktree"], Array.from({ length: MAX_GUARDED_FILES + 1 }, (_, i) => `100644 blob ${blob}\tf${i}.txt\n`).join(""));
+    const root = git(["mktree"], `${git(["ls-tree", fx.sha])}\n040000 tree ${bulk}\tbulk\n`);
+    const sha = git(["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", root, "-p", fx.sha, "-m", "bulk"]);
+    for (const maxFiles of [undefined, 10 ** 9]) {
+      await assert.rejects(planGraderFiles({ project: fx.project, sha, projectGuardrails: ["bulk/**"], ...(maxFiles === undefined ? {} : { maxFiles }) }), (err: unknown) => err instanceof ExportRejectedError && /more than the 2048/.test(err.message), String(maxFiles));
+    }
   });
   test("a malformed project list in the commit, or one that is not a regular file, is a policy verdict, not a pass and not infra", async () => {
     const bad = await fx.commit({ ".kiln/guardrail-paths": "!negated\n" });

@@ -113,7 +113,10 @@ async function runInstallLike(ctx: RunCtx, vols: Volumes, role: string, argv: re
     mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }, ...guardMounts(vols)], command: execArgv(argv),
   });
   const r = await runMain(ctx, c, timeoutMs);
-  await removeContainer(ctx, c); // step (2): kill every process the install left
+  // Step (2). When the top-level process has ended the container has stopped and the kernel has ended its whole pid namespace, so
+  // no process of the install is left whether or not the container is removed here (mutation D5/D12: equivalent, no test can tell). The
+  // removal frees the name, the layers and the anonymous volumes now instead of at cleanupCtx.
+  await removeContainer(ctx, c);
   return r;
 }
 
@@ -150,7 +153,7 @@ async function prepareDirs(ctx: RunCtx, vols: Volumes, paths: readonly string[],
 /**
  * Spec 7.4 step (1), before the install: the engine empties every `dependency_path` itself (a symlink or file in the
  * way, a swapped parent, a nested path: all replaced by an empty directory), so what the integrity check later skips
- * is only what the install wrote. A project command never does this: it is the head's. Parents come first.
+ * is only what the install wrote. A project command never does this: it is the head's. The list has no path inside another (normalizeWritablePaths).
  */
 export async function prepareDependencies(ctx: RunCtx, vols: Volumes, paths: readonly string[]): Promise<string | undefined> {
   return await prepareDirs(ctx, vols, paths, "prepare-deps", "a dependency path");
@@ -192,6 +195,6 @@ export async function runVerify(ctx: RunCtx, vols: Volumes, run: VerifyRun): Pro
     env: { ...BASE_ENV, KILN_EVIDENCE_DIR: EVIDENCE_DIR, ...(run.network ? proxyEnv([DB_ALIAS]) : {}), ...(run.databaseUrl === undefined ? {} : { DATABASE_URL: run.databaseUrl }) }, command: execArgv(run.argv),
   });
   const r = await runMain(ctx, c, run.timeoutMs);
-  await removeContainer(ctx, c); // every process is dead before the evidence is read
+  await removeContainer(ctx, c); // see runInstallLike: the processes ended with the container; this frees its resources before the evidence is read
   return r;
 }

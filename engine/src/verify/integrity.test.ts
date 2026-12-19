@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { KIT_DIR, compileGlobSet, loadGuardrailPaths } from "../guardrails/index.ts";
-import { judgeListing, parseIntegrityOutput, show } from "./integrity.ts";
-import type { IntegrityPlan, Listed } from "./integrity.ts";
+import { INTEGRITY_LIMITS, judgeListing, parseIntegrityOutput, runIntegrity, show } from "./integrity.ts";
+import type { IntegrityLimits, IntegrityPlan, Listed } from "./integrity.ts";
+import type { RunCtx } from "./docker-run.ts";
 import { VERIFY_IMAGE_DIR } from "./image.ts";
 const { isHeadFault } = (await import(join(VERIFY_IMAGE_DIR, "kiln-integrity-faults.mjs"))) as { isHeadFault: (c: unknown) => boolean };
 
@@ -169,5 +170,74 @@ describe("kiln-integrity.mjs on a real directory (no Docker)", () => {
     symlinkSync("x", join(gr, "l"));
     assert.equal(spawnSync(process.execPath, [HELPER, co, gr, "10", "100000"]).status, 2);
     assert.equal(spawnSync(process.execPath, [HELPER, co]).status, 2);
+  });
+  // L(limits are counted while reading): 30000 names of 200 bytes do not fit in a heap of 8 MB, so a helper that reads the whole
+  // directory before it counts dies (exit 134); one that reads entry by entry stops at the limit with exit 20.
+  test("a huge flat directory is counted while it is read: the limit is reached with a heap too small to hold the names", () => {
+    const base = join(root, "flat");
+    const [co, gr] = [join(base, "co"), join(base, "gr")];
+    mkdirSync(co, { recursive: true }); mkdirSync(gr, { recursive: true });
+    for (let i = 0; i < 30000; i++) closeSync(openSync(join(co, `${"n".repeat(200)}${i}`), "w"));
+    const r = spawnSync(process.execPath, ["--max-old-space-size=8", HELPER, co, gr, "1000", "1000000"]);
+    assert.equal(r.status, 20, r.stderr.toString().slice(0, 200));
+    const emptied = spawnSync(process.execPath, ["--max-old-space-size=8", join(VERIFY_IMAGE_DIR, "kiln-prepare.mjs"), base, "co"]);
+    assert.equal(emptied.status, 0, emptied.stderr.toString().slice(0, 200));
+    assert.deepEqual(readdirSync(co), [], "the directory was emptied by a process that never held its names");
+  });
+});
+
+describe("runIntegrity: what a helper that dies on the head's tree means (a fake docker, no daemon)", () => {
+  let dir: string;
+  let bin: string;
+  // `start -a` of the helper, `inspect` for OOMKilled, `create` for the container; every other command is fine.
+  const FAKE = `#!/bin/sh
+D="$(dirname "$0")"
+case "$1" in
+  create) echo "id-1"; exit 0 ;;
+  start) [ -e "$D/hang" ] && exec sleep 30; cat "$D/out" 2>/dev/null; exit "$(cat "$D/code")" ;;
+  inspect) cat "$D/oom"; exit 0 ;;
+  *) exit 0 ;;
+esac
+`;
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), "kiln-fakedocker-"));
+    bin = join(dir, "docker");
+    writeFileSync(bin, FAKE, { mode: 0o755 });
+  });
+  const set = (files: Record<string, string>): void => {
+    for (const f of ["hang", "out", "code", "oom"]) rmSync(join(dir, f), { force: true });
+    for (const [k, v] of Object.entries(files)) writeFileSync(join(dir, k), v);
+  };
+  const ctx = (): RunCtx => ({ id: "fake-run-0001", slot: { key: "p-s", labels: {}, runner: { bin } } as unknown as RunCtx["slot"], bin, image: "img", made: { containers: [], volumes: [] } });
+  const run = (limits?: IntegrityLimits) => runIntegrity(ctx(), { checkout: "c", grader: "g" }, plan(), "install", limits);
+  const small: IntegrityLimits = { ...INTEGRITY_LIMITS, timeoutMs: 300 };
+
+  test("a timeout is a fail of the head (a problem), not an exception: no free infrastructure retries", async () => {
+    set({ hang: "1", code: "0", oom: "false" });
+    const r = await run(small);
+    assert.equal(r.ok, false);
+    assert.match(r.problems[0]!, /could not be listed within 0\.3 s: the tree is too large/);
+  });
+  test("an out-of-memory kill is a fail of the head too", async () => {
+    set({ code: "137", oom: "true" });
+    const r = await run();
+    assert.equal(r.ok, false);
+    assert.match(r.problems[0]!, /memory limit/);
+  });
+  test("a kill that is not out-of-memory (exit 137 from outside, a crash, an unknown output) is infrastructure: thrown", async () => {
+    set({ code: "137", oom: "false" });
+    await assert.rejects(run(), /integrity helper failed \(exit 137/);
+    set({ code: "0", out: "garbage\n", oom: "false" });
+    await assert.rejects(run(), /unknown output line/);
+  });
+  test("exits 20 and 21 are the head's (too many entries, too long a listing); a clean listing passes", async () => {
+    for (const [code, re] of [["20", /more than 300000 entries/], ["21", /listing larger than/]] as const) {
+      set({ code, oom: "false" });
+      const r = await run();
+      assert.equal(r.ok, false);
+      assert.match(r.problems[0]!, re);
+    }
+    set({ code: "0", out: `END 0\n`, oom: "false" });
+    assert.equal((await run()).ok, true);
   });
 });

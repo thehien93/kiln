@@ -130,6 +130,9 @@ function lstatNoFollow(rel) {
   return undefined;
 }
 
+// O_NOFOLLOW is a second line behind lstatNoFollow (every component, no follow) and the notfile check: nothing else runs
+// in this container and both volumes are read-only, so no link can appear between the lstat and this open. Removing the flag
+// changes no behaviour a test can see (an equivalent mutant); it stays so that a future change of the order cannot follow a link.
 function sameBytes(a, b) {
   const fa = openSync(a, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let fb;

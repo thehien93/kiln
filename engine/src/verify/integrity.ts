@@ -9,6 +9,8 @@ import { isGuarded } from "./grader-files.ts";
 /** Limits of the check. A head that goes over them is refused (a verdict), not passed. */
 export const INTEGRITY_LIMITS = { maxEntries: 300_000, maxOutputBytes: 64 * 1024 * 1024, timeoutMs: 10 * 60_000, maxProblems: 20 } as const;
 
+export type IntegrityLimits = { [K in keyof typeof INTEGRITY_LIMITS]: number };
+
 export interface IntegrityPlan {
   /** Guardrail globs of the graded version (kit, project, caller). */
   globs: GlobSet;
@@ -122,8 +124,8 @@ export interface IntegrityResult {
  * judges the listing (judgeListing). Every kind of doubt about the head is a problem, a timeout or out-of-memory kill of the helper included (below). Doubt about our own helper
  * (a crash, an unknown output, docker) throws: an infrastructure error, never a failed grade.
  */
-export async function runIntegrity(ctx: RunCtx, vols: { checkout: string; grader: string }, plan: IntegrityPlan, phase: string): Promise<IntegrityResult> {
-  const { maxEntries, maxOutputBytes, timeoutMs, maxProblems } = INTEGRITY_LIMITS;
+export async function runIntegrity(ctx: RunCtx, vols: { checkout: string; grader: string }, plan: IntegrityPlan, phase: string, limits: IntegrityLimits = INTEGRITY_LIMITS): Promise<IntegrityResult> {
+  const { maxEntries, maxOutputBytes, timeoutMs, maxProblems } = limits;
   const helper = await makeContainer(ctx, `integrity-${phase}`, {
     network: "none", user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/", ...(ctx.helperLimits ? { limits: ctx.helperLimits } : {}),
     mounts: [{ type: "volume", source: vols.checkout, target: "/checkout", readonly: true }, { type: "volume", source: vols.grader, target: "/grader", readonly: true }],
@@ -134,7 +136,7 @@ export async function runIntegrity(ctx: RunCtx, vols: { checkout: string; grader
     // The rule for a helper that reads the head's tree : its reads are bounded by arguments, so a timeout or
     // an out-of-memory kill means the tree has a shape no honest project has: a fail of the head. Treating it as
     // infrastructure would hand an attacker free retries (setup_infra_retries). Only docker's own faults stay infra.
-    if (r.timedOut) return finish([`the checkout could not be listed within ${Math.round(timeoutMs / 1000)} s: the tree is too large`], maxProblems);
+    if (r.timedOut) return finish([`the checkout could not be listed within ${timeoutMs / 1000} s: the tree is too large`], maxProblems);
     if ((await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin })) === "true") return finish(["the checkout could not be listed within the helper's memory limit: the tree is too large"], maxProblems);
     if (r.exitCode === 20 || r.exitCode === 21) return finish([`the checkout has ${r.exitCode === 20 ? `more than ${maxEntries} entries` : `a listing larger than ${maxOutputBytes} bytes`}`], maxProblems);
     if (r.exitCode !== 0 || r.truncated) throw new Error(`integrity helper failed (exit ${r.exitCode}${r.truncated ? ", output cut" : ""}): ${r.stderr.toString().slice(0, 300)}`);

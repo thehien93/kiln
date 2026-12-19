@@ -12,7 +12,7 @@ import type { ExportOptions } from "./export.ts";
 import { assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
 import type { GraderFiles } from "./grader-files.ts";
 import { ensureVerifyImage } from "./image.ts";
-import { assertVerifyId, commandArgv, normalizeWritablePaths } from "./input.ts";
+import { assertDependencyOutsideWritable, assertVerifyId, commandArgv, normalizeWritablePaths } from "./input.ts";
 import { runIntegrity } from "./integrity.ts";
 import type { IntegrityPlan } from "./integrity.ts";
 import { brief, describe, toVerifyError, vetoExitZero } from "./report.ts";
@@ -97,17 +97,17 @@ interface Plan {
   id: string;
 }
 
-/** Parents before children, so emptying a parent never removes a directory that a child's turn just made. */
-const byDepth = (paths: string[]): string[] => [...paths].sort((a, b) => a.split("/").length - b.split("/").length);
-
 function plan(o: VerifyOptions): Plan {
   assertSha(o.sha);
   checkLimits({ ...DEFAULT_LIMITS, ...o.limits });
   const rebuildAll = o.rebuild ? rebuildArgv(o.rebuild.manager, o.rebuild.packages) : undefined;
   const rebuild = rebuildAll && rebuildAll.length > 2 ? rebuildAll : undefined;
+  const writable = normalizeWritablePaths(o.writablePaths);
+  const dependency = normalizeWritablePaths(o.dependencyPaths ?? []);
+  assertDependencyOutsideWritable(dependency, writable);
   return {
     install: commandArgv(o.commands.setupInstall, "setup_install"), verify: commandArgv(o.commands.verify, "verify"), rebuild,
-    writable: normalizeWritablePaths(o.writablePaths), dependency: byDepth(normalizeWritablePaths(o.dependencyPaths ?? [])),
+    writable, dependency,
     id: assertVerifyId(o.verifyId ?? randomBytes(6).toString("hex")),
     installMs: timeout(o.installTimeoutMs, 15 * MIN, "installTimeoutMs"), rebuildMs: timeout(o.rebuildTimeoutMs, 15 * MIN, "rebuildTimeoutMs"),
     verifyMs: timeout(o.verifyTimeoutMs, 30 * MIN, "verifyTimeoutMs"),
@@ -200,6 +200,10 @@ async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, fil
  * exit code is accepted. The outcome is the exit code of the top-level process of `verify`: only exit 0 can pass,
  * and only with valid evidence that agrees (vetoExitZero) and an intact checkout. verify.json is read afterwards
  * through a helper container.
+ *
+ * A failed install or rebuild is a `failed` result at that stage whatever the cause (a 404 from the registry, a full disk,
+ * a flaky network): this module never classifies by message (spec 4.4, L11). Whether it was infrastructure is decided by the
+ * caller, which re-runs the same command on base and counts that against `setup_infra_retries`, not `max_infra_retries`.
  *
  * Resolves with `passed`, `failed` or `timed_out` (a failure; `stage` tells where). Rejects with VerifyInfraError
  * when the infrastructure failed (docker, image, database, helper): that says nothing about the head. Rejects

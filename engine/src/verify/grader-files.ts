@@ -17,7 +17,7 @@ import type { Export, ExportOptions } from "./export.ts";
 export const MAX_GUARDED_FILES = 2048;
 const REGULAR = new Set(["100644", "100755"]);
 /** What `docker create --mount` cannot carry (core `BAD_PATH`). A guarded file with such a name cannot be mounted, so the head is refused. */
-const UNMOUNTABLE = /[,"\n\r\0]/;
+export const UNMOUNTABLE = /[,"\n\r\0]/;
 
 export interface GraderFilesInput {
   project: ProjectGit;

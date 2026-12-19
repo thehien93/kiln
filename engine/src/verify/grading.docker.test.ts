@@ -7,6 +7,7 @@ import type { VerifyReport } from "./run.ts";
 import { setupVerifyEnv } from "./test-docker.ts";
 import type { VerifyEnv } from "./test-docker.ts";
 import { pnpmProject } from "./test-pnpm.ts";
+import type { FixtureFiles } from "./test-fixture.ts";
 
 let e: VerifyEnv;
 before(async () => { e = await setupVerifyEnv(); }, { timeout: 25 * 60_000 });
@@ -22,7 +23,7 @@ const labelled = async (id: string): Promise<string> => (await docker(["ps", "-a
 const DEP = ["node_modules"];
 
 /** Commit an install script and a verify script, run them, and return the report. `files` are extra committed files. */
-async function grade(install: string, verify = OK_EXIT, over: Partial<Parameters<VerifyEnv["run"]>[0]> = {}, files: Record<string, string | [string, string]> = {}): Promise<VerifyReport> {
+async function grade(install: string, verify = OK_EXIT, over: Partial<Parameters<VerifyEnv["run"]>[0]> = {}, files: FixtureFiles = {}): Promise<VerifyReport> {
   const sha = await e.fixture.commit({ "scripts/inst.sh": install, "scripts/ver.sh": verify, ...files });
   return await e.run({ sha, dependencyPaths: DEP, commands: { setupInstall: "sh scripts/inst.sh", verify: "sh scripts/ver.sh" }, ...over });
 }
@@ -71,7 +72,7 @@ describe("step (1): install from /grader, step (2) kill, step (3) integrity", ()
   });
 
   test("rule dependency-dir: a dependency path replaced by a symlink or a file is a fail, not a skip", async () => {
-    for (const make of ["ln -s /etc node_modules", "echo x > node_modules"]) {
+    for (const make of ["rmdir node_modules && ln -s /etc node_modules", "rmdir node_modules && echo x > node_modules"]) {
       const r = await grade(`${make}\n`);
       assert.equal(r.stage, "integrity", make);
       assert.match(problems(r), /depnotdir/, make);
@@ -166,6 +167,16 @@ describe("errors are classified: infrastructure is thrown and never graded", () 
   });
 });
 
+describe("a helper that dies on the head's tree is the head's fault (finding 2)", () => {
+  test("a helper killed for memory is a failed grade at stage integrity, never infrastructure (real docker; 6m cannot even start node)", async () => {
+    const r = await e.run({ helperLimits: { memory: "6m" }, verifyId: "oom-helper-0001", commands: { setupInstall: "true", verify: "scripts/verify" } });
+    assert.equal(r.outcome, "failed", `${r.reason}`);
+    assert.equal(r.stage, "integrity");
+    assert.match(r.reason, /memory limit/);
+    assert.equal(await labelled("oom-helper-0001"), "");
+  });
+});
+
 describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist only", () => {
   const pkg = (name: string, script = `node -e "require('fs').writeFileSync(process.env.INIT_CWD + '/BUILT_${name.toUpperCase()}', '1')"`): Record<string, string> => ({
     [`vendor/${name}/package.json`]: JSON.stringify({ name, version: "1.0.0", scripts: { postinstall: script } }),
@@ -181,7 +192,7 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
   });
   const check = (want: string): string => `${want}\n${OK_EXIT}`;
 
-  test("install without --ignore-scripts: only the engine's env stops the dependency scripts and the head's .pnpmfile.cjs; rebuild builds alpha and not beta", async () => {
+  test("install without --ignore-scripts: in a project with no .npmrc or pnpm-workspace.yaml the engine's env stops the dependency scripts and the head's .pnpmfile.cjs; rebuild builds alpha and not beta", async () => {
     const verify = check('test ! -e PNPMFILE_RAN || { echo pnpmfile ran; exit 1; }\ntest -e BUILT_ALPHA || { echo alpha not built; exit 1; }\ntest ! -e BUILT_BETA || { echo beta built; exit 1; }');
     const r = await grade("pnpm install --frozen-lockfile\n", verify, { rebuild: { manager: "pnpm", packages: ["alpha"] }, writablePaths: ["test-results"] }, project());
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
@@ -190,6 +201,17 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
   test("rule allow-builds: the allowlist is what decides, not the head's own onlyBuiltDependencies (absent here): alpha is built, beta is not", async () => {
     const verify = check('test -e BUILT_ALPHA || { echo alpha not built; exit 1; }\ntest ! -e BUILT_BETA || { echo beta built; exit 1; }');
     const r = await grade("pnpm install --frozen-lockfile\n", verify, { rebuild: { manager: "pnpm", packages: ["alpha"] } }, project(false));
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+  });
+
+  // The environment is not the whole defence: npm and pnpm also read committed config (`.npmrc`, `pnpm-workspace.yaml`), which
+  // can win over `npm_config_*` (the reviewer saw this with `npm ci`). Both are guardrail files. In the base run they are
+  // base's; in the branch run the head's own are used, so what protects that run is the guardrail diff gate (a head that
+  // changes them never merges unreviewed), the install container (no secret, egress allowlist only) and the checks after it,
+  // not this environment. Observed here and pinned (pnpm 10.30): a `.npmrc` with ignore-scripts=false does NOT win over it.
+  test("pnpm 10.30: a committed .npmrc with ignore-scripts=false does not beat the engine's environment (the npm case is not covered here)", async () => {
+    const verify = check('test ! -e BUILT_BETA || { echo "the .npmrc won"; exit 1; }');
+    const r = await grade("pnpm install --frozen-lockfile\n", verify, {}, { ...project(), ".npmrc": "ignore-scripts=false\n" });
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 
@@ -204,5 +226,79 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
     assert.equal(r.stage, "rebuild");
     assert.equal(r.outcome, "failed");
     await assert.rejects(grade("true\n", OK_EXIT, { rebuild: { manager: "pnpm", packages: ["--config.x=y"] } }), /not a package name/);
+  });
+});
+
+describe("step (1): the engine itself empties every dependency_path before the install (I11)", () => {
+  const verifyEmpty = (paths: string[]): string => `for p in ${paths.join(" ")}; do test -d "$p" && test ! -L "$p" || { echo "$p is not a real directory"; exit 1; }; test -z "$(ls -A "$p")" || { echo "$p is not empty: $(ls -A "$p")"; exit 1; }; done\n${OK_EXIT}`;
+
+  test("a planted package, a planted .bin file and a planted file under every configured path are gone after a no-op install", async () => {
+    const paths = ["node_modules", "packages/a/node_modules", "tools/deps"];
+    const files: Record<string, string | [string, string]> = {
+      "node_modules/zzz-planted/index.js": "module.exports = 1\n", "node_modules/.bin/planted": ["100755", "#!/bin/sh\necho pwned\n"],
+      "packages/a/node_modules/.hidden": "x\n", "tools/deps/deep/er/file.txt": "x\n",
+    };
+    const r = await grade("true\n", verifyEmpty(paths), { dependencyPaths: paths, writablePaths: ["test-results"] }, files);
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+    const control = await grade("true\n", verifyEmpty(paths), { dependencyPaths: [], writablePaths: ["test-results"] }, files);
+    assert.equal(control.outcome, "failed", "control: without the configured paths the planted files stay, so the check above can fail");
+  });
+
+  test("real pnpm: a planted package and .bin file survive neither a frozen install nor the verify; the installed package is there", async () => {
+    const files = {
+      ...pnpmProject({ "vendor/alpha/package.json": JSON.stringify({ name: "alpha", version: "1.0.0" }) }, { name: "fx", version: "1.0.0", private: true, dependencies: { alpha: "link:./vendor/alpha" } }),
+      "node_modules/zzz-planted/index.js": "x\n", "node_modules/.bin/planted": ["100755", "#!/bin/sh\n"],
+    } as Record<string, string | [string, string]>;
+    const verify = `test -e node_modules/alpha/package.json || { echo alpha missing; exit 1; }\ntest ! -e node_modules/zzz-planted && test ! -e node_modules/.bin/planted || { echo planted survived; exit 1; }\n${OK_EXIT}`;
+    const r = await grade("pnpm install --frozen-lockfile\n", verify, { writablePaths: ["test-results"] }, files);
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+  });
+
+  test("a path that is a symlink or a file, and a swapped parent, are replaced by real empty directories; no link is followed", async () => {
+    const paths = ["node_modules", "tools/deps", "ws/inner/node_modules", "tools/link"];
+    const files: Record<string, string | [string, string]> = {
+      "src/app.ts": "x\n", "tools/link": ["120000", "../src"], "tools/deps": "a file where a directory belongs\n", "ws/inner": ["120000", "../src"],
+    };
+    const verify = [
+      'for p in node_modules tools/deps tools/link ws/inner ws/inner/node_modules; do test -d "$p" && test ! -L "$p" || { echo "$p is not a real directory"; exit 1; }; done',
+      'test -z "$(find node_modules tools/deps tools/link ws/inner/node_modules -mindepth 1 | head -1)" || { echo "a planted entry survived"; exit 1; }',
+      'test -s src/app.ts && test ! -e src/node_modules || { echo "a link was followed"; exit 1; }', OK_EXIT,
+    ].join("\n");
+    const r = await grade("true\n", verify, { dependencyPaths: paths, writablePaths: ["test-results"] }, { ...files, "node_modules/n/planted.js": "x\n" });
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+  });
+
+  test("a guardrail file or manifest inside a dependency path or a writable path refuses the head with that reason, before anything is created", async () => {
+    for (const [path, re] of [["node_modules/zzz/package.json", /inside dependency path "node_modules"/], ["test-results/tsconfig.json", /inside writable path "test-results"/]] as const) {
+      const r = await e.run({ sha: await e.fixture.commit({ [path]: "{}\n" }), dependencyPaths: DEP, verifyId: "policy-in-emptied" });
+      assert.equal(r.stage, "export", path);
+      assert.match(r.reason, re, path);
+      assert.equal(await labelled("policy-in-emptied"), "");
+    }
+  });
+});
+
+describe("known limit of the integrity check: pnpm hardlinks a `file:` directory dependency into node_modules", () => {
+  test("the source manifest then has two links and is reported as nlink; a `link:` dependency or a registry package does not trip it", async () => {
+    const files = pnpmProject({ "vendor/alpha/package.json": JSON.stringify({ name: "alpha", version: "1.0.0" }) }, { name: "fx", version: "1.0.0", private: true, dependencies: { alpha: "file:./vendor/alpha" } });
+    const r = await grade("pnpm install --frozen-lockfile\n", OK_EXIT, {}, files);
+    assert.equal(r.stage, "integrity");
+    assert.match(problems(r), /vendor\/alpha\/package\.json.*nlink/);
+  });
+});
+
+describe("step (5): the checkout is read-only in verify, and only writable_paths are not", () => {
+  test("a manifest, a source file, a new file in the root, a guarded file, a directory swap and a dependency path cannot be written; writable paths can", async () => {
+    const verify = [
+      "bad=0",
+      'try() { if (eval "$2") 2>/dev/null; then echo "WROTE $1"; bad=1; fi; }',
+      "try manifest 'echo x >> package.json'", "try source 'echo x >> src/app.ts'", "try newfile 'echo x > newfile'", "try newdir 'mkdir newdir'",
+      "try guarded 'echo x >> scripts/verify'", "try guarded-new 'echo x > tsconfig.json'", "try swap 'mv src src2'", "try remove 'rm -rf src && test ! -e src/app.ts'",
+      "try dependency 'echo x > node_modules/f'", "try dependency-dir 'mkdir node_modules/d'",
+      "echo ok > test-results/f && mkdir test-results/sub && echo ok > test-results/sub/g && echo ok > coverage/h || { echo 'WRITABLE NOT WRITABLE'; bad=1; }",
+      'test "$bad" = 0 || exit 1', OK_EXIT,
+    ].join("\n");
+    const r = await grade("true\n", verify, { writablePaths: ["test-results", "coverage"] }, { "src/app.ts": "x\n", "package.json": '{"name":"a"}\n' });
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 });

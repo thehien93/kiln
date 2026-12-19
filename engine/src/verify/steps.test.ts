@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { VerifyInputError } from "./errors.ts";
-import { PACKAGE_MANAGERS, guardMounts, rebuildArgv } from "./steps.ts";
+import type { MainResult } from "./docker-run.ts";
+import { PACKAGE_MANAGERS, guardMounts, interpretPrepare, rebuildArgv } from "./steps.ts";
 
 describe("rebuildArgv: the allowlist becomes arguments, so each entry must be a plain package name", () => {
   test("package names, scoped or not, are passed through after `rebuild`", () => {
@@ -22,4 +23,19 @@ test("guardMounts: one read-only mount per guardrail file, from the grader volum
     { type: "volume", source: "g", target: "/checkout/scripts/verify", subpath: "scripts/verify", readonly: true },
     { type: "volume", source: "g", target: "/checkout/.kiln/lib/a.mjs", subpath: ".kiln/lib/a.mjs", readonly: true },
   ]);
+});
+
+describe("interpretPrepare: what the helper's end means for a tree that the head made (finding: exits 3 and 4 had no test)", () => {
+  const r = (over: Partial<MainResult>): MainResult => ({ exitCode: 0, timedOut: false, oomKilled: false, logTail: "tail", ...over });
+  test("exit 0 is ready", () => assert.equal(interpretPrepare(r({}), "a writable path"), undefined));
+  test("exit 3 (a tree that cannot be emptied), a timeout and an out-of-memory kill are each a fail of the head, with their own reason", () => {
+    assert.match(interpretPrepare(r({ exitCode: 3, logTail: "cannot empty: EACCES\n" }), "a writable path")!, /holds a tree that cannot be emptied: cannot empty: EACCES/);
+    assert.match(interpretPrepare(r({ exitCode: null, timedOut: true }), "a dependency path")!, /within the time limit/);
+    assert.match(interpretPrepare(r({ exitCode: 137, oomKilled: true }), "a dependency path")!, /within the memory limit/);
+  });
+  test("exit 4 (a host I/O error), a crash and a kill from outside are infrastructure: thrown, never a verdict", () => {
+    assert.throws(() => interpretPrepare(r({ exitCode: 4, logTail: "EIO" }), "a writable path"), /host I\/O error/);
+    assert.throws(() => interpretPrepare(r({ exitCode: 1 }), "a writable path"), /failed \(exit 1\)/);
+    assert.throws(() => interpretPrepare(r({ exitCode: 137 }), "a writable path"), /failed \(exit 137\)/);
+  });
 });

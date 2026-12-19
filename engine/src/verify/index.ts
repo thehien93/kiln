@@ -15,6 +15,8 @@
 // - A helper that reads the head's tree (integrity, prepare) reads it entry by entry against its limits. A timeout or an
 //   out-of-memory kill of such a helper is a fail of the head (its tree is the cause), never infrastructure: that would
 //   give a hostile head free retries. A fault of docker or of the image (helper missing, start failed) stays infra.
+// - pnpm hardlinks a `file:` directory dependency into node_modules, so the source package.json gets a second link and the
+//   integrity check reports it (nlink). A `link:` or workspace dependency does not; a project that needs `file:` must change it.
 // - A guardrail file whose name has a comma, quote or newline cannot be bind-mounted: such a head is refused.
 // - A hostile head can make its own process exit 137 (kill -9 of itself). That is graded as a fail; only a
 //   `kill` event from the docker API (docker kill or stop by someone else) is treated as infrastructure.

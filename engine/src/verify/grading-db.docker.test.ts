@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { docker } from "../workspace/docker-cli.ts";
 import { leftovers } from "../../test/workspace/docker-helpers.ts";
+import { cleanupVerify, runDatabaseName } from "./docker-run.ts";
+import { createRunDatabase } from "../workspace/index.ts";
 import { VerifyInfraError, VerifyInputError } from "./errors.ts";
 import { setupVerifyEnv } from "./test-docker.ts";
 import type { VerifyEnv } from "./test-docker.ts";
@@ -37,7 +39,7 @@ async function printRun(e: VerifyEnv, over: Record<string, unknown> = {}): Promi
 }
 
 describe("a fresh database for each grading run (W2-04 API)", () => {
-  test("rule database-env: verify gets its own DATABASE_URL, reaches the db alias, and has no proxy variables or egress", async () => {
+  test("rule database-env: verify gets its own DATABASE_URL, reaches the db alias, and has no proxy variables (egress to the internet is not checked here)", async () => {
     const log = await printRun(withDb, { database: true });
     assert.match(log, /URL=postgres:\/\/u_run_[0-9a-f]+:[0-9a-f]+@db:5432\/run_[0-9a-f]+/);
     assert.match(log, /DBREACH=yes/);
@@ -49,6 +51,18 @@ describe("a fresh database for each grading run (W2-04 API)", () => {
     assert.ok(urls[0] && urls[1] && urls[0] !== urls[1]);
     const left = (await databases(withDb)).filter((d) => d.startsWith("run_") && d !== "runner");
     assert.deepEqual(left, [], "no run database survives its run");
+  });
+
+  test("the run database is named from the verify id, and cleanupVerify with the slot drops it when the engine died without its undo steps", async () => {
+    const id = "db-name-0001";
+    const log = await printRun(withDb, { database: true, verifyId: id });
+    assert.ok(log.includes(`/${runDatabaseName(id)}`), log);
+    const left = "db-left-0001";
+    await createRunDatabase(withDb.slot, { name: runDatabaseName(left) });
+    assert.ok((await databases(withDb)).includes(runDatabaseName(left)), "the database of the dead run exists");
+    await cleanupVerify(left, { slot: withDb.slot });
+    assert.ok(!(await databases(withDb)).includes(runDatabaseName(left)), "cleanupVerify dropped it");
+    await cleanupVerify(left, { slot: withDb.slot });
   });
 
   test("without `database` there is no DATABASE_URL and no network at all", async () => {

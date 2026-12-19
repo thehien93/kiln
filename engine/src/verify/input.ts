@@ -37,6 +37,18 @@ export function normalizeWritablePaths(paths: readonly string[]): string[] {
   return out;
 }
 
+/**
+ * A dependency path is emptied before the install and writable paths after the check (spec 7.4); a dependency path
+ * that is, or lies inside, a writable path would be emptied again and verify would run without its dependencies.
+ * (A writable path inside a dependency path, `node_modules/.cache`, is the normal case and is allowed.)
+ */
+export function assertDependencyOutsideWritable(dependency: readonly string[], writable: readonly string[]): void {
+  for (const d of dependency) {
+    const w = writable.find((x) => d === x || d.startsWith(`${x}/`));
+    if (w !== undefined) throw new VerifyInputError(`dependency path ${JSON.stringify(d)} is inside writable path ${JSON.stringify(w)}, which is emptied after the install`);
+  }
+}
+
 /** `kiln.verify` ids become part of container and volume names. */
 export function assertVerifyId(id: string): string {
   if (!/^[a-z0-9][a-z0-9-]{3,40}$/.test(id)) throw new VerifyInputError(`verifyId must match [a-z0-9][a-z0-9-]{3,40}: ${JSON.stringify(id.slice(0, 50))}`);
