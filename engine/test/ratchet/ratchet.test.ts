@@ -121,6 +121,12 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L59: "a60edb49345e422db5e928e591417f07b0f2f4ee7db2d77aed736b2b4f56da0e",
   L60: "04a9bb35f685594c05a3a58fcaba2c08b4498fc506d56e13f25eb2f7d3b93632",
   L61: "70cefad09986cf2f85c820e9df67691171ba16d40c0ac5ae4b9b3a2a216f0476",
+  L62: "5362bc8a21d3ab6fb3f548af4f0971c24eadec5071504d9034723a1814e87daf",
+  L63: "f61ddf0d6bc0391ed8389de56dfb123f4caf9a94ce022dcce519016ff38767b6",
+  L64: "2fc2131da31f5cf51a68908f409babf5f1c1c88373d84df3c9f08b12cdfb3121",
+  L65: "4487adaab3b64d54723040642caa5afe2f414bdfb7336fb3f61f8e0cf2c22307",
+  L66: "b461010f64c4f53efaf65c46ba749ff5cfa0c5df4ffa01b6fd951b0b0a00cdc2",
+  L67: "593356a5c3a36da4242731ce169e7151aad36ccb7338b77f28f09d157a318a87",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
@@ -297,7 +303,7 @@ const FINE: readonly string[] = [
   'test("x", c => { if (gone) c.skip("no binary"); })', 'test("x", async c => { if (gone) { c.skip(String(err)); } })',
   'import test from "node:test"; test("x", { skip: absent && "no docker" }, f)', 'test("x", { skip: absent ? "no docker" : undefined }, f)',
   'const n = "sk" < "ip";', 'function g(c: TestContext) { if (gone) c.skip("no docker"); }', 'function body(c) { if (gone) c.skip("no docker"); }\ntest("x", body);',
-  'test("x", { skip: absent && "未対応" }, f)', 'let g; ({ ["a"]: g } = u);', 'const n = { [name]: 1 };', 'x.y = { [name]: 1 };', 'const k = Object.keys(u);', 'run.values(test);',
+  'test("x", { skip: absent && "未対応" }, f)', 'let g; ({ ["a"]: g } = u);', 'const n = { [name]: 1 };', 'x.y = { [name]: 1 };', '({ [name]: 1 }).a + 1;', 'const k = Object.keys(u);', 'run.values(test);',
   'test("x", (c) => { if (gone) c.skip("no docker"); c.test("y", (c) => {}); })', 'const c = 1; test("x", (c) => { if (gone) c.skip("no docker"); })',
 ];
 
