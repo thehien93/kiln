@@ -7,6 +7,13 @@ import { EvaluateFailure } from "./errors.ts";
 
 /** Where the engine writes the evaluator's files inside the eval container (HOME is a tmpfs, rebuilt for every run). */
 export const EVAL_HOME = "/home/kiln";
+/**
+ * The name of the graded app on the slot network, as the evaluator's browser sees it. It is NOT the `app` alias of
+ * workspace/ports.ts: `app` is the top-level domain `.app`, which Chromium has on its HSTS preload list, so
+ * `http://app:8080/` is upgraded to https and fails with ERR_SSL_PROTOCOL_ERROR (reproduced with the pinned
+ * Chromium, mcp.docker.test.ts). The app container carries this alias as well.
+ */
+export const EVAL_APP_ALIAS = "kiln-app";
 export const EVAL_CHECKOUT = "/work";
 export const EVAL_FILES = {
   settings: `${EVAL_HOME}/kiln/evaluator.json`,
@@ -77,10 +84,11 @@ export function renderPlaywrightConfig(kit: EvaluatorKit, origin: string): strin
 }
 
 /** The `--mcp-config` file: the server runs behind kiln-mcp-guard, with only the allowlist visible and callable. */
-export function renderMcpConfig(kit: EvaluatorKit): string {
+export function renderMcpConfig(kit: EvaluatorKit, origin: string): string {
+  assertAppOrigin(origin);
   const t = kit.tools;
   const allow = Object.entries(t.tools).filter(([, r]) => r.allow).map(([n]) => n).join(",");
-  const server = { command: "node", args: ["/opt/kiln/kiln-mcp-guard.mjs", "--allow", allow, "--cwd", t.mcpWorkdir, "--", "playwright-mcp", "--config", EVAL_FILES.playwright, ...t.serverFlags] };
+  const server = { command: "node", args: ["/opt/kiln/kiln-mcp-guard.mjs", "--allow", allow, "--origin", origin, "--cwd", t.mcpWorkdir, "--", "playwright-mcp", "--config", EVAL_FILES.playwright, ...t.serverFlags] };
   return `${JSON.stringify({ mcpServers: { [t.server]: server } }, null, 2)}\n`;
 }
 

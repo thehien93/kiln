@@ -31,7 +31,7 @@
   "launch": {
     "args": ["--no-sandbox", "--disable-dev-shm-usage"],
     "deadProxy": "http://127.0.0.1:9",
-    "hostResolverAllow": ["app"]
+    "hostResolverAllow": []
   },
   "mcpWorkdir": "/tmp/kiln-mcp",
   "serverFlags": ["--headless", "--isolated", "--no-webmcp", "--block-service-workers", "--ignore-roots", "--browser", "chromium", "--output-dir", "/tmp/kiln-mcp/out"]
