@@ -6,6 +6,20 @@ import { makeContainer, removeContainer } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 import { isGuarded } from "./grader-files.ts";
 
+/**
+ * What the check does not look at, and what binds it instead (L87). Each is a skip because another step of the engine
+ * binds it, and each has a test that plants something there:
+ * - Everything below a `dependency_path`: the engine empties each such path itself before the install (prepareDependencies),
+ *   the install is from the lockfile with no scripts, the rebuild is the allowlist, and verify mounts the checkout read-only.
+ * - Symlinks, special files and `.git` inside `writable_paths`: the engine empties those paths after this check (step 4);
+ *   what verify writes there is checked again after verify, and a guardrail-named file there is a problem.
+ * - A directory whose name matches a guardrail glob: only files are guarded; the files below it are compared one by one,
+ *   and a directory where a guarded file should be is `parent` or `notfile`.
+ * - The content of a symlink the graded tree has: it is the graded commit's own text, in the checkout as in the tree.
+ * - Files that no glob guards (the sources): they are what verify grades, not what grades them.
+ * - Mounted guardrail files in the verify container: they are the /grader bytes there; the check still compares the
+ *   checkout's own copy because the install container saw it too.
+ */
 /** Limits of the check. A head that goes over them is refused (a verdict), not passed. */
 export const INTEGRITY_LIMITS = { maxEntries: 300_000, maxOutputBytes: 64 * 1024 * 1024, timeoutMs: 10 * 60_000, maxProblems: 20 } as const;
 

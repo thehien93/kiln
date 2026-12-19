@@ -26,7 +26,8 @@ test("guardMounts: one read-only mount per guardrail file, from the grader volum
   ]);
 });
 
-describe("interpretPrepare: what the helper's end means for a tree that the head made (finding: exits 3 and 4 had no test)", () => {
+// L90: the install-changed test no longer reaches these branches, so they are tested where they are decided.
+describe("interpretPrepare: what the helper's end means for a tree that the head made", () => {
   const r = (over: Partial<MainResult>): MainResult => ({ exitCode: 0, timedOut: false, oomKilled: false, logTail: "tail", ...over });
   test("exit 0 is ready", () => assert.equal(interpretPrepare(r({}), "a writable path"), undefined));
   test("exit 3 (a tree that cannot be emptied), a timeout and an out-of-memory kill are each a fail of the head, with their own reason", () => {

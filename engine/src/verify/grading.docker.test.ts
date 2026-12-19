@@ -229,6 +229,7 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
   });
 });
 
+// L87: the integrity check skips dependency_paths because the engine empties them first; these tests plant files there.
 describe("step (1): the engine itself empties every dependency_path before the install (I11)", () => {
   const verifyEmpty = (paths: string[]): string => `for p in ${paths.join(" ")}; do test -d "$p" && test ! -L "$p" || { echo "$p is not a real directory"; exit 1; }; test -z "$(ls -A "$p")" || { echo "$p is not empty: $(ls -A "$p")"; exit 1; }; done\n${OK_EXIT}`;
 
@@ -287,6 +288,7 @@ describe("known limit of the integrity check: pnpm hardlinks a `file:` directory
   });
 });
 
+// L89: every read-only mount has a test that tries to write there.
 describe("step (5): the checkout is read-only in verify, and only writable_paths are not", () => {
   test("a manifest, a source file, a new file in the root, a guarded file, a directory swap and a dependency path cannot be written; writable paths can", async () => {
     const verify = [

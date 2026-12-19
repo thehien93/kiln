@@ -183,7 +183,7 @@ describe("kiln-integrity.mjs on a real directory (no Docker)", () => {
     assert.equal(spawnSync(process.execPath, [HELPER, co, gr, "10", "100000"]).status, 2);
     assert.equal(spawnSync(process.execPath, [HELPER, co]).status, 2);
   });
-  // L(limits are counted while reading): 30000 names of 200 bytes do not fit in a heap of 8 MB, so a helper that reads the whole
+  // L88 (a limit is counted while reading): 30000 names of 200 bytes do not fit in a heap of 8 MB, so a helper that reads the whole
   // directory before it counts dies (exit 134); one that reads entry by entry stops at the limit with exit 20.
   test("a huge flat directory is counted while it is read: the limit is reached with a heap too small to hold the names", () => {
     const base = join(root, "flat");

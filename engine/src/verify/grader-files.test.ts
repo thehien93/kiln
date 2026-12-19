@@ -64,6 +64,7 @@ describe("planGraderFiles on real git trees (L49)", () => {
       await assert.rejects(planGraderFiles({ project: fx.project, sha }), (err: unknown) => err instanceof ExportRejectedError && /cannot be mounted/.test(err.message), JSON.stringify(name));
     }
   });
+  // L91: every character of the class, and the clamp below, has a test that only it can turn red.
   test("UNMOUNTABLE has each character of its class, and only those (NUL cannot be committed to git, so it is tested on the pattern)", () => {
     for (const c of [",", '"', "\n", "\r", "\0"]) assert.ok(UNMOUNTABLE.test(`a${c}b`), JSON.stringify(c));
     for (const c of ["a", " ", "'", ";", "=", "\t", "/", "-", "\u00e9"]) assert.ok(!UNMOUNTABLE.test(`a${c}b`), JSON.stringify(c));

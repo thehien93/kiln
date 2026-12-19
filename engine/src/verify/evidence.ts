@@ -1,6 +1,6 @@
 import { ContractError, loadVerifyResult } from "../contract/index.ts";
 import type { VerifyResult } from "../contract/index.ts";
-import { runDocker } from "../workspace/docker-cli.ts";
+import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { makeContainer, removeContainer } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 
@@ -26,7 +26,7 @@ const REASONS: Readonly<Record<number, string>> = {
  */
 export async function readEvidence(ctx: RunCtx, evidenceVolume: string, maxBytes = MAX_EVIDENCE_BYTES): Promise<Evidence> {
   const helper = await makeContainer(ctx, "reader", {
-    network: "none", user: "10001:10001", workdir: "/",
+    network: "none", user: "10001:10001", workdir: "/", ...(ctx.helperLimits ? { limits: ctx.helperLimits } : {}),
     mounts: [{ type: "volume", source: evidenceVolume, target: "/evidence", readonly: true }],
     command: ["node", "/opt/kiln/kiln-read-evidence.mjs", "/evidence", "verify.json", String(maxBytes)],
   });
@@ -34,6 +34,9 @@ export async function readEvidence(ctx: RunCtx, evidenceVolume: string, maxBytes
     const r = await runDocker(["start", "-a", helper.name], { bin: ctx.bin, timeoutMs: READ_TIMEOUT_MS, maxOutputBytes: maxBytes + 1024 });
     if (r.timedOut) return { state: "unusable", reason: "reading verify.json timed out" };
     if (r.truncated) return { state: "unusable", reason: REASONS[12]! };
+    // The file is the head's: a reader that runs out of memory on it is a fail (unusable evidence), not an infrastructure error (L88).
+    // The reader holds at most maxBytes and counts while it reads; it walks no directory.
+    if (r.exitCode !== 0 && (await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin })) === "true") return { state: "unusable", reason: "reading verify.json ran out of memory" };
     if (r.exitCode !== 0) {
       const reason = REASONS[r.exitCode ?? -1];
       if (reason === undefined) throw new Error(`evidence reader failed with exit ${r.exitCode}: ${r.stderr.toString().slice(0, 300)}`);
