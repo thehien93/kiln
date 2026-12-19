@@ -10,8 +10,8 @@ export const TASK: Task = {
   verification: { required: ["V1"] }, readiness: "ready",
 };
 
-export const acceptVerdict = (): Verdict => ({
-  task_id: "demo#1", head_sha: SHA, agent: { runtime: "claude", model: "claude-opus-4-1" }, decision: "accept",
+export const acceptVerdict = (head: string = SHA): Verdict => ({
+  task_id: "demo#1", head_sha: head, agent: { runtime: "claude", model: "claude-opus-4-1" }, decision: "accept",
   criteria: { functional: "pass", scope: "pass", tests: "pass", code_quality: "pass" },
   acceptance_criteria: [
     { ac_index: 1, status: "pass", evidence: "Submitted an emoji name in the form; the list shows it intact." },

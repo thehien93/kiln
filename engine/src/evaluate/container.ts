@@ -27,6 +27,9 @@ const names = (slot: Slot): { container: string; volume: string } => ({ containe
 export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: string; extraAlias?: string }): Promise<EvalBox> {
   const n = names(slot);
   try {
+    // A box of an earlier run in this slot (same names) is removed first: every run starts from a new volume and a new container.
+    await docker(["rm", "-f", "--volumes", n.container]).catch(() => undefined);
+    await docker(["volume", "rm", "--force", n.volume]).catch(() => undefined);
     await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume]);
     const container = await createContainer({
       name: n.container, image: o.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,

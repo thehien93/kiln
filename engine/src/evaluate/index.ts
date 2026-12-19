@@ -1,0 +1,79 @@
+import type { Task, Verdict } from "../contract/index.ts";
+import type { ProjectGit } from "../git/index.ts";
+import type { Slot } from "../workspace/index.ts";
+import { checkEvalCheckout } from "./check.ts";
+import { buildEvaluatorArgv, renderMcpConfig, renderPlaywrightConfig, renderSettings, EVAL_CHECKOUT } from "./config.ts";
+import type { EvaluatorKit } from "./config.ts";
+import { cloneEvalCheckout, containerExec, installKit, startEvalBox } from "./container.ts";
+import type { EvalBox } from "./container.ts";
+import { EVAL_ENV } from "./container.ts";
+import { assertEvaluatorDiffers } from "./models.ts";
+import type { AgentIdentity } from "./models.ts";
+import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
+import type { ExecFn } from "../adapters/agent/index.ts";
+
+export { EvaluateFailure, classifyEvaluate } from "./errors.ts";
+export type { EvaluateClass, EvaluateCode } from "./errors.ts";
+export { assertEvaluatorDiffers } from "./models.ts";
+export type { AgentIdentity } from "./models.ts";
+export { makeEvalDiff } from "./diff.ts";
+export { loadEvaluatorKit } from "./config.ts";
+
+export type EvaluatorRunInput = {
+  project: ProjectGit;
+  slot: Slot;
+  /** Image built by `ensureEvalImage`. */
+  image: string;
+  task: Task;
+  /** Branch the mirror is published from when it lacks `headSha`. */
+  baseBranch: string;
+  headSha: string;
+  /** The evaluator's own (runtime, model). */
+  evaluator: AgentIdentity;
+  /**
+   * The (runtime, model) of EVERY implement run of this task. An empty list is refused: with no list the comparison
+   * proves nothing. The caller (#27) takes them from the engine's own records of the runs it started, never from a
+   * handoff or a verdict: those fields are written by the agent being checked.
+   */
+  implementers: readonly AgentIdentity[];
+  kit: EvaluatorKit;
+  /** The origin of the graded app on the slot network, `http://kiln-app:<port>`. */
+  appOrigin: string;
+  /** The brief (stdin) and the text appended to the system prompt: the project's instruction files as of BASE. */
+  brief: string;
+  systemPrompt: string;
+  /** Key for apiKeyHelper. It goes into one file in the HOME tmpfs and nowhere else. */
+  apiKey: string;
+  budgetUsd: number;
+  timeoutMs: number;
+  stallMs: number;
+  /** Tests: change the argv (for a fake CLI). Production passes nothing. */
+  prepareArgv?: (argv: string[]) => string[];
+  /** Tests: other ways to run a command in the container. */
+  execFor?: (box: EvalBox) => ExecFn;
+};
+
+export type EvaluatorRunOutput = { verdict: Verdict; costUsd?: number; box: EvalBox };
+
+/**
+ * One isolated evaluator run (spec 6.3, 7.4): the models are compared FIRST, before any container exists; then the
+ * evaluator gets its own container and its own checkout of `headSha`; the CLI runs there; the checkout is checked
+ * from outside after the run; only then is the verdict read. Every failure is an EvaluateFailure with a class:
+ * infra (same state again), config, or policy (BLOCKED). The slot and the box are removed by `destroySlot`.
+ */
+export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOutput> {
+  assertEvaluatorDiffers(i.evaluator, i.implementers);
+  const box = await startEvalBox(i.slot, { image: i.image, mirrorPath: i.project.mirrorGit });
+  await cloneEvalCheckout(i.project, box, i.headSha, i.baseBranch);
+  await installKit(box.container, {
+    settings: renderSettings(i.kit), mcp: renderMcpConfig(i.kit, i.appOrigin), playwright: renderPlaywrightConfig(i.kit, i.appOrigin), key: i.apiKey,
+  });
+  const argv = buildEvaluatorArgv({ kit: i.kit, model: i.evaluator.model, budgetUsd: i.budgetUsd, systemPrompt: i.systemPrompt });
+  const exec = i.execFor?.(box) ?? containerExec(box.container);
+  const out = await runEvaluatorCli(exec, {
+    argv: i.prepareArgv?.(argv) ?? argv, env: EVAL_ENV, stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
+  });
+  await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image });
+  const verdict = readVerdict(out.verdictText, i.task, i.headSha);
+  return { verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box };
+}
