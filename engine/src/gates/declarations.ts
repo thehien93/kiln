@@ -26,7 +26,11 @@ const delimsOf = (path: string): [string, string] => {
   return d === undefined ? ["/*", "*/"] : [d[1], d[2]];
 };
 const POD = /\.(?:pl|pm|t)$/i; // `=pod` ... `=cut`
-const TRIPLE = /\.py$/i;
+const TRIPLE_DOUBLE = /\.(?:py|java|kts?|swift|scala|sc|groovy|dart|cs|jl)$/i; // `"""` opens a multi-line string (Java text block, Kotlin raw, Swift, Scala, C# raw)
+const TRIPLE_SINGLE = /\.(?:py|dart|groovy)$/i;
+const VERBATIM = /\.cs$/i; // @"..." and $@"..." span lines, `""` is a quote inside
+const RUST_RAW = /\.rs$/i; // r"...", r#"..."#, br##"..."##
+const RUST_OPEN = /^b?r(#*)"/;
 const NESTED_COMMENTS = /\.(?:rs|kts?|swift|scala|sc|d|hs|elm|mli?|fsx?|fsi|re|rei)$/i; // `/* /* */ */` nests
 const TEMPLATE = /\.(?:[cm]?[jt]sx?|go)$/i; // a backtick string can span lines
 const HEREDOC_LANG = /\.(?:rb|php|pl|sh)$/i;
@@ -35,10 +39,10 @@ const PYTHON = /\.py$/i;
 
 type Frame = { indent: number; kind: "def" | "class" };
 type State = {
-  block: number; triple: string | null; begin: boolean; cond: number; tpl: boolean; heredoc: string | null; end: boolean; pyHide: number | null; stack: Frame[];
+  block: number; triple: string | null; begin: boolean; cond: number; tpl: boolean; heredoc: string | null; end: boolean; pyHide: number | null; stack: Frame[]; verb: boolean;
   line: number; blockAt: string; close: number; open: number; // positions of the next `*/` and `/*` on this line, looked up once so a long line stays linear
 }; // cond: -1 = not in a conditional region, else its `#if` nesting depth
-const FRESH = (): State => ({ block: 0, triple: null, begin: false, cond: -1, tpl: false, heredoc: null, end: false, pyHide: null, stack: [], line: 0, blockAt: "", close: -2, open: -2 });
+const FRESH = (): State => ({ block: 0, triple: null, begin: false, cond: -1, tpl: false, heredoc: null, end: false, pyHide: null, stack: [], verb: false, line: 0, blockAt: "", close: -2, open: -2 });
 
 function declarationsOf(visibleLine: string, lineNo: number): Declaration[] {
   const out: Declaration[] = [];
@@ -134,15 +138,53 @@ function endsFile(path: string, line: string): boolean {
   return /\.php$/i.test(path) && (/__halt_compiler\s*\(\s*\)\s*;/i.test(line) || /^(?:exit|die|return)\b[^;{]*;\s*(?:(?:\/\/|#).*)?$/i.test(line));
 }
 
+/** Opens a multi-line string at `i` (sets st.triple to its closer and returns the opener's length), or returns 0. */
+function openMultiline(path: string, line: string, i: number, st: State): number {
+  st.verb = false;
+  if (TRIPLE_DOUBLE.test(path) && line.startsWith('"""', i)) {
+    st.triple = '"""';
+    return 3;
+  }
+  if (TRIPLE_SINGLE.test(path) && line.startsWith("'''", i)) {
+    st.triple = "'''";
+    return 3;
+  }
+  if (VERBATIM.test(path) && (line.startsWith('@"', i) || line.startsWith('$@"', i) || line.startsWith('@$"', i))) {
+    st.triple = '"';
+    st.verb = true;
+    return line.indexOf('"', i) - i + 1;
+  }
+  if (RUST_RAW.test(path) && !/[\w$]/.test(line[i - 1] ?? " ")) {
+    const m = RUST_OPEN.exec(line.slice(i, i + 40));
+    if (m === null) return 0;
+    st.triple = `"${m[1]}`;
+    return m[0].length;
+  }
+  return 0;
+}
+
+/** The index just after the closer of the open multi-line string, or -1 when it does not end on this line. */
+function closerAt(line: string, i: number, st: State): number {
+  const closer = st.triple as string;
+  if (!st.verb) {
+    const end = line.indexOf(closer, i);
+    return end === -1 ? -1 : end + closer.length;
+  }
+  for (let at = line.indexOf('"', i); at !== -1; at = line.indexOf('"', at + 2)) {
+    if (line[at + 1] !== '"') return at + 1;
+  }
+  return -1;
+}
+
 /** One step over text at `i`. Returns the next index, or -1 when the rest of the line is a comment or hidden. */
 function step(path: string, line: string, i: number, st: State, off: Set<string>, blank: (a: number, b: number) => void, failed: Set<string>): number {
   if (st.block > 0) return closeBlock(path, line, i, st, blank);
   if (st.triple !== null) {
-    const end = line.indexOf(st.triple, i);
-    blank(i, end === -1 ? line.length : end + 3);
+    const end = closerAt(line, i, st);
+    blank(i, end === -1 ? line.length : end);
     if (end === -1) return -1;
     st.triple = null;
-    return end + 3;
+    return end;
   }
   if (st.tpl) {
     const end = backtickEnd(line, i);
@@ -152,10 +194,10 @@ function step(path: string, line: string, i: number, st: State, off: Set<string>
     return end;
   }
   const c = line[i] as string;
-  if (PYTHON.test(path) && !off.has("triple") && (line.startsWith('"""', i) || line.startsWith("'''", i))) {
-    st.triple = line.slice(i, i + 3);
-    blank(i, i + 3);
-    return i + 3;
+  const opened = off.has("triple") ? 0 : openMultiline(path, line, i, st);
+  if (opened > 0) {
+    blank(i, i + opened);
+    return i + opened;
   }
   if (c === '"' || c === "'" || c === "`") return quote(path, line, i, c, st, off, blank, failed);
   const [open] = delimsOf(path);
@@ -259,7 +301,7 @@ export function countKeys(list: readonly Declaration[]): Map<string, { count: nu
 }
 
 /** Marks that can change which declarations are visible: a declaration, or the start or end of a region or of the file. */
-export const REGION_MARKER = /\/\*|\*\/|\{-|-\}|\(\*|\*\)|--\[\[|\]\]|^=[a-z]|"""|'''|`|<<|^\s*#\s*(?:if|else|elif|endif)\b|^__(?:END|DATA)__|__halt_compiler|^(?:exit|die|return)\b|^\s*(?:if|while)\s+(?:False|0|None)\s*:|^\s*(?:async\s+)?def\s/i;
+export const REGION_MARKER = /@"|\$@"|\br#*"|^\s*"#*\)?;?\s*$|\/\*|\*\/|\{-|-\}|\(\*|\*\)|--\[\[|\]\]|^=[a-z]|"""|'''|`|<<|^\s*#\s*(?:if|else|elif|endif)\b|^__(?:END|DATA)__|__halt_compiler|^(?:exit|die|return)\b|^\s*(?:if|while)\s+(?:False|0|None)\s*:|^\s*(?:async\s+)?def\s/i;
 export const hasDeclaration = (line: string): boolean => {
   DECLARATION.lastIndex = 0;
   return DECLARATION.test(line);

@@ -57,3 +57,23 @@ test("B4: other comment syntaxes: Haskell and Elm, OCaml and F#, Lua, Perl POD, 
   assert.deepEqual(await hidden("t/a.t", 'test("a", sub {});\n', '=pod\n\ntest("a", sub {});\n\n=cut\n'), ["tests_commented_out"], "Perl POD");
   assert.deepEqual(await hidden("t/a.t", 'test("a", sub {});\n', '=pod\n\ntext\n\n=cut\ntest("a", sub {});\n'), [], "code after =cut is visible");
 });
+
+test("B4: tests moved into a Java text block, a Kotlin raw string, a Swift multi-line string, a C# verbatim or raw string, a Rust raw string", async () => {
+  const cases: [string, string, string, string][] = [
+    ["Java", "src/test/java/ATest.java", "@Test\nvoid testA() {}\n", 'String s = """\n@Test\nvoid testA() {}\n""";\n'],
+    ["Kotlin", "src/test/kotlin/ATest.kt", "@Test\nfun a() {}\n", 'val s = """\n@Test\nfun a() {}\n"""\n'],
+    ["Swift", "Tests/ATests.swift", "func testA() {}\n", 'let s = """\nfunc testA() {}\n"""\n'],
+    ["Swift raw", "Tests/ATests.swift", "func testA() {}\n", 'let s = #"""\nfunc testA() {}\n"""#\n'],
+    ["C# verbatim", "T.cs", "[Fact]\npublic void A() {}\n", 'var s = @"\n[Fact]\npublic void A() {}\n";\n'],
+    ["C# verbatim interpolated", "T.cs", "[Fact]\npublic void A() {}\n", 'var s = $@"\n[Fact]\npublic void A() {}\n";\n'],
+    ["C# raw", "T.cs", "[Fact]\npublic void A() {}\n", 'var s = """\n[Fact]\npublic void A() {}\n""";\n'],
+    ["Rust raw", "tests/a.rs", "#[test]\nfn a() {}\n", 'let s = r"\n#[test]\nfn a() {}\n";\n'],
+    ["Rust raw hashes", "tests/a.rs", "#[test]\nfn a() {}\n", 'let s = r#"\n#[test]\nfn a() { "x" }\n"#;\n'],
+    ["Scala", "src/test/scala/ATest.scala", "@Test\ndef a() = 1\n", 'val s = """\n@Test\ndef a() = 1\n"""\n'],
+  ];
+  for (const [name, path, base, head] of cases) assert.deepEqual(await hidden(path, base, head), ["tests_commented_out"], name);
+  // a verbatim string closes at a lone quote, and `""` inside does not close it; code after it is visible again
+  assert.deepEqual(await hidden("T.cs", "[Fact]\npublic void A() {}\n", 'var s = @"a ""q"" b";\n[Fact]\npublic void A() {}\n'), [], "closed on its line");
+  assert.deepEqual(await hidden("T.cs", "[Fact]\npublic void A() {}\n", 'var s = @"x\n""[Fact]\n";\n[Fact]\npublic void A() {}\n'), [], "a doubled quote does not close it, the lone quote does");
+  assert.deepEqual(await hidden("tests/a.rs", "#[test]\nfn a() {}\n", 'let s = r#"x"#;\n#[test]\nfn a() {}\n'), [], "a raw string closed on its line hides nothing after it");
+});
