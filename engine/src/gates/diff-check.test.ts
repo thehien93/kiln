@@ -5,6 +5,7 @@ import type { DiffFact } from "./diff-check.ts";
 import type { Files } from "../git/test-helpers.ts";
 import { facts, summary } from "./gate-test-helpers.ts";
 import { declaresTests, isTestPath, FOCUS_RULES, FOCUS_WORDS, OBSCURED_RULES, SKIP_EXTRA, SKIP_RULES, SKIP_WORDS, SUPPRESSION_RULES } from "./patterns.ts";
+import { growthRatio } from "../../test/kit/growth.ts";
 import { hasDeclaration, scanDeclarations } from "./declarations.ts";
 import { parsePatch, unquoteGitPath } from "./patch-parse.ts";
 
@@ -345,31 +346,22 @@ test("a suppression that an old test line carried is not new; a test removed but
 });
 
 test("B3: every rule runs in about linear time on long adversarial lines (growth between two sizes, not a wall-clock limit)", () => {
-  const best = (fn: () => void): number => {
-    let min = Infinity;
-    for (let k = 0; k < 5; k++) {
-      const t = process.hrtime.bigint();
-      fn();
-      min = Math.min(min, Number(process.hrtime.bigint() - t) / 1e6);
-    }
-    return min;
-  };
   const shapes: ((n: number) => string)[] = [
     (n) => " ".repeat(n), (n) => "it.".repeat(n / 3), (n) => "it[".repeat(n / 3), (n) => "@".repeat(n), (n) => "type ".repeat(n / 5),
     (n) => "a".repeat(n), (n) => "#[".repeat(n / 2), (n) => `${"it".repeat(n / 2)}(`, (n) => "x\\u".repeat(n / 3),
     (n) => "[Test".repeat(n / 5), (n) => "/*".repeat(n / 2), (n) => 'a\\"'.repeat(n / 3), (n) => "'".repeat(n), (n) => "it.a ".repeat(n / 5), (n) => "def test_".repeat(n / 8),
     (n) => "//".repeat(n / 2), (n) => '"""'.repeat(n / 3), (n) => "#if false\n".repeat(n / 10), (n) => "/* ".repeat(n / 3), (n) => "`".repeat(n), (n) => "<<EOF\n".repeat(n / 6), (n) => "def f():\n  if False:\n".repeat(n / 22), (n) => "#if X\n".repeat(n / 6), (n) => "=begin\n".repeat(n / 7), (n) => 'it("a")\n'.repeat(n / 8),
+    (n) => '@"'.repeat(n / 2), (n) => 'r#"'.repeat(n / 3), (n) => '$@"a""'.repeat(n / 5), (n) => "--[[".repeat(n / 4), (n) => "{-".repeat(n / 2), (n) => "(*".repeat(n / 2), (n) => "=pod\n".repeat(n / 5), (n) => "__END__\n".repeat(n / 8),
   ];
   const run = (text: string): void => {
     for (const r of [...SKIP_RULES, ...FOCUS_RULES, ...OBSCURED_RULES, ...SUPPRESSION_RULES]) r.re.test(text);
     declaresTests(text);
     isTestPath(text);
-    for (const path of ["a.test.ts", "a.py", "a.rb", "T.cs", "a.rs", "a.php"]) for (const reading of ["strict", "lenient"] as const) scanDeclarations(path, text, reading);
+    for (const path of ["a.test.ts", "a.py", "a.rb", "T.cs", "a.rs", "a.php", "A.java", "a.lua", "a.hs", "a.pl"]) for (const reading of ["strict", "lenient"] as const) scanDeclarations(path, text, reading);
     hasDeclaration(text);
   };
   shapes.forEach((make, idx) => {
-    run(make(5_000));
-    const ratio = best(() => run(make(400_000))) / Math.max(best(() => run(make(50_000))), 0.5);
+    const ratio = growthRatio(() => run(make(25_000)), () => run(make(200_000)), 3);
     assert.ok(ratio < 30, `shape ${idx}: 8x the input took ${ratio.toFixed(1)}x the time`);
   });
 });

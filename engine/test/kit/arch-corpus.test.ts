@@ -8,6 +8,7 @@ import { PHP_CODE_RUNNERS, PHP_LOADERS } from "../../../kit/templates/.kiln/lib/
 import { REGEX_AFTER_KEYWORD } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { checkArch, parseRules } from "../../../kit/templates/.kiln/lib/arch-check.mjs";
 import { installKit, write } from "./helpers.ts";
+import { growthRatio } from "./growth.ts";
 
 const BAD = "../bad/x";
 
@@ -227,17 +228,6 @@ test("B2: a rule whose from matches no file is an explicit (no-files) result, no
   }
 });
 
-/** Best of three runs, in ms, so one scheduler stall does not decide. */
-function best(fn: () => void): number {
-  let min = Infinity;
-  for (let k = 0; k < 3; k++) {
-    const t = process.hrtime.bigint();
-    fn();
-    min = Math.min(min, Number(process.hrtime.bigint() - t) / 1e6);
-  }
-  return min;
-}
-
 const SMALL = 20_000;
 const LARGE = 160_000; // 8 times more: linear time grows about 8 times, quadratic 64 times, exponential never ends
 
@@ -264,10 +254,9 @@ const SHAPES: [name: string, path: string, make: (n: number) => string][] = [
 
 for (const [name, path, make] of SHAPES) {
   test(`B3: time grows about linearly with input size: ${name}`, () => {
-    analyzeSource(path, make(2_000)); // warm up the JIT, so the small run is not the one that pays for it
     const small = make(SMALL);
     const large = make(LARGE);
-    const ratio = best(() => analyzeSource(path, large)) / Math.max(best(() => analyzeSource(path, small)), 0.5);
+    const ratio = growthRatio(() => analyzeSource(path, small), () => analyzeSource(path, large));
     assert.ok(ratio < 30, `8x the input took ${ratio.toFixed(1)}x the time`);
   });
 }

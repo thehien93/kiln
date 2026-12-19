@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { REGEX_AFTER_KEYWORD } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { analyzeSource, MAX_SPAN_DEPTH } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
 import { type Source, miss, parseAll } from "./arch-oracle.ts";
+import { growthRatio } from "./growth.ts";
 import { FIXTURES } from "./arch-fixtures.ts";
 
 const R = 'require("forbidden")';
@@ -122,27 +123,18 @@ test("B1: strings nested deeper than the bound make the file unchecked; the boun
 
 const small = 20_000;
 const large = 160_000;
-const best = (fn: () => void): number => {
-  let m = Infinity;
-  for (let k = 0; k < 3; k++) {
-    const t = process.hrtime.bigint();
-    fn();
-    m = Math.min(m, Number(process.hrtime.bigint() - t) / 1e6);
-  }
-  return m;
-};
 const SHAPES: [string, (n: number) => string][] = [
   ["apostrophes in JSX text", (n) => "<p>don't</p>\n".repeat(n / 13)], ["nested spans", (n) => `x = "a \\"b ' c\\" d";\n`.repeat(n / 20)],
   ["quotes of every kind", (n) => "'\"`/*".repeat(n / 5)], ["comment in string in comment", (n) => "/* \"// ' ` */ ".repeat(n / 14)],
   ["unclosed templates", (n) => "`${".repeat(n / 3)], ["closing tags", (n) => "</b>'/.test(x); ".repeat(n / 15)], ["one long string", (n) => `"${"it's ".repeat(n / 5)}"`],
+  ["backslashes", (n) => "\\".repeat(n)], ["hex escapes", (n) => "\\x72".repeat(n / 4)], ["unicode escapes cut off", (n) => "\\u{".repeat(n / 3)], ["octal escapes", (n) => "\\162".repeat(n / 4)],
   ["deep template nesting", (n) => "`${`".repeat(n / 4)],
 ];
 for (const [name, make] of SHAPES) {
   test(`B1: time in a JSX file grows about linearly with input size: ${name}`, () => {
-    analyzeSource("a.tsx", make(2_000));
     const a = make(small);
     const b = make(large);
-    const ratio = best(() => analyzeSource("a.tsx", b)) / Math.max(best(() => analyzeSource("a.tsx", a)), 0.5);
+    const ratio = growthRatio(() => analyzeSource("a.tsx", a), () => analyzeSource("a.tsx", b));
     assert.ok(ratio < 30, `8x the input took ${ratio.toFixed(1)}x the time`);
   });
 }
