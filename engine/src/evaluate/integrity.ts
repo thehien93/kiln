@@ -72,11 +72,14 @@ export function treeViolations(lsTree: Buffer, walk: Buffer, allowedDirs: readon
   }
   for (const [path, h] of have) {
     if (want.has(path)) continue;
-    if (h.kind !== "o" && prefixes.some((p) => path.startsWith(p))) continue;
+    if (h.kind !== "o" && prefixes.some((p) => path.startsWith(p) && plainSegments(path))) continue;
     add(path, h.kind === "o" ? "special" : "added");
   }
   return out;
 }
+
+/** No empty, `.` or `..` segment: the walker never emits one, so one that arrives is not an output file. */
+const plainSegments = (path: string): boolean => path.split("/").every((s) => s !== "" && s !== "." && s !== "..");
 
 /** A name shown to a person: one line, printable ASCII, the rest as \xNN (L67). */
 function show(latin1Path: string): string {

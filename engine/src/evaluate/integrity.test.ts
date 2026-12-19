@@ -121,3 +121,19 @@ test("the walker enforces its own limits while it walks", async () => {
   }
   assert.ok((await readFile(WALKER, "utf8")).includes("O_NOFOLLOW"));
 });
+
+test("case variants and Unicode look-alikes of the output folder are violations, whatever the disk does with case (synthetic walk)", () => {
+  const H = "a".repeat(40);
+  const walkOf = (...paths: string[]): Buffer => Buffer.from(paths.map((p) => `f 0 ${H} ${p}\0`).join(""), "latin1");
+  const none = Buffer.alloc(0);
+  const v = (p: string): string[] => treeViolations(none, walkOf(p), ["test-results"]).map((x) => `${x.why}:${x.path}`);
+  assert.deepEqual(v("test-results/ok.xml"), []);
+  assert.deepEqual(v("Test-Results/x"), ["added:Test-Results/x"]);
+  assert.deepEqual(v("TEST-RESULTS/x"), ["added:TEST-RESULTS/x"]);
+  assert.deepEqual(v("test-results"), ["added:test-results"], "a file of that name is not the folder");
+  assert.deepEqual(v("test-resu\u00ADlts/x").length, 1);
+  assert.deepEqual(v("test\u2010results/x").length, 1);
+  assert.deepEqual(v("tést-results/x").length, 1);
+  assert.deepEqual(v("sub/test-results/x"), ["added:sub/test-results/x"]);
+  assert.deepEqual(v("test-results/../x"), ["added:test-results/../x"], "a dot-dot name is never inside the folder");
+});
