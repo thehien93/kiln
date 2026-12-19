@@ -1,4 +1,5 @@
-import { DockerCommandError, createContainer, startContainer } from "../workspace/index.ts";
+import { createHash } from "node:crypto";
+import { DockerCommandError, createContainer, dropRunDatabase, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, ContainerSpec, Limits, Slot } from "../workspace/index.ts";
 import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { VerifyInputError } from "./errors.ts";
@@ -10,6 +11,8 @@ export interface RunCtx {
   bin?: string;
   image: string;
   limits?: Partial<Limits>;
+  /** Overrides `limits` for the helper containers that read the head's tree (integrity, prepare). */
+  helperLimits?: Partial<Limits>;
   made: { containers: string[]; volumes: string[] };
   /** Undo steps of things that live outside docker resources of this run (the run database). Run first by cleanupCtx. */
   undo?: Array<() => Promise<void>>;
@@ -46,15 +49,23 @@ export async function makeVolume(ctx: RunCtx, role: string, opts: readonly strin
   return name;
 }
 
-type Spec = Omit<ContainerSpec, "name" | "image" | "labels" | "bin" | "limits">;
+type Spec = Omit<ContainerSpec, "name" | "image" | "labels" | "bin" | "limits"> & { limits?: Partial<Limits> };
 
 /** Create (not start) a labelled container with the hardening of createContainer and the limits of the run. */
 export async function makeContainer(ctx: RunCtx, role: string, spec: Spec): Promise<ContainerHandle> {
   const handle = await createContainer({
-    ...spec, name: nameFor(ctx, role), image: ctx.image, labels: labelsFor(ctx, role), bin: ctx.bin, limits: ctx.limits,
+    ...spec, name: nameFor(ctx, role), image: ctx.image, labels: labelsFor(ctx, role), bin: ctx.bin, limits: { ...ctx.limits, ...spec.limits },
   });
   ctx.made.containers.push(handle.id ?? handle.name);
   return handle;
+}
+
+/**
+ * The run database of a verify id (W2-04 name rule `[a-z][a-z0-9_]{0,40}`), derived so that cleanupVerify can drop it
+ * when the engine died without running its undo steps. A hash, so two ids never share a name by character mapping.
+ */
+export function runDatabaseName(verifyId: string): string {
+  return `run_${createHash("sha256").update(verifyId).digest("hex").slice(0, 24)}`;
 }
 
 /** Kill every process of the container and remove it with its anonymous volumes. A missing container is fine. */
@@ -125,10 +136,12 @@ export async function cleanupCtx(ctx: RunCtx): Promise<boolean> {
 }
 
 /**
- * Remove every container and volume labelled `kiln.verify=<id>`, by id. For a run whose process died
- * before cleanup (destroySlot would also remove them: they carry the slot label). Throws when some remain.
+ * Remove every container and volume labelled `kiln.verify=<id>`, by id, and, when `slot` is given (a slot made with `database: true`), the run database of that id
+ * (runDatabaseName). For a run whose process died before cleanup (destroySlot would also remove them: they carry the
+ * slot label). Throws when some remain.
  */
-export async function cleanupVerify(verifyId: string, opts: { bin?: string } = {}): Promise<void> {
+export async function cleanupVerify(verifyId: string, opts: { bin?: string; slot?: Slot } = {}): Promise<void> {
+  if (opts.slot !== undefined) await dropRunDatabase(opts.slot, runDatabaseName(verifyId));
   const f = ["--filter", `label=kiln.verify=${verifyId}`];
   const list = async (args: string[]): Promise<string[]> => (await docker([...args, ...f], { bin: opts.bin })).split("\n").filter(Boolean);
   for (const id of await list(["ps", "-aq"])) await runDocker(["rm", "-f", "--volumes", id], { bin: opts.bin });

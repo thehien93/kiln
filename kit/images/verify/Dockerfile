@@ -16,7 +16,7 @@ RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \
  && mkdir -p /checkout /evidence /opt/kiln \
  && chown 10001:10001 /checkout /evidence \
  && chmod 0700 /evidence
-COPY kiln-prepare.mjs kiln-read-evidence.mjs kiln-integrity.mjs kiln-integrity-faults.mjs /opt/kiln/
+COPY kiln-prepare.mjs kiln-read-evidence.mjs kiln-integrity.mjs kiln-integrity-faults.mjs kiln-walk.mjs /opt/kiln/
 
 USER 10001
 WORKDIR /checkout

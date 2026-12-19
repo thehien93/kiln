@@ -1,5 +1,5 @@
 import { RUNNER_UID } from "../workspace/index.ts";
-import { runDocker } from "../workspace/docker-cli.ts";
+import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { ContractError } from "../contract/errors.ts";
 import type { GlobSet } from "../guardrails/index.ts";
 import { makeContainer, removeContainer } from "./docker-run.ts";
@@ -66,6 +66,8 @@ export function parseIntegrityOutput(out: Buffer): Listed {
   return listed;
 }
 
+/** A nested node_modules is listed like any directory (only configured dependency_paths are skipped): say how to fix an honest project. */
+const depHint = (path: string): string => (path.split("/").includes("node_modules") ? " (a dependency directory? add it to workspace.dependency_paths)" : "");
 const inside = (paths: readonly string[], p: string): boolean => paths.some((w) => p === w || p.startsWith(`${w}/`));
 /** L67: one line, quoted, and every control, line-separator and format character shown as \uXXXX so a name cannot pose as two lines or as another name. */
 export function show(p: string | undefined): string {
@@ -98,9 +100,9 @@ export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
       problems.push(`${show(path)}: a path the guardrail matcher refuses`);
       continue;
     }
-    if (guarded && type !== "d" && !plan.expected.has(path)) problems.push(`${show(path)}: a ${type === "f" ? "file" : type === "l" ? "symlink" : "special file"} that matches a guardrail glob or is a manifest, and the graded version does not have it`);
+    if (guarded && type !== "d" && !plan.expected.has(path)) problems.push(`${show(path)}: a ${type === "f" ? "file" : type === "l" ? "symlink" : "special file"} that matches a guardrail glob or is a manifest, and the graded version does not have it${depHint(path)}`);
     else if (type === "o" && !writable) problems.push(`${show(path)}: a special file (FIFO, device or socket)`);
-    else if (type === "l" && !writable && !plan.symlinks.has(path)) problems.push(`${show(path)}: a symlink that the graded tree does not have`);
+    else if (type === "l" && !writable && !plan.symlinks.has(path)) problems.push(`${show(path)}: a symlink that the graded tree does not have${depHint(path)}`);
     if (!writable && path.split("/").some((p) => p.toLowerCase() === ".git")) problems.push(`${show(path)}: a .git that the graded tree does not have`);
   }
   return problems;
@@ -117,19 +119,23 @@ export interface IntegrityResult {
 /**
  * Spec 7.4 steps (3) and (6): a helper container with the checkout and `/grader` read-only, no network, and no code
  * of the head, lists the checkout with lstat and compares every file of /grader byte for byte. Then the engine
- * judges the listing (judgeListing). Every kind of doubt about the head is a problem. Doubt about our own helper
- * (a crash, an unknown output, a timeout, docker) throws: an infrastructure error, never a failed grade.
+ * judges the listing (judgeListing). Every kind of doubt about the head is a problem, a timeout or out-of-memory kill of the helper included (below). Doubt about our own helper
+ * (a crash, an unknown output, docker) throws: an infrastructure error, never a failed grade.
  */
 export async function runIntegrity(ctx: RunCtx, vols: { checkout: string; grader: string }, plan: IntegrityPlan, phase: string): Promise<IntegrityResult> {
   const { maxEntries, maxOutputBytes, timeoutMs, maxProblems } = INTEGRITY_LIMITS;
   const helper = await makeContainer(ctx, `integrity-${phase}`, {
-    network: "none", user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/",
+    network: "none", user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/", ...(ctx.helperLimits ? { limits: ctx.helperLimits } : {}),
     mounts: [{ type: "volume", source: vols.checkout, target: "/checkout", readonly: true }, { type: "volume", source: vols.grader, target: "/grader", readonly: true }],
     command: ["node", "/opt/kiln/kiln-integrity.mjs", "/checkout", "/grader", String(maxEntries), String(maxOutputBytes), ...plan.dependencyPaths],
   });
   try {
     const r = await runDocker(["start", "-a", helper.name], { bin: ctx.bin, timeoutMs, maxOutputBytes: maxOutputBytes + 1024 * 1024 });
-    if (r.timedOut) throw new Error("integrity helper timed out");
+    // The rule for a helper that reads the head's tree : its reads are bounded by arguments, so a timeout or
+    // an out-of-memory kill means the tree has a shape no honest project has: a fail of the head. Treating it as
+    // infrastructure would hand an attacker free retries (setup_infra_retries). Only docker's own faults stay infra.
+    if (r.timedOut) return finish([`the checkout could not be listed within ${Math.round(timeoutMs / 1000)} s: the tree is too large`], maxProblems);
+    if ((await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin })) === "true") return finish(["the checkout could not be listed within the helper's memory limit: the tree is too large"], maxProblems);
     if (r.exitCode === 20 || r.exitCode === 21) return finish([`the checkout has ${r.exitCode === 20 ? `more than ${maxEntries} entries` : `a listing larger than ${maxOutputBytes} bytes`}`], maxProblems);
     if (r.exitCode !== 0 || r.truncated) throw new Error(`integrity helper failed (exit ${r.exitCode}${r.truncated ? ", output cut" : ""}): ${r.stderr.toString().slice(0, 300)}`);
     return finish(judgeListing(parseIntegrityOutput(r.stdout), plan), maxProblems);

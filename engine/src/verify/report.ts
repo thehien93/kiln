@@ -5,7 +5,7 @@ import { ExportRejectedError, VerifyError, VerifyInfraError, VerifyInputError, c
 
 export type VerifyOutcome = "passed" | "failed" | "timed_out";
 /** `integrity`: the guardrail files, the manifests or the tree differ from what was exported (spec 7.4 steps 3 and 6). */
-export type VerifyStage = "export" | "install" | "rebuild" | "integrity" | "verify";
+export type VerifyStage = "export" | "prepare" | "install" | "rebuild" | "integrity" | "verify";
 
 export interface IntegrityFinding {
   /** `install`: after the install and before writable_paths are emptied. `verify`: after `verify` exited. */
@@ -62,8 +62,13 @@ export function describe(stage: VerifyStage, r: MainResult): { outcome: VerifyOu
   if (r.timedOut) return { outcome: "timed_out", reason: `${stage} timed out and was killed` };
   if (r.exitCode === 0) return { outcome: "passed", reason: `${stage} exited 0` };
   const oom = r.oomKilled ? " (out of memory)" : "";
-  return { outcome: "failed", reason: `${stage} exited ${r.exitCode}${oom}` };
+  return { outcome: "failed", reason: `${stage} exited ${r.exitCode}${oom}${stage === "install" ? pnpmfileHint(r.logTail) : ""}` };
 }
+
+/** Advice only, never a decision (L11): the verdict is the exit code. The engine installs without the head's pnpmfile (spec 7.4 step 1). */
+const PNPMFILE_MISMATCH = /ERR_PNPM_LOCKFILE_CONFIG_MISMATCH|pnpmfileChecksum/;
+const pnpmfileHint = (tail: string): string =>
+  PNPMFILE_MISMATCH.test(tail) ? "; the lockfile was made with a pnpmfile but the engine installs without one (ignore-pnpmfile): regenerate the lockfile without the pnpmfile, or drop it" : "";
 
 export type Verdict = { outcome: VerifyOutcome; reason: string };
 

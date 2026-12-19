@@ -3,13 +3,13 @@ import { assertSha } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DEFAULT_LIMITS, checkLimits, createRunDatabase } from "../workspace/index.ts";
 import type { Limits, Slot } from "../workspace/index.ts";
-import { claimId, cleanupCtx } from "./docker-run.ts";
+import { claimId, cleanupCtx, runDatabaseName } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 import { readEvidence } from "./evidence.ts";
 import { ExportRejectedError, VerifyError, VerifyInfraError, VerifyInputError } from "./errors.ts";
 import { exportTree } from "./export.ts";
 import type { ExportOptions } from "./export.ts";
-import { planGraderFiles } from "./grader-files.ts";
+import { assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
 import type { GraderFiles } from "./grader-files.ts";
 import { ensureVerifyImage } from "./image.ts";
 import { assertVerifyId, commandArgv, normalizeWritablePaths } from "./input.ts";
@@ -17,7 +17,7 @@ import { runIntegrity } from "./integrity.ts";
 import type { IntegrityPlan } from "./integrity.ts";
 import { brief, describe, toVerifyError, vetoExitZero } from "./report.ts";
 import type { VerifyReport, VerifyStage } from "./report.ts";
-import { assertKeeperRunning, createVolumes, extractTree, prepareWritable, quiesceRunner, rebuildArgv, runInstall, runRebuild, runVerify } from "./steps.ts";
+import { assertKeeperRunning, createVolumes, extractTree, prepareDependencies, prepareWritable, quiesceRunner, rebuildArgv, runInstall, runRebuild, runVerify } from "./steps.ts";
 import type { Volumes } from "./steps.ts";
 
 export type { IntegrityFinding, VerifyOutcome, VerifyReport, VerifyStage } from "./report.ts";
@@ -54,6 +54,8 @@ export interface VerifyOptions {
   /** Image tag; default: kiln-verify:<hash>, built when missing. */
   image?: string;
   limits?: Partial<Limits>;
+  /** Limits of the helper containers that read the head's tree (integrity, prepare); default: `limits`. An out-of-memory kill of one is a fail of the head. */
+  helperLimits?: Partial<Limits>;
   installTimeoutMs?: number;
   rebuildTimeoutMs?: number;
   verifyTimeoutMs?: number;
@@ -95,6 +97,9 @@ interface Plan {
   id: string;
 }
 
+/** Parents before children, so emptying a parent never removes a directory that a child's turn just made. */
+const byDepth = (paths: string[]): string[] => [...paths].sort((a, b) => a.split("/").length - b.split("/").length);
+
 function plan(o: VerifyOptions): Plan {
   assertSha(o.sha);
   checkLimits({ ...DEFAULT_LIMITS, ...o.limits });
@@ -102,7 +107,7 @@ function plan(o: VerifyOptions): Plan {
   const rebuild = rebuildAll && rebuildAll.length > 2 ? rebuildAll : undefined;
   return {
     install: commandArgv(o.commands.setupInstall, "setup_install"), verify: commandArgv(o.commands.verify, "verify"), rebuild,
-    writable: normalizeWritablePaths(o.writablePaths), dependency: normalizeWritablePaths(o.dependencyPaths ?? []),
+    writable: normalizeWritablePaths(o.writablePaths), dependency: byDepth(normalizeWritablePaths(o.dependencyPaths ?? [])),
     id: assertVerifyId(o.verifyId ?? randomBytes(6).toString("hex")),
     installMs: timeout(o.installTimeoutMs, 15 * MIN, "installTimeoutMs"), rebuildMs: timeout(o.rebuildTimeoutMs, 15 * MIN, "rebuildTimeoutMs"),
     verifyMs: timeout(o.verifyTimeoutMs, 30 * MIN, "verifyTimeoutMs"),
@@ -141,6 +146,9 @@ async function checkIntegrity(r: Run, phase: "install" | "verify"): Promise<Veri
 /** Spec 7.4 steps (1) to (4): install, rebuild the allowlist, check, empty writable_paths. Returns the fail, or undefined to go on. */
 async function prepareCheckout(r: Run): Promise<VerifyReport | undefined> {
   const { ctx, p, o, vols } = r;
+  // Step (1): the engine empties every dependency_path before the install, so only the install can put anything there.
+  const emptied = await step(p.id, "prepare-dependencies", () => prepareDependencies(ctx, vols, p.dependency));
+  if (emptied !== undefined) return report(p, o, r.started, { outcome: "failed", stage: "prepare", reason: emptied });
   const stages: Array<[VerifyStage, () => Promise<MainResult>]> = [["install", () => runInstall(ctx, vols, p.install, p.installMs)]];
   if (p.rebuild) stages.push(["rebuild", () => runRebuild(ctx, vols, p.rebuild!, p.rebuildMs)]);
   for (const [stage, run] of stages) {
@@ -151,12 +159,12 @@ async function prepareCheckout(r: Run): Promise<VerifyReport | undefined> {
   const fail = await checkIntegrity(r, "install");
   if (fail) return fail;
   const stuck = await step(p.id, "prepare-writable", () => prepareWritable(ctx, vols));
-  return stuck === undefined ? undefined : report(p, o, r.started, { outcome: "failed", stage: "install", reason: stuck });
+  return stuck === undefined ? undefined : report(p, o, r.started, { outcome: "failed", stage: "prepare", reason: stuck });
 }
 
 async function gradeVerify(r: Run, keeper: Parameters<typeof assertKeeperRunning>[1]): Promise<VerifyReport> {
   const { ctx, p, o } = r;
-  const db = o.database ? await step(p.id, "database", () => createRunDatabase(o.slot)) : undefined;
+  const db = o.database ? await step(p.id, "database", () => createRunDatabase(o.slot, { name: runDatabaseName(p.id) })) : undefined;
   if (db) (ctx.undo ??= []).push(db.drop);
   const main = await step(p.id, "verify", () => runVerify(ctx, r.vols, { argv: p.verify, timeoutMs: p.verifyMs, network: o.verifyNeedsNetwork ?? false, ...(db ? { databaseUrl: db.url } : {}) }));
   await step(p.id, "evidence-keeper", () => assertKeeperRunning(ctx, keeper));
@@ -184,7 +192,7 @@ async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, fil
 
 /**
  * Grade one commit (spec 5.5, 7.4), the whole sequence: export exactly `sha` without .git; export its guardrail
- * files and manifests apart (`/grader`); (1) install from the lockfile without lifecycle scripts or pnpmfile, then
+ * files and manifests apart (`/grader`); (1) empty every dependency_path, then install from the lockfile without lifecycle scripts or pnpmfile, then
  * build only the allowlisted packages; (2) every process of the install is dead; (3) a helper container lists the
  * checkout with lstat and compares every /grader file byte for byte, skipping dependency_paths; (4) empty
  * writable_paths; (5) run `verify` in a new container: checkout read-only except writable_paths, each guardrail
@@ -208,13 +216,15 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
   try {
     exported = await exportTree(o.project, o.sha, o.export);
     files = await planGraderFiles({ project: o.project, sha: o.sha, ...(o.projectGuardrails ? { projectGuardrails: o.projectGuardrails } : {}), ...(o.kitDir ? { kitDir: o.kitDir } : {}), ...(o.export ? { export: o.export } : {}) });
+    assertGuardedOutside(files.paths, p.writable, "writable path");
+    assertGuardedOutside(files.paths, p.dependency, "dependency path");
   } catch (e) {
     const err = toVerifyError("export", p.id, e);
     if (err instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: err.message });
     throw err;
   }
   const bin = o.slot.runner.bin;
-  const ctx: RunCtx = { id: p.id, slot: o.slot, bin, image: "", limits: o.limits, made: { containers: [], volumes: [] } };
+  const ctx: RunCtx = { id: p.id, slot: o.slot, bin, image: "", limits: o.limits, ...(o.helperLimits ? { helperLimits: o.helperLimits } : {}), made: { containers: [], volumes: [] } };
   try {
     ctx.image = o.image ?? (await step(p.id, "image", () => ensureVerifyImage({ bin, labels: o.labels })));
     await step(p.id, "claim-id", () => claimId(ctx));

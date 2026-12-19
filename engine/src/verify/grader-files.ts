@@ -103,3 +103,15 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
   const tree = await writeListing(gitDir, guarded);
   return { globs, paths: [...guarded.keys()], mounts, symlinks, files: await exportTreeObject(i.project, tree, i.export) };
 }
+
+/**
+ * A guardrail file or manifest of the commit inside a path that the engine empties (writable_paths at step 4,
+ * dependency_paths at step 1) cannot keep its bytes there: refuse the commit with that reason instead of letting the
+ * run fail later with a message about modes or missing files.
+ */
+export function assertGuardedOutside(paths: readonly string[], emptied: readonly string[], what: string): void {
+  for (const p of paths) {
+    const hit = emptied.find((e) => p === e || p.startsWith(`${e}/`));
+    if (hit !== undefined) refuse(`a guardrail file is inside ${what} ${JSON.stringify(hit)}, which the engine empties; move one of them`, p);
+  }
+}

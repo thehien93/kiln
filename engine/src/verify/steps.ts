@@ -118,23 +118,47 @@ async function runInstallLike(ctx: RunCtx, vols: Volumes, role: string, argv: re
 }
 
 /**
- * Spec 7.4 step (4), which runs after the integrity check of step (3): empty `writable_paths` and make each a real directory (a mount point). Returns a reason
- * when the install left something that cannot be emptied (a fail of the head); undefined when done. Any
- * other failure of the helper is an infrastructure error (thrown).
+ * What a run of kiln-prepare.mjs means. The helper walks the head's tree, so what the tree can do to it is the head's
+ * doing: a timeout, an out-of-memory kill (the walk is bounded, so only a tree of absurd shape reaches it) and exit 3
+ * (a tree that cannot be emptied) are a fail of the head, never infrastructure, or an attacker would get free retries
+ * (setup_infra_retries). Exit 4 (a host I/O error) and anything else (a crash, docker) are infrastructure: thrown.
+ * Returns the reason of the fail, or undefined when the paths are ready.
  */
-export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<string | undefined> {
-  if (vols.writable.length === 0) return undefined;
-  const c = await makeContainer(ctx, "prepare", {
-    network: "none", user: USER, workdir: "/checkout",
+export function interpretPrepare(r: MainResult, what: string): string | undefined {
+  const tail = r.logTail.trim().slice(-300);
+  if (r.timedOut) return `${what} could not be emptied within the time limit: the tree is too large`;
+  if (r.oomKilled) return `${what} could not be emptied within the memory limit: the tree is too large`;
+  if (r.exitCode === 3) return `${what} holds a tree that cannot be emptied: ${tail}`;
+  if (r.exitCode === 4) throw new Error(`preparing ${what} hit a host I/O error (infrastructure, not the head): ${tail}`);
+  if (r.exitCode !== 0) throw new Error(`preparing ${what} failed (exit ${r.exitCode}): ${tail}`);
+  return undefined;
+}
+
+/** Empty each path and make it a real directory, with the engine's own helper in a container that holds only the checkout. */
+async function prepareDirs(ctx: RunCtx, vols: Volumes, paths: readonly string[], role: string, what: string): Promise<string | undefined> {
+  if (paths.length === 0) return undefined;
+  const c = await makeContainer(ctx, role, {
+    network: "none", user: USER, workdir: "/checkout", ...(ctx.helperLimits ? { limits: ctx.helperLimits } : {}),
     mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }],
-    command: ["node", "/opt/kiln/kiln-prepare.mjs", "/checkout", ...vols.writable],
+    command: ["node", "/opt/kiln/kiln-prepare.mjs", "/checkout", ...paths],
   });
   const r = await runMain(ctx, c, 120_000);
   await removeContainer(ctx, c);
-  if (!r.timedOut && r.exitCode === 3) return `the install left a tree in writable_paths that cannot be emptied: ${r.logTail.trim().slice(-300)}`;
-  if (!r.timedOut && r.exitCode === 4) throw new Error(`preparing writable paths hit a host I/O error (infrastructure, not the head): ${r.logTail.trim().slice(-300)}`);
-  if (r.timedOut || r.exitCode !== 0) throw new Error(`preparing writable paths failed (exit ${r.exitCode}): ${r.logTail.slice(-300)}`);
-  return undefined;
+  return interpretPrepare(r, what);
+}
+
+/**
+ * Spec 7.4 step (1), before the install: the engine empties every `dependency_path` itself (a symlink or file in the
+ * way, a swapped parent, a nested path: all replaced by an empty directory), so what the integrity check later skips
+ * is only what the install wrote. A project command never does this: it is the head's. Parents come first.
+ */
+export async function prepareDependencies(ctx: RunCtx, vols: Volumes, paths: readonly string[]): Promise<string | undefined> {
+  return await prepareDirs(ctx, vols, paths, "prepare-deps", "a dependency path");
+}
+
+/** Spec 7.4 step (4), after the integrity check of step (3): empty `writable_paths` and make each a mount point. */
+export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<string | undefined> {
+  return await prepareDirs(ctx, vols, vols.writable, "prepare", "a writable path");
 }
 
 /** The keeper holds the evidence tmpfs. If it is gone, so is the evidence: infrastructure, not a verdict. */

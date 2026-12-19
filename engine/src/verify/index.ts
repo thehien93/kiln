@@ -12,13 +12,16 @@
 // - The integrity check lists at most 300000 entries and 64 MiB of listing outside dependency_paths; a head over
 //   that fails. A nested `node_modules` must be named in dependency_paths to be skipped; one that is not is
 //   listed, and any `tsconfig.json` or other guarded name in it fails the run (spec 7.4 step 3).
+// - A helper that reads the head's tree (integrity, prepare) reads it entry by entry against its limits. A timeout or an
+//   out-of-memory kill of such a helper is a fail of the head (its tree is the cause), never infrastructure: that would
+//   give a hostile head free retries. A fault of docker or of the image (helper missing, start failed) stays infra.
 // - A guardrail file whose name has a comma, quote or newline cannot be bind-mounted: such a head is refused.
 // - A hostile head can make its own process exit 137 (kill -9 of itself). That is graded as a fail; only a
 //   `kill` event from the docker API (docker kill or stop by someone else) is treated as infrastructure.
 export { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyError, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
 export { verifyHead } from "./run.ts";
 export type { IntegrityFinding, VerifyOptions, VerifyOutcome, VerifyReport, VerifyStage } from "./run.ts";
-export { cleanupVerify } from "./docker-run.ts";
+export { cleanupVerify, runDatabaseName } from "./docker-run.ts";
 export { exportTree, exportTreeObject, ATTRIBUTES, EXPORT_LIMITS } from "./export.ts";
 export { planGraderFiles, isGuarded, MAX_GUARDED_FILES } from "./grader-files.ts";
 export type { GraderFiles, GraderFilesInput } from "./grader-files.ts";

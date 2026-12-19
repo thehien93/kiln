@@ -11,12 +11,14 @@
 // The decision is the engine's: it matches the E records against the guardrail globs. Entries below a dependency
 // path are not listed (their content is bound by the lockfile, spec 7.3), but the dependency path itself must be a
 // real directory.
+// Memory is bounded by the arguments: a directory is read entry by entry against the remaining entry budget.
 // Exit codes: 0 done (END printed), 2 bad usage or an unusable <grader> (infrastructure), 4 a host I/O error (EIO, EMFILE,
 // ENOSPC ... anything that the head's tree cannot cause: infrastructure, never a verdict), 20 more entries than allowed,
 // 21 more output than allowed. Anything else is a failure of this helper (infrastructure).
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { isHeadFault } from "./kiln-integrity-faults.mjs";
+import { TooManyEntries, listNames } from "./kiln-walk.mjs";
 
 const [checkout, grader, maxEntriesText, maxBytesText, ...skipArgs] = process.argv.slice(2);
 const maxEntries = Number(maxEntriesText);
@@ -83,8 +85,13 @@ const skipKeys = new Set(skipArgs.map((a) => Buffer.from(a).toString("latin1")))
 function walk(rel) {
   let names;
   try {
-    names = readdirSync(abs(rel), { encoding: "buffer" });
+    // Counted while reading: a flat directory of millions of names stops at the budget, it is never held whole.
+    names = listNames(abs(rel), maxEntries - entries);
   } catch (error) {
+    if (error instanceof TooManyEntries) {
+      flush();
+      process.exit(20);
+    }
     unreadable(rel.length === 0 ? "." : rel, error);
     return;
   }
@@ -171,7 +178,8 @@ function compareFile(rel) {
 
 function walkGrader(rel) {
   const dir = rel === "" ? grader : join(grader, rel);
-  for (const name of readdirSync(dir).sort()) {
+  // The grader volume is the engine's own export, at most the guarded-file cap; it is bounded, but read the same way.
+  for (const name of listNames(dir, 100_000).map(String).sort()) {
     const path = rel === "" ? name : `${rel}/${name}`;
     const stat = lstatSync(join(grader, path));
     if (stat.isDirectory()) walkGrader(path);
