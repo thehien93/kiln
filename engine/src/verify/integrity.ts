@@ -2,7 +2,7 @@ import { RUNNER_UID } from "../workspace/index.ts";
 import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { ContractError } from "../contract/errors.ts";
 import type { GlobSet } from "../guardrails/index.ts";
-import { makeContainer, removeContainer } from "./docker-run.ts";
+import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 import { isGuarded } from "./grader-files.ts";
 
@@ -32,6 +32,8 @@ export interface IntegrityPlan {
   expected: ReadonlySet<string>;
   /** Symlinks of the graded tree: a link anywhere else was made after the export. */
   symlinks: ReadonlySet<string>;
+  /** Guardrail-named symlinks of the graded tree whose target is inert (see isInertLinkTarget): path to base64 of the target. They are not mounted; the checkout must keep the same target. */
+  guardedLinks: ReadonlyMap<string, string>;
   /** Skipped by the helper (spec 7.4 step 3). */
   dependencyPaths: readonly string[];
   /** Checked for guardrail-like files too (spec: "also in writable_paths"), but may hold links and caches. */
@@ -43,6 +45,8 @@ export interface Listed {
   /** Records `X`: a file of /grader that is not there unchanged, a dependency path that is not a directory, an unreadable path. */
   flagged: { path: string | undefined; reason: string }[];
   count: number;
+  /** Records `T`: the target of a symlink, as base64 of its bytes, by path. */
+  links: Map<string, string>;
 }
 
 const STRICT = new TextDecoder("utf-8", { fatal: true });
@@ -66,12 +70,16 @@ function decodePath(text: string): string | undefined {
 export function parseIntegrityOutput(out: Buffer): Listed {
   const lines = out.toString("latin1").split("\n");
   if (lines.pop() !== "") throw new Error("integrity helper: output does not end with a newline");
-  const listed: Listed = { entries: [], flagged: [], count: -1 };
+  const listed: Listed = { entries: [], flagged: [], count: -1, links: new Map() };
   for (const line of lines) {
     const f = line.split(" ");
     const [kind, path] = f;
     if (kind === "E" && f.length === 6 && /^[fdlo]$/.test(f[2]!) && /^[0-7]{1,5}$/.test(f[3]!) && /^\d+$/.test(f[4]!) && /^\d+$/.test(f[5]!) && path !== undefined) {
       listed.entries.push({ path: decodePath(path), type: f[2]! });
+    } else if (kind === "T" && f.length === 3 && path !== undefined) {
+      const at = decodePath(path);
+      decodePath(f[2]!);
+      if (at !== undefined) listed.links.set(at, f[2]!);
     } else if (kind === "X" && f.length === 3 && /^[a-z]+(:[A-Z0-9]+)?$/.test(f[2]!) && path !== undefined) {
       listed.flagged.push({ path: decodePath(path), reason: f[2]! });
     } else if (kind === "END" && f.length === 2 && /^\d+$/.test(path ?? "") && listed.count < 0) {
@@ -86,6 +94,11 @@ export function parseIntegrityOutput(out: Buffer): Listed {
 
 /** A nested node_modules is listed like any directory (only configured dependency_paths are skipped): say how to fix an honest project. */
 const depHint = (path: string): string => (path.split("/").includes("node_modules") ? " (a dependency directory? add it to workspace.dependency_paths)" : "");
+/** A guardrail-named symlink that the graded tree has, with an inert target, and that still points at that target. */
+const keepsGuardedLink = (plan: IntegrityPlan, listed: Listed, path: string, type: string): boolean => {
+  const want = plan.guardedLinks.get(path);
+  return type === "l" && want !== undefined && listed.links.get(path) === want;
+};
 const inside = (paths: readonly string[], p: string): boolean => paths.some((w) => p === w || p.startsWith(`${w}/`));
 /** L67: one line, quoted, and every control, line-separator and format character shown as \uXXXX so a name cannot pose as two lines or as another name. */
 export function show(p: string | undefined): string {
@@ -118,7 +131,7 @@ export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
       problems.push(`${show(path)}: a path the guardrail matcher refuses`);
       continue;
     }
-    if (guarded && type !== "d" && !plan.expected.has(path)) problems.push(`${show(path)}: a ${type === "f" ? "file" : type === "l" ? "symlink" : "special file"} that matches a guardrail glob or is a manifest, and the graded version does not have it${depHint(path)}`);
+    if (guarded && type !== "d" && !plan.expected.has(path) && !keepsGuardedLink(plan, listed, path, type)) problems.push(`${show(path)}: a ${type === "f" ? "file" : type === "l" ? "symlink" : "special file"} that matches a guardrail glob or is a manifest, and the graded version does not have it${depHint(path)}`);
     else if (type === "o" && !writable) problems.push(`${show(path)}: a special file (FIFO, device or socket)`);
     else if (type === "l" && !writable && !plan.symlinks.has(path)) problems.push(`${show(path)}: a symlink that the graded tree does not have${depHint(path)}`);
     if (!writable && path.split("/").some((p) => p.toLowerCase() === ".git")) problems.push(`${show(path)}: a .git that the graded tree does not have`);
@@ -148,15 +161,25 @@ export async function runIntegrity(ctx: RunCtx, vols: { checkout: string; grader
     command: ["node", "/opt/kiln/kiln-integrity.mjs", "/checkout", "/grader", String(maxEntries), String(maxOutputBytes), ...plan.dependencyPaths],
   });
   try {
-    const r = await runDocker(["start", "-a", helper.name], { bin: ctx.bin, timeoutMs, maxOutputBytes: maxOutputBytes + 1024 * 1024 });
-    // The rule for a helper that reads the head's tree : its reads are bounded by arguments, so a timeout or
-    // an out-of-memory kill means the tree has a shape no honest project has: a fail of the head. Treating it as
-    // infrastructure would hand an attacker free retries (setup_infra_retries). Only docker's own faults stay infra.
-    if (r.timedOut) return finish([`the checkout could not be listed within ${timeoutMs / 1000} s: the tree is too large`], maxProblems);
-    if ((await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin })) === "true") return finish(["the checkout could not be listed within the helper's memory limit: the tree is too large"], maxProblems);
-    if (r.exitCode === 20 || r.exitCode === 21) return finish([`the checkout has ${r.exitCode === 20 ? `more than ${maxEntries} entries` : `a listing larger than ${maxOutputBytes} bytes`}`], maxProblems);
-    if (r.exitCode !== 0 || r.truncated) throw new Error(`integrity helper failed (exit ${r.exitCode}${r.truncated ? ", output cut" : ""}): ${r.stderr.toString().slice(0, 300)}`);
-    return finish(judgeListing(parseIntegrityOutput(r.stdout), plan), maxProblems);
+    for (let attempt = 1; ; attempt++) {
+      const startedSec = Math.floor(Date.now() / 1000);
+      const r = await runDocker(["start", "-a", helper.name], { bin: ctx.bin, timeoutMs, maxOutputBytes: maxOutputBytes + 1024 * 1024 });
+      // The rule for a helper that reads the head's tree: its reads are bounded by arguments, so a timeout or a memory kill
+      // means the tree has a shape no honest project has: a fail of the head. Treating it as infrastructure would hand an
+      // attacker free retries (setup_infra_retries). Only docker's own faults stay infra. The memory kill is recognised by the
+      // OOMKilled flag when docker sets it and otherwise by exit 137 without a `kill` event (killedByKernel); the second kind
+      // gets KERNEL_KILL_ATTEMPTS tries, because the flag is not given on every host.
+      if (r.timedOut) return finish([`the checkout could not be listed within ${timeoutMs / 1000} s: the tree is too large`], maxProblems);
+      const flag = (await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin })) === "true";
+      if (flag) return finish(["the checkout could not be listed within the helper's memory limit: the tree is too large"], maxProblems);
+      if (await killedByKernel(ctx, helper, r.exitCode, startedSec)) {
+        if (attempt < KERNEL_KILL_ATTEMPTS) continue;
+        return finish([`the helper that lists the checkout was killed by the kernel ${attempt} times (memory): the tree is too large`], maxProblems);
+      }
+      if (r.exitCode === 20 || r.exitCode === 21) return finish([`the checkout has ${r.exitCode === 20 ? `more than ${maxEntries} entries` : `a listing larger than ${maxOutputBytes} bytes`}`], maxProblems);
+      if (r.exitCode !== 0 || r.truncated) throw new Error(`integrity helper failed (exit ${r.exitCode}${r.truncated ? ", output cut" : ""}): ${r.stderr.toString().slice(0, 300)}`);
+      return finish(judgeListing(parseIntegrityOutput(r.stdout), plan), maxProblems);
+    }
   } finally {
     await removeContainer(ctx, helper).catch(() => {});
   }

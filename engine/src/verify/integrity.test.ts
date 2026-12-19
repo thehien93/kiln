@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { KIT_DIR, compileGlobSet, loadGuardrailPaths } from "../guardrails/index.ts";
 import { INTEGRITY_LIMITS, judgeListing, parseIntegrityOutput, runIntegrity, show } from "./integrity.ts";
 import type { IntegrityLimits, IntegrityPlan, Listed } from "./integrity.ts";
+import { KERNEL_KILL_ATTEMPTS } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 import { VERIFY_IMAGE_DIR } from "./image.ts";
 const { isHeadFault } = (await import(join(VERIFY_IMAGE_DIR, "kiln-integrity-faults.mjs"))) as { isHeadFault: (c: unknown) => boolean };
@@ -14,8 +15,8 @@ const { isHeadFault } = (await import(join(VERIFY_IMAGE_DIR, "kiln-integrity-fau
 const HELPER = join(VERIFY_IMAGE_DIR, "kiln-integrity.mjs");
 const b64 = (s: string | Buffer): string => Buffer.from(s).toString("base64");
 const globs = compileGlobSet([...(await loadGuardrailPaths(KIT_DIR))]);
-const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), symlinks: new Set(["docs/link"]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
-const listed = (entries: Listed["entries"] = [], flagged: Listed["flagged"] = []): Listed => ({ entries, flagged, count: entries.length });
+const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), symlinks: new Set(["docs/link", ".kiln/verify.json"]), guardedLinks: new Map([[".kiln/verify.json", b64("/host/secret")]]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
+const listed = (entries: Listed["entries"] = [], flagged: Listed["flagged"] = [], links: Listed["links"] = new Map()): Listed => ({ entries, flagged, count: entries.length, links });
 const e = (path: string | undefined, type = "f"): Listed["entries"][number] => ({ path, type });
 
 describe("judgeListing: each rule has a case that only that rule flags (L59)", () => {
@@ -27,6 +28,14 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     const p = judgeListing(listed([e(".eslintrc.json")]), plan());
     assert.equal(p.length, 1);
     assert.match(p[0]!, /matches a guardrail glob/);
+  });
+  test("a guardrail-named symlink of the graded tree is kept only with the same target; a changed target, a new one and a file in its place are problems", () => {
+    const want = b64("/host/secret");
+    assert.deepEqual(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", want]])), plan()), []);
+    assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", b64("/tmp/x")]])), plan()).length, 1, "re-pointed");
+    assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")]), plan()).length, 1, "no target reported");
+    assert.equal(judgeListing(listed([e(".kiln/verify.json", "f")]), plan()).length, 1, "a file in its place");
+    assert.equal(judgeListing(listed([e("tsconfig.json", "l")], [], new Map([["tsconfig.json", want]])), plan()).length, 1, "a link the graded tree does not have");
   });
   test("a problem under a nested node_modules names the fix; the same problem elsewhere does not", () => {
     const hint = /add it to workspace\.dependency_paths/;
@@ -102,6 +111,12 @@ describe("parseIntegrityOutput: anything it does not recognise throws", () => {
     for (let n = 0; n < lines.length; n++) assert.throws(() => parseIntegrityOutput(Buffer.from(lines.slice(0, n).map((l) => `${l}\n`).join(""))), /integrity helper/, `cut after ${n} lines`);
     assert.ok(parseIntegrityOutput(Buffer.from(ok)));
   });
+  test("T records give the target of a symlink; a T with a bad path or target is refused", () => {
+    const r = parseIntegrityOutput(Buffer.from(`E ${b64("l")} l 777 1 3\nT ${b64("l")} ${b64("/x/y")}\nEND 1\n`));
+    assert.equal(r.links.get("l"), b64("/x/y"));
+    assert.throws(() => parseIntegrityOutput(Buffer.from(`E ${b64("l")} l 777 1 3\nT ${b64("l")} a/b\nEND 1\n`)), /integrity helper/);
+    assert.throws(() => parseIntegrityOutput(Buffer.from(`T ${b64("l")}\nEND 0\n`)), /integrity helper/);
+  });
   test("each of the four types is read", () => {
     for (const t of ["f", "d", "l", "o"]) assert.equal(parseIntegrityOutput(Buffer.from(`E ${b64("a")} ${t} 644 1 3\nEND 1\n`)).entries[0]!.type, t);
   });
@@ -167,6 +182,11 @@ describe("kiln-integrity.mjs on a real directory (no Docker)", () => {
     assert.ok(flags(pair("dep-file", (co) => writeFileSync(join(co, "node_modules"), "x")).out).includes("node_modules:depnotdir"));
     assert.deepEqual(flags(pair("dep-none", () => {}).out), []);
   });
+  test("a symlink is listed with its target, bytes as they are, and the link is not followed", () => {
+    const r = pair("targets", (co) => { symlinkSync("/host/secret", join(co, "l1")); symlinkSync(Buffer.from([0x2f, 0xff, 0x41]), join(co, "l2")); });
+    assert.ok(r.out.includes(`T ${b64("l1")} ${b64("/host/secret")}`));
+    assert.ok(r.out.includes(`T ${b64("l2")} ${b64(Buffer.from([0x2f, 0xff, 0x41]))}`));
+  });
   test("an unreadable directory is flagged", () => {
     const r = pair("unreadable", (co) => { mkdirSync(join(co, "locked")); chmodSync(join(co, "locked"), 0o000); });
     assert.ok(flags(r.out).some((f) => f.startsWith("locked:unreadable")));
@@ -203,16 +223,18 @@ describe("kiln-integrity.mjs on a real directory (no Docker)", () => {
   });
 });
 
-describe("runIntegrity: what a helper that dies on the head's tree means (a fake docker, no daemon)", () => {
+describe("runIntegrity: what a helper that dies on the head's tree means (a fake docker, so the decision does not depend on the host)", () => {
   let dir: string;
   let bin: string;
-  // `start -a` of the helper, `inspect` for OOMKilled, `create` for the container; every other command is fine.
+  // `start -a` of the helper: attempt k exits with the content of code<k> (else code) and prints out; `inspect` gives OOMKilled;
+  // `events` gives the kill events (non-empty: someone sent a signal through the docker API). Every other command is fine.
   const FAKE = `#!/bin/sh
 D="$(dirname "$0")"
 case "$1" in
   create) echo "id-1"; exit 0 ;;
-  start) [ -e "$D/hang" ] && exec sleep 30; cat "$D/out" 2>/dev/null; exit "$(cat "$D/code")" ;;
+  start) k=$(( $(cat "$D/n" 2>/dev/null || echo 0) + 1 )); echo $k > "$D/n"; [ -e "$D/hang" ] && exec sleep 30; cat "$D/out" 2>/dev/null; exit "$(cat "$D/code$k" 2>/dev/null || cat "$D/code")" ;;
   inspect) cat "$D/oom"; exit 0 ;;
+  events) cat "$D/events" 2>/dev/null; exit 0 ;;
   *) exit 0 ;;
 esac
 `;
@@ -222,39 +244,64 @@ esac
     writeFileSync(bin, FAKE, { mode: 0o755 });
   });
   const set = (files: Record<string, string>): void => {
-    for (const f of ["hang", "out", "code", "oom"]) rmSync(join(dir, f), { force: true });
-    for (const [k, v] of Object.entries(files)) writeFileSync(join(dir, k), v);
+    for (const f of ["hang", "out", "code", "code1", "code2", "code3", "oom", "n", "events"]) rmSync(join(dir, f), { force: true });
+    for (const [k, v] of Object.entries({ oom: "false", ...files })) writeFileSync(join(dir, k), v);
   };
+  const starts = (): number => Number(readFileSync(join(dir, "n"), "utf8"));
   const ctx = (): RunCtx => ({ id: "fake-run-0001", slot: { key: "p-s", labels: {}, runner: { bin } } as unknown as RunCtx["slot"], bin, image: "img", made: { containers: [], volumes: [] } });
   const run = (limits?: IntegrityLimits) => runIntegrity(ctx(), { checkout: "c", grader: "g" }, plan(), "install", limits);
   const small: IntegrityLimits = { ...INTEGRITY_LIMITS, timeoutMs: 300 };
+  const CLEAN = "END 0\n";
 
   test("a timeout is a fail of the head (a problem), not an exception: no free infrastructure retries", async () => {
-    set({ hang: "1", code: "0", oom: "false" });
+    set({ hang: "1", code: "0" });
     const r = await run(small);
     assert.equal(r.ok, false);
     assert.match(r.problems[0]!, /could not be listed within 0\.3 s: the tree is too large/);
   });
-  test("an out-of-memory kill is a fail of the head too", async () => {
+  test("OOMKilled true (the flag a host gives) is a fail of the head at once, with one try", async () => {
     set({ code: "137", oom: "true" });
     const r = await run();
     assert.equal(r.ok, false);
     assert.match(r.problems[0]!, /memory limit/);
+    assert.equal(starts(), 1);
   });
-  test("a kill that is not out-of-memory (exit 137 from outside, a crash, an unknown output) is infrastructure: thrown", async () => {
-    set({ code: "137", oom: "false" });
+  test("the CI case: exit 137, OOMKilled false, no kill event is a memory kill: three tries, then a fail of the head, never an exception", async () => {
+    set({ code: "137" });
+    const r = await run();
+    assert.equal(r.ok, false);
+    assert.match(r.problems[0]!, /killed by the kernel 3 times/);
+    assert.equal(starts(), KERNEL_KILL_ATTEMPTS);
+  });
+  test("one kernel kill that does not come back (a host hiccup) does not condemn the head: the second or third try is used", async () => {
+    for (const killed of [1, 2]) {
+      const codes = Object.fromEntries(Array.from({ length: killed }, (_, i) => [`code${i + 1}`, "137"]));
+      set({ code: "0", out: CLEAN, ...codes });
+      assert.equal((await run()).ok, true, `killed ${killed} times`);
+      assert.equal(starts(), killed + 1);
+    }
+  });
+  test("exit 137 with a kill event (someone used docker kill or stop) is infrastructure: thrown after one try", async () => {
+    set({ code: "137", events: "kill\n" });
     await assert.rejects(run(), /integrity helper failed \(exit 137/);
-    set({ code: "0", out: "garbage\n", oom: "false" });
+    assert.equal(starts(), 1);
+  });
+  test("other deaths (a crash, an unknown output, exit 143) are infrastructure: thrown", async () => {
+    set({ code: "1" });
+    await assert.rejects(run(), /integrity helper failed \(exit 1/);
+    set({ code: "143" });
+    await assert.rejects(run(), /integrity helper failed \(exit 143/);
+    set({ code: "0", out: "garbage\n" });
     await assert.rejects(run(), /unknown output line/);
   });
   test("exits 20 and 21 are the head's (too many entries, too long a listing); a clean listing passes", async () => {
     for (const [code, re] of [["20", /more than 300000 entries/], ["21", /listing larger than/]] as const) {
-      set({ code, oom: "false" });
+      set({ code });
       const r = await run();
       assert.equal(r.ok, false);
       assert.match(r.problems[0]!, re);
     }
-    set({ code: "0", out: `END 0\n`, oom: "false" });
+    set({ code: "0", out: CLEAN });
     assert.equal((await run()).ok, true);
   });
 });

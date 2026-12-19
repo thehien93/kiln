@@ -1,7 +1,8 @@
+import { posix } from "node:path";
 import { ContractError } from "../contract/errors.ts";
 import { baseProjectGuardrails } from "../grader/build.ts";
 import { manifestRule } from "../grader/manifest.ts";
-import { listTree, writeListing } from "../grader/tree.ts";
+import { listTree, readBlob, writeListing } from "../grader/tree.ts";
 import type { Listing } from "../grader/tree.ts";
 import { KIT_DIR, compileGlobSet, loadGuardrailPaths, matchGuardrail } from "../guardrails/index.ts";
 import type { GlobSet } from "../guardrails/index.ts";
@@ -17,6 +18,21 @@ import type { Export, ExportOptions } from "./export.ts";
 export const MAX_GUARDED_FILES = 2048;
 const REGULAR = new Set(["100644", "100755"]);
 /** What `docker create --mount` cannot carry (core `BAD_PATH`). A guarded file with such a name cannot be mounted, so the head is refused. */
+/** Places of the verify container that the head's code can write (checkout, evidence, tmpfs homes) or that are not files of the image. */
+const MUTABLE_ROOTS = ["/checkout", "/grader", "/evidence", "/tmp", "/home", "/dev", "/proc", "/sys", "/run", "/mnt", "/var/tmp"];
+
+/**
+ * A guardrail-named symlink cannot be mounted, and a link into a writable place would let verify change what a guarded
+ * name reads. It is inert only when it points outside every such place: into the read-only image, or nowhere (a host path
+ * that the container does not have). A relative target is resolved from the link's own directory in /checkout, so one that
+ * stays in the checkout is not inert.
+ */
+export function isInertLinkTarget(path: string, target: string): boolean {
+  if (target === "" || target.includes("\0")) return false;
+  const abs = posix.normalize(target.startsWith("/") ? target : `/checkout/${posix.dirname(path)}/${target}`);
+  return abs !== "/" && !MUTABLE_ROOTS.some((r) => abs === r || abs.startsWith(`${r}/`));
+}
+
 export const UNMOUNTABLE = /[,"\n\r\0]/;
 
 export interface GraderFilesInput {
@@ -40,6 +56,8 @@ export interface GraderFiles {
   mounts: string[];
   /** Every symlink of the commit's tree (a link that is not here was made after the export). */
   symlinks: ReadonlySet<string>;
+  /** Guardrail-named symlinks with an inert target: path to base64 of the target. Not mounted, not exported: the integrity check keeps them as they are. */
+  guardedLinks: ReadonlyMap<string, string>;
   /** Export of only `paths`: what `/grader` holds. Empty tree when there is none. */
   files: Export;
 }
@@ -90,9 +108,17 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
   const guarded: Listing = new Map();
   const mounts: string[] = [];
   const symlinks = new Set<string>();
+  const guardedLinks = new Map<string, string>();
   for (const [path, entry] of [...listing].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (entry.mode === "120000") symlinks.add(path);
     if (!guardedOrRefuse(globs, path)) continue;
+    if (entry.mode === "120000") {
+      const target = await readBlob(gitDir, entry.oid, 4096);
+      if (isInertLinkTarget(path, target.toString("utf8"))) {
+        guardedLinks.set(path, target.toString("base64"));
+        continue;
+      }
+    }
     if (!REGULAR.has(entry.mode)) refuse("a guardrail path is not a regular file (symlink or submodule)", path);
     if (UNMOUNTABLE.test(path)) refuse("a guardrail file has a name that cannot be mounted", path);
     guarded.set(path, entry);
@@ -101,7 +127,7 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
   const max = Math.min(i.maxFiles ?? MAX_GUARDED_FILES, MAX_GUARDED_FILES);
   if (guarded.size > max) throw new ExportRejectedError(`the commit has ${guarded.size} guardrail files, more than the ${max} that can be mounted`);
   const tree = await writeListing(gitDir, guarded);
-  return { globs, paths: [...guarded.keys()], mounts, symlinks, files: await exportTreeObject(i.project, tree, i.export) };
+  return { globs, paths: [...guarded.keys()], mounts, symlinks, guardedLinks, files: await exportTreeObject(i.project, tree, i.export) };
 }
 
 /**

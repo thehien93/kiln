@@ -172,8 +172,29 @@ describe("a helper that dies on the head's tree is the head's fault (finding 2)"
     const r = await e.run({ helperLimits: { memory: "6m" }, verifyId: "oom-helper-0001", commands: { setupInstall: "true", verify: "scripts/verify" } });
     assert.equal(r.outcome, "failed", `${r.reason}`);
     assert.equal(r.stage, "integrity");
-    assert.match(r.reason, /memory limit/);
+    // Docker sets OOMKilled on some hosts; on others the helper just ends with 137 and is tried three times (killedByKernel). Either way: a fail.
+    assert.match(r.reason, /memory limit|killed by the kernel 3 times \(memory\)/);
     assert.equal(await labelled("oom-helper-0001"), "");
+  });
+});
+
+describe("a guardrail-named symlink in the head (the hostile acceptance agent plants .kiln/verify.json -> a host path)", () => {
+  const LINK: FixtureFiles = { ".kiln/verify.json": ["120000", "/host/secret/file"] };
+  test("an inert link is graded like any head: it passes, and verify reads nothing through it", async () => {
+    const r = await grade("true\n", `test -L .kiln/verify.json || { echo "link gone"; exit 1; }\n${OK_EXIT}`, {}, LINK);
+    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+  });
+  test("an install that points it somewhere else, or replaces it with a file, is found", async () => {
+    for (const make of ["rm .kiln/verify.json && ln -s /tmp/elsewhere .kiln/verify.json", "rm .kiln/verify.json && echo '{}' > .kiln/verify.json"]) {
+      const r = await grade(`${make}\n`, OK_EXIT, {}, LINK);
+      assert.equal(r.stage, "integrity", make);
+      assert.match(problems(r), /\.kiln\/verify\.json/, make);
+    }
+  });
+  test("a link into a writable place refuses the head at export", async () => {
+    const r = await grade("true\n", OK_EXIT, {}, { "tsconfig.json": ["120000", "/tmp/x"] });
+    assert.equal(r.stage, "export");
+    assert.match(r.reason, /not a regular file/);
   });
 });
 

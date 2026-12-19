@@ -9,7 +9,7 @@ import { GraderError } from "../grader/errors.ts";
 import { ContractError } from "../contract/errors.ts";
 import { DbError, InvalidSpecError, SlotCreateError } from "../workspace/index.ts";
 import { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
-import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
+import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, isInertLinkTarget, planGraderFiles } from "./grader-files.ts";
 import { toVerifyError } from "./report.ts";
 import { buildFixture } from "./test-fixture.ts";
 import type { Fixture } from "./test-fixture.ts";
@@ -53,10 +53,20 @@ describe("planGraderFiles on real git trees (L49)", () => {
   test("symlinks of the tree are recorded, and a guarded path that is a symlink or a submodule refuses the head", async () => {
     const ok = await fx.commit({ "docs/link": ["120000", "readme.md"] });
     assert.ok((await planGraderFiles({ project: fx.project, sha: ok })).symlinks.has("docs/link"));
-    for (const [name, tuple] of [["tsconfig.json", ["120000", "/etc/passwd"]], ["jest.config.js", ["160000", "a".repeat(40)]]] as const) {
+    for (const [name, tuple] of [["tsconfig.json", ["120000", "/tmp/x"]], [".eslintrc.json", ["120000", "src/real.json"]], ["babel.config.js", ["120000", ""]], ["jest.config.js", ["160000", "a".repeat(40)]]] as const) {
       const sha = await fx.commit({ [name]: [...tuple] });
       await assert.rejects(planGraderFiles({ project: fx.project, sha }), (err: unknown) => err instanceof ExportRejectedError && /not a regular file/.test(err.message), name);
     }
+  });
+  test("a guardrail-named symlink with an inert target (a host path, the read-only image) is kept, not mounted; into a writable place it refuses the head", async () => {
+    const sha = await fx.commit({ ".kiln/verify.json": ["120000", "/host/secret"], "tsconfig.json": ["120000", "/etc/passwd"] });
+    const g = await planGraderFiles({ project: fx.project, sha });
+    assert.deepEqual([...g.guardedLinks], [[".kiln/verify.json", Buffer.from("/host/secret").toString("base64")], ["tsconfig.json", Buffer.from("/etc/passwd").toString("base64")]]);
+    assert.ok(!g.paths.includes(".kiln/verify.json") && !g.mounts.includes(".kiln/verify.json"));
+  });
+  test("isInertLinkTarget: each writable root, a relative target that stays in the checkout, escapes by .., the root itself and the empty target", () => {
+    for (const t of ["/checkout/a", "/grader/a", "/evidence/x", "/tmp/x", "/home/kiln/x", "/dev/shm/x", "/proc/self/x", "/sys/x", "/run/x", "/mnt/x", "/var/tmp/x", "/tmp", "/", "", "a.json", "../a.json", "../../../tmp/x", "/etc/../tmp/x"]) assert.equal(isInertLinkTarget("sub/l", t), false, t);
+    for (const t of ["/etc/passwd", "/host/secret", "/usr/lib/x", "../../../etc/passwd", "/var/log/x", "/tmpx/y"]) assert.equal(isInertLinkTarget("sub/l", t), true, t);
   });
   test("a guarded name that cannot be mounted (comma, quote, newline) refuses the head", async () => {
     for (const name of [".claude/a,b.md", '.claude/a"b.md', ".claude/a\nb.md", ".claude/a\rb.md"]) {

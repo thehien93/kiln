@@ -185,7 +185,7 @@ async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, fil
   const { volumes, keeper } = await step(p.id, "create-volumes", () => createVolumes(ctx, p.writable, files.mounts));
   await step(p.id, "extract", () => extractTree(ctx, volumes.checkout, tar));
   if (files.paths.length > 0) await step(p.id, "extract-grader", () => extractTree(ctx, volumes.grader, files.files.tar, "extract-grader"));
-  const integrity: IntegrityPlan = { globs: files.globs, expected: new Set(files.paths), symlinks: files.symlinks, dependencyPaths: p.dependency, writablePaths: p.writable };
+  const integrity: IntegrityPlan = { globs: files.globs, expected: new Set(files.paths), symlinks: files.symlinks, guardedLinks: files.guardedLinks, dependencyPaths: p.dependency, writablePaths: p.writable };
   const r: Run = { ctx, o, p, started, vols: volumes, integrity };
   return (await prepareCheckout(r)) ?? (await gradeVerify(r, keeper));
 }

@@ -114,11 +114,25 @@ export async function runMain(ctx: RunCtx, c: ContainerHandle, timeoutMs: number
  * no docker socket to create one. This engine sends one only on a timeout, which is handled before this
  * check. A query that times out or fails says nothing about the answer, so it throws.
  */
-async function killedFromOutside(ctx: RunCtx, c: ContainerHandle, sinceSec: number): Promise<boolean> {
+export async function killedFromOutside(ctx: RunCtx, c: ContainerHandle, sinceSec: number): Promise<boolean> {
   const r = await runDocker(["events", "--since", String(sinceSec), "--until", String(Math.floor(Date.now() / 1000) + 1), "--filter", `container=${c.id ?? c.name}`, "--filter", "event=kill", "--format", "{{.Action}}"], { bin: ctx.bin, timeoutMs: ctx.eventsTimeoutMs ?? 20_000, maxOutputBytes: 64 * 1024 });
   if (r.timedOut) throw new Error(`docker events for ${c.name} timed out: cannot tell whether it was killed from outside`);
   if (r.exitCode !== 0) throw new Error(`docker events failed: ${r.stderr.toString().slice(0, 200)}`);
   return r.stdout.toString().includes("kill");
+}
+
+/**
+ * How often a helper that reads the head's tree may be killed by the kernel (exit 137, no `kill` event, no OOMKilled flag) before
+ * the head is blamed. Docker reports OOMKilled only on some hosts (on Linux with cgroup v2 and an init process the flag can be
+ * false although the kernel killed the process), so the decision must not rest on it. A kill that docker did not send is a
+ * memory kill of the process; one host hiccup passes on the second try, while a tree that does it every time costs the head,
+ * never an endless free infrastructure retry.
+ */
+export const KERNEL_KILL_ATTEMPTS = 3;
+
+/** Exit 137 of a helper that nobody killed through the docker API: the kernel did, for memory. */
+export async function killedByKernel(ctx: RunCtx, c: ContainerHandle, exitCode: number | null, sinceSec: number): Promise<boolean> {
+  return exitCode === 137 && !(await killedFromOutside(ctx, c, sinceSec));
 }
 
 /** Remove everything this run created, by id. Returns false when something is left. */

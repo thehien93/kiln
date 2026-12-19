@@ -3,7 +3,7 @@ import type { ContainerHandle, Mount } from "../workspace/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
 import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { tarFailureIsContent } from "./tar-check.ts";
-import { makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
+import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 
 /** One step of spec 7.4 each, so a later issue can add the grader tree, the guardrail mounts and the DB between them. */
@@ -145,9 +145,15 @@ async function prepareDirs(ctx: RunCtx, vols: Volumes, paths: readonly string[],
     mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }],
     command: ["node", "/opt/kiln/kiln-prepare.mjs", "/checkout", ...paths],
   });
-  const r = await runMain(ctx, c, 120_000);
+  let r: MainResult;
+  for (let attempt = 1; ; attempt++) {
+    const startedSec = Math.floor(Date.now() / 1000);
+    r = await runMain(ctx, c, 120_000);
+    // Exit 137 that docker did not send (runMain throws for those) is a kernel kill for memory; the emptying is idempotent, so try again.
+    if (r.oomKilled || attempt >= KERNEL_KILL_ATTEMPTS || !(await killedByKernel(ctx, c, r.exitCode, startedSec))) break;
+  }
   await removeContainer(ctx, c);
-  return interpretPrepare(r, what);
+  return interpretPrepare(r.exitCode === 137 && !r.oomKilled ? { ...r, oomKilled: true } : r, what);
 }
 
 /**

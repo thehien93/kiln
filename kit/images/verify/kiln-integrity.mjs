@@ -4,6 +4,7 @@
 // It never follows a symlink (lstat only, and every parent of a path is lstat-ed too). It prints, one record per
 // line, with every path as base64 of its bytes (a hostile name cannot break the format):
 //   E <path> <type> <mode octal> <nlink> <size>   an entry of the checkout (type f file, d dir, l symlink, o other)
+//   T <path> <target>                              where a symlink points (base64), right after its E record
 //   X <path> <reason>                              a file of <grader> that the checkout does not hold unchanged
 //                                                  (missing, parent, notfile, nlink, mode, size, content, unreadable),
 //                                                  or a problem with a dependency path (depnotdir) or an unreadable dir
@@ -15,7 +16,7 @@
 // Exit codes: 0 done (END printed), 2 bad usage or an unusable <grader> (infrastructure), 4 a host I/O error (EIO, EMFILE,
 // ENOSPC ... anything that the head's tree cannot cause: infrastructure, never a verdict), 20 more entries than allowed,
 // 21 more output than allowed. Anything else is a failure of this helper (infrastructure).
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { isHeadFault } from "./kiln-integrity-faults.mjs";
 import { TooManyEntries, listNames } from "./kiln-walk.mjs";
@@ -82,6 +83,15 @@ const joinBuf = (rel, name) => (rel.length === 0 ? name : Buffer.concat([rel, SL
 const abs = (rel) => (rel.length === 0 ? checkout : Buffer.concat([Buffer.from(`${checkout}/`), rel]));
 const skipKeys = new Set(skipArgs.map((a) => Buffer.from(a).toString("latin1")));
 
+/** `T <path> <target>`: where a symlink points, as base64 of its bytes. The engine compares it for guardrail-named links. */
+function emitTarget(path) {
+  try {
+    emit(`T ${b64(path)} ${b64(readlinkSync(abs(path), { encoding: "buffer" }))}`);
+  } catch (error) {
+    unreadable(path, error);
+  }
+}
+
 function walk(rel) {
   let names;
   try {
@@ -113,6 +123,7 @@ function walk(rel) {
       process.exit(20);
     }
     emit(`E ${b64(path)} ${typeOf(stat)} ${(stat.mode & 0o7777).toString(8)} ${stat.nlink} ${stat.size}`);
+    if (stat.isSymbolicLink()) emitTarget(path);
     if (stat.isDirectory()) walk(path);
   }
 }

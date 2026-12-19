@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { before, describe, test } from "node:test";
 import { VerifyInputError } from "./errors.ts";
-import type { MainResult } from "./docker-run.ts";
+import { KERNEL_KILL_ATTEMPTS } from "./docker-run.ts";
+import type { MainResult, RunCtx } from "./docker-run.ts";
 import { describe as describeStage } from "./report.ts";
-import { PACKAGE_MANAGERS, guardMounts, interpretPrepare, rebuildArgv } from "./steps.ts";
+import { PACKAGE_MANAGERS, guardMounts, interpretPrepare, prepareWritable, rebuildArgv } from "./steps.ts";
 
 describe("rebuildArgv: the allowlist becomes arguments, so each entry must be a plain package name", () => {
   test("package names, scoped or not, are passed through after `rebuild`", () => {
@@ -51,5 +55,51 @@ describe("a frozen install that fails because of the pnpmfile checksum says so (
     assert.equal(describeStage("install", fail("ERR_PNPM_OUTDATED_LOCKFILE")).reason, "install exited 1");
     assert.equal(describeStage("rebuild", fail("pnpmfileChecksum")).reason, "rebuild exited 1");
     assert.equal(describeStage("install", { exitCode: 0, timedOut: false, oomKilled: false, logTail: "pnpmfileChecksum" }).outcome, "passed");
+  });
+});
+
+describe("prepareWritable with a fake docker: a helper killed by the kernel (the CI case) is tried again, then it is the head's fault", () => {
+  let dir: string;
+  const FAKE = `#!/bin/sh
+D="$(dirname "$0")"
+case "$1" in
+  create) echo "id-1" ;;
+  start) k=$(( $(cat "$D/n" 2>/dev/null || echo 0) + 1 )); echo $k > "$D/n" ;;
+  wait) k=$(cat "$D/n"); cat "$D/code$k" 2>/dev/null || cat "$D/code" ;;
+  inspect) cat "$D/oom" ;;
+  events) cat "$D/events" 2>/dev/null ;;
+  logs) echo tail ;;
+esac
+exit 0
+`;
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), "kiln-fakeprep-"));
+    writeFileSync(join(dir, "docker"), FAKE);
+    chmodSync(join(dir, "docker"), 0o755);
+  });
+  const set = (files: Record<string, string>): void => {
+    for (const f of ["code", "code1", "code2", "oom", "n", "events"]) rmSync(join(dir, f), { force: true });
+    for (const [k, v] of Object.entries({ oom: "false", ...files })) writeFileSync(join(dir, k), v);
+  };
+  const run = async (): Promise<string | undefined> => {
+    const bin = join(dir, "docker");
+    const ctx: RunCtx = { id: "fake-prep-0001", slot: { key: "p-s", labels: {}, runner: { bin } } as unknown as RunCtx["slot"], bin, image: "img", made: { containers: [], volumes: [] } };
+    return await prepareWritable(ctx, { checkout: "c", evidence: "e", grader: "g", writable: ["out"], guarded: [] });
+  };
+  const starts = (): number => Number(readFileSync(join(dir, "n"), "utf8"));
+  test("exit 137, OOMKilled false, no kill event: KERNEL_KILL_ATTEMPTS tries, then a reason (the head), not an exception", async () => {
+    set({ code: "137" });
+    assert.match((await run())!, /memory limit/);
+    assert.equal(starts(), KERNEL_KILL_ATTEMPTS);
+  });
+  test("a kill that does not come back is forgiven; OOMKilled true is the head's at once; a kill event is infrastructure", async () => {
+    set({ code: "0", code1: "137" });
+    assert.equal(await run(), undefined);
+    assert.equal(starts(), 2);
+    set({ code: "137", oom: "true" });
+    assert.match((await run())!, /memory limit/);
+    assert.equal(starts(), 1);
+    set({ code: "137", events: "kill\n" });
+    await assert.rejects(run(), /killed from outside/);
   });
 });
