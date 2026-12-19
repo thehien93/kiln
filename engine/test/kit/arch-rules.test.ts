@@ -194,3 +194,22 @@ test("PHP names are case-insensitive, so a forbid glob matches them without case
     p.cleanup();
   }
 });
+
+test("PHP case: every way to write a class name passes through the case-insensitive match, fully qualified, aliased, grouped and in code", () => {
+  const forms = [
+    "use \\app\\infrastructure\\db;", "use app\\Infrastructure\\Db;", "use \\APP\\INFRASTRUCTURE\\{Db, Other};", "use App\\{infrastructure\\db};", "new \\app\\infrastructure\\db();",
+    "class A extends \\app\\infrastructure\\db {}", "$x instanceof \\app\\infrastructure\\db;", "$x = \\app\\infrastructure\\db::run();", "function f(\\app\\infrastructure\\db $x) {}",
+    "namespace app;\nnew infrastructure\\db();", "use app\\infrastructure as i;\n$x = new i\\db();", "use function \\app\\infrastructure\\run;",
+  ];
+  const p = installKit();
+  try {
+    for (const [k, body] of forms.entries()) write(p, `src/domain/F${k}.php`, `<?php\n${body}\n`);
+    const rules = parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: "src/domain/**", forbid: "App\\Infrastructure\\*" }] }));
+    const hit = new Set(checkArch(p.root, rules).violations.map((v) => v.file));
+    assert.deepEqual(forms.filter((_, k) => !hit.has(`src/domain/F${k}.php`)), [], "every form is a violation");
+    const lead = parseRules(JSON.stringify({ version: 1, rules: [{ name: "r", from: "src/domain/**", forbid: "\\App\\Infrastructure\\*" }] }));
+    assert.equal(new Set(checkArch(p.root, lead).violations.map((v) => v.file)).size, forms.length, "a forbid glob that spells the leading backslash matches the same names");
+  } finally {
+    p.cleanup();
+  }
+});

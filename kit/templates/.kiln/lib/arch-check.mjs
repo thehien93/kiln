@@ -111,7 +111,7 @@ function checkFile(root, file, applicable) {
   const php = /\.php$/i.test(file); // PHP class and namespace names are case-insensitive, so a forbid glob matches them without case
   const out = reasons.map((r) => unchecked(file, r));
   for (const { specifier, line } of edges) {
-    const targets = targetsOf(file, specifier);
+    const targets = php ? targetsOf(file, specifier).flatMap((t) => [t, `\\${t}`]) : targetsOf(file, specifier); // PHP: `\App\Db` and `App\Db` are one name, so a forbid glob may spell either
     for (const rule of applicable) {
       if (targets.some((t) => (php ? rule.forbidPhp : rule.forbid).test(t))) out.push({ rule: rule.name, file, line, specifier, message: rule.message });
     }
