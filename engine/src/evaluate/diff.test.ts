@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { runGit } from "../git/index.ts";
+import type { ProjectGit } from "../git/index.ts";
+import { cleanup, commitFiles, entry, initBare, plainGit, tmp } from "../git/test-helpers.ts";
+import { keyOf } from "../context/diff-paths.ts";
+import { EvaluateFailure } from "./errors.ts";
+import { assertWholeDiff, makeEvalDiff } from "./diff.ts";
+
+let dir: string;
+let project: ProjectGit;
+let base: string;
+let head: string;
+const BIG = "line one\nline two\nline three\nline four\nline five\nline six\n";
+
+before(async () => {
+  dir = await tmp();
+  const engineGit = await initBare(join(dir, "engine.git"));
+  project = { dir, engineGit, mirrorGit: join(dir, "mirror.git"), lockPath: join(dir, "lock") };
+  base = await commitFiles(engineGit, {
+    "keep.txt": "same\n", "edit.txt": BIG, "gone.txt": "bye\n", "old name.txt": BIG, "sub dir": { "é.txt": "x\n" }, "run.sh": "echo\n",
+    "img.bin": Buffer.from([0, 1, 2, 3, 0, 255]),
+  });
+  head = await commitFiles(engineGit, {
+    "keep.txt": "same\n", "edit.txt": BIG.replace("three", "THREE"), "new name.txt": BIG, "sub dir": { "é.txt": "y\n", "ü new.txt": "n\n" }, "run.sh": entry("100755", "echo\n"),
+    "img.bin": Buffer.from([0, 1, 2, 3, 0, 254]), "empty.txt": "",
+  }, { parent: base });
+});
+after(async () => { await cleanup(dir); });
+
+const fail = async (p: Promise<unknown>): Promise<EvaluateFailure> => {
+  try { await p; } catch (e) { assert.ok(e instanceof EvaluateFailure, String(e)); return e; }
+  throw new Error("expected a failure");
+};
+
+test("an honest diff (edit, add, delete, 100% rename, mode change, binary, spaces, non-ASCII, empty file) is whole text", async () => {
+  const d = await makeEvalDiff(project, base, head);
+  for (const want of ["a/edit.txt", "a/gone.txt", "rename from old name.txt", "rename to new name.txt", "old mode 100644", "new mode 100755", "Binary files", "empty.txt", "\\303\\251.txt"]) assert.ok(d.includes(want), want);
+  assert.ok(!d.includes("GIT binary patch"));
+});
+
+test("hostile config in the repo and in the environment cannot change the format", async () => {
+  await appendFile(join(project.engineGit, "config"), "[diff]\n\tnoprefix = true\n\tsubmodule = log\n\trenames = copies\n\texternal = echo\n\talgorithm = patience\n\tmnemonicPrefix = true\n\tcolorMoved = zebra\n[color]\n\tdiff = always\n\tui = always\n[core]\n\tquotePath = false\n");
+  const d = await makeEvalDiff(project, base, head);
+  assert.match(d, /^diff --git a\/edit\.txt b\/edit\.txt$/m);
+  assert.ok(!d.includes("\u001b["), "no colour");
+  // Positive control (L83): the same config does change what plain git prints, so the test above can fail.
+  const plain = await plainGit(["--git-dir", project.engineGit, "diff", base, head], {});
+  assert.ok(!plain.includes("diff --git a/edit.txt b/edit.txt"), "the hostile config is in effect for plain git");
+});
+
+test("a diff over the limit is refused, never shortened", async () => {
+  const e = await fail(makeEvalDiff(project, base, head, 200));
+  assert.equal(e.code, "diff_refused");
+  assert.equal((await fail(makeEvalDiff(project, base, head, 1))).code, "diff_refused");
+});
+
+test("git failing (unknown commit) is infra, not a verdict", async () => {
+  const e = await fail(makeEvalDiff(project, base, "1".repeat(40)));
+  assert.equal(e.code, "diff_failed");
+});
+
+test("equal trees give an empty diff, and that is fine", async () => {
+  const same = await commitFiles(project.engineGit, { "keep.txt": "same\n" }, { date: "2026-02-01T00:00:00Z" });
+  const same2 = await commitFiles(project.engineGit, { "keep.txt": "same\n" }, { parent: same, date: "2026-02-02T00:00:00Z" });
+  assert.equal(await makeEvalDiff(project, same, same2), "");
+});
+
+const files = async (): Promise<string> => (await runGit(["diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, head], { gitDir: project.engineGit })).stdout.toString();
+
+test("a cut that the text alone cannot show is found by the file list: whole sections dropped, the tail after `rename to`, an empty diff", async () => {
+  const full = await files();
+  const names = (await runGit(["diff", "--no-ext-diff", "--name-only", "-z", base, head], { gitDir: project.engineGit })).stdout.toString().split("\0").filter(Boolean).map((n) => keyOf(Buffer.from(n, "utf8")));
+  const sections = full.split(/^(?=diff --git )/m);
+  assert.ok(sections.length >= 8);
+  const bad = (diff: string, n = names, trees = ["a", "b"]): void => assert.throws(() => assertWholeDiff(diff, n, trees), (e: unknown) => e instanceof EvaluateFailure && e.code === "diff_refused");
+  assertWholeDiff(full, names, ["a", "b"]);
+  bad(sections.slice(0, -1).join(""));
+  bad(sections.slice(1).join(""));
+  bad(sections.filter((s, i) => i !== 3).join(""));
+  bad("");
+  bad(full.slice(0, full.indexOf("rename to") + "rename to new name.txt\n".length) + "\n".repeat(0));
+  assertWholeDiff("", [], ["same", "same"]);
+  bad("", [], ["a", "b"]);
+  bad(full, names.slice(1));
+});

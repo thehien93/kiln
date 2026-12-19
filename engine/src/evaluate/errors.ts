@@ -33,6 +33,8 @@ export const EVALUATE_CODES = {
   output_too_large: "infra",
   verdict_missing: "infra",
   verdict_invalid: "infra",
+  diff_failed: "infra",
+  diff_refused: "policy",
   docker_failed: "infra",
   checkout_failed: "infra",
   cleanup_failed: "infra",
