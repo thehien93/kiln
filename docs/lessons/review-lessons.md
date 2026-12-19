@@ -99,3 +99,6 @@ Lessons are never deleted or loosened. A lesson that turns out wrong is marked `
 | L81 | A check for hidden code lists the region syntaxes of every language it claims: nested comments, end markers such as `__END__`, strings, heredocs and conditional compilation. Each one is handled or is a named limit. | PR #89 fourth review |
 | L82 | An oracle test covers every form the gate claims to catch, computed and escaped forms included. A form the oracle cannot see is listed. | PR #89 fourth review |
 | L83 | A probe that reports "no problem" has a positive control that must report one, and an exception inside the probe counts as a failure. | own mistake while checking a finding of PR #89 |
+| L84 | A mode that stops reporting problems, such as a recovery or lenient mode, has a test for each problem it drops, showing that the dropped text still reaches a check. | PR #89 fifth review |
+| L85 | Every sentence of a limits section is run as an example, and a test pins each "not seen", so the text cannot drift from the code. | PR #89 fifth review |
+| L86 | A growth test counts work (steps, characters visited) or CPU time, never wall-clock time. It gives the same answer on a loaded machine. | PR #89 fifth review |
