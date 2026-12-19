@@ -57,7 +57,7 @@ export function strictSubsetProblems(schema: unknown): string[] {
   return problems;
 }
 
-for (const name of ["handoff", "plan"] as const satisfies readonly SchemaName[]) {
+for (const name of ["handoff", "plan", "verdict"] as const satisfies readonly SchemaName[]) {
   test(`${name}.schema.json stays inside the strict structured-output subset`, () => {
     assert.deepEqual(strictSubsetProblems(readSchema(name)), []);
   });

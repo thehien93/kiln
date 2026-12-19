@@ -4,9 +4,9 @@ import type { ErrorObject, ValidateFunction } from "ajv";
 import { ContractError, MAX_ISSUES } from "./errors.ts";
 import type { ContractIssue } from "./errors.ts";
 
-export type SchemaName = "project" | "task" | "plan" | "handoff" | "verify-result";
+export type SchemaName = "project" | "task" | "plan" | "handoff" | "verify-result" | "verdict";
 
-export const SCHEMA_NAMES: readonly SchemaName[] = ["project", "task", "plan", "handoff", "verify-result"];
+export const SCHEMA_NAMES: readonly SchemaName[] = ["project", "task", "plan", "handoff", "verify-result", "verdict"];
 
 export function schemaPath(name: SchemaName): URL {
   return new URL(`../../../spec/${name}.schema.json`, import.meta.url);

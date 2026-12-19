@@ -11,6 +11,10 @@ export {
 } from "./load.ts";
 export type { DroppedPath } from "./handoff-normalize.ts";
 export type { LoadHandoffOptions, LoadedHandoff, LoadOptions, LoadPlanOptions, LoadProjectOptions } from "./load.ts";
+export { CONTRACT_ERROR_CLASS } from "./error-class.ts";
+export type { ContractErrorClass } from "./error-class.ts";
+export { MAX_FINDINGS, MAX_VERDICT_BYTES, MAX_VERDICT_CRITERIA, VERDICT_FIELD_LIMITS, loadVerdict } from "./verdict.ts";
+export type { LoadVerdictOptions } from "./verdict.ts";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
 export type { ResolvedLimits } from "./limits.ts";
 export { MAX_ATTEMPT, MAX_PLAN_STEPS, requiredTiersPassed } from "./artifact-checks.ts";
@@ -25,6 +29,7 @@ export type {
   Task,
   TaskType,
   TrustMode,
+  Verdict,
   VerifyResult,
   VerifyTier,
 } from "./types.ts";
