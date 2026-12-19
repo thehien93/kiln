@@ -57,6 +57,7 @@ export const LOADER_STRINGS = new Set(["require", "createRequire", "eval", "impo
 export const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self", "process", "module", "Reflect", "exports"]);
 
 const isP = (t, v) => t !== undefined && t.t === "p" && t.v === v;
+const isStr = (t) => t !== undefined && (t.t === "s" || t.t === "tpl");
 const isStatic = (t) => t !== undefined && t.t === "s" && t.q !== undefined;
 
 const LOADER_WORDS = new Set([...SPAN_WORDS, ...LOADER_STRINGS]);
@@ -70,7 +71,7 @@ const CODE_KEYWORDS = new Set([...REGEX_AFTER_KEYWORD, "await", "yield", "export
  * next to it), an `import` or `export` statement is only refused when it is cut off at the end (`import x from `), and an
  * identifier written with an escape is refused only when it spells a loader name.
  */
-function analyzeTokens(tokens, edges, unchecked, span = false, base = 1) {
+function analyzeTokens(tokens, edges, unchecked, span = false, base = 1, jsx = false) {
   const edge = (tok) => edges.push({ specifier: cleanSpecifier(tok.v), line: tok.line + base - 1 });
   const bad = (tok, why) => unchecked.push(`line ${tok.line + base - 1}: ${why}`);
   // A bare loader word in a span is prose only when it sits between plain words: a misread quote can split `f["constructor"]`
@@ -128,7 +129,9 @@ function analyzeTokens(tokens, edges, unchecked, span = false, base = 1) {
       continue;
     }
     const member = isP(tokens[k - 1], ".") || isP(tokens[k - 1], "?.");
-    if (t.v === "import") importWord(k);
+    // A loader name between or next to strings is a string key whose quotes were paired differently (`m["binding"]` after a stray `"`).
+    if (jsx && LOADER_STRINGS.has(t.v) && (isStr(tokens[k - 1]) || isStr(tokens[k + 1]))) bad(t, `the word ${t.v} next to a string: a string key that a stray quote cut apart`);
+    else if (t.v === "import") importWord(k);
     else if (t.v === "export") parseFrom(k, "export");
     else if (t.v === "require") {
       if (!member && isP(tokens[k + 1], "(") && isStatic(tokens[k + 2]) && isP(tokens[k + 3], ")")) edge(tokens[k + 2]);
@@ -163,11 +166,63 @@ const MAX_REASONS = 20;
  * whether a span is looked at (L62). The tokenizer never gives up here (`recover`), because everything it skipped is a span
  * or is read as code.
  */
+/**
+ * Every escape of a JS string decoded: \xHH, \uHHHH, \u{H...}, legacy octal, a line continuation (CRLF, LF, CR, U+2028,
+ * U+2029) and an identity escape (`re\quire` is `require`). Run on the RAW text of a file that can hold JSX, so what a
+ * misread quote or backslash does to the tokens cannot matter (F1 of the review of PR #89).
+ */
+const HEX = { 2: /^[0-9a-fA-F]{2}$/, 4: /^[0-9a-fA-F]{4}$/ };
+export function decodeEscapes(raw) {
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    const d = raw[i + 1];
+    if (c !== "\\" || d === undefined) {
+      out.push(c);
+      continue;
+    }
+    i++;
+    const hex = (n) => (HEX[n].test(raw.slice(i + 1, i + 1 + n)) ? String.fromCharCode(parseInt(raw.slice(i + 1, i + 1 + n), 16)) : undefined);
+    const brace = d === "u" && raw[i + 1] === "{" ? /^\{([0-9a-fA-F]{1,8})\}/.exec(raw.slice(i + 1, i + 14)) : null;
+    if (brace !== null && parseInt(brace[1], 16) <= 0x10ffff) {
+      out.push(String.fromCodePoint(parseInt(brace[1], 16)));
+      i += brace[0].length;
+    } else if (d === "u" && hex(4) !== undefined) {
+      out.push(hex(4));
+      i += 4;
+    } else if (d === "x" && hex(2) !== undefined) {
+      out.push(hex(2));
+      i += 2;
+    } else if (d >= "0" && d <= "7") {
+      const m = /^[0-7]{1,3}/.exec(raw.slice(i, i + 3))[0];
+      const digits = d <= "3" ? m : m.slice(0, 2);
+      out.push(String.fromCharCode(parseInt(digits, 8)));
+      i += digits.length - 1;
+    } else if (d === "\r") i += raw[i + 1] === "\n" ? 1 : 0;
+    else if (d === "\n" || d === "\u2028" || d === "\u2029") continue;
+    else out.push({ n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v" }[d] ?? d);
+  }
+  return out.join("");
+}
+
+const countOf = (s, w) => {
+  let n = 0;
+  for (let at = s.indexOf(w); at !== -1; at = s.indexOf(w, at + w.length)) n++;
+  return n;
+};
+
+/** Loader words that the escapes of `text` spell and the raw text does not: `m["\\x72equire"]`, `r\\<newline>equire`, `re\\quire`. */
+function escapedWords(text) {
+  if (!text.includes("\\")) return [];
+  const decoded = decodeEscapes(text);
+  return [...LOADER_WORDS].filter((w) => countOf(decoded, w) > countOf(text, w));
+}
+
 function readJsx(text, depth, base, out) {
   const { tokens, opaque } = tokenize(text, { recover: true });
   const found = [];
   const why = [];
-  analyzeTokens(tokens, found, why, depth > 0, base);
+  analyzeTokens(tokens, found, why, depth > 0, base, true);
   out.edges.push(...found);
   const note = depth > 0 ? ` (read inside a string, comment, regex or template, in a file that can hold JSX)` : "";
   for (const w of why) if (out.unchecked.length < MAX_REASONS) out.unchecked.push(w + note);
@@ -181,6 +236,7 @@ function readJsx(text, depth, base, out) {
 function analyzeScript(path, text) {
   if (JSX_FILE.test(path)) {
     const out = { edges: [], unchecked: [] };
+    for (const w of escapedWords(text)) out.unchecked.push(`an escape spells ${w}, in a file that can hold JSX (the text is not trusted to be a string or code)`);
     readJsx(text, 0, 1, out);
     return out;
   }

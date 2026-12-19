@@ -41,6 +41,17 @@ function nameCharAt(text, i, part) {
   return (part ? ID_PART : ID_START).test(ch) ? ch.length : 0;
 }
 
+/** Length of a valid `\\uXXXX` or `\\u{X...}` escape at `i`, or 0. Anything else after `\\u` is not an escape and is never skipped as one. */
+function unicodeEscapeLen(text, i) {
+  if (text[i] !== "\\" || text[i + 1] !== "u") return 0;
+  if (text[i + 2] === "{") {
+    let j = i + 3;
+    while (j < text.length && j - i < 14 && /[0-9a-fA-F]/.test(text[j])) j++;
+    return j > i + 3 && text[j] === "}" ? j - i + 1 : 0;
+  }
+  return /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6)) ? 6 : 0;
+}
+
 /** Number of line terminators in `text` from `from` to `to`; CRLF counts once. */
 function countLines(text, from, to) {
   let k = 0;
@@ -220,12 +231,9 @@ function tokenizeOnce(text, recover, templates) {
     for (;;) {
       const w = nameCharAt(text, i, i > start);
       if (w > 0) i += w;
-      else if (text[i] === "\\" && text[i + 1] === "u") {
+      else if (unicodeEscapeLen(text, i) > 0) {
         esc = true;
-        i += 2;
-        if (text[i] === "{") while (i < n && text[i] !== "}") i++;
-        else i += 4;
-        i++;
+        i += unicodeEscapeLen(text, i);
       } else break;
     }
     push("id", text.slice(start, i), { esc });
@@ -286,7 +294,7 @@ function tokenizeOnce(text, recover, templates) {
       i++;
       mark(scanTemplate(tok) ? tok : { t: "p", v: "${" });
     } else if (c === "/") scanSlash();
-    else if (nameCharAt(text, i, false) > 0 || (c === "\\" && d === "u")) scanIdent();
+    else if (nameCharAt(text, i, false) > 0 || unicodeEscapeLen(text, i) > 0) scanIdent();
     else if (isDigit(c)) {
       const start = i;
       while (i < n && (isAsciiIdPart(text[i]) || text[i] === ".")) i++;
