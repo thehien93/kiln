@@ -30,9 +30,14 @@ export interface IntegrityPlan {
   globs: GlobSet;
   /** Guardrail files and manifests of the graded version: what `/grader` holds. */
   expected: ReadonlySet<string>;
-  /** Symlinks of the graded tree: a link anywhere else was made after the export. */
-  symlinks: ReadonlySet<string>;
-  /** Guardrail-named symlinks of the graded tree whose target is inert (see isInertLinkTarget): path to base64 of the target. They are not mounted; the checkout must keep the same target. */
+  /**
+   * Every symlink of the graded checkout, guarded or not, with the base64 of its target. Outside writable_paths and dependency_paths a link
+   * must exist here AND keep exactly this target: what a guarded name is bound to includes the links on the way to it, the unguarded ones too.
+   */
+  linkTargets: ReadonlyMap<string, string>;
+  /** Directories that a bound guardrail link ends at: nothing may be added to them (a tool that reads the directory would see it). */
+  sealedDirs: readonly string[];
+  /** Guardrail-named symlinks of the graded tree that are bound (they end at guarded files of the tree): path to base64 of the target. They are not mounted. */
   guardedLinks: ReadonlyMap<string, string>;
   /** Names graded as absent (guardrail symlinks out of the repository): nothing may exist there, before or after verify. */
   absent: ReadonlySet<string>;
@@ -49,6 +54,8 @@ export interface Listed {
   count: number;
   /** Records `T`: the target of a symlink, as base64 of its bytes, by path. */
   links: Map<string, string>;
+  /** `T` records that do not directly follow the `E` record of a symlink with that path, or a second `T` for one path: a fault of the listing, a problem for the head. */
+  linkFaults: string[];
 }
 
 const STRICT = new TextDecoder("utf-8", { fatal: true });
@@ -72,16 +79,21 @@ function decodePath(text: string): string | undefined {
 export function parseIntegrityOutput(out: Buffer): Listed {
   const lines = out.toString("latin1").split("\n");
   if (lines.pop() !== "") throw new Error("integrity helper: output does not end with a newline");
-  const listed: Listed = { entries: [], flagged: [], count: -1, links: new Map() };
+  const listed: Listed = { entries: [], flagged: [], count: -1, links: new Map(), linkFaults: [] };
+  let last: { text: string; type: string } | undefined;
   for (const line of lines) {
     const f = line.split(" ");
     const [kind, path] = f;
     if (kind === "E" && f.length === 6 && /^[fdlo]$/.test(f[2]!) && /^[0-7]{1,5}$/.test(f[3]!) && /^\d+$/.test(f[4]!) && /^\d+$/.test(f[5]!) && path !== undefined) {
       listed.entries.push({ path: decodePath(path), type: f[2]! });
+      last = { text: path, type: f[2]! };
     } else if (kind === "T" && f.length === 3 && path !== undefined) {
       const at = decodePath(path);
       decodePath(f[2]!);
-      if (at !== undefined) listed.links.set(at, f[2]!);
+      if (last?.text !== path || last.type !== "l") listed.linkFaults.push(`${show(at)}: a symlink target that does not follow its entry`);
+      else if (at !== undefined && listed.links.has(at)) listed.linkFaults.push(`${show(at)}: two targets for one symlink`);
+      else if (at !== undefined) listed.links.set(at, f[2]!);
+      last = undefined;
     } else if (kind === "X" && f.length === 3 && /^[a-z]+(:[A-Z0-9]+)?$/.test(f[2]!) && path !== undefined) {
       listed.flagged.push({ path: decodePath(path), reason: f[2]! });
     } else if (kind === "END" && f.length === 2 && /^\d+$/.test(path ?? "") && listed.count < 0) {
@@ -96,10 +108,23 @@ export function parseIntegrityOutput(out: Buffer): Listed {
 
 /** A nested node_modules is listed like any directory (only configured dependency_paths are skipped): say how to fix an honest project. */
 const depHint = (path: string): string => (path.split("/").includes("node_modules") ? " (a dependency directory? add it to workspace.dependency_paths)" : "");
-/** A guardrail-named symlink that the graded tree has, with an inert target, and that still points at that target. */
+/** A guardrail-named symlink that the graded tree has, bound, and that still points at that target. */
 const keepsGuardedLink = (plan: IntegrityPlan, listed: Listed, path: string, type: string): boolean => {
   const want = plan.guardedLinks.get(path);
   return type === "l" && want !== undefined && listed.links.get(path) === want;
+};
+/** What the graded tree says about a symlink at `path` against what the checkout has now. */
+function judgeLink(plan: IntegrityPlan, listed: Listed, path: string): string | undefined {
+  const want = plan.linkTargets.get(path);
+  if (want === undefined) return `${show(path)}: a symlink that the graded tree does not have${depHint(path)}`;
+  const has = listed.links.get(path);
+  if (has === undefined) return `${show(path)}: a symlink whose target the listing does not give`;
+  return has === want ? undefined : `${show(path)}: a symlink that points somewhere else than in the graded tree`;
+}
+const ancestors = (paths: Iterable<string>): Set<string> => {
+  const out = new Set<string>();
+  for (const p of paths) for (let i = p.indexOf("/"); i >= 0; i = p.indexOf("/", i + 1)) out.add(p.slice(0, i));
+  return out;
 };
 const inside = (paths: readonly string[], p: string): boolean => paths.some((w) => p === w || p.startsWith(`${w}/`));
 /** L67: one line, quoted, and every control, line-separator and format character shown as \uXXXX so a name cannot pose as two lines or as another name. */
@@ -117,7 +142,8 @@ export function show(p: string | undefined): string {
  * paths; and so is any `.git`.
  */
 export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
-  const problems: string[] = [];
+  const problems: string[] = [...listed.linkFaults];
+  const expectedDirs = plan.sealedDirs.length === 0 ? new Set<string>() : ancestors(plan.expected);
   for (const f of listed.flagged) problems.push(`${show(f.path)}: ${f.reason}`);
   for (const { path, type } of listed.entries) {
     if (path === undefined) {
@@ -139,7 +165,12 @@ export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
     }
     if (guarded && type !== "d" && !plan.expected.has(path) && !keepsGuardedLink(plan, listed, path, type)) problems.push(`${show(path)}: a ${type === "f" ? "file" : type === "l" ? "symlink" : "special file"} that matches a guardrail glob or is a manifest, and the graded version does not have it${depHint(path)}`);
     else if (type === "o" && !writable) problems.push(`${show(path)}: a special file (FIFO, device or socket)`);
-    else if (type === "l" && !writable && !plan.symlinks.has(path)) problems.push(`${show(path)}: a symlink that the graded tree does not have${depHint(path)}`);
+    else if (type === "l" && !writable) {
+      const bad = judgeLink(plan, listed, path);
+      if (bad !== undefined) problems.push(bad);
+    }
+    const sealed = plan.sealedDirs.find((d) => path.startsWith(`${d}/`));
+    if (sealed !== undefined && !(type === "d" ? expectedDirs.has(path) : plan.expected.has(path) || plan.guardedLinks.has(path))) problems.push(`${show(path)}: an entry that the graded tree does not have, in a directory that a guardrail symlink ends at (${show(sealed)})`);
     if (!writable && path.split("/").some((p) => p.toLowerCase() === ".git")) problems.push(`${show(path)}: a .git that the graded tree does not have`);
   }
   return problems;

@@ -188,7 +188,7 @@ async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, fil
   const { volumes, keeper } = await step(p.id, "create-volumes", () => createVolumes(ctx, p.writable, files.mounts));
   await step(p.id, "extract", () => extractTree(ctx, volumes.checkout, tar));
   if (files.paths.length > 0) await step(p.id, "extract-grader", () => extractTree(ctx, volumes.grader, files.files.tar, "extract-grader"));
-  const integrity: IntegrityPlan = { globs: files.globs, expected: new Set(files.paths), symlinks: files.symlinks, guardedLinks: files.guardedLinks, absent: new Set(files.absent.keys()), dependencyPaths: p.dependency, writablePaths: p.writable };
+  const integrity: IntegrityPlan = { globs: files.globs, expected: new Set(files.paths), linkTargets: files.linkTargets, sealedDirs: files.sealedDirs, guardedLinks: files.guardedLinks, absent: new Set(files.absent.keys()), dependencyPaths: p.dependency, writablePaths: p.writable };
   const r: Run = { ctx, o, p, started, vols: volumes, integrity };
   return (await prepareCheckout(r)) ?? (await gradeVerify(r, keeper));
 }
@@ -228,6 +228,10 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
     const named = [...files.paths, ...files.guardedLinks.keys(), ...files.absent.keys()];
     assertGuardedOutside(named, p.writable, "writable path");
     assertGuardedOutside(named, p.dependency, "dependency path");
+    for (const [link, via] of files.chains) {
+      assertGuardedOutside(via, p.writable, "writable path", `the guardrail symlink ${JSON.stringify(link.slice(0, 100))} is bound through a path inside`);
+      assertGuardedOutside(via, p.dependency, "dependency path", `the guardrail symlink ${JSON.stringify(link.slice(0, 100))} is bound through a path inside`);
+    }
   } catch (e) {
     const err = toVerifyError("export", p.id, e);
     if (err instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: err.message });

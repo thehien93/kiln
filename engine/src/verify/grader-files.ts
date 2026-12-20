@@ -1,14 +1,15 @@
 import { ContractError } from "../contract/errors.ts";
 import { baseProjectGuardrails } from "../grader/build.ts";
 import { manifestRule } from "../grader/manifest.ts";
-import { listTree, readBlob, writeListing } from "../grader/tree.ts";
+import { listTree, writeListing } from "../grader/tree.ts";
 import type { Listing } from "../grader/tree.ts";
 import { KIT_DIR, compileGlobSet, loadGuardrailPaths, matchGuardrail } from "../guardrails/index.ts";
 import type { GlobSet } from "../guardrails/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { ExportRejectedError } from "./errors.ts";
 import { exportTreeObject } from "./export.ts";
-import { classifyGuardedLink } from "./guarded-links.ts";
+import { linkClassifier } from "./guarded-links.ts";
+import { MAX_LINKS, readLinkTargets } from "./link-targets.ts";
 import type { Export, ExportOptions } from "./export.ts";
 
 /**
@@ -39,8 +40,12 @@ export interface GraderFiles {
   paths: string[];
   /** The part of `paths` that matches a guardrail glob: these are bind-mounted read-only. Manifests are only compared (spec 7.4: an install may have to write one). */
   mounts: string[];
-  /** Every symlink of the commit's tree (a link that is not here was made after the export). */
-  symlinks: ReadonlySet<string>;
+  /** Every symlink of the commit's checkout (those graded as absent are not in it) with the base64 of its target: a link that is not here, or points elsewhere, was made or changed after the export. */
+  linkTargets: ReadonlyMap<string, string>;
+  /** For each bound guardrail link, every path its resolution went through (links, parent directories, the end). None may be one that the engine empties. */
+  chains: ReadonlyMap<string, readonly string[]>;
+  /** Directories that a bound link ends at: nothing may be added to them. */
+  sealedDirs: readonly string[];
   /** Guardrail-named symlinks whose content is bound (they end at guarded files of the tree): path to base64 of the target. Kept as links, not mounted; the integrity check requires the same target. */
   guardedLinks: ReadonlyMap<string, string>;
   /** Guardrail-named symlinks that leave the repository: path to target. Not created in the grading checkout; the name must stay absent. */
@@ -98,18 +103,34 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
   const globs = compileGlobSet([...(await loadGuardrailPaths(i.kitDir ?? KIT_DIR)), ...projectList(await baseProjectGuardrails(gitDir, listing)), ...(i.projectGuardrails ?? [])]);
   const guarded: Listing = new Map();
   const mounts: string[] = [];
-  const symlinks = new Set<string>();
+  const linkTargets = new Map<string, string>();
+  const chains = new Map<string, readonly string[]>();
+  const sealed = new Set<string>();
+  const links = [...listing.values()].filter((e) => e.mode === "120000");
+  if (links.length > MAX_LINKS) throw new ExportRejectedError(`the commit has ${links.length} symlinks, more than the ${MAX_LINKS} that are checked`);
+  const targets = await readLinkTargets(gitDir, links.map((e) => e.oid));
+  const classify = linkClassifier(listing, (p) => guardedOrRefuse(globs, p), async (oid) => targets.get(oid)!);
   const guardedLinks = new Map<string, string>();
   const absent = new Map<string, string>();
   for (const [path, entry] of [...listing].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    if (entry.mode === "120000") symlinks.add(path);
+    const target = entry.mode === "120000" ? targets.get(entry.oid)! : "";
+    if (entry.mode === "120000" && !guardedOrRefuse(globs, path)) {
+      linkTargets.set(path, Buffer.from(target).toString("base64"));
+      continue;
+    }
     if (!guardedOrRefuse(globs, path)) continue;
     if (entry.mode === "120000") {
-      const target = (await readBlob(gitDir, entry.oid, 4096)).toString("utf8");
-      const v = await classifyGuardedLink(path, target, listing, (p) => guardedOrRefuse(globs, p), isManifest(path), async (oid) => (await readBlob(gitDir, oid, 4096)).toString("utf8"));
+      const v = await classify(path, target, isManifest(path));
       if (v.kind === "refuse") refuse(v.why, path);
-      if (v.kind === "bound") guardedLinks.set(path, Buffer.from(target).toString("base64"));
-      else absent.set(path, target);
+      if (v.kind === "absent") {
+        absent.set(path, target);
+        continue;
+      }
+      const b64 = Buffer.from(target).toString("base64");
+      guardedLinks.set(path, b64);
+      linkTargets.set(path, b64);
+      chains.set(path, v.via);
+      if (v.dir !== undefined) sealed.add(v.dir);
       continue;
     }
     if (!REGULAR.has(entry.mode)) refuse("a guardrail path is not a regular file (symlink or submodule)", path);
@@ -121,7 +142,7 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
   if (guarded.size > max) throw new ExportRejectedError(`the commit has ${guarded.size} guardrail files, more than the ${max} that can be mounted`);
   const tree = await writeListing(gitDir, guarded);
   const checkoutTree = absent.size === 0 ? undefined : await writeListing(gitDir, new Map([...listing].filter(([p]) => !absent.has(p))));
-  return { globs, paths: [...guarded.keys()], mounts, symlinks, guardedLinks, absent, checkoutTree, notes: [...absent].map(([p, t]) => `graded as absent: ${JSON.stringify(p.slice(0, 100))} is a symlink out of the repository (-> ${JSON.stringify(t.slice(0, 100))})`), files: await exportTreeObject(i.project, tree, i.export) };
+  return { globs, paths: [...guarded.keys()], mounts, linkTargets, chains, guardedLinks, absent, checkoutTree, notes: [...absent].map(([p, t]) => `graded as absent: ${JSON.stringify(p.slice(0, 100))} is a symlink out of the repository (-> ${JSON.stringify(t.slice(0, 100))})`), sealedDirs: [...sealed].sort(), files: await exportTreeObject(i.project, tree, i.export) };
 }
 
 /**
@@ -129,9 +150,9 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
  * dependency_paths at step 1) cannot keep its bytes there: refuse the commit with that reason instead of letting the
  * run fail later with a message about modes or missing files.
  */
-export function assertGuardedOutside(paths: readonly string[], emptied: readonly string[], what: string): void {
+export function assertGuardedOutside(paths: readonly string[], emptied: readonly string[], what: string, lead = "a guardrail file is inside"): void {
   for (const p of paths) {
     const hit = emptied.find((e) => p === e || p.startsWith(`${e}/`));
-    if (hit !== undefined) refuse(`a guardrail file is inside ${what} ${JSON.stringify(hit)}, which the engine empties; move one of them`, p);
+    if (hit !== undefined) refuse(`${lead} ${what} ${JSON.stringify(hit)}, which the engine empties; move one of them`, p);
   }
 }

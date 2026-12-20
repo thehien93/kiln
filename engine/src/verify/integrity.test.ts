@@ -15,13 +15,13 @@ const { isHeadFault } = (await import(join(VERIFY_IMAGE_DIR, "kiln-integrity-fau
 const HELPER = join(VERIFY_IMAGE_DIR, "kiln-integrity.mjs");
 const b64 = (s: string | Buffer): string => Buffer.from(s).toString("base64");
 const globs = compileGlobSet([...(await loadGuardrailPaths(KIT_DIR))]);
-const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), symlinks: new Set(["docs/link", ".kiln/verify.json"]), guardedLinks: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]), absent: new Set(["babel.config.js"]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
-const listed = (entries: Listed["entries"] = [], flagged: Listed["flagged"] = [], links: Listed["links"] = new Map()): Listed => ({ entries, flagged, count: entries.length, links });
+const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), linkTargets: new Map([["docs/link", b64("readme.md")], [".kiln/verify.json", b64("../AGENTS.md")]]), sealedDirs: [], guardedLinks: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]), absent: new Set(["babel.config.js"]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
+const listed = (entries: Listed["entries"] = [], flagged: Listed["flagged"] = [], links: Listed["links"] = new Map()): Listed => ({ entries, flagged, count: entries.length, links, linkFaults: [] });
 const e = (path: string | undefined, type = "f"): Listed["entries"][number] => ({ path, type });
 
 describe("judgeListing: each rule has a case that only that rule flags (L59)", () => {
   test("an intact listing has no problem, including expected guarded files, a graded symlink and a symlink inside writable_paths", () => {
-    const l = listed([e("scripts/verify"), e("package.json"), e("src/a.ts"), e("docs/link", "l"), e("test-results/x", "l"), e("test-results/pipe", "o"), e("test-results/.git", "d")]);
+    const l = listed([e("scripts/verify"), e("package.json"), e("src/a.ts"), e("docs/link", "l"), e("test-results/x", "l"), e("test-results/pipe", "o"), e("test-results/.git", "d")], [], new Map([["docs/link", b64("readme.md")]]));
     assert.deepEqual(judgeListing(l, plan()), []);
   });
   test("rule extra-guarded-file: a new config file that matches a guardrail glob", () => {
@@ -58,7 +58,7 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
   });
   test("rule extra-guarded-file: a symlink or a FIFO at a guarded name is flagged, as that rule and not as a link or special file", () => {
     for (const type of ["l", "o"]) {
-      const p = judgeListing(listed([e("tsconfig.json", type)]), plan({ symlinks: new Set(["tsconfig.json"]) }));
+      const p = judgeListing(listed([e("tsconfig.json", type)]), plan({ linkTargets: new Map([["tsconfig.json", b64("x")]]) }));
       assert.equal(p.length, 1, type);
       assert.match(p[0]!, /matches a guardrail glob/);
     }

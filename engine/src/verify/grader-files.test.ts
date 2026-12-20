@@ -53,7 +53,7 @@ describe("planGraderFiles on real git trees (L49)", () => {
   });
   test("symlinks of the tree are recorded, and a guarded path that is a symlink or a submodule refuses the head", async () => {
     const ok = await fx.commit({ "docs/link": ["120000", "readme.md"] });
-    assert.ok((await planGraderFiles({ project: fx.project, sha: ok })).symlinks.has("docs/link"));
+    assert.ok((await planGraderFiles({ project: fx.project, sha: ok })).linkTargets.get("docs/link") === Buffer.from("readme.md").toString("base64"));
     for (const [name, tuple] of [["jest.config.js", ["160000", "a".repeat(40)]]] as const) {
       const sha = await fx.commit({ [name]: [...tuple] });
       await assert.rejects(planGraderFiles({ project: fx.project, sha }), (err: unknown) => err instanceof ExportRejectedError && /not a regular file/.test(err.message), name);
