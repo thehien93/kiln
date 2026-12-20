@@ -95,7 +95,7 @@ async function session(steps: Array<{ tool: string; input: unknown }>, defang = 
   await installKit(box.container, { settings: renderSettings(kit), mcp: renderMcpConfig(kit, origin), playwright: renderPlaywrightConfig(kit, origin), key: KEY });
   const argv = buildEvaluatorArgv({ kit, model: "claude-opus-4-1", budgetUsd: 5, systemPrompt: "BASE-INSTRUCTIONS-MARKER" });
   const out = await runEvaluatorCli(containerExec(box.container), {
-    argv, stdin: "Judge this change.", cwd: EVAL_CHECKOUT, timeoutMs: 240_000, stallMs: 200_000,
+    argv, stdin: "Judge this change.", cwd: EVAL_CHECKOUT, timeoutMs: 240_000, stallMs: 200_000, redact: (x: string) => x,
     // The production env of runEvaluator (EVAL_ENV and proxyEnv), plus the base URL that points the CLI at the mock.
     env: { ...productionEnv(["mockapi"]), ANTHROPIC_BASE_URL: "https://mockapi:8089", NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1" },
   });
@@ -120,7 +120,7 @@ test("the pinned CLI offers only the allowlisted tools, loads nothing of the PR,
     const r = await execInContainer(box.container, { args: ["test", "-e", `/tmp/${f}`] });
     assert.equal(r.exitCode, 1, `${f}: the PR's hook, MCP server or helper ran`);
   }
-  assert.equal(readVerdict(verdictText, TASK, sha).decision, "accept");
+  assert.equal(readVerdict(verdictText, TASK, sha, (x) => x).decision, "accept");
 });
 
 test("every tool the evaluator must not have is refused, and what it may read is the checkout and nothing else", async () => {
@@ -180,7 +180,7 @@ test("B3: with exactly the production env the CLI goes to the slot proxy and now
   await installKit(box.container, { settings: renderSettings(kit), mcp: renderMcpConfig(kit, "http://kiln-app:8080"), playwright: renderPlaywrightConfig(kit, "http://kiln-app:8080"), key: KEY });
   const argv = buildEvaluatorArgv({ kit, model: "claude-opus-4-1", budgetUsd: 5, systemPrompt: "x" });
   await assert.rejects(
-    runEvaluatorCli(containerExec(box.container), { argv, stdin: "go", cwd: EVAL_CHECKOUT, timeoutMs: 60_000, stallMs: 50_000, env: { ...env, ANTHROPIC_BASE_URL: "https://egressapi:8089", NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem" } }),
+    runEvaluatorCli(containerExec(box.container), { argv, stdin: "go", cwd: EVAL_CHECKOUT, timeoutMs: 60_000, stallMs: 50_000, redact: (x: string) => x, env: { ...env, ANTHROPIC_BASE_URL: "https://egressapi:8089", NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem" } }),
     (e: unknown) => e instanceof EvaluateFailure && e.class === "infra", // no verdict, and never a decision
   );
   const proxyLog = await docker(["logs", slot.proxy.name]);

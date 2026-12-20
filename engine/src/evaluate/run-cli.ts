@@ -20,6 +20,8 @@ export type CliRequest = {
   timeoutMs: number;
   /** No stdout for this long: the run is stopped as `stalled`. */
   stallMs: number;
+  /** Masks the model key (and its cut parts) in everything the CLI printed, before any of it is cut or shown (L110). Required: no default. */
+  redact: (text: string) => string;
   maxStdoutBytes?: number;
   clock?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(h: unknown): void };
 };
@@ -82,7 +84,7 @@ export async function runEvaluatorCli(exec: ExecFn, req: CliRequest): Promise<Cl
   timers.clearTimeout(whole);
   timers.clearTimeout(stall);
   if (crashed && stopped === undefined) throw new EvaluateFailure("cli_crashed", "reading the CLI output failed");
-  return result(final, stopped, exit);
+  return result(final, stopped, exit, req.redact);
 }
 
 /** One literal code per outcome, so errors.test.ts sees each of them raised. */
@@ -106,12 +108,12 @@ function stoppedFailure(r: StopReason): EvaluateFailure {
   }
 }
 
-function result(final: { final: Final; costUsd?: number } | undefined, stopped: StopReason | undefined, exit: { code: number | null; signal: string | null; startError?: string }): CliOutput {
+function result(final: { final: Final; costUsd?: number } | undefined, stopped: StopReason | undefined, exit: { code: number | null; signal: string | null; startError?: string }, redact: (t: string) => string): CliOutput {
   if (stopped !== undefined) throw stoppedFailure(stopped);
-  if (exit.startError !== undefined) throw new EvaluateFailure("cli_not_started", `the CLI could not be started: ${oneLine(exit.startError)}`);
+  if (exit.startError !== undefined) throw new EvaluateFailure("cli_not_started", `the CLI could not be started: ${oneLine(redact(exit.startError))}`);
   if (final !== undefined) {
     const f = final.final;
-    if (f.outcome !== "ok") throw failed(f.outcome, `the CLI ended with ${f.outcome}: ${oneLine(f.message ?? "")}`);
+    if (f.outcome !== "ok") throw failed(f.outcome, `the CLI ended with ${f.outcome}: ${oneLine(redact(f.message ?? ""))}`);
     if (f.handoffText === undefined || f.handoffText.trim() === "") throw new EvaluateFailure("verdict_missing", "the final event has no structured output");
     return { verdictText: f.handoffText, ...(final.costUsd === undefined ? {} : { costUsd: final.costUsd }) };
   }
@@ -120,11 +122,11 @@ function result(final: { final: Final; costUsd?: number } | undefined, stopped: 
 }
 
 /** Validate the text with the loader of #25. Any problem is `verdict_invalid` (infra: same state again, spec 4.2), never a decision. */
-export function readVerdict(text: string, task: Task, headSha: string): Verdict {
+export function readVerdict(text: string, task: Task, headSha: string, redact: (t: string) => string): Verdict {
   try {
     return loadVerdict(text, { task, expectedHeadSha: headSha });
   } catch (e) {
-    if (e instanceof ContractError) throw new EvaluateFailure("verdict_invalid", `the verdict was refused: ${oneLine(e.message)}`);
+    if (e instanceof ContractError) throw new EvaluateFailure("verdict_invalid", `the verdict was refused: ${oneLine(redact(e.message))}`);
     throw e;
   }
 }

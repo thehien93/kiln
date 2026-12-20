@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EvaluateFailure } from "./errors.ts";
 import type { EvaluateCode } from "./errors.ts";
+import { makeRedactor } from "../git/env.ts";
 import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
 import type { CliRequest } from "./run-cli.ts";
 import { SHA, TASK, acceptVerdict, fakeExec, fixtureLines, resultLine } from "./test-fixtures.ts";
 import type { FakeRun } from "./test-fixtures.ts";
 
-const req = (over: Partial<CliRequest> = {}): CliRequest => ({ argv: ["claude"], env: {}, stdin: "brief", cwd: "/work", timeoutMs: 5000, stallMs: 5000, ...over });
+const req = (over: Partial<CliRequest> = {}): CliRequest => ({ argv: ["claude"], env: {}, stdin: "brief", cwd: "/work", timeoutMs: 5000, stallMs: 5000, redact: (x) => x, ...over });
 
 async function codeOf(run: FakeRun, over: Partial<CliRequest> = {}, seen = { killed: [] as string[] }): Promise<EvaluateCode | "ok"> {
   try {
@@ -21,7 +22,7 @@ async function codeOf(run: FakeRun, over: Partial<CliRequest> = {}, seen = { kil
 
 test("a result event with a structured output gives its text and cost, and nothing but stdout is read", async () => {
   const out = await runEvaluatorCli(fakeExec({ lines: ["not json", JSON.stringify({ type: "assistant" }), resultLine(acceptVerdict())] }), req());
-  assert.equal(readVerdict(out.verdictText, TASK, SHA).decision, "accept");
+  assert.equal(readVerdict(out.verdictText, TASK, SHA, (x) => x).decision, "accept");
   assert.equal(out.costUsd, 0.01);
 });
 
@@ -43,7 +44,7 @@ test("a final event with no structured output, or a bad one, is verdict_missing 
   assert.equal(await codeOf({ lines: [resultLine(undefined)] }), "verdict_missing");
   // Plain text instead of a structured output is still only text: the loader refuses it, it is never read as "accept".
   const text = await runEvaluatorCli(fakeExec({ lines: [resultLine(null, { result: "I accept." })] }), req());
-  assert.throws(() => readVerdict(text.verdictText, TASK, SHA), (e: unknown) => e instanceof EvaluateFailure && e.code === "verdict_invalid");
+  assert.throws(() => readVerdict(text.verdictText, TASK, SHA, (x) => x), (e: unknown) => e instanceof EvaluateFailure && e.code === "verdict_invalid");
   assert.equal(await codeOf({ lines: [resultLine(undefined, { subtype: "error_max_structured_output_retries", is_error: true })] }), "verdict_missing");
 });
 
@@ -83,7 +84,35 @@ test("the verdict loader refuses anything wrong, and the answer is verdict_inval
     { ...acceptVerdict(), decision: "reject" },
   ];
   for (const c of cases) {
-    assert.throws(() => readVerdict(typeof c === "string" ? c : JSON.stringify(c), TASK, SHA), (e: unknown) => e instanceof EvaluateFailure && e.code === "verdict_invalid" && e.class === "infra", JSON.stringify(c).slice(0, 60));
+    assert.throws(() => readVerdict(typeof c === "string" ? c : JSON.stringify(c), TASK, SHA, (x) => x), (e: unknown) => e instanceof EvaluateFailure && e.code === "verdict_invalid" && e.class === "infra", JSON.stringify(c).slice(0, 60));
   }
-  assert.throws(() => readVerdict(JSON.stringify(acceptVerdict()) + " ".repeat(129 * 1024), TASK, SHA), (e: unknown) => e instanceof EvaluateFailure && e.code === "verdict_invalid");
+  assert.throws(() => readVerdict(JSON.stringify(acceptVerdict()) + " ".repeat(129 * 1024), TASK, SHA, (x) => x), (e: unknown) => e instanceof EvaluateFailure && e.code === "verdict_invalid");
+});
+
+// L110: the CLI's own error text is cut to one line of 200 characters, with the key anywhere in it.
+const KEY = "sk-ant-api03-Zq7Rt2Lm9Xc4Vb8Nw5Ky1Hd6Jf3Gs0PaUeOiTyQwErAbCdEfGhIjKl";
+const errorEvent = (message: string): string => JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 401, result: message });
+
+test("the model key never reaches an error message: whole, with its end cut off by the line limit, or split over lines", async () => {
+  const redact = makeRedactor({ ANTHROPIC_API_KEY: KEY });
+  const messages = [
+    `Invalid API key ${KEY} for this request`,
+    `${"x".repeat(180)} ${KEY}`,
+    `${"x".repeat(190)}${KEY}`,
+    `${KEY.slice(0, 30)}\n${KEY.slice(30)}`,
+    `${"y".repeat(5)} ${KEY.slice(12)}`,
+  ];
+  for (const m of messages) {
+    let failure: EvaluateFailure | undefined;
+    try {
+      await runEvaluatorCli(fakeExec({ lines: [errorEvent(m)] }), req({ redact }));
+    } catch (e) {
+      failure = e as EvaluateFailure;
+    }
+    assert.ok(failure instanceof EvaluateFailure, m.slice(0, 40));
+    for (let i = 0; i + 8 <= KEY.length; i++) assert.ok(!failure.message.includes(KEY.slice(i, i + 16)) || KEY.slice(i, i + 16).length < 16, `a part of the key at ${i} is in: ${failure.message.slice(0, 80)}`);
+  }
+  let control = "";
+  try { await runEvaluatorCli(fakeExec({ lines: [errorEvent(`Invalid API key ${KEY}`)] }), req()); } catch (e) { control = (e as Error).message; }
+  assert.ok(control.includes(KEY.slice(0, 20)), "control: without the redactor the key is in the message, so the test can fail");
 });
