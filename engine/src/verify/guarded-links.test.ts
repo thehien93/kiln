@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { Listing } from "../grader/tree.ts";
-import { MAX_LINK_HOPS, classifyGuardedLink } from "./guarded-links.ts";
+import { MAX_DIR_SCAN, MAX_LINK_HOPS, classifyGuardedLink, linkClassifier } from "./guarded-links.ts";
 
 // A fake tree: no git, no disk. Links keep their target text in `blobs`, keyed by oid.
 const blobs = new Map<string, string>();
@@ -54,3 +54,52 @@ describe("classifyGuardedLink on a fake tree", () => {
     assert.match(await classify(chain(18), ".claude/c0"), /loops/);
   });
 });
+
+describe("what a bound link went through (via) and the cost of many links (L86)", () => {
+  const via = async (listing: Listing, path: string): Promise<string[]> => {
+    const v = await classifyGuardedLink(path, blobs.get(listing.get(path)!.oid)!, listing, guardedNames, false, read);
+    assert.equal(v.kind, "bound", path);
+    return v.kind === "bound" ? [...v.via].sort() : [];
+  };
+  test("via lists each link, each parent directory and the end: the middle link of tsconfig -> cfg/x, cfg -> real is in it", async () => {
+    const l = tree({ ".claude/top": link("cfg/f.md"), ".claude/cfg": link("real"), ".claude/real/f.md": "x" });
+    assert.deepEqual(await via(l, ".claude/top"), [".claude/cfg", ".claude/real", ".claude/real/f.md"]);
+    const d = tree({ "kit/a": link("../AGENTS.md"), "AGENTS.md": "x" });
+    assert.deepEqual(await via(d, "kit/a"), ["AGENTS.md"]);
+  });
+  test("a bound directory says which one (so nothing can be added to it), a bound file does not", async () => {
+    const l = tree({ ".claude/dir": link("real"), ".claude/file": link("real/f.md"), ".claude/real/f.md": "x" });
+    const v = (p: string): Promise<unknown> => classifyGuardedLink(p, blobs.get(l.get(p)!.oid)!, l, guardedNames, false, read);
+    assert.deepEqual(await v(".claude/dir"), { kind: "bound", via: [".claude/real"], dir: ".claude/real" });
+    assert.equal(((await v(".claude/file")) as { dir?: string }).dir, undefined);
+  });
+  test("growth: 3000 links to one directory of 3000 guarded files cost at most one scan of the directory, never links times files", async () => {
+    const files: Record<string, string | [string, string]> = {};
+    for (let i = 0; i < 3000; i++) files[`kit/big/f${i}.md`] = "x";
+    for (let i = 0; i < 3000; i++) files[`kit/l${i}`] = link("big");
+    const l = tree(files);
+    let calls = 0;
+    const classify = linkClassifier(l, (p) => { calls++; return guardedNames(p); }, read);
+    for (let i = 0; i < 3000; i++) {
+      const v = await classify(`kit/l${i}`, "big", false);
+      assert.match(v.kind === "refuse" ? v.why : v.kind, /more than 2048 entries/, "a directory over the scan limit is refused, not scanned whole");
+    }
+    assert.equal(MAX_DIR_SCAN, 2049);
+    assert.ok(calls <= MAX_DIR_SCAN, `${calls} guard checks for 3000 links (the scan is limited and its verdict kept)`);
+  });
+  test("growth: links to a directory that fits cost the scan once, and the work does not grow with the number of links", async () => {
+    const run = async (links: number): Promise<number> => {
+      const files: Record<string, string | [string, string]> = {};
+      for (let i = 0; i < 500; i++) files[`kit/dir/f${i}.md`] = "x";
+      for (let i = 0; i < links; i++) files[`kit/l${i}`] = link("dir");
+      const l = tree(files);
+      let calls = 0;
+      const classify = linkClassifier(l, (p) => { calls++; return guardedNames(p); }, read);
+      for (let i = 0; i < links; i++) assert.equal((await classify(`kit/l${i}`, "dir", false)).kind, "bound");
+      return calls;
+    };
+    assert.equal(await run(10), 500);
+    assert.equal(await run(1000), 500);
+  });
+});
+

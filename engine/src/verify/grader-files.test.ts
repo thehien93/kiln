@@ -10,6 +10,7 @@ import { ContractError } from "../contract/errors.ts";
 import { DbError, InvalidSpecError, SlotCreateError } from "../workspace/index.ts";
 import { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
 import { exportTreeObject } from "./export.ts";
+import { MAX_LINKS, MAX_LINK_TARGET_BYTES } from "./link-targets.ts";
 import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
 import { toVerifyError } from "./report.ts";
 import { buildFixture } from "./test-fixture.ts";
@@ -155,6 +156,54 @@ describe("planGraderFiles on real git trees (L49)", () => {
     await assert.rejects(planGraderFiles({ project: fx.project, sha: bad }), (err: unknown) => err instanceof ExportRejectedError && classifyVerifyError(err) === "policy");
     const link = await fx.commit({ ".kiln/guardrail-paths": ["120000", "/etc/passwd"] });
     await assert.rejects(planGraderFiles({ project: fx.project, sha: link }), (err: unknown) => err instanceof GraderError && err.code === "invalid_guardrail_list" && classifyVerifyError(err) === "policy");
+  });
+});
+
+describe("symlink targets of the whole tree (L86, L87)", () => {
+  const b64 = (t: string): string => Buffer.from(t).toString("base64");
+  test("every symlink of the tree has its target recorded, the unguarded ones too; the middle link of a chain is in chains; a graded-as-absent link is in neither", async () => {
+    const sha = await fx.commit({
+      ".eslintrc.json": ["120000", "cfg/.eslintrc.json"], "cfg": ["120000", "real"], "real/.eslintrc.json": "{}\n", "src/plain": ["120000", "../docs/readme.md"], "docs/readme.md": "x\n", "tsconfig.json": ["120000", "/etc/passwd"],
+    });
+    const g = await planGraderFiles({ project: fx.project, sha });
+    assert.equal(g.linkTargets.get("cfg"), b64("real"));
+    assert.equal(g.linkTargets.get("src/plain"), b64("../docs/readme.md"));
+    assert.equal(g.linkTargets.get(".eslintrc.json"), b64("cfg/.eslintrc.json"));
+    assert.ok(!g.linkTargets.has("tsconfig.json"), "graded as absent: it is not in the checkout");
+    assert.deepEqual([...(g.chains.get(".eslintrc.json") ?? [])].sort(), ["cfg", "real", "real/.eslintrc.json"]);
+    assert.equal(g.chains.has("tsconfig.json"), false);
+    assert.deepEqual(g.sealedDirs, []);
+  });
+  test("a link to a directory of guarded files seals that directory", async () => {
+    const sha = await fx.commit({ ".claude/skills": ["120000", "real"], ".claude/real/a.md": "x\n" });
+    assert.deepEqual((await planGraderFiles({ project: fx.project, sha })).sealedDirs, [".claude/real"]);
+  });
+  test("a symlink target that is not UTF-8, holds a NUL, is empty or is over the limit is a refusal of the head (policy), at a guarded name and at an unguarded one; the limit is exactly 4096 bytes", async () => {
+    assert.equal(MAX_LINK_TARGET_BYTES, 4096);
+    const bad: Array<[string, Buffer, RegExp]> = [
+      ["not utf8", Buffer.from([0x66, 0xff, 0xfe]), /not valid UTF-8/], ["nul", Buffer.from("a\0b"), /NUL/], ["empty", Buffer.alloc(0), /empty/], ["long", Buffer.alloc(4097, "a"), /4097 bytes, more than 4096/],
+    ];
+    for (const name of ["zz-unguarded", ".eslintrc.json"]) {
+      for (const [label, bytes, re] of bad) {
+        const sha = fx.commitLinks({ [name]: bytes });
+        await assert.rejects(planGraderFiles({ project: fx.project, sha }), (err: unknown) => err instanceof ExportRejectedError && re.test(err.message) && classifyVerifyError(err) === "policy", `${name} ${label}`);
+      }
+    }
+    const longest = Buffer.alloc(4096, "a");
+    assert.ok((await planGraderFiles({ project: fx.project, sha: fx.commitLinks({ "zz-unguarded": longest }) })).linkTargets.has("zz-unguarded"), "4096 bytes at an unguarded name is accepted");
+    await assert.rejects(planGraderFiles({ project: fx.project, sha: fx.commitLinks({ ".eslintrc.json": longest }) }), /does not exist/, "at a guarded name it is judged by where it ends, not by its length");
+  });
+  test("more symlinks than MAX_LINKS is a refusal of the head", async () => {
+    const git = (args: string[], input?: string): string => execFileSync("git", ["--git-dir", fx.project.engineGit, ...args], { encoding: "utf8", input }).trim();
+    const blob = git(["hash-object", "-w", "--stdin"], "x");
+    const mk = (n: number): string => {
+      const bulk = git(["mktree"], Array.from({ length: n }, (_, i) => `120000 blob ${blob}\tl${i}\n`).join(""));
+      const root = git(["mktree"], `${git(["ls-tree", fx.sha])}\n040000 tree ${bulk}\tmany\n`);
+      return git(["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", root, "-p", fx.sha, "-m", "many"]);
+    };
+    assert.equal(MAX_LINKS, 20_000);
+    await assert.rejects(planGraderFiles({ project: fx.project, sha: mk(MAX_LINKS + 1) }), (err: unknown) => err instanceof ExportRejectedError && /20001 symlinks, more than the 20000/.test(err.message));
+    assert.equal((await planGraderFiles({ project: fx.project, sha: mk(MAX_LINKS) })).linkTargets.size, MAX_LINKS);
   });
 });
 

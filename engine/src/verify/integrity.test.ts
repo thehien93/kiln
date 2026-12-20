@@ -73,6 +73,44 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     assert.equal(p.length, 1);
     assert.match(p[0]!, /symlink that the graded tree does not have/);
   });
+  test("every symlink keeps exactly its target, guarded or not: the middle link of tsconfig -> cfg/x, cfg -> real is checked (positive control: unchanged is clean)", () => {
+    const chain = plan({ expected: new Set(["real/.eslintrc.json"]), guardedLinks: new Map([[".eslintrc.json", b64("cfg/.eslintrc.json")]]), linkTargets: new Map([[".eslintrc.json", b64("cfg/.eslintrc.json")], ["cfg", b64("real")]]) });
+    const entries = [e(".eslintrc.json", "l"), e("cfg", "l"), e("real", "d"), e("real/.eslintrc.json")];
+    const run = (top: string, middle: string): string[] => judgeListing(listed(entries, [], new Map([[".eslintrc.json", b64(top)], ["cfg", b64(middle)]])), chain);
+    assert.deepEqual(run("cfg/.eslintrc.json", "real"), []);
+    const moved = run("cfg/.eslintrc.json", "/tmp/x");
+    assert.equal(moved.length, 1);
+    assert.match(moved[0]!, /"cfg": a symlink that points somewhere else/);
+    assert.equal(run("evil/x.json", "real").length, 1, "the guarded link itself re-pointed");
+    assert.equal(run("cfg/.eslintrc.json", "real/").length, 1, "even a change of spelling is a change: the bytes are compared");
+  });
+  test("a link that the listing gives no target for, or two targets, or a target out of place, is a problem and never ignored", () => {
+    const missing = judgeListing(listed([e("docs/link", "l")]), plan());
+    assert.equal(missing.length, 1);
+    assert.match(missing[0]!, /target the listing does not give/);
+    const l = parseIntegrityOutput(Buffer.from(`E ${b64("docs/link")} l 777 1 3\nT ${b64("docs/link")} ${b64("readme.md")}\nT ${b64("docs/link")} ${b64("readme.md")}\nEND 1\n`));
+    assert.match(judgeListing(l, plan())[0]!, /two targets for one symlink/);
+    const stray = parseIntegrityOutput(Buffer.from(`E ${b64("src/a.ts")} f 644 1 3\nT ${b64("src/a.ts")} ${b64("x")}\nEND 1\n`));
+    assert.match(judgeListing(stray, plan())[0]!, /does not follow its entry/);
+    const other = parseIntegrityOutput(Buffer.from(`E ${b64("docs/link")} l 777 1 3\nE ${b64("src/l")} l 777 1 3\nT ${b64("docs/link")} ${b64("readme.md")}\nEND 2\n`));
+    assert.ok(judgeListing(other, plan()).some((m) => /does not follow its entry/.test(m)), "a T that is not right after its own E");
+  });
+  test("a real parent directory of a guarded file replaced by a link is a problem (a link the graded tree does not have), and so is a link kept where the graded tree has a directory", () => {
+    const chain = plan({ expected: new Set(["real/.eslintrc.json"]), guardedLinks: new Map(), linkTargets: new Map() });
+    const p = judgeListing(listed([e("real", "l"), e("real/.eslintrc.json")], [], new Map([["real", b64("/tmp/x")]])), chain);
+    assert.ok(p.some((m) => /"real": a symlink that the graded tree does not have/.test(m)));
+  });
+  test("a directory that a guardrail link ends at is sealed: an entry that the graded tree does not have is a problem; its files and the directories that hold them are not", () => {
+    const sealed = plan({ expected: new Set(["lib/real/a.md", "lib/real/sub/b.md"]), sealedDirs: ["lib/real"], guardedLinks: new Map(), linkTargets: new Map() });
+    const ok = [e("lib/real", "d"), e("lib/real/a.md"), e("lib/real/sub", "d"), e("lib/real/sub/b.md")];
+    assert.deepEqual(judgeListing(listed(ok), sealed), []);
+    for (const extra of [e("lib/real/new.txt"), e("lib/real/emptydir", "d"), e("lib/real/sub/x.txt")]) {
+      const p = judgeListing(listed([...ok, extra]), sealed);
+      assert.equal(p.length, 1, extra.path);
+      assert.match(p[0]!, /directory that a guardrail symlink ends at/);
+    }
+    assert.deepEqual(judgeListing(listed([e("lib/realx.txt"), e("lib/other.txt")]), sealed), [], "a sibling that shares the prefix is not inside");
+  });
   test("rule dot-git: a .git directory or file outside writable_paths, in any case", () => {
     for (const name of ["sub/.git", ".GIT", "a/.Git/config"]) assert.equal(judgeListing(listed([e(name, name.endsWith("config") ? "f" : "d")]), plan()).length, 1, name);
   });
@@ -124,6 +162,12 @@ describe("parseIntegrityOutput: anything it does not recognise throws", () => {
     assert.equal(r.links.get("l"), b64("/x/y"));
     assert.throws(() => parseIntegrityOutput(Buffer.from(`E ${b64("l")} l 777 1 3\nT ${b64("l")} a/b\nEND 1\n`)), /integrity helper/);
     assert.throws(() => parseIntegrityOutput(Buffer.from(`T ${b64("l")}\nEND 0\n`)), /integrity helper/);
+  });
+  test("a T record is kept with its own entry, and anything out of place is a linkFault, not an exception", () => {
+    const ok = parseIntegrityOutput(Buffer.from(`E ${b64("l")} l 777 1 3\nT ${b64("l")} ${b64("x")}\nEND 1\n`));
+    assert.deepEqual(ok.linkFaults, []);
+    assert.equal(ok.links.get("l"), b64("x"));
+    assert.equal(parseIntegrityOutput(Buffer.from(`E ${b64("l")} l 777 1 3\nEND 1\n`)).links.size, 0);
   });
   test("each of the four types is read", () => {
     for (const t of ["f", "d", "l", "o"]) assert.equal(parseIntegrityOutput(Buffer.from(`E ${b64("a")} ${t} 644 1 3\nEND 1\n`)).entries[0]!.type, t);
@@ -194,6 +238,23 @@ describe("kiln-integrity.mjs on a real directory (no Docker)", () => {
     const r = pair("targets", (co) => { symlinkSync("/host/secret", join(co, "l1")); symlinkSync(Buffer.from([0x2f, 0xff, 0x41]), join(co, "l2")); });
     assert.ok(r.out.includes(`T ${b64("l1")} ${b64("/host/secret")}`));
     assert.ok(r.out.includes(`T ${b64("l2")} ${b64(Buffer.from([0x2f, 0xff, 0x41]))}`));
+  });
+  test("the middle link of a chain, re-pointed in a real checkout, is found by the helper and the judge together (and an unchanged one is clean)", () => {
+    const run = (name: string, middle: string): string[] => {
+      const r = pair(name, (co) => {
+        mkdirSync(join(co, "real"));
+        writeFileSync(join(co, "real/.eslintrc.json"), "{}\n");
+        symlinkSync("real", join(co, "cfg"));
+        symlinkSync(middle, join(co, "cfg2"));
+        symlinkSync("cfg/.eslintrc.json", join(co, ".eslintrc.json"));
+      });
+      const chain = plan({ expected: new Set(["verify", "real/.eslintrc.json"]), guardedLinks: new Map([[".eslintrc.json", b64("cfg/.eslintrc.json")]]), linkTargets: new Map([[".eslintrc.json", b64("cfg/.eslintrc.json")], ["cfg", b64("real")], ["cfg2", b64("real")]]), writablePaths: [] });
+      return judgeListing(parseIntegrityOutput(Buffer.from(r.out)), chain).filter((m) => !m.includes("verify"));
+    };
+    assert.deepEqual(run("mid-same", "real"), []);
+    const moved = run("mid-moved", "/tmp/x");
+    assert.equal(moved.length, 1);
+    assert.match(moved[0]!, /"cfg2": a symlink that points somewhere else/);
   });
   test("an unreadable directory is flagged", () => {
     const r = pair("unreadable", (co) => { mkdirSync(join(co, "locked")); chmodSync(join(co, "locked"), 0o000); });

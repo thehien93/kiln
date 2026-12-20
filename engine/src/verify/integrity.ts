@@ -93,7 +93,6 @@ export function parseIntegrityOutput(out: Buffer): Listed {
       if (last?.text !== path || last.type !== "l") listed.linkFaults.push(`${show(at)}: a symlink target that does not follow its entry`);
       else if (at !== undefined && listed.links.has(at)) listed.linkFaults.push(`${show(at)}: two targets for one symlink`);
       else if (at !== undefined) listed.links.set(at, f[2]!);
-      last = undefined;
     } else if (kind === "X" && f.length === 3 && /^[a-z]+(:[A-Z0-9]+)?$/.test(f[2]!) && path !== undefined) {
       listed.flagged.push({ path: decodePath(path), reason: f[2]! });
     } else if (kind === "END" && f.length === 2 && /^\d+$/.test(path ?? "") && listed.count < 0) {

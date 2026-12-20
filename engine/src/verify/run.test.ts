@@ -61,6 +61,29 @@ test("a hostile tree is a failed verdict at stage export, with a result the brie
   assert.deepEqual(await calls(), []);
 });
 
+test("a guardrail link bound through a path that the engine empties (a middle link, a parent) is refused at export, for writable_paths and for dependency_paths", async () => {
+  const sha = await fx.commit({ ".eslintrc.json": ["120000", "w/cfg/.eslintrc.json"], "w/cfg": ["120000", "../real"], "real/.eslintrc.json": "{}\n" });
+  const w = await verifyHead(opts({ sha, writablePaths: ["w"] }));
+  assert.equal(w.outcome, "failed");
+  assert.equal(w.stage, "export");
+  assert.match(w.reason, /the guardrail symlink ".eslintrc.json" is bound through a path inside writable path "w"/);
+  const d = await verifyHead(opts({ sha, dependencyPaths: ["w"] }));
+  assert.equal(d.stage, "export");
+  assert.match(d.reason, /bound through a path inside dependency path "w"/);
+  assert.deepEqual(await calls(), [], "no container before the refusal");
+  const fine = await fx.commit({ ".eslintrc.json": ["120000", "cfg/.eslintrc.json"], cfg: ["120000", "real"], "real/.eslintrc.json": "{}\n" });
+  await assert.rejects(verifyHead(opts({ sha: fine, writablePaths: ["w"] })), VerifyInfraError, "positive control: the same chain outside those paths passes the export and reaches docker (the fake one fails)");
+});
+
+test("a symlink target that is not UTF-8 or is over 4096 bytes is a failed verdict at export (policy), never an infrastructure error", async () => {
+  for (const bytes of [Buffer.from([0x66, 0xff]), Buffer.alloc(4097, "a")]) {
+    const r = await verifyHead(opts({ sha: fx.commitLinks({ "zz-link": bytes }) }));
+    assert.equal(r.outcome, "failed");
+    assert.equal(r.stage, "export");
+    assert.match(r.reason, /symlink target/);
+  }
+});
+
 test("a commit missing from engine.git is an input error, not a fail", async () => {
   await assert.rejects(verifyHead(opts({ sha: "b".repeat(40) })), VerifyInputError);
 });
