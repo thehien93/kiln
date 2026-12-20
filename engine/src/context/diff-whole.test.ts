@@ -81,27 +81,35 @@ test("each comparison has a problem of its own when one value of the real summar
   for (const [what, found] of cases) assert.ok(found.length > 0, `${what} changed and nothing was found`);
 });
 
-test("both summaries are parsed strictly: anything unexpected is a problem", () => {
+test("both summaries are parsed strictly: anything unexpected is a problem, and the problem is the one for that fault", () => {
   const r = REAL.get("rename with edit and mode (last)")!;
-  const bad = (raw: string, numstat: string): string[] => wholeDiffProblems(r.diff, { raw: Buffer.from(raw, "latin1"), numstat: Buffer.from(numstat, "latin1") });
   const raw = r.raw.toString("latin1");
   const num = r.numstat.toString("latin1");
-  for (const [what, found] of [
-    ["raw without the closing NUL", bad(raw.slice(0, -1), num)],
-    ["numstat without the closing NUL", bad(raw, num.slice(0, -1))],
-    ["raw, an unknown status", bad(raw.replace(/ R\d+\0/, " X\0"), num)],
-    ["raw, a rename without its score", bad(raw.replace(/ R\d+\0/, " R\0"), num)],
-    ["raw, a modify with a score", bad(raw.replace(/ M\0/, " M100\0"), num)],
-    ["raw, an abbreviated id", bad(raw.replace(/[0-9a-f]{40}/, "abc1234"), num)],
-    ["raw, a missing path", bad(raw.replace(/\0[^\0]*\0$/, "\0"), num)],
-    ["raw, an empty path", bad(raw.replace(/ M\0[^\0]*\0/, " M\0\0"), num)],
-    ["raw, garbage", bad("garbage\0", num)],
-    ["numstat, a row without tabs", bad(raw, "12\0")],
-    ["numstat, letters for counts", bad(raw, "a\tb\tpath\0")],
-    ["numstat, a rename with one path", bad(raw, "1\t1\t\0one\0")],
-    ["numstat, only one count is a dash", bad(raw, num.replace(/^\d+\t\d+\t/, "-\t1\t"))],
-    ["numstat, garbage", bad(raw, "garbage\0")],
-  ] as const) assert.ok(found.length > 0, what);
+  const bad = (rawIn: string, numstat: string): string[] => wholeDiffProblems(r.diff, { raw: Buffer.from(rawIn, "latin1"), numstat: Buffer.from(numstat, "latin1") });
+  const rawLast = raw.lastIndexOf(":");
+  const entry = raw.slice(rawLast);
+  const withEntry = (e: string): string => raw.slice(0, rawLast) + e;
+  const cases: [string, string[], RegExp][] = [
+    ["raw without the closing NUL", bad(raw.slice(0, -1), num), /^--raw -z output does not end with a NUL$/],
+    ["numstat without the closing NUL", bad(raw, num.slice(0, -1)), /^--numstat -z output does not end with a NUL$/],
+    ["raw, an unknown status", bad(withEntry(entry.replace(/ R\d+\0/, " X\0")), num), /^--raw -z: unexpected record at token \d+$/],
+    ["raw, a rename without its score", bad(withEntry(entry.replace(/ R\d+\0/, " R\0")), num), /unexpected record/],
+    ["raw, a modify with a score", bad(raw.replace(/ M\0/, " M100\0"), num), /unexpected record/],
+    ["raw, an abbreviated id", bad(raw.replace(/[0-9a-f]{40}/, "abc1234"), num), /unexpected record/],
+    ["raw, a rename with one path", bad(withEntry(entry.slice(0, entry.lastIndexOf("\0", entry.length - 2) + 1)), num), /unexpected record/],
+    ["raw, an empty path", bad(raw.replace(/ M\0[^\0]*\0/, " M\0\0"), num), /unexpected record/],
+    ["raw, an unknown status letter U", bad(raw.replace(/ M\0/, " U\0"), num), /unexpected record/],
+    ["raw, garbage", bad("garbage\0", num), /unexpected record/],
+    ["numstat, a row without tabs", bad(raw, "12\0"), /^--numstat -z: unexpected record at token 0$/],
+    ["numstat, letters for counts", bad(raw, "a\tb\tpath\0"), /unexpected record/],
+    ["numstat, a rename with one path", bad(raw, "1\t1\t\0one\0"), /a rename without its two paths/],
+    ["numstat, a rename with an empty path", bad(raw, "1\t1\t\0\0two\0"), /a rename without its two paths/],
+    ["numstat, a row with an empty path", bad(raw, "1\t1\t\0"), /a rename without its two paths/],
+    ["numstat, garbage", bad(raw, "garbage\0"), /unexpected record/],
+  ];
+  for (const [what, found, re] of cases) assert.ok(found.length === 1 && re.test(found[0]!), `${what}: ${found.join(" | ") || "no problem"}`);
+  const dash = wholeDiffProblems(r.diff, { raw: r.raw, numstat: Buffer.from(num.replace(/^(\d+)\t(\d+)\t/, "-\t$2\t"), "latin1") });
+  assert.ok(dash.length > 0);
   assert.deepEqual(wholeDiffProblems("", { raw: Buffer.alloc(0), numstat: Buffer.alloc(0) }), [], "an empty diff and empty summaries agree");
   assert.ok(wholeDiffProblems("", r).length > 0, "an empty diff against a real change is a problem");
   assert.ok(wholeDiffProblems("free text\n", r).some((p) => /not plain git diff text/.test(p)), "text that is not a diff is reported");

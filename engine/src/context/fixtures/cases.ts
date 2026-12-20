@@ -60,6 +60,7 @@ export const CASES: Kind[] = [
   { name: "delete, submodule", setup: (d) => nested(d, "1"), change: (d) => rmSync(join(d, "sub"), { recursive: true, force: true }) },
   { name: "type change, file to symlink", setup: (d) => w(d, "a", t()), change: (d) => { rm(d, "a"); symlinkSync("t", join(d, "a")); } },
   { name: "type change, symlink to file", setup: (d) => symlinkSync("t", join(d, "a")), change: (d) => { rm(d, "a"); w(d, "a", t()); } },
+  { name: "type change, symlink to binary file", setup: (d) => symlinkSync("t", join(d, "a")), change: (d) => { rm(d, "a"); w(d, "a", bin(3)); } },
   { name: "type change, binary file to symlink", setup: (d) => w(d, "a", bin(3)), change: (d) => { rm(d, "a"); symlinkSync("t", join(d, "a")); } },
   // text edits, hunks, no newline, default options (abbreviated index), names git quotes
   { name: "edit, two hunks", setup: (d) => w(d, "a", lines(60)), change: (d) => w(d, "a", lines(60).replace("line 2\n", "x\n").replace("line 55\n", "y\n")) },

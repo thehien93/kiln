@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 // (never the global config), two commits, and the three outputs that `wholeDiffProblems` compares.
 const ID = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
 export type Git = (...a: string[]) => string;
-export type Kind = { name: string; setup: (d: string, g: Git) => void; change: (d: string, g: Git) => void; flags?: string[]; files?: string[] };
+export type Kind = { name: string; setup: (d: string, g: Git) => void; change: (d: string, g: Git) => void; flags?: string[]; files?: string[]; sha256?: boolean };
 export type RealGit = { diff: string; numstat: Buffer; raw: Buffer };
 
 const quiet = { encoding: "utf8" as const, stdio: ["ignore", "pipe", "ignore"] as ("ignore" | "pipe")[] };
@@ -18,7 +18,7 @@ export function realGit(k: Kind): RealGit {
     const env = { PATH: process.env["PATH"] ?? "", HOME: dir };
     const g: Git = (...a) => execFileSync("git", [...ID, ...a], { cwd: dir, env, ...quiet });
     const bytes = (...a: string[]): Buffer => execFileSync("git", [...ID, ...a], { cwd: dir, env, stdio: ["ignore", "pipe", "ignore"] });
-    g("init", "-q", "-b", "main");
+    g("init", "-q", "-b", "main", ...(k.sha256 === true ? ["--object-format=sha256"] : []));
     k.setup(dir, g);
     g("add", "-A");
     g("commit", "-q", "-m", "base");
