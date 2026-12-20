@@ -9,6 +9,7 @@ Kiln là engine TypeScript chạy coding agent (Claude Code, Codex) trên ticket
 | Tài liệu | Nội dung |
 |---|---|
 | [`docs/specs/2026-11-30-kiln-design.md`](docs/specs/2026-11-30-kiln-design.md) | Thiết kế (chuẩn). Spec và code lệch nhau thì báo, không tự chọn một bên |
+| [`docs/setup.md`](docs/setup.md) | Cài đặt để chạy ticket thật: GitHub App, API key, repo sản phẩm, lần chạy đầu |
 | [`docs/plans/week-1.md`](docs/plans/week-1.md) | Kế hoạch tuần 1: module, issue sở hữu, thứ tự làm |
 | [`docs/spikes/2026-12-container.md`](docs/spikes/2026-12-container.md) | Kết quả đo đạc về container, mạng, sandbox |
 | [`AGENTS.md`](AGENTS.md) | Quy ước cho người và agent làm việc trên repo này |

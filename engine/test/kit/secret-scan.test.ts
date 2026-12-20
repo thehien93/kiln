@@ -80,3 +80,35 @@ test("scanTree walks without git, skips the root .git, skip paths and symlinks, 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("GitHub tokens of both formats are found once, under the rule and fingerprint they had before (#110)", () => {
+  const body = "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zCAb3dE5gH";
+  for (const kind of ["p", "o", "u", "s", "r"]) {
+    const old = `${"gh"}${kind}_${body}`;
+    for (const text of [old, `x=${old}-tail`, `${old}.next`, `a_${old}_b`]) {
+      const found = scanText(text, { path: "a.txt" });
+      assert.deepEqual(found.map((f) => [f.rule, f.fingerprint]), [["github-token", fingerprint(old)]], text.slice(0, 12));
+    }
+  }
+  const token = secrets["github-app-token"] as string;
+  for (const text of [token, `TOKEN=${token}`, `{"token":"${token}"}`, `https://x-access-token:${token}@github.com/a/b`, `export_${token}`, `a\n${token}\nb`]) {
+    assert.ok(scanText(text, { path: "a.txt" }).some((f) => f.rule === "github-app-token"), text.slice(0, 20));
+  }
+  assert.equal(scanText(token.slice(0, 80)).length, 1, "a token that was cut is still a finding");
+  assert.equal(redactPath(`a/${token}/b`), "a/[redacted:github-app-token]/b");
+  assert.deepEqual(scanText(`${"gh"}s_APPID_JWT ${"gh"}s_${"x".repeat(60)} ${"gh"}s_${"x_".repeat(30)} my_ghs_count`), [], "the format name and placeholders are no finding");
+});
+
+test("the bounds of the GitHub rules: 36 characters, and every token of either shape has a rule (#110)", () => {
+  const body = "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zCqW7eR5tY2uI9";
+  const rules = (text: string): string[] => scanText(text, { path: "a.txt" }).map((f) => f.rule);
+  const s = `${"gh"}s_`;
+  for (const n of [1, 7, 34, 35]) assert.deepEqual(rules(`${s}${body.slice(0, n)}_${body}`), ["github-app-token"], `${n} characters before the first _`);
+  for (const n of [36, 37]) assert.deepEqual(rules(`${s}${body.slice(0, n)}_${body}`), ["github-token"], `${n} characters before the first _`);
+  const mixed = `1234567_${body}`;
+  assert.deepEqual(rules(`${s}${mixed.slice(0, 35)} `), []);
+  assert.deepEqual(rules(`${s}${mixed.slice(0, 36)} `), ["github-app-token"]);
+  for (const sign of [".", "_", "-"]) assert.deepEqual(rules(`${s}1234567${sign}${body.slice(0, 28)} `), ["github-app-token"], `a token with ${sign}`);
+  assert.deepEqual(rules(`${s}${body.slice(0, 35)} `), []);
+  assert.deepEqual(rules(`${s}${body.slice(0, 36)} `), ["github-token"]);
+});
