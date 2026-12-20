@@ -173,3 +173,15 @@ test("facts: what each section header says, in the terms of --raw", () => {
   const empty = facts("add, empty");
   assert.equal(empty.body, false);
 });
+
+test("type change: the counts of both sections are added, not only the first section's", () => {
+  const t = byName("type change, file to symlink");
+  assert.deepEqual(problemsOf(t, {}), []);
+  const swap = (d: string): string => d.replace("@@ -0,0 +1 @@\n+t\n", "@@ -0,1 +1 @@\n-x\n+t\n");
+  assert.notEqual(swap(t.diff), t.diff, "the symlink section was found");
+  has(problemsOf(t, { diff: swap }), /^counts \+1 -21 in the diff, \+1 -20 in --numstat$/, "a removed line in the new section");
+  const s = byName("type change, symlink to file");
+  const add = (d: string): string => d.replace(/@@ -1 \+0,0 @@\n-t\n/, "@@ -1 +1 @@\n-t\n+y\n");
+  assert.notEqual(add(s.diff), s.diff, "the deleted symlink section was found");
+  has(problemsOf(s, { diff: add }), /^counts \+21 -1 in the diff, \+20 -1 in --numstat$/, "an added line in the deleted section");
+});
