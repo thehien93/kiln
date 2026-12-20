@@ -64,7 +64,7 @@ test("a run that goes on too long is killed: timed_out; one that falls silent: s
   assert.deepEqual(seen2.killed, ["SIGKILL"]);
 });
 
-test("a result that arrives and then a timeout does not matter, but a result after the stop is never used", async () => {
+test("a timeout wins over a verdict that was already printed: the run is infra, never a decision", async () => {
   assert.equal(await codeOf({ hang: true, lines: [resultLine(acceptVerdict())] }, { timeoutMs: 40, stallMs: 5000 }), "timed_out");
 });
 

@@ -137,3 +137,22 @@ test("case variants and Unicode look-alikes of the output folder are violations,
   assert.deepEqual(v("sub/test-results/x"), ["added:sub/test-results/x"]);
   assert.deepEqual(v("test-results/../x"), ["added:test-results/../x"], "a dot-dot name is never inside the folder");
 });
+
+// B2 (review of #108): a symlink and a regular file with the same text have the same blob id, so the kind must be compared on its own.
+test("B2: every swap of kinds that keeps the blob id is a violation: link to file, file to link, execute bit, gitlink", () => {
+  const H = "a".repeat(40);
+  const lsOf = (...rows: Array<[string, string, string]>): Buffer => Buffer.from(rows.map(([mode, p, sha]) => `${mode} ${mode === "160000" ? "commit" : "blob"} ${sha}\t${p}\0`).join(""), "latin1");
+  const walkOf = (...rows: Array<[string, string, string]>): Buffer => Buffer.from(rows.map(([k, p, x]) => `${k} ${x} ${H} ${p}\0`).join(""), "latin1");
+  const v = (ls: Buffer, walk: Buffer): string[] => treeViolations(ls, walk, ["test-results"]).map((x) => `${x.why}:${x.path}`);
+  // control: the same kinds and the same hash are clean
+  assert.deepEqual(v(lsOf(["120000", "l", H], ["100644", "f", H], ["100755", "x", H]), walkOf(["l", "l", "0"], ["f", "f", "0"], ["f", "x", "1"])), []);
+  assert.deepEqual(v(lsOf(["120000", "l", H]), walkOf(["f", "l", "0"])), ["kind:l"], "a link replaced by a file with the same text");
+  assert.deepEqual(v(lsOf(["100644", "f", H]), walkOf(["l", "f", "0"])), ["kind:f"], "a file replaced by a link with the same text");
+  assert.deepEqual(v(lsOf(["100755", "x", H]), walkOf(["l", "x", "1"])), ["kind:x"], "an executable replaced by a link");
+  assert.deepEqual(v(lsOf(["100644", "f", H]), walkOf(["f", "f", "1"])), ["mode:f"], "the execute bit");
+  assert.deepEqual(v(lsOf(["100755", "x", H]), walkOf(["f", "x", "0"])), ["mode:x"], "the execute bit removed");
+  assert.deepEqual(v(lsOf(["160000", "sub", H]), walkOf(["f", "sub", "0"])), ["added:sub"], "a file where a gitlink is");
+  assert.deepEqual(v(lsOf(["160000", "sub", H]), walkOf(["l", "sub", "0"])), ["added:sub"], "a link where a gitlink is");
+  assert.deepEqual(v(lsOf(["160000", "sub", H]), walkOf(["f", "sub/x", "0"])), ["added:sub/x"], "files inside a gitlink path");
+  assert.deepEqual(v(lsOf(["120000", "l", H]), walkOf(["o", "l", "0"])), ["special:l"]);
+});
