@@ -74,10 +74,11 @@ function base64Windows(secret: string): string[] {
  */
 export function makeTokenRedactor(token: string): (text: string) => string {
   const basic = Buffer.from(`${USER}:${token}`).toString("base64");
-  const forms = new Set<string>([token, encodeURIComponent(token), basic, `Authorization: Basic ${basic}`]);
+  const header = `Authorization: Basic ${basic}`;
+  const forms = new Set<string>([token, encodeURIComponent(token), basic, header]);
   for (const s of [token, `${USER}:${token}`]) for (const w of base64Windows(s)) forms.add(w);
   const ordered = [...forms].filter((f) => f.length > 0).sort((a, b) => b.length - a.length);
-  const maskPart = makePartMasker(ordered);
+  const maskPart = makePartMasker(ordered.filter((f) => f !== header));
   return (text) => {
     let out = text.replace(/\b(Basic|Bearer) [A-Za-z0-9+/=_-]+/gi, "$1 ***");
     for (const f of ordered) out = out.split(f).join("***");

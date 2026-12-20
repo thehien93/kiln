@@ -137,18 +137,21 @@ export function makeRedactor(extra: Env): (s: string) => string {
   const forms = new Set<string>();
   const secretForms = new Set<string>();
   for (const [name, v] of Object.entries(extra ?? {})) {
+    // The words of a header are no secret: in part, only its credential counts.
+    const whole = HEADER_VALUE_RE.test(v) ? v : undefined;
     for (const secret of secretsIn(v)) {
       if (secret.length < MIN_SECRET_LENGTH) continue;
       for (const f of [secret, encodeURIComponent(secret), encodeURIComponent(secret).toLowerCase(), ...base64Chunks(secret)]) {
         forms.add(f);
-        if (!PLAIN_ENV_RE.test(name)) secretForms.add(f);
+        if (secret !== whole && !PLAIN_ENV_RE.test(name)) secretForms.add(f);
       }
     }
   }
   const maskPart = makePartMasker([...secretForms]);
   const ordered = [...forms].filter((f) => f.length > 0).sort((a, b) => b.length - a.length);
   return (text) => {
-    let out = text.replace(/(\w+:\/\/)[^/@\s]*@/g, "$1***@").replace(/\b(Basic|Bearer) [A-Za-z0-9+/=_-]+/gi, "$1 ***");
+    // The lookbehind keeps it linear: without it every character of a long word starts a new search.
+    let out = text.replace(/((?<!\w)\w+:\/\/)[^/@\s]*@/g, "$1***@").replace(/\b(Basic|Bearer) [A-Za-z0-9+/=_-]+/gi, "$1 ***");
     for (const f of ordered) out = out.split(f).join("***");
     return maskPart(out);
   };

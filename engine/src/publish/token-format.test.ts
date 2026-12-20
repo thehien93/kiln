@@ -28,6 +28,15 @@ describe("GitHub App token format of October 2026 (#110)", () => {
     }
   });
 
+  test("the lower limit: 8 and 9 characters are a token, 7 are not", async () => {
+    for (const token of ["aB3dE5gH", "aB3dE5gH7"]) {
+      assert.equal((await providerOf(token).getToken()).token, token);
+      assert.equal(gitAuthEnv(URL_, token)["KILN_PUSH_TOKEN"], token);
+    }
+    await assert.rejects(providerOf("aB3dE5g").getToken(), (e: unknown) => e instanceof PublishError && e.code === "TOKEN_MALFORMED");
+    assert.throws(() => gitAuthEnv(URL_, "aB3dE5g"), (e: unknown) => e instanceof PublishError && e.code === "INVALID_ARGUMENT");
+  });
+
   test("one character above the limit is refused in both places, and the error does not carry the token", async () => {
     const token = fakeAppToken(LIMIT + 1);
     const clean = (e: unknown): boolean => e instanceof PublishError && !`${e.message}${e.stack}${JSON.stringify(e)}`.includes(token.slice(0, 40));
@@ -56,9 +65,8 @@ describe("GitHub App token format of October 2026 (#110)", () => {
           for (let n = 8; n < form.length; n++) {
             for (const end of ["", "\nfatal: the end", "\r\n"]) {
               const out = redact(`remote: nope ${form.slice(0, n)}${end}`);
-              const before = /^remote: nope ?\*\*\*/.exec(out)?.[0]; // the blank belongs to the spelling `Basic <token>`
-              assert.ok(before !== undefined && out.endsWith(end), `cut after ${n} characters: the rest of the message stays`);
-              const left = out.slice(before.length, out.length - end.length);
+              assert.ok(out.startsWith("remote: nope ***") && out.endsWith(end), `cut after ${n} characters: the rest of the message stays`);
+              const left = out.slice("remote: nope ***".length, out.length - end.length);
               assert.ok(left.length < 8, `cut after ${n} characters leaves ${left.length}`);
             }
           }
@@ -98,10 +106,36 @@ describe("GitHub App token format of October 2026 (#110)", () => {
     }
   });
 
+  test("a secret that stands alone in a KILN_ variable, with no header beside it, is masked in part too", () => {
+    const token = fakeAppToken();
+    const redact = makeRedactor({ KILN_SOMETHING: token });
+    assert.equal(redact(`x ${token.slice(0, 12)}\nremote: ${token.slice(100, 300)} y`), "x ***\nremote: *** y");
+  });
+
+  test("ordinary messages stay: header words, URLs, shas, paths", () => {
+    const token = fakeAppToken();
+    for (const redact of [makeTokenRedactor(token), makeRedactor(gitAuthEnv(URL_, token))]) {
+      for (const text of ["Authorization: Basic, is not supported here", "Authorization: Bad", "fatal: unable to access https://github.com/acme/widgets.git/", `sha ${"0a1b2c3d4e".repeat(4)}`, "/Users/x/.kiln/projects/p/repos/engine.git", "ghs_ token is expired"]) {
+        assert.equal(redact(text), text);
+      }
+      assert.equal(redact("Authorization: Bearer abc123"), "Authorization: Bearer ***");
+    }
+    const git = makeRedactor(gitAuthEnv(URL_, token));
+    assert.equal(git("at https://user:pass@github.com/a and ssh://git@host/b"), "at https://***@github.com/a and ssh://***@host/b");
+  });
+
+  test("a message of 64 KiB without a blank takes no more than 2 s of CPU (it took 11 s)", () => {
+    const token = fakeAppToken(LIMIT);
+    const text = "aB3dE5gH7jK9mN1p_Q2rS4tU6".repeat(2700).slice(0, 65_536);
+    const started = process.cpuUsage().user;
+    assert.equal(makeRedactor(gitAuthEnv(URL_, token))(text), text);
+    assert.ok(process.cpuUsage().user - started < 2_000_000);
+  });
+
   test("names, dates and commands of the per-call env are masked whole, never in part, so messages stay readable", () => {
-    const env = { GIT_AUTHOR_NAME: "Kiln Engine of the project", GIT_COMMITTER_DATE: "2026-12-20T10:00:00Z", GIT_SSH_COMMAND: "/usr/bin/ssh -o BatchMode=yes" };
+    const env = { GIT_AUTHOR_NAME: "Kiln Engine of the project", GIT_COMMITTER_DATE: "2026-12-20T10:00:00Z", GIT_SSH_COMMAND: "/usr/bin/ssh -o BatchMode=yes", GIT_ASKPASS: "/opt/kiln/bin/askpass-helper", ...gitAuthEnv("https://git.example.com/a/b.git", "aB3dE5gH") };
     const redact = makeRedactor(env);
-    for (const text of ["author Kiln Engine of the", "date 2026-12-20T10:00", "cannot run /usr/bin/ssh -o BatchMode"]) assert.equal(redact(text), text);
+    for (const text of ["author Kiln Engine of the", "date 2026-12-20T10:00", "cannot run /usr/bin/ssh -o BatchMode", "no /opt/kiln/bin/askpass", "key http.https://git.example.com/"]) assert.equal(redact(text), text);
     assert.equal(redact(`by ${env.GIT_AUTHOR_NAME}.`), "by ***.");
   });
 
