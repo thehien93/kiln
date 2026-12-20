@@ -68,34 +68,37 @@ test("equal trees give an empty diff, and that is fine", async () => {
   assert.equal(await makeEvalDiff(project, same, same2), "");
 });
 
-const files = async (): Promise<string> => (await runGit(["diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, head], { gitDir: project.engineGit })).stdout.toString();
+const gitOut = async (...args: string[]): Promise<Buffer> => (await runGit(args, { gitDir: project.engineGit })).stdout;
+const OPTS = ["--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames=50%", "--ignore-submodules=none"];
+const files = async (): Promise<string> => (await gitOut("diff", ...OPTS, base, head)).toString();
+const summaries = async (): Promise<{ numstat: Buffer; raw: Buffer }> => ({ numstat: await gitOut("diff", "--numstat", "-z", ...OPTS, base, head), raw: await gitOut("diff", "--raw", "-z", "--no-abbrev", ...OPTS, base, head) });
 
-test("a cut that the text alone cannot show is found by the file list: whole sections dropped, the tail after `rename to`, an empty diff", async () => {
+test("a cut that the text alone cannot show is found by numstat and raw: whole sections dropped, the tail after `rename to`, an empty diff", async () => {
   const full = await files();
-  const names = (await runGit(["diff", "--no-ext-diff", "--name-only", "-z", base, head], { gitDir: project.engineGit })).stdout.toString().split("\0").filter(Boolean).map((n) => keyOf(Buffer.from(n, "utf8")));
+  const sum = await summaries();
   const sections = full.split(/^(?=diff --git )/m);
   assert.ok(sections.length >= 8);
-  const bad = (diff: string, n = names, trees = ["a", "b"]): void => assert.throws(() => assertWholeDiff(diff, n, trees), (e: unknown) => e instanceof EvaluateFailure && e.code === "diff_refused");
-  assertWholeDiff(full, names, ["a", "b"]);
+  const bad = (diff: string, s = sum, trees = ["a", "b"]): void => assert.throws(() => assertWholeDiff(diff, s, trees), (e: unknown) => e instanceof EvaluateFailure && e.code === "diff_refused");
+  assertWholeDiff(full, sum, ["a", "b"]);
   bad(sections.slice(0, -1).join(""));
   bad(sections.slice(1).join(""));
   bad(sections.filter((s, i) => i !== 3).join(""));
   bad("");
-  bad(full.slice(0, full.indexOf("rename to") + "rename to new name.txt\n".length) + "\n".repeat(0));
-  assertWholeDiff("", [], ["same", "same"]);
-  bad("", [], ["a", "b"]);
-  bad(full, names.slice(1));
+  bad(full.slice(0, full.indexOf("rename to") + "rename to new name.txt\n".length));
+  assertWholeDiff("", { numstat: Buffer.alloc(0), raw: Buffer.alloc(0) }, ["same", "same"]);
+  bad("", { numstat: Buffer.alloc(0), raw: Buffer.alloc(0) }, ["a", "b"]);
+  bad(full, { numstat: Buffer.alloc(0), raw: Buffer.alloc(0) });
 });
 
 test("M2: makeEvalDiff calls the whole-diff check: a runner that hands back a cut diff is refused", async () => {
   const honest = await makeEvalDiff(project, base, head);
   const cut = honest.slice(0, honest.indexOf("diff --git a/gone.txt")); // whole sections dropped from the end of the list
   assert.ok(cut.length > 0 && cut.length < honest.length);
-  const cutRun: typeof runGit = (args, o) => (args.includes("--src-prefix=a/") ? Promise.resolve({ stdout: Buffer.from(cut), stderr: "", exitCode: 0 }) : runGit(args, o));
+  const cutRun: typeof runGit = (args, o) => (args.includes("--src-prefix=a/") && !args.includes("--numstat") && !args.includes("--raw") ? Promise.resolve({ stdout: Buffer.from(cut), stderr: "", exitCode: 0 }) : runGit(args, o));
   const e = await fail(makeEvalDiff(project, base, head, undefined, cutRun));
   assert.equal(e.code, "diff_refused");
-  assert.match(e.message, /files but git lists/);
-  const emptyRun: typeof runGit = (args, o) => (args.includes("--src-prefix=a/") ? Promise.resolve({ stdout: Buffer.alloc(0), stderr: "", exitCode: 0 }) : runGit(args, o));
+  assert.match(e.message, /not whole/);
+  const emptyRun: typeof runGit = (args, o) => (args.includes("--src-prefix=a/") && !args.includes("--numstat") && !args.includes("--raw") ? Promise.resolve({ stdout: Buffer.alloc(0), stderr: "", exitCode: 0 }) : runGit(args, o));
   assert.equal((await fail(makeEvalDiff(project, base, head, undefined, emptyRun))).code, "diff_refused");
   assert.equal(await makeEvalDiff(project, base, head, undefined, runGit), honest, "control: the real runner is accepted");
 });
