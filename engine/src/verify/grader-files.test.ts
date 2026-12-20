@@ -184,11 +184,12 @@ describe("symlink targets of the whole tree (L86, L87)", () => {
   test("a note shows at most 40 characters of a name and of a target and at most 44 of the escaped form (a control character is six), cut with an ellipsis (literal numbers)", async () => {
     const plain = await planGraderFiles({ project: fx.project, sha: await fx.commit({ [`.claude/${"a".repeat(80)}.md`]: ["120000", `/${"b".repeat(80)}`] }) });
     assert.equal(plain.notes[0], `graded as absent: "${".claude/".concat("a".repeat(32))}" -> "${"/".concat("b".repeat(39))}"`);
-    const ctl = await planGraderFiles({ project: fx.project, sha: await fx.commit({ ".claude/x.md": ["120000", `/${"\u0001".repeat(60)}`] }) });
+    const ctl = await planGraderFiles({ project: fx.project, sha: await fx.commit({ [`.claude/${"\u0001".repeat(60)}.md`]: ["120000", `/${"\u0001".repeat(60)}`] }) });
     const [, name, target] = /^graded as absent: (.*) -> (.*)$/.exec(ctl.notes[0]!)!;
-    assert.equal(name, '".claude/x.md"');
-    assert.equal(target!.length, 44);
-    assert.ok(target!.endsWith("\u2026") && target!.startsWith('"/\\u0001'), target);
+    for (const shown of [name!, target!]) {
+      assert.equal(shown.length, 44, shown);
+      assert.ok(shown.endsWith("\u2026") && shown.includes("\\u0001"), shown);
+    }
   });
   test("a link to a directory of guarded files seals that directory", async () => {
     const sha = await fx.commit({ ".claude/skills": ["120000", "real"], ".claude/real/a.md": "x\n" });
