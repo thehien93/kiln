@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
@@ -12,9 +12,10 @@ import type { Slot } from "../workspace/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
-import { EVAL_CHECKOUT, buildEvaluatorArgv, loadEvaluatorKit, renderMcpConfig, renderPlaywrightConfig, renderSettings, toolLists } from "./config.ts";
-import { EVAL_ENV, cloneEvalCheckout, containerExec, installKit, startEvalBox } from "./container.ts";
+import { EVAL_APP_ALIAS, EVAL_CHECKOUT, buildEvaluatorArgv, loadEvaluatorKit, renderMcpConfig, renderPlaywrightConfig, renderSettings, toolLists } from "./config.ts";
+import { EVAL_ENV, cloneEvalCheckout, evalCliEnv, containerExec, installKit, putHomeFile, startEvalBox } from "./container.ts";
 import type { EvalBox } from "./container.ts";
+import { EvaluateFailure } from "./errors.ts";
 import { ensureEvalImage } from "./image.ts";
 import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
 import { TASK, acceptVerdict } from "./test-fixtures.ts";
@@ -30,6 +31,7 @@ let image: string;
 let sha: string;
 let fxDir: string;
 let mockName: string;
+let cert: string;
 
 type Req = { key: string | null; auth: string | null; tools: string[]; system: string; all: string; last: string };
 
@@ -49,15 +51,21 @@ before(async () => {
   await publish(project, { base: "main" });
   fxDir = join(t.dir, "fx");
   await mkdir(fxDir);
+  await run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=mockapi", "-addext", "subjectAltName=DNS:mockapi,DNS:egressapi", "-keyout", join(fxDir, "key.pem"), "-out", join(fxDir, "cert.pem"), "-days", "2"]);
+  cert = await readFile(join(fxDir, "cert.pem"), "utf8");
   await run("cp", [new URL("./fixtures/mock-api.mjs", import.meta.url).pathname, join(fxDir, "mock-api.mjs")]);
   await run("chmod", ["-R", "a+rX", t.dir]);
-  slot = await createSlot({ projectId: `t${t.id}`, slotId: t.newSlotId(), mirrorPath: project.mirrorGit, env: {}, allowlist: [], image: t.image, labels: t.labels });
+  slot = await createSlot({ projectId: `t${t.id}`, slotId: t.newSlotId(), mirrorPath: project.mirrorGit, env: {}, allowlist: ["egressapi:8089"], image: t.image, labels: t.labels });
   mockName = `kiln.${slot.key}.mockapi`;
-  const mock = await createContainer({
-    name: mockName, image, labels: { ...slot.labels, "kiln.role": "mockapi" }, network: slot.network, networkAlias: "mockapi", user: "10001:10001",
-    mounts: [{ type: "bind", source: fxDir, target: "/fx", readonly: true }], command: ["node", "/fx/mock-api.mjs"],
-  });
-  await startContainer(mock);
+  // Two copies of the mock model host. `mockapi` is on the slot network (functional tests reach it directly through NO_PROXY).
+  // `egressapi` is on the EGRESS network only, like api.anthropic.com: reachable through the slot proxy or not at all.
+  for (const [name, net, alias] of [[mockName, slot.network, "mockapi"], [`kiln.${slot.key}.egressapi`, slot.egressNetwork, "egressapi"]] as const) {
+    const mock = await createContainer({
+      name, image, labels: { ...slot.labels, "kiln.role": alias }, network: net, networkAlias: alias, user: "10001:10001",
+      mounts: [{ type: "bind", source: fxDir, target: "/fx", readonly: true }], command: ["node", "/fx/mock-api.mjs"],
+    });
+    await startContainer(mock);
+  }
 }, { timeout: 30 * 60_000 });
 
 after(async () => {
@@ -67,6 +75,8 @@ after(async () => {
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
 
+export const productionEnv = evalCliEnv;
+
 async function session(steps: Array<{ tool: string; input: unknown }>): Promise<{ box: EvalBox; reqs: Req[]; verdictText: string }> {
   await writeFile(join(fxDir, "script.json"), JSON.stringify({ steps, verdict: acceptVerdict(sha) }));
   await run("chmod", ["a+r", join(fxDir, "script.json")]);
@@ -74,11 +84,13 @@ async function session(steps: Array<{ tool: string; input: unknown }>): Promise<
   const box = await startEvalBox(slot, { image, mirrorPath: project.mirrorGit });
   await cloneEvalCheckout(project, box, sha, "main");
   const origin = "http://kiln-app:8080";
+  await putHomeFile(box.container, "/home/kiln/mock-ca.pem", cert);
   await installKit(box.container, { settings: renderSettings(kit), mcp: renderMcpConfig(kit, origin), playwright: renderPlaywrightConfig(kit, origin), key: KEY });
   const argv = buildEvaluatorArgv({ kit, model: "claude-opus-4-1", budgetUsd: 5, systemPrompt: "BASE-INSTRUCTIONS-MARKER" });
   const out = await runEvaluatorCli(containerExec(box.container), {
     argv, stdin: "Judge this change.", cwd: EVAL_CHECKOUT, timeoutMs: 240_000, stallMs: 200_000,
-    env: { ...EVAL_ENV, ANTHROPIC_BASE_URL: "http://mockapi:8089", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1" },
+    // The production env of runEvaluator (EVAL_ENV and proxyEnv), plus the base URL that points the CLI at the mock.
+    env: { ...productionEnv(["mockapi"]), ANTHROPIC_BASE_URL: "https://mockapi:8089", NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1" },
   });
   const logs = (await docker(["logs", mockName])).split("\n").filter((l) => l.startsWith("REQ ")).slice(before);
   return { box, reqs: logs.map((l) => JSON.parse(l.slice(4)) as Req), verdictText: out.verdictText };
@@ -139,4 +151,57 @@ test("every tool the evaluator must not have is refused, and what it may read is
   assert.ok(!results[2]!.includes("root:") && !results[3]!.includes("PATH=") && !results[4]!.includes(KEY));
   const r = await execInContainer(box.container, { args: ["sh", "-c", "test ! -e /tmp/pwned-bash && test ! -e /work/new.txt && ! grep -q X /work/a.txt"] });
   assert.equal(r.exitCode, 0, "no refused call had an effect");
+});
+
+// B3 (review of #108): the production env must give the CLI a route to the model API and the browser none.
+test("B3: with exactly the production env the CLI goes to the slot proxy and nowhere else; the browser gets no proxy", async () => {
+  const box = await startEvalBox(slot, { image, mirrorPath: project.mirrorGit });
+  await putHomeFile(box.container, "/home/kiln/mock-ca.pem", cert);
+  const env = productionEnv();
+  assert.equal(env["HTTPS_PROXY"], "http://proxy:3128");
+  assert.deepEqual(env["NO_PROXY"]!.split(","), ["localhost", "127.0.0.1", EVAL_APP_ALIAS], "only the app is reached directly");
+  const probe = (e: Record<string, string>): Promise<string> =>
+    execInContainer(box.container, { args: ["env", "-i", ...Object.entries({ NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem", ...e }).map(([k, v]) => `${k}=${v}`), "node", "-e", "fetch('https://egressapi:8089/').then(async (r) => console.log('REACHED', r.status), (e) => console.log('NO', e.cause?.code ?? e.message))"], timeoutMs: 60_000 }).then((r) => r.stdout.toString().trim());
+  assert.match(await probe({ PATH: EVAL_ENV["PATH"]! }), /^NO /, "control: with no proxy variable the internal network has no route out");
+  // The real CLI with the production env (plus the base URL of the mock): it asks the slot proxy, which decides. The proxy refuses a
+  // model host that resolves to a private address, so the mock cannot be reached; the proxy's log shows the CONNECT, which proves the route.
+  await writeFile(join(fxDir, "script.json"), JSON.stringify({ steps: [], verdict: acceptVerdict(sha) }));
+  await run("chmod", ["a+r", join(fxDir, "script.json")]);
+  await cloneEvalCheckout(project, box, sha, "main");
+  await installKit(box.container, { settings: renderSettings(kit), mcp: renderMcpConfig(kit, "http://kiln-app:8080"), playwright: renderPlaywrightConfig(kit, "http://kiln-app:8080"), key: KEY });
+  const argv = buildEvaluatorArgv({ kit, model: "claude-opus-4-1", budgetUsd: 5, systemPrompt: "x" });
+  await assert.rejects(
+    runEvaluatorCli(containerExec(box.container), { argv, stdin: "go", cwd: EVAL_CHECKOUT, timeoutMs: 60_000, stallMs: 50_000, env: { ...env, ANTHROPIC_BASE_URL: "https://egressapi:8089", NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem" } }),
+    (e: unknown) => e instanceof EvaluateFailure && e.class === "infra", // no verdict, and never a decision
+  );
+  const proxyLog = await docker(["logs", slot.proxy.name]);
+  assert.match(proxyLog, /DENY egressapi:8089 resolves to non-public/, "the CLI's request arrived at the slot proxy as a CONNECT to the model host");
+  await docker(["start", box.container.name]); // the timeout above killed the container
+  // The MCP guard starts the server with no proxy variable, whatever the CLI has.
+  const orig = "http://kiln-app:8080";
+  const r = await execInContainer(box.container, {
+    args: ["env", "-i", ...Object.entries({ ...env, ANTHROPIC_API_KEY: "sk-x", GITHUB_TOKEN: "t" }).map(([k, v]) => `${k}=${v}`), "node", "/opt/kiln/kiln-mcp-guard.mjs", "--allow", "browser_navigate", "--origin", orig, "--cwd", "/tmp/kiln-mcp", "--",
+      "node", "-e", "process.stderr.write('SERVER-ENV ' + JSON.stringify(Object.keys(process.env).sort()))"],
+    timeoutMs: 60_000,
+  });
+  const names = JSON.parse(/SERVER-ENV (.*)$/m.exec(r.stderr.toString())?.[1] ?? "null") as string[] | null;
+  assert.ok(names !== null, `the server ran: ${r.stderr.toString().slice(0, 200)}`);
+  assert.deepEqual(names.filter((n) => /proxy|anthropic|token|key/i.test(n)), [], `the server env: ${names.join(",")}`);
+  // Chromium on its own: with the proxy variables in its env, the kit's browser config still has no route to the model host.
+  const { McpClient } = await import("./mcp-client.ts");
+  const cfg = JSON.parse(renderPlaywrightConfig(kit, orig)) as { browser: { launchOptions: { args: string[] } }; network?: unknown };
+  cfg.browser.launchOptions.args = cfg.browser.launchOptions.args.filter((a) => !a.startsWith("--host-resolver-rules"));
+  delete cfg.network; // only the dead proxy is left as the layer under test
+  await putHomeFile(box.container, "/home/kiln/kiln/playwright.json", JSON.stringify(cfg));
+  const server = (JSON.parse(renderMcpConfig(kit, orig)) as { mcpServers: Record<string, { args: string[] }> }).mcpServers[kit.tools.server]!;
+  const direct = server.args.slice(server.args.indexOf("--") + 1);
+  const c = new McpClient("docker", ["exec", "-i", box.container.name, "env", "-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...direct]);
+  try {
+    await c.start();
+    const nav = await c.call("browser_navigate", { url: "http://mockapi:8089/" });
+    assert.ok(!/MODEL-HOST-MARKER|MOCK-MODEL-HOST/.test(nav.text), `the browser reached the model host: ${nav.text.slice(0, 200)}`);
+    assert.match(nav.text, /ERR_|Error|error/);
+  } finally {
+    c.close();
+  }
 });

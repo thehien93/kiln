@@ -6,7 +6,7 @@ import { buildEvaluatorArgv, renderMcpConfig, renderPlaywrightConfig, renderSett
 import type { EvaluatorKit } from "./config.ts";
 import { cloneEvalCheckout, containerExec, installKit, startEvalBox } from "./container.ts";
 import type { EvalBox } from "./container.ts";
-import { EVAL_ENV } from "./container.ts";
+import { evalCliEnv } from "./container.ts";
 import { assertEvaluatorDiffers } from "./models.ts";
 import type { AgentIdentity } from "./models.ts";
 import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
@@ -71,7 +71,7 @@ export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOu
   const argv = buildEvaluatorArgv({ kit: i.kit, model: i.evaluator.model, budgetUsd: i.budgetUsd, systemPrompt: i.systemPrompt });
   const exec = i.execFor?.(box) ?? containerExec(box.container);
   const out = await runEvaluatorCli(exec, {
-    argv: i.prepareArgv?.(argv) ?? argv, env: EVAL_ENV, stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
+    argv: i.prepareArgv?.(argv) ?? argv, env: evalCliEnv(), stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
   });
   await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image });
   const verdict = readVerdict(out.verdictText, i.task, i.headSha);

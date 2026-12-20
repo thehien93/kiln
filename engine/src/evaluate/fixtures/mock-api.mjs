@@ -1,13 +1,23 @@
 // A stand-in for the model API, for the real CLI in the eval image (no model, no key). It answers each turn with
 // the next scripted tool call from /fx/script.json, then with StructuredOutput (the verdict), then ends the turn.
 // Every request is logged to stdout as one `REQ <json>` line: header key, tool names, system text, last message.
-import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { createServer as createHttp } from "node:http";
+import { createServer as createHttps } from "node:https";
+import { existsSync, readFileSync } from "node:fs";
+
+// With /fx/key.pem and /fx/cert.pem it speaks TLS: the slot proxy only tunnels (CONNECT), like the real API over https.
+const tls = existsSync("/fx/key.pem") ? { key: readFileSync("/fx/key.pem"), cert: readFileSync("/fx/cert.pem") } : undefined;
+const createServer = (handler) => (tls === undefined ? createHttp(handler) : createHttps(tls, handler));
 
 const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const text = (v) => (typeof v === "string" ? v : JSON.stringify(v));
 
 createServer((req, res) => {
+  if (req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<!doctype html><title>MOCK-MODEL-HOST</title><h1>MODEL-HOST-MARKER</h1>");
+    return;
+  }
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {

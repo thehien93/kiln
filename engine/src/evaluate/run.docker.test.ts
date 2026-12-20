@@ -99,7 +99,7 @@ test("an honest run gives the verdict; the CLI saw the brief on stdin, an explic
   const s = await seen(out.box);
   assert.equal(s.stdin, "the brief");
   assert.equal(s.cwd, "/work");
-  assert.deepEqual(Object.keys(s.env).sort(), ["DISABLE_AUTOUPDATER", "HOME", "LANG", "PATH", "PLAYWRIGHT_BROWSERS_PATH"]);
+  assert.deepEqual(Object.keys(s.env).sort(), ["DISABLE_AUTOUPDATER", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LANG", "NO_PROXY", "PATH", "PLAYWRIGHT_BROWSERS_PATH", "http_proxy", "https_proxy", "no_proxy"]);
   assert.ok(!JSON.stringify(s.argv).includes(KEY) && !JSON.stringify(s.env).includes(KEY), "the key is not in the argv or the env");
   for (const flag of ["--bare", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]) assert.ok(s.argv.includes(flag), flag);
   assert.equal(s.argv[s.argv.indexOf("--setting-sources") + 1], "user");

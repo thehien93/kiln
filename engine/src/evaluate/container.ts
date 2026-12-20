@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
-import { createContainer, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
+import { createContainer, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Slot } from "../workspace/index.ts";
 import { dockerEnv, docker } from "../workspace/docker-cli.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
 import type { ExecExit, ExecFn } from "../adapters/agent/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { TransferError } from "../transfer/index.ts";
-import { EVAL_CHECKOUT, EVAL_FILES, EVAL_HOME } from "./config.ts";
+import { EVAL_APP_ALIAS, EVAL_CHECKOUT, EVAL_FILES, EVAL_HOME } from "./config.ts";
 import { EvaluateFailure } from "./errors.ts";
 
 const UID = 10001;
@@ -14,6 +14,13 @@ const UID = 10001;
 export const EVAL_ENV: Readonly<Record<string, string>> = {
   PATH: "/usr/local/bin:/usr/bin:/bin", HOME: EVAL_HOME, LANG: "C.UTF-8", PLAYWRIGHT_BROWSERS_PATH: "/opt/pw-browsers", DISABLE_AUTOUPDATER: "1",
 };
+
+/**
+ * The env of the evaluator CLI: EVAL_ENV plus the slot proxy variables. The slot network is `--internal`, so the proxy is the
+ * only way to the model API (and only to hosts of the slot allowlist). The app is reached directly (NO_PROXY). The MCP guard
+ * removes every proxy variable before it starts the browser server, and the browser config names its own dead proxy.
+ */
+export const evalCliEnv = (direct: readonly string[] = []): Record<string, string> => ({ ...EVAL_ENV, ...proxyEnv([EVAL_APP_ALIAS, ...direct]) });
 
 export type EvalBox = { container: ContainerHandle; volume: string; slot: Slot };
 
