@@ -1,62 +1,24 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { chmodSync, copyFileSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { diffProblem, parseDiff, SHAPES, UNSEEN_CUTS } from "./diff-lines.ts";
+import { bin, COPY, lines, MOVE, mv, nested, realGit, reorder, w } from "./fixtures/real-diff.ts";
+import type { Kind } from "./fixtures/real-diff.ts";
 
 // The shapes of a diff section, from real `git diff` output (L82): every kind git prints is accepted, and a diff cut
 // after every line is refused except at the cut points that look complete (listed in the last tests, L77, L85).
-const ID = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
-type Git = (...a: string[]) => string;
-type Kind = { name: string; setup: (d: string, g: Git) => void; change: (d: string, g: Git) => void; flags?: string[]; files: string[] };
-
-function realDiff(k: Kind): { diff: string; numstat: string } {
-  const dir = mkdtempSync(join(tmpdir(), "kiln-shape-"));
-  try {
-    const g: Git = (...a) => execFileSync("git", [...ID, ...a], { cwd: dir, encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: dir }, stdio: ["ignore", "pipe", "ignore"] });
-    g("init", "-q", "-b", "main");
-    k.setup(dir, g);
-    g("add", "-A");
-    g("commit", "-q", "-m", "base");
-    k.change(dir, g);
-    g("add", "-A");
-    g("commit", "-q", "-m", "SECRET commit message");
-    const flags = k.flags ?? ["--full-index"];
-    return { diff: g("diff", ...flags, "HEAD~1", "HEAD"), numstat: g("diff", "--numstat", ...flags.filter((f) => f !== "--full-index"), "HEAD~1", "HEAD") };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-const w = (d: string, f: string, c: string | Buffer): void => { mkdirSync(dirname(join(d, f)), { recursive: true }); writeFileSync(join(d, f), c); };
-const mv = (d: string, a: string, b: string): void => { mkdirSync(dirname(join(d, b)), { recursive: true }); renameSync(join(d, a), join(d, b)); };
-const lines = (n: number, tail = ""): string => Array.from({ length: n }, (_, i) => `line ${i}\n`).join("") + tail;
-const bin = (seed: number, edit = false): Buffer => Buffer.from(Array.from({ length: 20000 }, (_, i) => (edit && i === 9999 ? 255 : (i * seed + (i >> 8)) % 251)));
-const nested = (d: string, msg: string): void => {
-  const sub = join(d, "sub");
-  mkdirSync(sub, { recursive: true });
-  const g = (...a: string[]): string => execFileSync("git", [...ID, ...a], { cwd: sub, encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: d }, stdio: ["ignore", "pipe", "ignore"] });
-  if (!existsSync(join(sub, ".git"))) g("init", "-q", "-b", "main");
-  w(sub, "f", msg);
-  g("add", "-A");
-  g("commit", "-q", "-m", msg);
-};
-const reorder = (n: number): string => lines(30).replace("line 5\nline 6\n", "line 6\nline 5\n");
-const MOVE = ["-M", "--full-index"];
-const COPY = ["-C", "--find-copies-harder", "--full-index"];
-
-const KINDS: Kind[] = [
+const KINDS: (Kind & { files: string[] })[] = [
   { name: "mode change only", setup: (d) => w(d, "a", lines(5)), change: (d) => chmodSync(join(d, "a"), 0o755), files: ["a"] },
   { name: "mode change with content", setup: (d) => w(d, "a", lines(5)), change: (d) => { chmodSync(join(d, "a"), 0o755); w(d, "a", lines(6)); }, files: ["a"] },
   { name: "pure rename", setup: (d) => w(d, "a", lines(20)), change: (d) => mv(d, "a", "b"), flags: MOVE, files: ["b"] },
   { name: "rename with edits", setup: (d) => w(d, "a", lines(20)), change: (d) => { mv(d, "a", "b"); w(d, "b", lines(21)); }, flags: MOVE, files: ["b"] },
   { name: "rename with mode change", setup: (d) => w(d, "a", lines(20)), change: (d) => { mv(d, "a", "b"); chmodSync(join(d, "b"), 0o755); }, flags: MOVE, files: ["b"] },
   { name: "rename with mode change and edits", setup: (d) => w(d, "a", lines(20)), change: (d) => { mv(d, "a", "b"); chmodSync(join(d, "b"), 0o755); w(d, "b", lines(21)); }, flags: MOVE, files: ["b"] },
-  { name: "rename with reordered lines (100% similar, with index and hunks)", setup: (d) => w(d, "a", lines(30)), change: (d) => { mv(d, "a", "b"); w(d, "b", reorder(30)); }, flags: MOVE, files: ["b"] },
-  { name: "rename with reordered lines and mode change", setup: (d) => w(d, "a", lines(30)), change: (d) => { mv(d, "a", "b"); w(d, "b", reorder(30)); chmodSync(join(d, "b"), 0o755); }, flags: MOVE, files: ["b"] },
-  { name: "copy with reordered lines (100% similar, with index and hunks)", setup: (d) => w(d, "a", lines(30)), change: (d) => { w(d, "b", reorder(30)); }, flags: COPY, files: ["b"] },
-  { name: "copy with reordered lines and mode change", setup: (d) => w(d, "a", lines(30)), change: (d) => { w(d, "b", reorder(30)); chmodSync(join(d, "b"), 0o755); }, flags: COPY, files: ["b"] },
+  { name: "rename with reordered lines (100% similar, with index and hunks)", setup: (d) => w(d, "a", lines(30)), change: (d) => { mv(d, "a", "b"); w(d, "b", reorder()); }, flags: MOVE, files: ["b"] },
+  { name: "rename with reordered lines and mode change", setup: (d) => w(d, "a", lines(30)), change: (d) => { mv(d, "a", "b"); w(d, "b", reorder()); chmodSync(join(d, "b"), 0o755); }, flags: MOVE, files: ["b"] },
+  { name: "copy with reordered lines (100% similar, with index and hunks)", setup: (d) => w(d, "a", lines(30)), change: (d) => { w(d, "b", reorder()); }, flags: COPY, files: ["b"] },
+  { name: "copy with reordered lines and mode change", setup: (d) => w(d, "a", lines(30)), change: (d) => { w(d, "b", reorder()); chmodSync(join(d, "b"), 0o755); }, flags: COPY, files: ["b"] },
   { name: "pure copy", setup: (d) => w(d, "a", lines(20)), change: (d) => copyFileSync(join(d, "a"), join(d, "b")), flags: COPY, files: ["b"] },
   { name: "copy with edits", setup: (d) => w(d, "a", lines(20)), change: (d) => { copyFileSync(join(d, "a"), join(d, "b")); w(d, "b", lines(21)); }, flags: COPY, files: ["b"] },
   { name: "empty file added", setup: (d) => w(d, "k", "k"), change: (d) => w(d, "e", ""), files: ["e"] },
@@ -86,9 +48,7 @@ const KINDS: Kind[] = [
   { name: "several files in one diff", setup: (d) => { w(d, "a", lines(10)); w(d, "b", lines(10)); }, change: (d) => { w(d, "a", lines(11)); unlinkSync(join(d, "b")); w(d, "c", "c\n"); chmodSync(join(d, "a"), 0o755); }, files: ["a", "b", "c"] },
 ];
 
-const DONE = KINDS.map((k) => [k.name, realDiff(k)] as const);
-const REAL = new Map<string, string>(DONE.map(([n, r]) => [n, r.diff]));
-const NUMSTAT = new Map<string, string>(DONE.map(([n, r]) => [n, r.numstat]));
+const REAL = new Map<string, string>(KINDS.map((k) => [k.name, realGit(k).diff]));
 
 test("the corpus holds the shapes it claims: a rename or copy that carries Binary files, a type change, a submodule", () => {
   assert.match(REAL.get("binary rename with edits")!, /^similarity index \d+%\nrename from b\nrename to c\nindex .*\nBinary files a\/b and b\/c differ\n/m);
@@ -276,42 +236,3 @@ test("a section git never prints is refused: repeated, out of order, missing or 
 
 // numstat has one row per file: a type change (file to symlink) is two sections (deleted, new) and one row, so
 // consecutive sections of the same name are added together, and a binary side is `-`.
-type Sec = { file: string; added: number; removed: number; binary: boolean; contentChanged: boolean };
-const columns = (sections: readonly Sec[]): string[][] => {
-  const rows: Sec[] = [];
-  for (const x of sections) {
-    const last = rows[rows.length - 1];
-    if (last !== undefined && last.file === x.file) rows[rows.length - 1] = { file: x.file, added: last.added + x.added, removed: last.removed + x.removed, binary: last.binary || x.binary, contentChanged: last.contentChanged || x.contentChanged };
-    else rows.push(x);
-  }
-  // a mode change of a binary file has no `Binary files` line, and numstat prints `-` for it: both readings match there
-  return rows.map((x) => (x.binary ? ["-\t-"] : !x.contentChanged && x.added === 0 && x.removed === 0 ? ["0\t0", "-\t-"] : [`${x.added}\t${x.removed}`]));
-};
-
-test("second check: the added, removed and binary columns of each section are those of git diff --numstat, row by row", () => {
-  for (const [name, d] of REAL) {
-    const rows = NUMSTAT.get(name)!.split("\n").filter((l) => l !== "").map((l) => l.split("\t").slice(0, 2).join("\t"));
-    const cols = columns(parseDiff(d).sections!);
-    assert.equal(cols.length, rows.length, name);
-    cols.forEach((accept, i) => assert.ok(accept.includes(rows[i]!), `${name} row ${i}: numstat ${rows[i]}, section ${accept}`));
-  }
-});
-
-test("second check: every cut that drops lines, a binary line or a section changes the numstat columns, except the no-newline marker", () => {
-  let showing = 0;
-  for (const [name, d] of REAL) {
-    const all = d.split("\n").slice(0, -1);
-    const full = parseDiff(d).sections!.map((x) => [x.added, x.removed, x.binary, x.contentChanged].join());
-    for (let k = 1; k < all.length; k++) {
-      if (looksComplete(all, k) === null) continue;
-      const cut = parseDiff(all.slice(0, k).join("\n") + "\n").sections!.map((x) => [x.added, x.removed, x.binary, x.contentChanged].join());
-      const markerOnly = all.slice(k).every((l) => l === "\\ No newline at end of file" || l === "") ;
-      if (markerOnly) assert.deepEqual(cut, full, `${name} cut before a trailing marker keeps every column`);
-      else if (all.slice(k).some((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l)) || all.slice(k).some((l) => l.startsWith("diff --git ") || l.startsWith("Binary files "))) {
-        assert.notDeepEqual(cut, full, `${name} cut after line ${k} must change a numstat column or the number of rows`);
-        showing++;
-      }
-    }
-  }
-  assert.ok(showing > 20, `only ${showing} cuts were compared`);
-});
