@@ -5,6 +5,8 @@ import type { GlobSet } from "../guardrails/index.ts";
 import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 import { isGuarded } from "./grader-files.ts";
+import { show } from "./show.ts";
+export { show } from "./show.ts";
 
 /**
  * What the check does not look at, and what binds it instead (L87). Each is a skip because another step of the engine
@@ -126,13 +128,6 @@ const ancestors = (paths: Iterable<string>): Set<string> => {
   return out;
 };
 const inside = (paths: readonly string[], p: string): boolean => paths.some((w) => p === w || p.startsWith(`${w}/`));
-/** L67: one line, quoted, and every control, line-separator and format character shown as \uXXXX so a name cannot pose as two lines or as another name. */
-export function show(p: string | undefined): string {
-  if (p === undefined) return "<name that is not UTF-8>";
-  // eslint-disable-next-line no-control-regex
-  return JSON.stringify(p.slice(0, 100)).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
-
 /**
  * The verdict on a listing, as a list of problems (empty = intact). Fails closed: a name that is not UTF-8
  * cannot be matched against the globs, so it is a problem; a path the glob matcher refuses is a problem; a
@@ -172,7 +167,31 @@ export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
     if (sealed !== undefined && !(type === "d" ? expectedDirs.has(path) : plan.expected.has(path) || plan.guardedLinks.has(path))) problems.push(`${show(path)}: an entry that the graded tree does not have, in a directory that a guardrail symlink ends at (${show(sealed)})`);
     if (!writable && path.split("/").some((p) => p.toLowerCase() === ".git")) problems.push(`${show(path)}: a .git that the graded tree does not have`);
   }
+  problems.push(...missingLinks(plan, listed));
   return problems;
+}
+
+const guardedOrFalse = (plan: IntegrityPlan, path: string): boolean => {
+  try {
+    return isGuarded(plan.globs, path);
+  } catch {
+    return true;
+  }
+};
+
+/** A symlink of the graded tree that the checkout no longer has, or that is now something else: it is a change as much as a new one (what a guarded name reads through may be gone). */
+function missingLinks(plan: IntegrityPlan, listed: Listed): string[] {
+  const types = new Map<string, string>();
+  for (const { path, type } of listed.entries) if (path !== undefined) types.set(path, type);
+  const out: string[] = [];
+  for (const path of plan.linkTargets.keys()) {
+    if (inside(plan.writablePaths, path) || inside(plan.dependencyPaths, path)) continue;
+    const type = types.get(path);
+    if (type === undefined) out.push(`${show(path)}: a symlink of the graded tree that is missing`);
+    // A guarded name that is now a file, link or special file, or any special file, is a problem of the main loop already: no second line for it.
+    else if (type === "d" || (type === "f" && !guardedOrFalse(plan, path))) out.push(`${show(path)}: a symlink of the graded tree that is now a ${type === "d" ? "directory" : "file"}`);
+  }
+  return out;
 }
 
 export interface IntegrityResult {

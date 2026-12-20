@@ -8,6 +8,7 @@ import type { GlobSet } from "../guardrails/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { ExportRejectedError } from "./errors.ts";
 import { exportTreeObject } from "./export.ts";
+import { showCapped } from "./show.ts";
 import { linkClassifier } from "./guarded-links.ts";
 import { MAX_LINKS, readLinkTargets } from "./link-targets.ts";
 import type { Export, ExportOptions } from "./export.ts";
@@ -17,6 +18,8 @@ import type { Export, ExportOptions } from "./export.ts";
  * Each mount is about 200 bytes of `docker create` arguments, and macOS allows 1 MiB of arguments, so 2048 stays well under it.
  */
 export const MAX_GUARDED_FILES = 2048;
+/** Lines of `notes` kept: the rest is only counted. */
+export const MAX_NOTES = 20;
 const REGULAR = new Set(["100644", "100755"]);
 /** What `docker create --mount` cannot carry (core `BAD_PATH`). A guarded file with such a name cannot be mounted, so the head is refused. */
 export const UNMOUNTABLE = /[,"\n\r\0]/;
@@ -52,7 +55,7 @@ export interface GraderFiles {
   absent: ReadonlyMap<string, string>;
   /** The listing of the commit without `absent`, as a tree, when there is any; the checkout is exported from it. */
   checkoutTree: string | undefined;
-  /** Visible notes for the report (what was graded as absent). */
+  /** One short line per name graded as absent, at most MAX_NOTES (the count of all of them is `absent.size`). Names are shown as in `show`. */
   notes: string[];
   /** Export of only `paths`: what `/grader` holds. Empty tree when there is none. */
   files: Export;
@@ -142,7 +145,7 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
   if (guarded.size > max) throw new ExportRejectedError(`the commit has ${guarded.size} guardrail files, more than the ${max} that can be mounted`);
   const tree = await writeListing(gitDir, guarded);
   const checkoutTree = absent.size === 0 ? undefined : await writeListing(gitDir, new Map([...listing].filter(([p]) => !absent.has(p))));
-  return { globs, paths: [...guarded.keys()], mounts, linkTargets, chains, guardedLinks, absent, checkoutTree, notes: [...absent].map(([p, t]) => `graded as absent: ${JSON.stringify(p.slice(0, 100))} is a symlink out of the repository (-> ${JSON.stringify(t.slice(0, 100))})`), sealedDirs: [...sealed].sort(), files: await exportTreeObject(i.project, tree, i.export) };
+  return { globs, paths: [...guarded.keys()], mounts, linkTargets, chains, guardedLinks, absent, checkoutTree, notes: [...absent].slice(0, MAX_NOTES).map(([p, t]) => `graded as absent: ${showCapped(p, 40, 44)} -> ${showCapped(t, 40, 44)}`), sealedDirs: [...sealed].sort(), files: await exportTreeObject(i.project, tree, i.export) };
 }
 
 /**

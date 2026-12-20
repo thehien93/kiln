@@ -15,14 +15,14 @@ const { isHeadFault } = (await import(join(VERIFY_IMAGE_DIR, "kiln-integrity-fau
 const HELPER = join(VERIFY_IMAGE_DIR, "kiln-integrity.mjs");
 const b64 = (s: string | Buffer): string => Buffer.from(s).toString("base64");
 const globs = compileGlobSet([...(await loadGuardrailPaths(KIT_DIR))]);
-const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), linkTargets: new Map([["docs/link", b64("readme.md")], [".kiln/verify.json", b64("../AGENTS.md")]]), sealedDirs: [], guardedLinks: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]), absent: new Set(["babel.config.js"]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
+const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), linkTargets: new Map(), sealedDirs: [], guardedLinks: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]), absent: new Set(["babel.config.js"]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
 const listed = (entries: Listed["entries"] = [], flagged: Listed["flagged"] = [], links: Listed["links"] = new Map()): Listed => ({ entries, flagged, count: entries.length, links, linkFaults: [] });
 const e = (path: string | undefined, type = "f"): Listed["entries"][number] => ({ path, type });
 
 describe("judgeListing: each rule has a case that only that rule flags (L59)", () => {
   test("an intact listing has no problem, including expected guarded files, a graded symlink and a symlink inside writable_paths", () => {
     const l = listed([e("scripts/verify"), e("package.json"), e("src/a.ts"), e("docs/link", "l"), e("test-results/x", "l"), e("test-results/pipe", "o"), e("test-results/.git", "d")], [], new Map([["docs/link", b64("readme.md")]]));
-    assert.deepEqual(judgeListing(l, plan()), []);
+    assert.deepEqual(judgeListing(l, plan({ linkTargets: new Map([["docs/link", b64("readme.md")]]) })), []);
   });
   test("rule extra-guarded-file: a new config file that matches a guardrail glob", () => {
     const p = judgeListing(listed([e(".eslintrc.json")]), plan());
@@ -31,10 +31,10 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
   });
   test("a guardrail-named symlink of the graded tree is kept only with the same target; a changed target, a new one and a file in its place are problems", () => {
     const want = b64("../AGENTS.md");
-    assert.deepEqual(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", want]])), plan()), []);
-    assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", b64("/tmp/x")]])), plan()).length, 1, "re-pointed");
-    assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")]), plan()).length, 1, "no target reported");
-    assert.equal(judgeListing(listed([e(".kiln/verify.json", "f")]), plan()).length, 1, "a file in its place");
+    assert.deepEqual(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", want]])), plan({ linkTargets: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]) })), []);
+    assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")], [], new Map([[".kiln/verify.json", b64("/tmp/x")]])), plan({ linkTargets: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]) })).length, 1, "re-pointed");
+    assert.equal(judgeListing(listed([e(".kiln/verify.json", "l")]), plan({ linkTargets: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]) })).length, 1, "no target reported");
+    assert.equal(judgeListing(listed([e(".kiln/verify.json", "f")]), plan({ linkTargets: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]) })).length, 1, "a file in its place");
     assert.equal(judgeListing(listed([e("tsconfig.json", "l")], [], new Map([["tsconfig.json", want]])), plan()).length, 1, "a link the graded tree does not have");
   });
   test("a name graded as absent must not exist, as a file, a link or a directory, and the problem says why; elsewhere nothing changes", () => {
@@ -58,7 +58,7 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
   });
   test("rule extra-guarded-file: a symlink or a FIFO at a guarded name is flagged, as that rule and not as a link or special file", () => {
     for (const type of ["l", "o"]) {
-      const p = judgeListing(listed([e("tsconfig.json", type)]), plan({ linkTargets: new Map([["tsconfig.json", b64("x")]]) }));
+      const p = judgeListing(listed([e("tsconfig.json", type)], [], new Map([["tsconfig.json", b64("x")]])), plan({ linkTargets: new Map([["tsconfig.json", b64("x")]]) }));
       assert.equal(p.length, 1, type);
       assert.match(p[0]!, /matches a guardrail glob/);
     }
@@ -85,15 +85,26 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     assert.equal(run("cfg/.eslintrc.json", "real/").length, 1, "even a change of spelling is a change: the bytes are compared");
   });
   test("a link that the listing gives no target for, or two targets, or a target out of place, is a problem and never ignored", () => {
-    const missing = judgeListing(listed([e("docs/link", "l")]), plan());
+    const missing = judgeListing(listed([e("docs/link", "l")]), plan({ linkTargets: new Map([["docs/link", b64("readme.md")]]) }));
     assert.equal(missing.length, 1);
     assert.match(missing[0]!, /target the listing does not give/);
     const l = parseIntegrityOutput(Buffer.from(`E ${b64("docs/link")} l 777 1 3\nT ${b64("docs/link")} ${b64("readme.md")}\nT ${b64("docs/link")} ${b64("readme.md")}\nEND 1\n`));
-    assert.match(judgeListing(l, plan())[0]!, /two targets for one symlink/);
+    assert.match(judgeListing(l, plan({ linkTargets: new Map([["docs/link", b64("readme.md")]]) }))[0]!, /two targets for one symlink/);
     const stray = parseIntegrityOutput(Buffer.from(`E ${b64("src/a.ts")} f 644 1 3\nT ${b64("src/a.ts")} ${b64("x")}\nEND 1\n`));
     assert.match(judgeListing(stray, plan())[0]!, /does not follow its entry/);
     const other = parseIntegrityOutput(Buffer.from(`E ${b64("docs/link")} l 777 1 3\nE ${b64("src/l")} l 777 1 3\nT ${b64("docs/link")} ${b64("readme.md")}\nEND 2\n`));
     assert.ok(judgeListing(other, plan()).some((m) => /does not follow its entry/.test(m)), "a T that is not right after its own E");
+  });
+  test("B2: a symlink of the graded tree that is missing, or is now a directory, or (unguarded) a file, is a problem; one inside writable_paths or a dependency path is not looked at; guarded or not", () => {
+    const chain = plan({ linkTargets: new Map([["tsconfig.base.json", b64("cfg/x.json")], ["src/plain", b64("../a")], ["test-results/l", b64("x")], ["node_modules/l", b64("x")]]), guardedLinks: new Map([["tsconfig.base.json", b64("cfg/x.json")]]), expected: new Set(["cfg/x.json"]) });
+    const links = new Map([["tsconfig.base.json", b64("cfg/x.json")], ["src/plain", b64("../a")]]);
+    assert.deepEqual(judgeListing(listed([e("cfg/x.json"), e("tsconfig.base.json", "l"), e("src/plain", "l")], [], links), chain), [], "control: all there");
+    const gone = judgeListing(listed([e("cfg/x.json"), e("src/plain", "l")], [], links), chain);
+    assert.equal(gone.length, 1);
+    assert.match(gone[0]!, /"tsconfig.base.json": a symlink of the graded tree that is missing/);
+    assert.match(judgeListing(listed([e("cfg/x.json"), e("tsconfig.base.json", "l")], [], links), chain)[0]!, /"src\/plain": a symlink of the graded tree that is missing/);
+    assert.match(judgeListing(listed([e("cfg/x.json"), e("tsconfig.base.json", "d"), e("src/plain", "l")], [], links), chain).join("\n"), /"tsconfig.base.json": a symlink of the graded tree that is now a directory/);
+    assert.match(judgeListing(listed([e("cfg/x.json"), e("tsconfig.base.json", "l"), e("src/plain", "f")], [], links), chain).join("\n"), /"src\/plain": a symlink of the graded tree that is now a file/);
   });
   test("a real parent directory of a guarded file replaced by a link is a problem (a link the graded tree does not have), and so is a link kept where the graded tree has a directory", () => {
     const chain = plan({ expected: new Set(["real/.eslintrc.json"]), guardedLinks: new Map(), linkTargets: new Map() });

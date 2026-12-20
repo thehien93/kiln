@@ -36,9 +36,9 @@ export interface VerifyReport {
   vetoed: boolean;
   /** Whether valid evidence matches the exit code; undefined when there is none. */
   evidenceAgrees?: boolean;
-  /** Set when the integrity check failed the run: what differed. */
-  /** Visible notes: what the grading did that a reader must know (a guardrail symlink out of the repository was graded as absent). */
+  /** Visible notes: what the engine did on its own authority that a reader must know (a guardrail symlink out of the repository was graded as absent), at most MAX_NOTES lines and then "and N more". */
   notes?: string[];
+  /** Set when the integrity check failed the run: what differed. */
   integrity?: IntegrityFinding;
   /** For the brief (spec 5.3 item 5), set for a failure: the evidence when valid and failing, else an engine-written failing result. */
   briefResult: VerifyResult | null;
@@ -49,14 +49,36 @@ export interface VerifyReport {
   cleanupFailed: boolean;
 }
 
+/** Notes shown ahead of the reason, and the longest that section can be: `run/steps.ts` keeps the first 300 characters of `reason`, so what the engine did stands first and the free text is what gets cut. */
+export const NOTES_SHOWN = 2;
+export const NOTE_SECTION_MAX = 260;
+
+/** The first notes and how many more there are: the part of `reason` that is never cut. `total` is the count of everything noted, not only of the lines kept. */
+export function noteSection(notes: readonly string[], total: number): string {
+  if (total === 0) return "";
+  const shown = notes.slice(0, NOTES_SHOWN);
+  return shown.join("; ") + (total > shown.length ? ` and ${total - shown.length} more` : "");
+}
+
+/** The reason as it is recorded: the notes first, then the free text. */
+export const reasonWithNotes = (reason: string, section: string): string => (section === "" ? reason : `${section} | ${reason}`);
+
+/** The result for the brief with the notes in front of the summary of its first tier (the free text is cut, never the notes). */
+export function resultWithNotes(result: VerifyResult, section: string): VerifyResult {
+  if (section === "") return result;
+  const [first, ...rest] = result.tiers;
+  if (first === undefined) return result;
+  return { ...result, tiers: [{ ...first, summary: `${section} | ${first.summary ?? ""}`.slice(0, 3900) }, ...rest] };
+}
+
 function syntheticFail(reason: string, evidence: VerifyReport["evidence"]): VerifyResult {
   const note = evidence.state === "unusable" ? ` No usable verify.json: ${evidence.reason}.` : "";
   return { passed: false, tiers: [{ tier: "V1", status: "fail", summary: `${reason}.${note}`.slice(0, 3900) }] };
 }
 
-export function brief(passed: boolean, reason: string, evidence: VerifyReport["evidence"]): VerifyResult | null {
+export function brief(passed: boolean, reason: string, evidence: VerifyReport["evidence"], section = ""): VerifyResult | null {
   if (passed) return null;
-  if (evidence.state === "valid" && !evidence.result.passed) return evidence.result;
+  if (evidence.state === "valid" && !evidence.result.passed) return resultWithNotes(evidence.result, section);
   return syntheticFail(reason, evidence);
 }
 

@@ -15,7 +15,7 @@ import { ensureVerifyImage } from "./image.ts";
 import { assertDependencyOutsideWritable, assertVerifyId, commandArgv, normalizeWritablePaths } from "./input.ts";
 import { runIntegrity } from "./integrity.ts";
 import type { IntegrityPlan } from "./integrity.ts";
-import { brief, describe, toVerifyError, vetoExitZero } from "./report.ts";
+import { brief, describe, noteSection, reasonWithNotes, toVerifyError, vetoExitZero } from "./report.ts";
 import type { VerifyReport, VerifyStage } from "./report.ts";
 import { assertKeeperRunning, createVolumes, extractTree, prepareDependencies, prepareWritable, quiesceRunner, rebuildArgv, runInstall, runRebuild, runVerify } from "./steps.ts";
 import type { Volumes } from "./steps.ts";
@@ -97,6 +97,8 @@ interface Plan {
   id: string;
   /** Visible notes of this run (a guardrail name graded as absent): added to the reason and to `notes` of the report. */
   notes: string[];
+  /** How many names were graded as absent, of which `notes` holds the first lines. */
+  notesTotal: number;
 }
 
 function plan(o: VerifyOptions): Plan {
@@ -109,7 +111,7 @@ function plan(o: VerifyOptions): Plan {
   assertDependencyOutsideWritable(dependency, writable);
   return {
     install: commandArgv(o.commands.setupInstall, "setup_install"), verify: commandArgv(o.commands.verify, "verify"), rebuild,
-    writable, dependency, notes: [],
+    writable, dependency, notes: [], notesTotal: 0,
     id: assertVerifyId(o.verifyId ?? randomBytes(6).toString("hex")),
     installMs: timeout(o.installTimeoutMs, 15 * MIN, "installTimeoutMs"), rebuildMs: timeout(o.rebuildTimeoutMs, 15 * MIN, "rebuildTimeoutMs"),
     verifyMs: timeout(o.verifyTimeoutMs, 30 * MIN, "verifyTimeoutMs"),
@@ -119,10 +121,12 @@ function plan(o: VerifyOptions): Plan {
 function report(p: Plan, o: VerifyOptions, started: number, r: Partial<VerifyReport> & Pick<VerifyReport, "outcome" | "stage" | "reason">): VerifyReport {
   const evidence = r.evidence ?? { state: "not_collected" };
   const passed = r.outcome === "passed";
-  const reason = p.notes.length === 0 ? r.reason : `${r.reason}; ${p.notes.join("; ")}`;
+  const section = noteSection(p.notes, p.notesTotal);
+  const reason = reasonWithNotes(r.reason, section);
+  const notes = p.notesTotal > p.notes.length ? [...p.notes, `and ${p.notesTotal - p.notes.length} more`] : [...p.notes];
   return {
     passed, sha: o.sha, verifyId: p.id, exitCode: null, oomKilled: false, logTail: "", cleanupFailed: false, vetoed: false, ...r, evidence, reason,
-    ...(p.notes.length === 0 ? {} : { notes: [...p.notes] }), briefResult: brief(passed, reason, evidence), durationMs: Date.now() - started,
+    ...(notes.length === 0 ? {} : { notes }), briefResult: brief(passed, reason, evidence, section), durationMs: Date.now() - started,
   };
 }
 
@@ -224,6 +228,7 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
     if (!(await hasCommit(o.project.engineGit, o.sha))) throw new VerifyInputError(`commit ${o.sha} is not in engine.git`);
     files = await planGraderFiles({ project: o.project, sha: o.sha, ...(o.projectGuardrails ? { projectGuardrails: o.projectGuardrails } : {}), ...(o.kitDir ? { kitDir: o.kitDir } : {}), ...(o.export ? { export: o.export } : {}) });
     p.notes.push(...files.notes);
+    p.notesTotal = files.absent.size;
     exported = files.checkoutTree === undefined ? await exportTree(o.project, o.sha, o.export) : await exportTreeObject(o.project, files.checkoutTree, o.export);
     const named = [...files.paths, ...files.guardedLinks.keys(), ...files.absent.keys()];
     assertGuardedOutside(named, p.writable, "writable path");
