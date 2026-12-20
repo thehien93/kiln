@@ -1,3 +1,4 @@
+import { isTokenShape } from "./auth-env.ts";
 import { PublishError, type PublishErrorCode } from "./errors.ts";
 import { loadAppKey, signAppJwt } from "./jwt.ts";
 
@@ -17,7 +18,6 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_SKEW_MS = 5 * 60_000;
 const MAX_BODY_BYTES = 256 * 1024;
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const TOKEN_RE = /^[\x21-\x7e]{8,512}$/;
 
 export interface TokenProviderOptions {
   appId: string;
@@ -125,7 +125,7 @@ function parseAnswer(text: string, now: Date, repository: string, asked: Readonl
   const o = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
   const token = o["token"];
   const expires = o["expires_at"];
-  if (typeof token !== "string" || !TOKEN_RE.test(token)) return fail("TOKEN_MALFORMED", "the answer has no usable token");
+  if (!isTokenShape(token)) return fail("TOKEN_MALFORMED", "the answer has no usable token");
   const expiresAt = typeof expires === "string" ? new Date(expires) : new Date(Number.NaN);
   if (Number.isNaN(expiresAt.getTime())) return fail("TOKEN_MALFORMED", "the answer has no valid expires_at");
   if (expiresAt.getTime() <= now.getTime()) return fail("TOKEN_MALFORMED", "the token is already expired");

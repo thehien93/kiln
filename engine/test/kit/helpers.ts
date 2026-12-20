@@ -17,6 +17,7 @@ export function fakeSecrets(): Record<string, string> {
     "private-key": `-----BEGIN ${"RSA "}PRIVATE KEY-----\n${"MIIE".repeat(8)}\n`,
     "aws-access-key-id": `${"AK"}IA${u(16)}`,
     "github-token": `${"gh"}p_${v(36)}`,
+    "github-app-token": `${"gh"}s_1234567_${"ey"}J${v(40)}.${"ey"}J${v(90)}.${v(340)}`,
     "github-fine-grained-token": `${"github"}_pat_${v(60)}`,
     "slack-token": `${"xox"}b-${v(24)}`,
     "anthropic-api-key": `${"sk"}-ant-${v(30)}`,

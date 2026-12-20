@@ -39,4 +39,4 @@ Fails on a relative link whose file does not exist, a file under `docs/` that [i
 
 To allow a known fake, add `{"rule", "path", "fingerprint", "reason"}` to `.kiln/secret-allow.json`. It pins one fingerprint at one path pattern. There is no inline allow comment.
 
-Compared with gitleaks it has no entropy detection, no history scan, no decoding (base64, archives, strings split over two literals), 17 rules instead of 150 or more, no baseline, and it does not flag an AWS secret access key on its own. Keep GitHub push protection or gitleaks in CI as well.
+Compared with gitleaks it has no entropy detection, no history scan, no decoding (base64, archives, strings split over two literals), 18 rules instead of 150 or more, no baseline, and it does not flag an AWS secret access key on its own. Keep GitHub push protection or gitleaks in CI as well.

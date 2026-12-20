@@ -37,6 +37,7 @@ function checkAgents(project: Project): void {
 // such as NPM_TOKEN, GITHUB_PAT_KILN, SK_API_KEY or GLPAT_TOKEN must pass.
 const TOKEN_LIKE = [
   /^gh[pousr]_[A-Za-z0-9]{36,}$/,
+  /^ghs_[A-Za-z0-9_]{36,}$/, // the start of a GitHub App token of October 2026, `ghs_<app id>_<JWT>`
   /^github_pat_[A-Za-z0-9_]{22,}$/,
   /^sk[-_][A-Za-z0-9_-]{20,}$/,
   /^sk_(?:live|test)_[A-Za-z0-9]{16,}$/,
