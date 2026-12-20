@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { outputPrefixes, parseLsTree, parseWalk, treeViolations } from "./integrity.ts";
+import { MAX_WALK_RECORDS, outputPrefixes, parseLsTree, parseWalk, treeViolations } from "./integrity.ts";
 
 const exec = promisify(execFile);
 const WALKER = fileURLToPath(new URL("../../../kit/images/eval/kiln-tree-walk.mjs", import.meta.url));
@@ -155,4 +155,10 @@ test("B2: every swap of kinds that keeps the blob id is a violation: link to fil
   assert.deepEqual(v(lsOf(["160000", "sub", H]), walkOf(["l", "sub", "0"])), ["added:sub"], "a link where a gitlink is");
   assert.deepEqual(v(lsOf(["160000", "sub", H]), walkOf(["f", "sub/x", "0"])), ["added:sub/x"], "files inside a gitlink path");
   assert.deepEqual(v(lsOf(["120000", "l", H]), walkOf(["o", "l", "0"])), ["special:l"]);
+});
+
+test("M3: the record limit is exact: MAX_WALK_RECORDS records parse, one more is refused", () => {
+  const one = `f 0 ${"a".repeat(40)} p\0`;
+  assert.equal(parseWalk(Buffer.from(one.repeat(MAX_WALK_RECORDS), "latin1")).length, MAX_WALK_RECORDS);
+  assert.throws(() => parseWalk(Buffer.from(one.repeat(MAX_WALK_RECORDS + 1), "latin1")), /too many records/);
 });

@@ -86,3 +86,32 @@ test("a cut that the text alone cannot show is found by the file list: whole sec
   bad("", [], ["a", "b"]);
   bad(full, names.slice(1));
 });
+
+test("M2: makeEvalDiff calls the whole-diff check: a runner that hands back a cut diff is refused", async () => {
+  const honest = await makeEvalDiff(project, base, head);
+  const cut = honest.slice(0, honest.indexOf("diff --git a/gone.txt")); // whole sections dropped from the end of the list
+  assert.ok(cut.length > 0 && cut.length < honest.length);
+  const cutRun: typeof runGit = (args, o) => (args.includes("--src-prefix=a/") ? Promise.resolve({ stdout: Buffer.from(cut), stderr: "", exitCode: 0 }) : runGit(args, o));
+  const e = await fail(makeEvalDiff(project, base, head, undefined, cutRun));
+  assert.equal(e.code, "diff_refused");
+  assert.match(e.message, /files but git lists/);
+  const emptyRun: typeof runGit = (args, o) => (args.includes("--src-prefix=a/") ? Promise.resolve({ stdout: Buffer.alloc(0), stderr: "", exitCode: 0 }) : runGit(args, o));
+  assert.equal((await fail(makeEvalDiff(project, base, head, undefined, emptyRun))).code, "diff_refused");
+  assert.equal(await makeEvalDiff(project, base, head, undefined, runGit), honest, "control: the real runner is accepted");
+});
+
+test("M3: the byte limit is exact: a diff of exactly maxBytes passes, one byte less is refused", async () => {
+  const honest = await makeEvalDiff(project, base, head);
+  const n = Buffer.byteLength(honest);
+  assert.equal(await makeEvalDiff(project, base, head, n), honest);
+  assert.equal((await fail(makeEvalDiff(project, base, head, n - 1))).code, "diff_refused");
+});
+
+test("M1: a file turned into a symlink (two sections, one name) is an honest diff, not a refusal", async () => {
+  const b = await commitFiles(project.engineGit, { "f.txt": "target\n", "other.txt": "o\n" });
+  const h = await commitFiles(project.engineGit, { "f.txt": entry("120000", "other.txt"), "other.txt": "o\n" }, { parent: b });
+  const d = await makeEvalDiff(project, b, h);
+  assert.equal((d.match(/^diff --git /gm) ?? []).length, 2, "git prints a delete and a new symlink");
+  const g = await commitFiles(project.engineGit, { "f.txt": entry("160000", "3".repeat(40)), "other.txt": "o\n" }, { parent: b });
+  assert.ok((await makeEvalDiff(project, b, g)).includes("Subproject commit"));
+});
