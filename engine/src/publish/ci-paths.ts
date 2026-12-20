@@ -23,16 +23,16 @@ const CI_ANCESTORS: ReadonlySet<string> = new Set([".github"]);
 
 // File names that count at any depth.
 const CI_BASENAMES: readonly RegExp[] = [
-  /^\.gitlab-ci.*\.ya?ml$/,
+  /^\.gitlab-ci.*\.ya?ml$/s, // `s`: `.` must also match \n, \r, U+2028 and U+2029 in a name
   /^\.travis\.ya?ml$/,
   /^bitbucket-pipelines\.ya?ml$/,
-  /^azure-pipelines.*\.ya?ml$/,
+  /^azure-pipelines.*\.ya?ml$/s,
   /^buildkite\.ya?ml$/,
-  /^jenkinsfile(\..*)?$/,
+  /^jenkinsfile(\..*)?$/s,
   /^\.drone\.(ya?ml|star|jsonnet)$/,
   /^\.?appveyor\.ya?ml$/,
   /^\.cirrus\.(ya?ml|star)$/,
-  /^cloudbuild(\..*)?\.(ya?ml|json)$/,
+  /^cloudbuild(\..*)?\.(ya?ml|json)$/s,
   /^\.woodpecker\.ya?ml$/,
 ];
 

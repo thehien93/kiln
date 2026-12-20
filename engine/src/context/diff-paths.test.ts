@@ -35,8 +35,43 @@ test("B3: a label is one line and a raw label never starts with a quote", () => 
 });
 
 test("B3: plain names stay raw", () => {
-  for (const [name, label] of [["x", "x"], ["a b/c.txt", "a b/c.txt"], ["é.txt", "é.txt"], ["𝒜", "𝒜"], ["src/a-b_c.ts", "src/a-b_c.ts"]] as const) assert.equal(labelOf(Buffer.from(name)), label);
+  for (const [name, label] of [["x", "x"], ["a b/c.txt", "a b/c.txt"], ["src/a-b_c.ts", "src/a-b_c.ts"]] as const) assert.equal(labelOf(Buffer.from(name)), label);
   assert.equal(labelOf(Buffer.from('"x"')), '"\\"x\\""');
   assert.equal(labelOf(Buffer.from("x\n")), '"x\\n"');
   assert.equal(labelOf(Buffer.from('"x\\n"')), '"\\"x\\\\n\\""');
+});
+
+test("#102: every name with a non-ASCII character is shown quoted, never raw", () => {
+  const LOOKALIKES = ["\u00e9", "e\u0301", "a\u00a0b", "\u0430", "a", "\u3164", "\u2800", "\u034f", "\u200b", "\u202e", "\u2028", "\ufeff", "\u1680", "\u2003", "\u0131", "\u00ad"];
+  const labels = LOOKALIKES.map((n) => labelOf(Buffer.from(n)));
+  assert.equal(new Set(labels).size, LOOKALIKES.length, "no two look-alikes share a label");
+  for (const [n, l] of LOOKALIKES.map((n, i) => [n, labels[i]!] as const)) {
+    if (n === "a") assert.equal(l, "a");
+    else assert.ok(l.startsWith('"') && /^[\x20-\x7e]*$/.test(l), `${JSON.stringify(n)} -> ${l}`);
+  }
+  for (const name of ["Nguy\u1ec5n V\u0103n A.txt", "\u65e5\u672c\u8a9e.md", "caf\u00e9/\u00fcber.ts"]) {
+    const l = labelOf(Buffer.from(name));
+    assert.ok(l.startsWith('"') && !/[^\x20-\x7e]/.test(l), l);
+    assert.equal(pathToken(l)?.toString("utf8"), name, "the label decodes back to the name");
+  }
+});
+
+test("#102: each byte decides: raw only for printable ASCII without quote and backslash, no space at the ends", () => {
+  for (let b = 0; b < 256; b++) {
+    const one = labelOf(Buffer.from([b]));
+    const rawOk = b > 0x20 && b < 0x7f && b !== 0x22 && b !== 0x5c;
+    assert.equal(!one.startsWith('"'), rawOk, `byte ${b}`);
+    if (rawOk) assert.equal(one, String.fromCharCode(b));
+    const inner = labelOf(Buffer.from([0x61, b, 0x62]));
+    const innerRaw = b >= 0x20 && b < 0x7f && b !== 0x22 && b !== 0x5c;
+    assert.equal(!inner.startsWith('"'), innerRaw, `byte ${b} inside a name`);
+    for (const name of [[0x61, b], [b, 0x61], [0x61, 0x62, b], [b, 0x61, 0x62], [0x61, 0x62, 0x63, b]]) {
+      const label = labelOf(Buffer.from(name));
+      const first = name[0]!;
+      const last = name[name.length - 1]!;
+      const ok = name.every((x) => x >= 0x20 && x < 0x7f && x !== 0x22 && x !== 0x5c) && first !== 0x20 && last !== 0x20;
+      assert.equal(!label.startsWith('"'), ok, `name ${JSON.stringify(name)}`);
+    }
+  }
+  for (const n of [" x", "x ", " ", "  ", "x y", "a  b"]) assert.equal(labelOf(Buffer.from(n)).startsWith('"'), n.startsWith(" ") || n.endsWith(" "), JSON.stringify(n));
 });
