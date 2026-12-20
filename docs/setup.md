@@ -96,7 +96,7 @@ export KILN_GITHUB_APP_ID=<số> KILN_GITHUB_INSTALLATION_ID=<số>
 export KILN_GITHUB_APP_KEY_FILE="$HOME/.config/kiln/github-app.pem"
 ```
 
-Các biến này chỉ có trong cửa sổ terminal đang mở.
+Với `runtime: codex` (mặc định của template), thay `ANTHROPIC_API_KEY` bằng `OPENAI_API_KEY`. Các biến này chỉ có trong cửa sổ terminal đang mở.
 
 **Không bao giờ** đưa key hay nội dung file `.pem` vào chat, issue, commit hay `.kiln/project.yaml`.
 
@@ -135,7 +135,7 @@ try {
 ## 5. Chuẩn bị repo sản phẩm
 
 1. Copy nội dung của `kit/templates/` (kể cả thư mục ẩn `.kiln/`) vào gốc repo sản phẩm. Nếu repo đã có `AGENTS.md`, `CLAUDE.md` hay `Makefile` thì gộp tay, đừng ghi đè.
-2. Sửa `.kiln/project.yaml`: `id`, `repo.remote` (dạng `github.com/<owner>/<repo>`), `repo.base_branch`, các lệnh, và model trong `agents`. `implement` và `evaluate` phải khác model.
+2. Sửa `.kiln/project.yaml`: `id`, `repo.path` (bản clone trên máy), `repo.remote` (dạng `github.com/<owner>/<repo>`), `repo.base_branch`, các lệnh, và model trong `agents`. `implement` và `evaluate` phải khác model.
 3. Điền lệnh kiểm của dự án vào `.kiln/checks.json` (xem `docs/runbooks/verify.md` vừa copy vào), và thay mọi chỗ còn ghi `REPLACE`.
 4. Chạy `scripts/verify` trên máy tới khi nó đạt, rồi commit vào nhánh base. Kiln đọc cấu hình từ commit của nhánh base, không đọc file chưa commit.
 
