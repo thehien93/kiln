@@ -7,7 +7,7 @@ The engine is Kiln, the program that runs coding agents on tickets in this repo;
 | Tier | What | Where it is configured |
 |---|---|---|
 | V1 | `docs-lint`, secret scan, then the project's lint, typecheck and format commands | built in, plus `.kiln/checks.json` |
-| V2 | architecture and dependency rules | `.kiln/checks.json` |
+| V2 | architecture and dependency rules | built in from `.kiln/arch-rules.json` when it exists, plus `.kiln/checks.json` |
 | V3 | unit and integration tests | `.kiln/checks.json` |
 | V4 | end-to-end tests | `.kiln/checks.json` |
 
@@ -24,6 +24,9 @@ Edit `.kiln/checks.json`. This file, `scripts/verify`, `Makefile` and `.kiln/` j
 - A tier with no commands fails. V1 cannot be off. V2 to V4, when you really do not have them, are `{"off": "reason"}`; it is recorded as skipped, which the engine does not count as passed.
 - `dependency_paths` lists directories the secret scan does not enter (match `workspace.dependency_paths` in `.kiln/project.yaml`).
 - `env_passthrough` lists extra environment variable names the commands may see. The commands get an explicit small environment, not a copy of yours.
+
+## Architecture rules (V2)
+`.kiln/arch-rules.json` lists forbidden import edges (`from` glob, `forbid` glob). `scripts/verify` checks them first in V2 and fails on any import that breaks one; with that file, a V2 with no commands passes on the rules alone. It reads source text only. Format, matching and limits: `kit/lint-scaffolds/README.md` in the Kiln repo (examples `arch-rules.ts.json` and `arch-rules.php.json`).
 
 ## Makefile
 Always use `make -f Makefile ...`. Do not `include` a file from outside the guardrail paths in the Makefile: the Makefile is trusted because the engine reads it from the base branch, and an included file would not be. Each of `INSTALL_CMD`, `GENERATE_CMD`, `START_CMD`, `HEALTHCHECK_CMD`, `STOP_CMD` and `TEST_CMD` starts empty, and the matching target fails with a message until you set it. A project with nothing to generate sets `GENERATE_CMD = true`.
