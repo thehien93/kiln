@@ -156,7 +156,9 @@ test("B4: no symlink of the PR is left in the checkout: each is a file with the 
 
 test("the file list is outside the checkout, readable, and read-only for the evaluator", async () => {
   await docker(["start", box.container.name]);
-  assert.match(await sh(`cat ${FILE_LIST_PATH}`), /^# Files of commit [0-9a-f]{40}[^\n]*\nCLAUDE\.md\n/);
+  const listed = await sh(`cat ${FILE_LIST_PATH}`);
+  assert.match(listed, /^# Files of commit [0-9a-f]{40}[^\n]*\n/);
+  assert.match(listed, /\nCLAUDE\.md\n/);
   assert.match(await sh(`grep -c '^a.txt$' ${FILE_LIST_PATH}`), /^1/);
   const w = await execInContainer(box.container, { args: ["sh", "-c", `echo x >> ${FILE_LIST_PATH}; rm -f ${FILE_LIST_PATH}; echo y > /kiln-files/other`] });
   assert.notEqual(w.exitCode, 0, "the list cannot be changed, replaced or joined by another file");

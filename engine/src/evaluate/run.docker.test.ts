@@ -96,6 +96,7 @@ const containers = async (): Promise<string[]> => (await docker(["ps", "-a", "--
 test("an honest run gives the verdict; the CLI saw the brief on stdin, an explicit env without the key, and the PR's CLAUDE.md, .mcp.json, .claude and AGENTS.md only as files", async () => {
   const out = await go();
   assert.equal(out.verdict.decision, "accept");
+  assert.deepEqual(out.verdict.agent, { runtime: "claude", model: "claude-opus-4-1" });
   const s = await seen(out.box);
   assert.equal(s.stdin, "the brief");
   assert.equal(s.cwd, "/work");
@@ -147,4 +148,10 @@ test("a crash, or a result with no verdict, is infra and never a decision", asyn
   const wrong = await failure(go({}, "ok", resultLine({ ...acceptVerdict(sha), head_sha: "c".repeat(40) })));
   assert.equal(wrong.code, "verdict_invalid");
   assert.equal(wrong.class, "infra");
+});
+
+test("the verdict agent is the engine's own record of the evaluator, never what the model wrote into it", async () => {
+  const out = await go({ evaluator: { runtime: "claude", model: "claude-opus-4-5" } });
+  assert.equal(out.verdict.decision, "accept");
+  assert.deepEqual(out.verdict.agent, { runtime: "claude", model: "claude-opus-4-5" }, "the fake CLI wrote claude-opus-4-1 into the verdict");
 });
