@@ -17,6 +17,15 @@
 //   give a hostile head free retries. A fault of docker or of the image (helper missing, start failed) stays infra.
 // - pnpm hardlinks a `file:` directory dependency into node_modules, so the source package.json gets a second link and the
 //   integrity check reports it (nlink). A `link:` or workspace dependency does not; a project that needs `file:` must change it.
+// - Every symlink of the graded tree outside writable_paths and dependency_paths keeps its exact target through the install and
+//   the verify (integrity.ts, linkTargets), and a guarded link that ends at a directory seals it. What binds the rest of what lies
+//   between a guarded name and its content: a real parent directory replaced by a link is a link the tree does not have; a
+//   parent replaced by a file or a copy is a missing or compared file; case variants are guarded (the matcher is case-insensitive).
+//   Known limits: files that no glob guards but that a guarded file reads (extends, imports) are what verify grades, and the
+//   policy scan (guardrails/imports.ts) is what looks at them; the checkout is assumed case-sensitive (a Linux volume).
+// - A failed install or rebuild is a `failed` result at that stage whatever broke it, a download that broke off included. The
+//   engine never reads a log to call a failure infrastructure (L11/L38): a head could print that text. The way to not charge an
+//   honest head for the network is the caller's base re-run at the same stage (spec 4.4, setup_infra_retries).
 // - A guardrail file whose name has a comma, quote or newline cannot be bind-mounted: such a head is refused.
 // - A hostile head can make its own process exit 137 (kill -9 of itself). That is graded as a fail; only a
 //   `kill` event from the docker API (docker kill or stop by someone else) is treated as infrastructure.

@@ -56,16 +56,33 @@ describe("I11: a Prisma project verifies, and its app starts against a fresh, mi
   test("install from the registry, prisma generate and migrate deploy at verify time, then the app answers with the migrated row", async () => {
     const tiers = { ...(passingChecks()["tiers"] as object), V3: { commands: [["node", "--no-warnings", "check/app-check.mjs"]] } };
     const sha = await e.fixture.commit({ ...project(), Makefile: MAKEFILE }, { ...passingChecks(), tiers });
-    const run = async (): Promise<Awaited<ReturnType<VerifyEnv["run"]>>> => await e.run({
+    const once = async (): Promise<Awaited<ReturnType<VerifyEnv["run"]>>> => await e.run({
       sha, database: true, dependencyPaths: ["node_modules"], writablePaths: ["generated", "node_modules/.cache", "test-results", ".cache"],
       installTimeoutMs: 8 * 60_000, rebuildTimeoutMs: 8 * 60_000, rebuild: { manager: "pnpm", packages: ["@prisma/engines", "prisma"] }, commands: { setupInstall: "make -f Makefile setup-install", verify: "scripts/verify" },
     });
+    // The engine download of @prisma/engines (binaries.prisma.sh) sometimes breaks off (ECONNRESET "aborted", seen once on CI, and it passed on the
+    // rerun of the same commit). Only that one shape is tried again, at most twice more, and only at the rebuild stage: any other failure,
+    // or a third break, fails the test with the proxy's own log, so a real fault is never hidden. Production does not do this: see index.ts.
+    let attempts = 0;
+    let proxyLog = "";
+    const run = async (): Promise<Awaited<ReturnType<VerifyEnv["run"]>>> => {
+      for (let attempt = 1; ; attempt++) {
+        const r = await once();
+        const broke = r.outcome === "failed" && r.stage === "rebuild" && /@prisma\/engines postinstall[\s\S]*ECONNRESET/.test(r.logTail);
+        if (!broke || attempt === 3) {
+          attempts = attempt;
+          if (r.outcome !== "passed") proxyLog = await docker(["logs", "--tail", "60", e.slot.proxy.name]).catch((err: unknown) => String(err));
+          return r;
+        }
+        process.stderr.write(`prisma engine download broke off (attempt ${attempt}); trying again\n`);
+      }
+    };
     const first = await run();
-    assert.equal(first.outcome, "passed", `${first.stage}: ${first.reason}\n${first.logTail}\n${JSON.stringify(first.briefResult)}`);
+    assert.equal(first.outcome, "passed", `${first.stage}: ${first.reason} (attempt ${attempts})\n${first.logTail}\n${JSON.stringify(first.briefResult)}\nproxy log:\n${proxyLog}`);
     assert.equal(first.integrity, undefined);
     // A second run gets another fresh database: the migration is applied again and the app still sees exactly one row.
     const second = await run();
-    assert.equal(second.outcome, "passed", `${second.stage}: ${second.reason}\n${second.logTail}`);
+    assert.equal(second.outcome, "passed", `${second.stage}: ${second.reason} (attempt ${attempts})\n${second.logTail}\nproxy log:\n${proxyLog}`);
     const left = (await docker(["exec", e.slot.db.name, "psql", "-X", "-A", "-t", "-U", "postgres", "-d", "postgres", "-c", "select datname from pg_database"])).split("\n").filter((d) => d.startsWith("run_") && d !== "runner");
     assert.deepEqual(left, []);
   });

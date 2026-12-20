@@ -250,10 +250,13 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
   });
   // pnpm 10 builds a dependency only when the head's own `onlyBuiltDependencies` allows it, so the head allows all three here:
   // nothing but the engine's environment stops their scripts at install, and the rebuild step is what builds the allowlisted ones.
-  const project = (allowBuilds = true): Record<string, string> => ({
-    ...pnpmProject({ ...pkg("alpha"), ...pkg("beta"), ...pkg("gamma", "exit 1") }, {
-      name: "fx", version: "1.0.0", private: true, ...(allowBuilds ? { pnpm: { onlyBuiltDependencies: ["alpha", "beta", "gamma"] } } : {}),
-      dependencies: { alpha: "file:./vendor/alpha", beta: "file:./vendor/beta", gamma: "file:./vendor/gamma" },
+  // `gamma` is the package whose script fails. A control that wants EVERY script to run must leave it out: pnpm runs the scripts of
+  // dependencies at the same time and stops the install when one fails, so with gamma in the tree a slow alpha is cut off (shown with
+  // `sleep 8` in alpha: rc=1, BUILT_ALPHA missing, BUILT_BETA there). That was the intermittent failure of the control on CI.
+  const project = (allowBuilds = true, withGamma = true): Record<string, string> => ({
+    ...pnpmProject({ ...pkg("alpha"), ...pkg("beta"), ...(withGamma ? pkg("gamma", "exit 1") : {}) }, {
+      name: "fx", version: "1.0.0", private: true, ...(allowBuilds ? { pnpm: { onlyBuiltDependencies: withGamma ? ["alpha", "beta", "gamma"] : ["alpha", "beta"] } } : {}),
+      dependencies: { alpha: "file:./vendor/alpha", beta: "file:./vendor/beta", ...(withGamma ? { gamma: "file:./vendor/gamma" } : {}) },
     }),
     ".pnpmfile.cjs": "const fs = require('fs'); module.exports = { hooks: { readPackage(p) { fs.writeFileSync('PNPMFILE_RAN', '1'); return p; } } };\n",
   });
@@ -283,9 +286,11 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
   });
 
   test("control: without the engine's env the same install runs every script and the pnpmfile, so the test above can fail", async () => {
-    const verify = check('test -e PNPMFILE_RAN && test -e BUILT_ALPHA && test -e BUILT_BETA || { echo "script or pnpmfile did not run"; exit 1; }');
-    const r = await grade("env -u npm_config_ignore_scripts -u npm_config_ignore_pnpmfile pnpm install --no-frozen-lockfile || true\n", verify, {}, project());
-    assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+    // No failing package, and the install must succeed: nothing can stop a script half way. Its own output is shown when anything is missing.
+    const verify = check('test -e PNPMFILE_RAN && test -e BUILT_ALPHA && test -e BUILT_BETA || { echo "script or pnpmfile did not run"; cat install.log; exit 1; }');
+    const install = "env -u npm_config_ignore_scripts -u npm_config_ignore_pnpmfile pnpm install --no-frozen-lockfile > install.log 2>&1\nstatus=$?\ncat install.log\nexit $status\n";
+    const r = await grade(install, verify, {}, project(true, false));
+    assert.equal(r.outcome, "passed", `${r.stage}: ${r.reason}\n${r.logTail}`);
   });
 
   test("a rebuild whose script fails is a failed grade at stage rebuild; an allowlist entry that is not a package name never reaches a command", async () => {
