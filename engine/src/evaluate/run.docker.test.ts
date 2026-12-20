@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts"
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { loadEvaluatorKit } from "./config.ts";
 import { putHomeFile } from "./container.ts";
+import { removeAllBoxFiles } from "./container.ts";
 import { EvaluateFailure, runEvaluator } from "./index.ts";
 import type { EvaluatorRunInput } from "./index.ts";
 import { ensureEvalImage } from "./image.ts";
@@ -54,6 +56,7 @@ before(async () => {
 }, { timeout: 30 * 60_000 });
 
 after(async () => {
+  await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
   await docker(["image", "rm", image]).catch(() => undefined);
   await t.cleanup();
@@ -97,6 +100,7 @@ test("an honest run gives the verdict; the CLI saw the brief on stdin, an explic
   const out = await go();
   assert.equal(out.verdict.decision, "accept");
   assert.deepEqual(out.verdict.agent, { runtime: "claude", model: "claude-opus-4-1" });
+  assert.ok(out.box.listDir !== undefined && existsSync(out.box.listDir), "the file list dir lives as long as the box can be started again (Linux refuses a missing bind source)");
   const s = await seen(out.box);
   assert.equal(s.stdin, "the brief");
   assert.equal(s.cwd, "/work");

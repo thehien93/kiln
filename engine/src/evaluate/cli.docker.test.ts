@@ -15,6 +15,7 @@ import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts"
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { EVAL_APP_ALIAS, EVAL_CHECKOUT, buildEvaluatorArgv, loadEvaluatorKit, renderMcpConfig, renderPlaywrightConfig, renderSettings, toolLists } from "./config.ts";
 import { EVAL_ENV, cloneEvalCheckout, evalCliEnv, containerExec, installKit, putHomeFile, startEvalBox } from "./container.ts";
+import { removeAllBoxFiles } from "./container.ts";
 import type { EvalBox } from "./container.ts";
 import { EvaluateFailure } from "./errors.ts";
 import { FILE_LIST_PATH, makeFileList } from "./filelist.ts";
@@ -73,6 +74,7 @@ before(async () => {
 }, { timeout: 30 * 60_000 });
 
 after(async () => {
+  await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
   await docker(["image", "rm", image]).catch(() => undefined);
   await t.cleanup();

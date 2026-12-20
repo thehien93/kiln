@@ -61,7 +61,7 @@ export type EvaluatorRunOutput = { verdict: Verdict; costUsd?: number; box: Eval
  * One isolated evaluator run (spec 6.3, 7.4): the models are compared FIRST, before any container exists; then the
  * evaluator gets its own container and its own checkout of `headSha`; the CLI runs there; the checkout is checked
  * from outside after the run; only then is the verdict read. Every failure is an EvaluateFailure with a class:
- * infra (same state again), config, or policy (BLOCKED). The slot and the box are removed by `destroySlot`.
+ * infra (same state again), config, or policy (BLOCKED). The slot and the box are removed by `destroySlot`; the caller then also calls `removeBoxFiles(out.box)` (the host dir of the file list must exist while the container can be started again).
  */
 export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOutput> {
   assertEvaluatorDiffers(i.evaluator, i.implementers);
@@ -69,8 +69,9 @@ export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOu
   const box = await startEvalBox(i.slot, { image: i.image, mirrorPath: i.project.mirrorGit, fileList });
   try {
     return await runInBox(i, box);
-  } finally {
-    await removeBoxFiles(box);
+  } catch (e) {
+    await removeBoxFiles(box); // the box is lost with the error; on success it stays: a later start of the container needs the mount
+    throw e;
   }
 }
 

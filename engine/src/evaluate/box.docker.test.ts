@@ -15,6 +15,7 @@ import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { checkEvalCheckout } from "./check.ts";
 import { EVAL_FILES } from "./config.ts";
 import { cloneEvalCheckout, defangLinks, installKit, startEvalBox } from "./container.ts";
+import { removeAllBoxFiles } from "./container.ts";
 import type { EvalBox } from "./container.ts";
 import { EvaluateFailure } from "./errors.ts";
 import { FILE_LIST_PATH, makeFileList } from "./filelist.ts";
@@ -46,6 +47,7 @@ before(async () => {
 }, { timeout: 30 * 60_000 });
 
 after(async () => {
+  await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
   await docker(["image", "rm", evalImage]).catch(() => undefined);
   await t.cleanup();
@@ -71,8 +73,8 @@ async function fresh(): Promise<void> {
 test("the eval container has its own volume, the mirror read-only, tmpfs and nothing else: no runner volume, no host path, no socket, no token", async () => {
   const [info] = JSON.parse(await docker(["inspect", box.container.name])) as Array<{ Mounts: Array<{ Type: string; Name?: string; Source: string; Destination: string; RW: boolean }>; Config: { Env: string[]; User: string }; HostConfig: { Privileged: boolean; Binds: string[] | null; ReadonlyRootfs: boolean; Tmpfs: Record<string, string>; NetworkMode: string } }>;
   assert.ok(info);
-  const m = info.Mounts.map((x) => `${x.Type} ${x.Name ?? x.Source} -> ${x.Destination} ${x.RW ? "rw" : "ro"}`).sort();
-  assert.deepEqual(m.map((x) => x.replace(/bind \S*kiln-filelist-\S* /, "bind <list> ")), [`bind ${project.mirrorGit} -> /mirror.git ro`, "bind <list> -> /kiln-files ro", `volume ${box.volume} -> /work rw`].sort());
+  const m = info.Mounts.map((x) => `${x.Type} ${x.Name ?? x.Source} -> ${x.Destination} ${x.RW ? "rw" : "ro"}`).map((x) => x.replace(/bind \S*kiln-filelist-\S* /, "bind <list> ")).sort();
+  assert.deepEqual(m, [`bind ${project.mirrorGit} -> /mirror.git ro`, "bind <list> -> /kiln-files ro", `volume ${box.volume} -> /work rw`].sort());
   assert.notEqual(box.volume, slot.workVolume, "not the runner's volume");
   assert.deepEqual(Object.keys(info.HostConfig.Tmpfs).sort(), ["/home/kiln", "/tmp"]);
   assert.equal(info.HostConfig.Privileged, false);

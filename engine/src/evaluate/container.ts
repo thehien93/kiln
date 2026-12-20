@@ -43,6 +43,7 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
     // The file list (names of the head) lives outside the checkout, on a read-only mount: the evaluator can read it and not change it.
     const listDir = o.fileList === undefined ? undefined : await mkdtemp(join(tmpdir(), "kiln-filelist-"));
     if (listDir !== undefined) {
+      createdListDirs.add(listDir);
       await writeFile(join(listDir, "files.txt"), o.fileList!, { mode: 0o644 });
       await chmod(listDir, 0o755);
     }
@@ -128,7 +129,19 @@ export async function freezeEval(box: EvalBox): Promise<void> {
   }
 }
 
+const createdListDirs = new Set<string>();
+
+/** Remove every file-list dir this process made and not yet removed (the end of a test file, or a shutdown). */
+export async function removeAllBoxFiles(): Promise<void> {
+  for (const d of [...createdListDirs]) {
+    await rm(d, { recursive: true, force: true });
+    createdListDirs.delete(d);
+  }
+}
+
 /** Remove the host files of the box (the file list). The containers and the volume go with `destroySlot`. */
 export async function removeBoxFiles(box: EvalBox): Promise<void> {
-  if (box.listDir !== undefined) await rm(box.listDir, { recursive: true, force: true });
+  if (box.listDir === undefined) return;
+  await rm(box.listDir, { recursive: true, force: true });
+  createdListDirs.delete(box.listDir);
 }
