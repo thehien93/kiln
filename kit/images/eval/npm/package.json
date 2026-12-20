@@ -1,0 +1,10 @@
+{
+  "name": "kiln-eval-tools",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The two npm packages of the eval image, with their whole dependency tree pinned by package-lock.json (installed with npm ci).",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.335",
+    "@playwright/mcp": "0.0.88"
+  }
+}

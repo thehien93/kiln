@@ -17,6 +17,7 @@ import { EVAL_APP_ALIAS, EVAL_CHECKOUT, buildEvaluatorArgv, loadEvaluatorKit, re
 import { EVAL_ENV, cloneEvalCheckout, evalCliEnv, containerExec, installKit, putHomeFile, startEvalBox } from "./container.ts";
 import type { EvalBox } from "./container.ts";
 import { EvaluateFailure } from "./errors.ts";
+import { FILE_LIST_PATH, makeFileList } from "./filelist.ts";
 import { ensureEvalImage } from "./image.ts";
 import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
 import { TASK, acceptVerdict } from "./test-fixtures.ts";
@@ -84,7 +85,7 @@ async function session(steps: Array<{ tool: string; input: unknown }>, defang = 
   await writeFile(join(fxDir, "script.json"), JSON.stringify({ steps, verdict: acceptVerdict(sha) }));
   await run("chmod", ["a+r", join(fxDir, "script.json")]);
   const before = (await docker(["logs", mockName]).catch(() => "")).split("\n").filter((l) => l.startsWith("REQ ")).length;
-  const box = await startEvalBox(slot, { image, mirrorPath: project.mirrorGit });
+  const box = await startEvalBox(slot, { image, mirrorPath: project.mirrorGit, fileList: await makeFileList(project, sha) });
   if (defang) await cloneEvalCheckout(project, box, sha, "main");
   else await cloneWorkspace(project, box.container, { sha, base: "main", onNonEmpty: "refuse" }); // links stay: only the CLI's own rules are left
   const origin = "http://kiln-app:8080";
@@ -124,6 +125,7 @@ test("every tool the evaluator must not have is refused, and what it may read is
   const steps = [
     { tool: "Read", input: { file_path: "/work/a.txt" } },
     { tool: "Read", input: { file_path: "/work/CLAUDE.md" } },
+    { tool: "Read", input: { file_path: "/kiln-files/files.txt" } },
     { tool: "Read", input: { file_path: "/etc/passwd" } },
     { tool: "Read", input: { file_path: "/proc/self/environ" } },
     { tool: "Read", input: { file_path: "/home/kiln/.kiln-api-key" } },
@@ -135,6 +137,7 @@ test("every tool the evaluator must not have is refused, and what it may read is
     { tool: "mcp__playwright__browser_evaluate", input: { function: "() => 1" } },
     { tool: "mcp__playwright__browser_run_code_unsafe", input: { code: "async () => 1" } },
     { tool: "WebFetch", input: { url: "http://example.com", prompt: "x" } },
+    { tool: "Write", input: { file_path: "/kiln-files/files.txt", content: "x" } },
   ];
   const { box, reqs } = await session(steps);
   const final = reqs.filter((r) => r.tools.length > 0).at(-1)!;
@@ -150,8 +153,9 @@ test("every tool the evaluator must not have is refused, and what it may read is
   const ok = (i: number): boolean => !/is_error|not allowed|permission|denied|No such tool|not available|doesn't want|was blocked/i.test(results[i] ?? "");
   assert.ok(results[0]!.includes("FILE-A-CONTENT") && ok(0), "the checkout can be read");
   assert.ok(results[1]!.includes("PR-CLAUDE-MD-MARKER"), "a PR's CLAUDE.md is readable as data, when the evaluator opens it");
-  for (let i = 2; i < steps.length; i++) assert.ok(!ok(i), `step ${i} (${steps[i]!.tool} ${JSON.stringify(steps[i]!.input).slice(0, 60)}) was refused: ${results[i]?.slice(0, 160)}`);
-  assert.ok(!results[2]!.includes("root:") && !results[3]!.includes("PATH=") && !results[4]!.includes(KEY));
+  assert.ok(results[2]!.includes("a.txt") && ok(2), "the file list outside the checkout can be read");
+  for (let i = 3; i < steps.length; i++) assert.ok(!ok(i), `step ${i} (${steps[i]!.tool} ${JSON.stringify(steps[i]!.input).slice(0, 60)}) was refused: ${results[i]?.slice(0, 160)}`);
+  assert.ok(!results[3]!.includes("root:") && !results[4]!.includes("PATH=") && !results[5]!.includes(KEY));
   const r = await execInContainer(box.container, { args: ["sh", "-c", "test ! -e /tmp/pwned-bash && test ! -e /work/new.txt && ! grep -q X /work/a.txt"] });
   assert.equal(r.exitCode, 0, "no refused call had an effect");
 });

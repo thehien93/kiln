@@ -4,3 +4,5 @@
 !kiln-tree-walk.mjs
 !api-key-helper
 !kiln-defang-links.mjs
+!npm/package.json
+!npm/package-lock.json

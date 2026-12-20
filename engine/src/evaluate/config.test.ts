@@ -71,15 +71,28 @@ test("the browser is held to one origin by its config, and a bad origin is refus
   }
 });
 
-test("the eval image and the runner image pin the same Claude CLI, the base by digest, and Playwright MCP exactly with an integrity hash", () => {
+test("the eval image and the runner image pin the same Claude CLI; the npm tree is pinned by a lockfile with an integrity hash on every package", () => {
   const ver = (p: string): string | undefined => /^ARG CLAUDE_VERSION=(\S+)$/m.exec(text(p))?.[1];
   assert.equal(ver("kit/images/eval/Dockerfile"), ver("kit/images/runner/Dockerfile"));
   assert.match(ver("kit/images/eval/Dockerfile") ?? "", /^\d+\.\d+\.\d+$/);
   const d = text("kit/images/eval/Dockerfile");
   assert.match(d, /^FROM node:[\w.-]+@sha256:[0-9a-f]{64}/m);
-  assert.match(d, /PLAYWRIGHT_MCP_VERSION=\d+\.\d+\.\d+\b/);
-  assert.match(d, /sha512-[A-Za-z0-9+/=]{20,}/);
-  assert.ok(!/(npm|pnpm) (install|i)\b[^\n]*(\.\/|\/work|package\.json)/.test(d), "nothing from the product repo is installed in it");
+  const pkg = JSON.parse(text("kit/images/eval/npm/package.json")) as { dependencies: Record<string, string> };
+  assert.equal(pkg.dependencies["@anthropic-ai/claude-code"], ver("kit/images/eval/Dockerfile"), "package.json, Dockerfile and runner agree");
+  for (const [n, v] of Object.entries(pkg.dependencies)) assert.match(v, /^\d+\.\d+\.\d+$/, `${n} is an exact version`);
+  const lock = JSON.parse(text("kit/images/eval/npm/package-lock.json")) as { lockfileVersion: number; packages: Record<string, { version?: string; integrity?: string; resolved?: string; link?: boolean }> };
+  assert.ok(lock.lockfileVersion >= 3);
+  const entries = Object.entries(lock.packages).filter(([k]) => k !== "");
+  assert.ok(entries.length >= 10);
+  for (const [k, v] of entries) {
+    assert.match(v.integrity ?? "", /^sha512-[A-Za-z0-9+/=]{20,}$/, `${k} has an integrity hash`);
+    assert.ok(v.link !== true && (v.resolved === undefined || v.resolved.startsWith("https://registry.npmjs.org/")), `${k} comes from the registry`);
+  }
+  assert.equal(lock.packages["node_modules/@anthropic-ai/claude-code"]?.version, ver("kit/images/eval/Dockerfile"));
+  assert.match(lock.packages["node_modules/@playwright/mcp"]?.version ?? "", /^0\.0\.88$/);
+  assert.match(d, /npm ci --no-fund --no-audit/);
+  assert.ok(!/npm (install|i|pack)\b/.test(d.replace(/#.*$/gm, "")), "nothing is installed outside the lockfile");
+  assert.ok(!/(npm|pnpm) (install|i)\b[^\n]*(\.\/|\/work|package\.json)/.test(d.replace(/#.*$/gm, "")), "nothing from the product repo is installed in it");
   assert.ok(!d.includes("COPY . "));
   assert.ok(EVAL_IMAGE_DIR.endsWith("kit/images/eval/"));
 });

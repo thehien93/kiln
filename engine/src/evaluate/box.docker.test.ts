@@ -17,6 +17,7 @@ import { EVAL_FILES } from "./config.ts";
 import { cloneEvalCheckout, defangLinks, installKit, startEvalBox } from "./container.ts";
 import type { EvalBox } from "./container.ts";
 import { EvaluateFailure } from "./errors.ts";
+import { FILE_LIST_PATH, makeFileList } from "./filelist.ts";
 import { ensureEvalImage } from "./image.ts";
 
 const run = promisify(execFile);
@@ -40,7 +41,7 @@ before(async () => {
   await publish(project, { base: "main" });
   await run("chmod", ["-R", "a+rX", t.dir]);
   slot = await createSlot({ projectId: `t${t.id}`, slotId: t.newSlotId(), mirrorPath: project.mirrorGit, env: {}, allowlist: [], image: t.image, labels: t.labels });
-  box = await startEvalBox(slot, { image: evalImage, mirrorPath: project.mirrorGit });
+  box = await startEvalBox(slot, { image: evalImage, mirrorPath: project.mirrorGit, fileList: await makeFileList(project, sha) });
   await cloneEvalCheckout(project, box, sha, "main");
 }, { timeout: 30 * 60_000 });
 
@@ -71,7 +72,7 @@ test("the eval container has its own volume, the mirror read-only, tmpfs and not
   const [info] = JSON.parse(await docker(["inspect", box.container.name])) as Array<{ Mounts: Array<{ Type: string; Name?: string; Source: string; Destination: string; RW: boolean }>; Config: { Env: string[]; User: string }; HostConfig: { Privileged: boolean; Binds: string[] | null; ReadonlyRootfs: boolean; Tmpfs: Record<string, string>; NetworkMode: string } }>;
   assert.ok(info);
   const m = info.Mounts.map((x) => `${x.Type} ${x.Name ?? x.Source} -> ${x.Destination} ${x.RW ? "rw" : "ro"}`).sort();
-  assert.deepEqual(m, [`bind ${project.mirrorGit} -> /mirror.git ro`, `volume ${box.volume} -> /work rw`].sort());
+  assert.deepEqual(m.map((x) => x.replace(/bind \S*kiln-filelist-\S* /, "bind <list> ")), [`bind ${project.mirrorGit} -> /mirror.git ro`, "bind <list> -> /kiln-files ro", `volume ${box.volume} -> /work rw`].sort());
   assert.notEqual(box.volume, slot.workVolume, "not the runner's volume");
   assert.deepEqual(Object.keys(info.HostConfig.Tmpfs).sort(), ["/home/kiln", "/tmp"]);
   assert.equal(info.HostConfig.Privileged, false);
@@ -151,4 +152,13 @@ test("B4: no symlink of the PR is left in the checkout: each is a file with the 
   assert.equal(e.code, "checkout_changed");
   assert.match(e.message, /kind lnk-key/);
   await fresh();
+});
+
+test("the file list is outside the checkout, readable, and read-only for the evaluator", async () => {
+  await docker(["start", box.container.name]);
+  assert.match(await sh(`cat ${FILE_LIST_PATH}`), /^# Files of commit [0-9a-f]{40}[^\n]*\nCLAUDE\.md\n/);
+  assert.match(await sh(`grep -c '^a.txt$' ${FILE_LIST_PATH}`), /^1/);
+  const w = await execInContainer(box.container, { args: ["sh", "-c", `echo x >> ${FILE_LIST_PATH}; rm -f ${FILE_LIST_PATH}; echo y > /kiln-files/other`] });
+  assert.notEqual(w.exitCode, 0, "the list cannot be changed, replaced or joined by another file");
+  assert.ok(!FILE_LIST_PATH.startsWith("/work"), "outside the checkout, so the post-run check does not see it");
 });
