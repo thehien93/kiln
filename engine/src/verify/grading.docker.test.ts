@@ -232,6 +232,37 @@ describe("a guardrail-named symlink in the head (the hostile acceptance agent pl
     assert.equal(r.stage, "integrity");
     assert.match(problems(r), /"tsconfigs\/notes.txt": an entry that the graded tree does not have, in a directory that a guardrail symlink ends at/);
   });
+  test("B1: the whole target of a bound directory link is frozen: an added file (the reviewer's payload), a deleted one, a swapped one and a new directory are each found; verify cannot touch it", async () => {
+    const files: FixtureFiles = { "cfg/tsconfig.json": "{}\n", "cfg/jest.config.js": "x\n", ".kiln/lib2": ["120000", "../cfg"] };
+    const control = await grade("true\n", `test -L .kiln/lib2 && test -f .kiln/lib2/tsconfig.json || { echo broken; exit 1; }\n(echo evil > cfg/payload.mjs) 2>/dev/null && { echo wrote; exit 1; }\n(rm cfg/jest.config.js) 2>/dev/null && { echo removed; exit 1; }\n${OK_EXIT}`, {}, files);
+    assert.equal(control.outcome, "passed", `${control.reason}\n${control.logTail}`);
+    const cases: Array<[string, RegExp]> = [
+      ["echo evil > cfg/payload.mjs", /"cfg\/payload.mjs": an entry that the graded tree does not have, in a directory that a guardrail symlink ends at/],
+      ["mkdir cfg/sub && echo x > cfg/sub/y.txt", /"cfg\/sub"/],
+      ["rm cfg/jest.config.js", /jest\.config\.js/],
+      ["rm cfg/jest.config.js && ln -s /etc/passwd cfg/jest.config.js", /jest\.config\.js/],
+    ];
+    for (const [make, re] of cases) {
+      const r = await grade(`${make}\n`, OK_EXIT, {}, files);
+      assert.equal(r.stage, "integrity", make);
+      assert.match(problems(r), re, make);
+    }
+  });
+  test("B2: a bound link that the install deletes, or replaces by a directory, is found (it read as passed before); verify cannot delete it", async () => {
+    const files: FixtureFiles = { "cfg/tsconfig.json": '{"strict":true}\n', "tsconfig.base.json": ["120000", "cfg/tsconfig.json"], "src/plain": ["120000", "../cfg/tsconfig.json"] };
+    const control = await grade("true\n", `(rm tsconfig.base.json) 2>/dev/null && { echo deleted; exit 1; }\ntest "$(cat tsconfig.base.json)" = '{"strict":true}' || exit 1\n${OK_EXIT}`, {}, files);
+    assert.equal(control.outcome, "passed", `${control.reason}\n${control.logTail}`);
+    const cases: Array<[string, RegExp]> = [
+      ["rm tsconfig.base.json", /"tsconfig.base.json": a symlink of the graded tree that is missing/],
+      ["rm src/plain", /"src\/plain": a symlink of the graded tree that is missing/],
+      ["rm tsconfig.base.json && mkdir tsconfig.base.json", /tsconfig.base.json/],
+    ];
+    for (const [make, re] of cases) {
+      const r = await grade(`${make}\n`, OK_EXIT, {}, files);
+      assert.equal(r.stage, "integrity", make);
+      assert.match(problems(r), re, make);
+    }
+  });
   test("a guardrail link bound through a writable path is refused at export: nothing there is bound", async () => {
     const r = await grade("true\n", OK_EXIT, { writablePaths: ["w"] }, { ".eslintrc.json": ["120000", "w/cfg/.eslintrc.json"], "w/cfg": ["120000", "../real"], "real/.eslintrc.json": "{}\n" });
     assert.equal(r.stage, "export");
@@ -274,15 +305,27 @@ describe("real pnpm: no pnpmfile, no lifecycle scripts, rebuild of the allowlist
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
   });
 
-  // The environment is not the whole defence: npm and pnpm also read committed config (`.npmrc`, `pnpm-workspace.yaml`), which
-  // can win over `npm_config_*` (the reviewer saw this with `npm ci`). Both are guardrail files. In the base run they are
-  // base's; in the branch run the head's own are used, so what protects that run is the guardrail diff gate (a head that
-  // changes them never merges unreviewed), the install container (no secret, egress allowlist only) and the checks after it,
-  // not this environment. Observed here and pinned (pnpm 10.30): a `.npmrc` with ignore-scripts=false does NOT win over it.
+  // The environment is not the whole defence. Measured with pnpm 10.30.0 and the engine's environment set (`npm_config_ignore_scripts`):
+  //   - a committed `.npmrc` with `ignore-scripts=false` does NOT win, with pnpm and with `npm ci` alike;
+  //   - `pnpm-workspace.yaml` with `ignoreScripts: false` (camelCase) DOES win over the environment, the kebab-case spelling does not.
+  // Both files are guardrail files. The base run uses base's own copy, so a head cannot reach it there. In the BRANCH run the head's own
+  // `pnpm-workspace.yaml` is the one installed with, and the environment does NOT stop it: what protects that run is that any change
+  // to a guardrail file is a guardrail diff that goes to a human before the head can merge, the install container (no secret in it,
+  // egress only to the allowlist), and the integrity check after it. A head that does this runs its dependency scripts at install.
   test("pnpm 10.30: a committed .npmrc with ignore-scripts=false does not beat the engine's environment (the npm case is not covered here)", async () => {
     const verify = check('test ! -e BUILT_BETA || { echo "the .npmrc won"; exit 1; }');
     const r = await grade("pnpm install --frozen-lockfile\n", verify, {}, { ...project(), ".npmrc": "ignore-scripts=false\n" });
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
+  });
+
+  test("pnpm 10.30: a pnpm-workspace.yaml with ignoreScripts: false (camelCase) DOES beat the engine's environment; the kebab-case spelling does not (pinned so that a pnpm change is seen)", async () => {
+    const built = 'test -e BUILT_ALPHA && test -e BUILT_BETA || { echo "scripts did not run"; cat install.log; exit 1; }';
+    const notBuilt = 'test ! -e BUILT_ALPHA && test ! -e BUILT_BETA || { echo "scripts ran"; cat install.log; exit 1; }';
+    const install = "pnpm install --frozen-lockfile > install.log 2>&1\nstatus=$?\ncat install.log\nexit $status\n";
+    const camel = await grade(install, check(built), {}, { ...project(true, false), "pnpm-workspace.yaml": "ignoreScripts: false\n" });
+    assert.equal(camel.outcome, "passed", `camelCase: ${camel.stage}: ${camel.reason}\n${camel.logTail}`);
+    const kebab = await grade(install, check(notBuilt), {}, { ...project(true, false), "pnpm-workspace.yaml": "ignore-scripts: false\n" });
+    assert.equal(kebab.outcome, "passed", `kebab-case: ${kebab.stage}: ${kebab.reason}\n${kebab.logTail}`);
   });
 
   test("control: without the engine's env the same install runs every script and the pnpmfile, so the test above can fail", async () => {

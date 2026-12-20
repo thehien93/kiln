@@ -75,6 +75,20 @@ test("a guardrail link bound through a path that the engine empties (a middle li
   await assert.rejects(verifyHead(opts({ sha: fine, writablePaths: ["w"] })), VerifyInfraError, "positive control: the same chain outside those paths passes the export and reaches docker (the fake one fails)");
 });
 
+test("B3/GL18: what the engine did on its own authority stands first in the reason and is in `notes`, also when the run fails at export; the free text is what gets cut at 300", async () => {
+  const names = Array.from({ length: 25 }, (_, i) => `.claude/out${String(i).padStart(2, "0")}.md`);
+  const sha = await fx.commit({ ...Object.fromEntries(names.map((n) => [n, ["120000", "/opt/shared/x"] as [string, string]])), "w/cfg": ["120000", "../real"], ".eslintrc.json": ["120000", "w/cfg/.eslintrc.json"], "real/.eslintrc.json": "{}\n" });
+  const r = await verifyHead(opts({ sha, writablePaths: ["w"] }));
+  assert.equal(r.stage, "export");
+  assert.equal(r.notes?.length, 21, "20 lines and one that counts the rest");
+  assert.equal(r.notes?.[20], "and 5 more");
+  assert.match(r.notes![0]!, /^graded as absent: "\.claude\/out00\.md" -> "\/opt\/shared\/x"$/);
+  assert.ok(r.reason.startsWith(`${r.notes![0]}; ${r.notes![1]} and 23 more | `), r.reason);
+  assert.ok(r.reason.slice(0, 300).includes("and 23 more"), "the first 300 characters (what the run record keeps) hold the whole note section");
+  assert.match(r.reason.slice(0, 300), /\| the guardrail symlink|\| /);
+  assert.match(r.briefResult!.tiers[0]!.summary!, /^graded as absent: .* and 23 more \| /);
+});
+
 test("a symlink target that is not UTF-8 or is over 4096 bytes is a failed verdict at export (policy), never an infrastructure error", async () => {
   for (const bytes of [Buffer.from([0x66, 0xff]), Buffer.alloc(4097, "a")]) {
     const r = await verifyHead(opts({ sha: fx.commitLinks({ "zz-link": bytes }) }));
