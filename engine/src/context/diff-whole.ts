@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseDiff } from "./diff-lines.ts";
+import { MAX_DIFF_BYTES, parseDiff } from "./diff-lines.ts";
 import type { DiffSection } from "./diff-lines.ts";
 
 /**
@@ -19,10 +19,31 @@ import type { DiffSection } from "./diff-lines.ts";
  * blob changed (the old and new ids from `--raw` against the `index` line, so a section without an index line must have
  * the same blob on both sides), the added and removed counts, and binary (`-`).
  *
- * What stays unseen: a diff cut after the last `\ No newline at end of file` marker of the whole diff. Nothing in the two
- * summaries says whether a file ends with a newline, so only that one line can be lost undetected.
+ * Limits, applied before anything is read: the diff is at most `MAX_DIFF_BYTES` (8 MiB), and `--numstat` and `--raw` at most
+ * `MAX_SUMMARY_BYTES` (16 MiB) each: a diff of 8 MiB lists at most about 100 000 files, and `--raw` prints about 120 bytes and
+ * the path once or twice per file. Over a limit the answer is a problem that names it, never a partial check. A single
+ * `diff --git` or `Binary files` line is limited too (`MAX_NAMES_LINE`, in `diff-paths.ts`).
+ *
+ * WHAT THIS DOES NOT PROVE (`NOT_PROVED`, pinned by a test that changes each item on a real diff and finds no problem). The
+ * ids are compared with `--raw`, but nothing here reads the blobs, so the content is never checked against them:
+ *   1. the text of a hunk line when the counts stay the same (context, `+` and `-` lines alike);
+ *   2. the start line numbers of a hunk header and the text after the closing @@;
+ *   3. a `\ No newline at end of file` marker: its presence and its place (also in the middle of a hunk, and the last line of the diff);
+ *   4. the order of the hunks of one file.
+ * A caller that needs these gives `--raw`'s blob ids to a check of the content (`git cat-file`, `git apply --check`), not to this.
  */
 export type GitSummaries = { numstat: Buffer; raw: Buffer };
+
+/** The largest `--numstat -z` or `--raw -z` output read. */
+export const MAX_SUMMARY_BYTES = 16 * 1024 * 1024;
+
+/** What `wholeDiffProblems` does not prove; each item is changed on a real diff by a test, and the head comment above lists the same. */
+export const NOT_PROVED: readonly string[] = [
+  "the text of a hunk line when the counts stay the same",
+  "the start line numbers of a hunk header and the text after the closing @@",
+  "a `\\ No newline at end of file` marker: its presence and its place",
+  "the order of the hunks of one file",
+];
 
 type Raw = { oldMode: string; newMode: string; oldId: string; newId: string; status: string; score: number | null; paths: string[] };
 type Row = { added: string; removed: string; paths: string[] };
@@ -91,6 +112,32 @@ function combine(secs: readonly DiffSection[]): { added: number; removed: number
   };
 }
 
+/** Every mode on a header line against `--raw`: the first old mode and the last new mode (a type change is a deleted and a new section, whose other sides are fixed at 000000), and the mode of an index line, which git prints only for a mode that did not change. */
+function modeProblems(r: Raw, secs: readonly DiffSection[]): string[] {
+  const first = secs[0]!.facts;
+  const last = secs[secs.length - 1]!.facts;
+  const out: string[] = [];
+  const known = first.oldMode !== null && last.newMode !== null;
+  if (known ? first.oldMode !== r.oldMode || last.newMode !== r.newMode : r.oldMode !== r.newMode) out.push(`modes ${first.oldMode}..${last.newMode} in the diff, ${r.oldMode}..${r.newMode} in --raw`);
+  for (const { facts: f } of secs) {
+    if (f.indexMode !== null && (f.oldMode !== f.indexMode || f.newMode !== f.indexMode)) out.push(`the index line mode ${f.indexMode} of ${JSON.stringify(r.paths)} is not the mode on both sides (${f.oldMode}..${f.newMode})`);
+  }
+  return out;
+}
+
+/** Every id of every index line against `--raw`: an id is a prefix of the raw one, or all zeros for the side that does not exist (a type change has both). */
+function idProblems(r: Raw, secs: readonly DiffSection[]): string[] {
+  const zero = "0".repeat(r.oldId.length);
+  const out: string[] = [];
+  secs.forEach((sec, j) => {
+    const f = sec.facts;
+    if (f.oldId === null || f.newId === null) return;
+    const [want0, want1] = r.status === "T" ? (j === 0 ? [r.oldId, zero] : [zero, r.newId]) : [r.oldId, r.newId];
+    if (!want0.startsWith(f.oldId) || !want1.startsWith(f.newId)) out.push(`the index line ${f.oldId}..${f.newId} of ${JSON.stringify(r.paths)} does not match the blob ids of --raw`);
+  });
+  return out;
+}
+
 function entryProblems(r: Raw, row: Row, secs: readonly DiffSection[]): string[] {
   const p: string[] = [];
   const want = r.status === "T" ? 2 : 1;
@@ -104,13 +151,12 @@ function entryProblems(r: Raw, row: Row, secs: readonly DiffSection[]): string[]
   const names = r.status === "A" ? [last.newName] : r.status === "D" ? [first.oldName] : r.status === "R" || r.status === "C" ? [first.oldName, first.newName] : [first.oldName];
   if (names.join("\0") !== r.paths.join("\0")) p.push(`paths ${JSON.stringify(names)} in the diff, ${JSON.stringify(r.paths)} in --raw`);
   if (row.paths.join("\0") !== r.paths.join("\0")) p.push(`paths ${JSON.stringify(row.paths)} in --numstat, ${JSON.stringify(r.paths)} in --raw`);
-  const known = first.oldMode !== null && last.newMode !== null;
-  if (known ? first.oldMode !== r.oldMode || last.newMode !== r.newMode : r.oldMode !== r.newMode) p.push(`modes ${first.oldMode}..${last.newMode} in the diff, ${r.oldMode}..${r.newMode} in --raw`);
+  p.push(...modeProblems(r, secs));
   p.push(...bodyProblems(r, secs));
   const c = combine(secs);
   const blobChanged = r.oldId !== r.newId;
   if (blobChanged !== c.contentChanged) p.push(`the blob ${blobChanged ? "changed" : "is the same"} in --raw and the diff has ${c.contentChanged ? "an" : "no"} index line`);
-  else if (c.contentChanged && !(first.oldId !== null && last.newId !== null && r.oldId.startsWith(first.oldId) && r.newId.startsWith(last.newId))) p.push("the index line does not match the blob ids of --raw");
+  else p.push(...idProblems(r, secs));
   if (row.added === "-" || row.removed === "-") {
     if (row.added !== row.removed) p.push("--numstat: only one of the two counts is `-`");
     else if (!c.binary && c.contentChanged) p.push("--numstat says binary, the diff has no Binary files line");
@@ -121,6 +167,9 @@ function entryProblems(r: Raw, row: Row, secs: readonly DiffSection[]): string[]
 }
 
 export function wholeDiffProblems(diff: string, git: GitSummaries): string[] {
+  if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) return [`the diff is over ${MAX_DIFF_BYTES} bytes`];
+  if (git.numstat.length > MAX_SUMMARY_BYTES) return [`--numstat -z output is over ${MAX_SUMMARY_BYTES} bytes`];
+  if (git.raw.length > MAX_SUMMARY_BYTES) return [`--raw -z output is over ${MAX_SUMMARY_BYTES} bytes`];
   const parsed = parseDiff(diff);
   if (parsed.sections === undefined) return [`the diff is not plain git diff text: ${parsed.problem}`];
   const problems: string[] = [];
