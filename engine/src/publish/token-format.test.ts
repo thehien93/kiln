@@ -1,0 +1,79 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { makeRedactor } from "../git/env.ts";
+import { gitAuthEnv, makeTokenRedactor } from "./auth-env.ts";
+import { PublishError } from "./errors.ts";
+import { fakeAppToken } from "./fixtures/app-token.ts";
+import { createTokenProvider } from "./token.ts";
+
+const LIMIT = 4096;
+const URL_ = "https://github.com/acme/widgets.git";
+const pem = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+
+function providerOf(token: string) {
+  const now = new Date("2026-12-20T00:00:00Z");
+  const body = { token, expires_at: "2026-12-20T01:00:00Z", permissions: { contents: "write", metadata: "read" }, repository_selection: "selected", repositories: [{ full_name: "acme/widgets" }] };
+  return createTokenProvider({ appId: "1234567", privateKey: pem, installationId: "678", repository: "acme/widgets", clock: () => now, fetch: async () => new Response(JSON.stringify(body), { status: 201 }) });
+}
+
+describe("GitHub App token format of October 2026 (#110)", () => {
+  test("the provider and gitAuthEnv take about 520 characters, and every length up to the limit", async () => {
+    for (const n of [512, 513, 520, 1200, LIMIT - 1, LIMIT]) {
+      const token = fakeAppToken(n);
+      assert.equal(token.length, n);
+      assert.equal((await providerOf(token).getToken()).token, token, `${n} characters`);
+      const value = gitAuthEnv(URL_, token)["GIT_CONFIG_VALUE_0"] ?? "";
+      assert.equal(Buffer.from(value.replace("Authorization: Basic ", ""), "base64").toString(), `x-access-token:${token}`);
+    }
+  });
+
+  test("one character above the limit is refused in both places, and the error does not carry the token", async () => {
+    const token = fakeAppToken(LIMIT + 1);
+    const clean = (e: unknown): boolean => e instanceof PublishError && !`${e.message}${e.stack}${JSON.stringify(e)}`.includes(token.slice(0, 40));
+    await assert.rejects(providerOf(token).getToken(), (e: unknown) => clean(e) && (e as PublishError).code === "TOKEN_MALFORMED");
+    assert.throws(() => gitAuthEnv(URL_, token), (e: unknown) => clean(e) && (e as PublishError).code === "INVALID_ARGUMENT");
+  });
+
+  test("both redactors mask the long token: bare, percent-encoded, in the header and as base64", () => {
+    const token = fakeAppToken();
+    const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+    const forms = [token, encodeURIComponent(token), basic, `Authorization: Basic ${basic}`, Buffer.from(token).toString("base64")];
+    for (const redact of [makeTokenRedactor(token), makeRedactor(gitAuthEnv(URL_, token))]) {
+      for (const f of forms) {
+        const out = redact(`fatal: remote said [${f}] bye`);
+        for (let i = 0; i + 24 <= f.length; i += 24) assert.equal(out.includes(f.slice(i, i + 24)), false, `part ${i} of a form is left`);
+        assert.ok(out.includes("***"));
+      }
+    }
+  });
+
+  test("a message that git cut inside the token, at any place, shows at most 7 characters of any form of it", () => {
+    for (const token of [fakeAppToken(), `KILNFAKETOKEN_${"aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG"}`]) {
+      const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+      for (const redact of [makeTokenRedactor(token), makeRedactor(gitAuthEnv(URL_, token))]) {
+        for (const form of [token, encodeURIComponent(token), basic, Buffer.from(token).toString("base64")]) {
+          for (let n = 8; n < form.length; n++) {
+            for (const end of ["", "\nfatal: the end", "\r\n"]) {
+              const out = redact(`remote: nope ${form.slice(0, n)}${end}`);
+              assert.ok(out.startsWith("remote: nope ***") && out.endsWith(end), `cut after ${n} characters: the rest of the message stays`);
+              const left = out.slice("remote: nope ***".length, out.length - end.length);
+              assert.ok(left.length < 8, `cut after ${n} characters leaves ${left.length}`);
+            }
+          }
+        }
+        const twice = redact(`starts with ${token.slice(0, 8)} and was ${token.slice(0, 30)}`);
+        assert.equal(twice, `starts with ${token.slice(0, 8)} and was ***`, "an earlier harmless start does not hide the cut one");
+        assert.equal(redact("fatal: repository not found\nhint: try again"), "fatal: repository not found\nhint: try again");
+      }
+    }
+  });
+
+  test("masking a cut token does not slow down on a hostile message", () => {
+    const token = fakeAppToken(LIMIT);
+    const redact = makeTokenRedactor(token);
+    const started = process.cpuUsage().user;
+    for (const unit of [token.slice(0, 8), `${token.slice(0, 8)}\n`, token.slice(0, 2000)]) redact(unit.repeat(Math.ceil(65_536 / unit.length)));
+    assert.ok(process.cpuUsage().user - started < 5_000_000, "more than 5 s of CPU for 3 messages of 64 KiB");
+  });
+});

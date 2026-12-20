@@ -80,3 +80,21 @@ test("scanTree walks without git, skips the root .git, skip paths and symlinks, 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("GitHub tokens of both formats are found once, under the rule and fingerprint they had before (#110)", () => {
+  const body = "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zCAb3dE5gH";
+  for (const kind of ["p", "o", "u", "s", "r"]) {
+    const old = `${"gh"}${kind}_${body}`;
+    for (const text of [old, `x=${old}-tail`, `${old}.next`, `a_${old}_b`]) {
+      const found = scanText(text, { path: "a.txt" });
+      assert.deepEqual(found.map((f) => [f.rule, f.fingerprint]), [["github-token", fingerprint(old)]], text.slice(0, 12));
+    }
+  }
+  const token = secrets["github-app-token"] as string;
+  for (const text of [token, `TOKEN=${token}`, `{"token":"${token}"}`, `https://x-access-token:${token}@github.com/a/b`, `export_${token}`, `a\n${token}\nb`]) {
+    assert.ok(scanText(text, { path: "a.txt" }).some((f) => f.rule === "github-app-token"), text.slice(0, 20));
+  }
+  assert.equal(scanText(token.slice(0, 80)).length, 1, "a token that was cut is still a finding");
+  assert.equal(redactPath(`a/${token}/b`), "a/[redacted:github-app-token]/b");
+  assert.deepEqual(scanText(`${"gh"}s_APPID_JWT ${"gh"}s_${"x".repeat(60)} ${"gh"}s_${"x_".repeat(30)} my_ghs_count`), [], "the format name and placeholders are no finding");
+});

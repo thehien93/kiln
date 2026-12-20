@@ -86,6 +86,27 @@ function secretsIn(value: string): string[] {
   return out;
 }
 
+/** The shortest start of a secret that is masked when a line stops inside the secret. */
+const MIN_CUT_LENGTH = 8;
+
+/**
+ * Masks the start of a secret at the end of a line. Git cuts its own messages at 4096 characters, so an echoed secret can
+ * reach us without its end, and a search for the whole value does not find it.
+ */
+export function maskCutSecrets(text: string, forms: readonly string[]): string {
+  const long = forms.filter((f) => f.length >= MIN_CUT_LENGTH);
+  return text.replace(/[^\r\n]+/g, (line) => {
+    let cut = line.length;
+    for (const form of long) {
+      const start = form.slice(0, MIN_CUT_LENGTH);
+      for (let i = line.indexOf(start, Math.max(0, line.length - form.length)); i >= 0 && i < cut; i = line.indexOf(start, i + 1)) {
+        if (form.startsWith(line.slice(i))) cut = i;
+      }
+    }
+    return cut === line.length ? line : `${line.slice(0, cut)}***`;
+  });
+}
+
 /** Replaces each per-call env value, and its base64 and percent-encoded forms, with `***`. A header value also hides its bare token. */
 export function makeRedactor(extra: Env): (s: string) => string {
   const forms = new Set<string>();
@@ -102,6 +123,6 @@ export function makeRedactor(extra: Env): (s: string) => string {
   return (text) => {
     let out = text.replace(/(\w+:\/\/)[^/@\s]*@/g, "$1***@").replace(/\b(Basic|Bearer) [A-Za-z0-9+/=_-]+/gi, "$1 ***");
     for (const f of ordered) out = out.split(f).join("***");
-    return out;
+    return maskCutSecrets(out, ordered);
   };
 }

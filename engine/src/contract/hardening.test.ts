@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fakeAppToken } from "../publish/fixtures/app-token.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
@@ -334,6 +335,16 @@ test("secret_ref: ordinary variable names pass, real-shaped tokens are rejected"
   for (const f of fakes) {
     const err = expect(() => loadProject(withRef(f)), "secret_ref_invalid", "/tracker/secret_ref");
     assert.ok(!JSON.stringify(err.issues).includes(f) && !err.message.includes(f), "secret echoed");
+  }
+});
+
+test("secret_ref: a GitHub App token of the format of October 2026 is refused and not echoed, whole or cut (#110)", () => {
+  const withRef = (v: string) => projectYaml.replace("secret_ref: env:GH_TOKEN_KILN", `secret_ref: "env:${v}"`);
+  const token = fakeAppToken();
+  for (const [value, code] of [[token, "schema_invalid"], [token.slice(0, 60), "secret_ref_invalid"]] as const) {
+    const cut = value.replaceAll("-", "_");
+    const err = expect(() => loadProject(withRef(code === "schema_invalid" ? value : cut)), code, "/tracker/secret_ref");
+    assert.ok(!JSON.stringify(err.issues).includes(value.slice(0, 30)) && !err.message.includes(value.slice(0, 30)), "secret echoed");
   }
 });
 
