@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { createClaudeRunner } from "../adapters/agent/index.ts";
+import { AGENT_EVENT } from "../checkpoint/index.ts";
 import { readAllHandoffs } from "../dossier/index.ts";
 import { runGit } from "../git/index.ts";
 import { initBare } from "../git/test-helpers.ts";
@@ -107,6 +108,8 @@ test("SIGKILL of the real engine process in the middle of a run: running again c
   const rt = await openRuntime({ ...options(), env: { ANTHROPIC_API_KEY: KEY } });
   try {
     rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: "/work/tools/agent.mjs" });
+    // As if the recorder had missed it: the recovery of the real runtime must mask the key that it puts in the crash handoff.
+    rt.deps.store.appendEvent({ taskId: "krun#1", runId: rt.deps.store.listOpenRuns()[0]!.id, type: AGENT_EVENT, payload: `leak ${KEY}` });
     const end = await runTask(rt.deps);
     assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
     const runs = rt.deps.store.listRuns("krun#1");
@@ -120,6 +123,8 @@ test("SIGKILL of the real engine process in the middle of a run: running again c
     assert.equal((await runGit(["show", `${wip}:src/step1.txt`], { gitDir: remote })).stdout.toString(), "step 1\n", "run 1's work was committed by recovery");
     const crash = readAllHandoffs(rt.deps.dossier).find((h) => h.handoff.run_id === "r-0001")!.handoff;
     assert.equal(crash.status, "partial");
+    assert.match(crash.notes.join("\n"), /leak \[redacted\]/);
+    assert.ok(!JSON.stringify(crash).includes("CANARY"), "the model key is not in the crash handoff");
     assert.equal((await runGit(["rev-parse", ref], { gitDir: remote })).stdout.toString(), (await runGit(["rev-parse", ref], { gitDir: rt.deps.git.engineGit })).stdout.toString());
   } finally {
     rt.close();

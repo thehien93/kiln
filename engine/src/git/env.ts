@@ -93,18 +93,18 @@ const MIN_PART_LENGTH = 16;
 /** Per-call env that holds no secret: the whole value is masked, parts of a name, a date or a path are not. */
 const PLAIN_ENV_RE = /^GIT_(AUTHOR|COMMITTER)_|^GIT_(ASKPASS|SSH_COMMAND|CONFIG_COUNT)$|^GIT_CONFIG_KEY_/;
 
-function maskParts(text: string, parts: ReadonlySet<string>): string {
+function maskParts(text: string, parts: ReadonlySet<string>, mark: string): string {
   let out = "";
   let done = 0;
   for (let i = 0; i + MIN_PART_LENGTH <= text.length; i++) {
     if (!parts.has(text.slice(i, i + MIN_PART_LENGTH))) continue;
-    if (i > done || out === "") out += `${text.slice(done, i)}***`;
+    if (i > done || out === "") out += `${text.slice(done, i)}${mark}`;
     done = i + MIN_PART_LENGTH;
   }
   return out + text.slice(done);
 }
 
-function maskLineEnd(line: string, forms: readonly string[]): string {
+function maskLineEnd(line: string, forms: readonly string[], mark: string): string {
   let cut = line.length;
   for (const form of forms) {
     const start = form.slice(0, MIN_CUT_LENGTH);
@@ -112,14 +112,14 @@ function maskLineEnd(line: string, forms: readonly string[]): string {
       if (form.startsWith(line.slice(i))) cut = i;
     }
   }
-  return cut === line.length ? line : `${line.slice(0, cut)}***`;
+  return cut === line.length ? line : `${line.slice(0, cut)}${mark}`;
 }
 
 /**
  * Masks what is left of a secret that was cut or split before it reached us: git cuts its own messages at 4096 characters and
  * puts `remote: ` before each line, and a search for the whole value finds neither. `forms` are the spellings of the secrets.
  */
-export function makePartMasker(forms: readonly string[]): (text: string) => string {
+export function makePartMasker(forms: readonly string[], mark = "***"): (text: string) => string {
   const long = forms.filter((f) => f.length >= MIN_CUT_LENGTH);
   let parts: Set<string> | undefined;
   return (text) => {
@@ -128,7 +128,7 @@ export function makePartMasker(forms: readonly string[]): (text: string) => stri
       parts = new Set();
       for (const f of long) for (let i = 0; i + MIN_PART_LENGTH <= f.length; i++) parts.add(f.slice(i, i + MIN_PART_LENGTH));
     }
-    return maskParts(text, parts).replace(/[^\r\n]+/g, (line) => maskLineEnd(line, long));
+    return maskParts(text, parts, mark).replace(/[^\r\n]+/g, (line) => maskLineEnd(line, long, mark));
   };
 }
 

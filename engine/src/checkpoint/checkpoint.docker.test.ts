@@ -95,7 +95,7 @@ const req = (s: Scn) => ({
   push: { remoteUrl: remote, base, scanner: CLEAN },
 });
 const recoverCtx = (destroyed: string[], real = false): RecoverContext => ({
-  project, store, clock: () => NOW, tmpDir: join(t.dir, "private"), home, slotLabels: t.labels,
+  project, store, clock: () => NOW, tmpDir: join(t.dir, "private"), home, slotLabels: t.labels, redact: (s) => s,
   pushFor: () => ({ remoteUrl: remote, base, scanner: CLEAN }),
   ...(real ? {} : { slots: { list: listSlots, destroy: async (p: string, s: string) => { destroyed.push(`${p}.${s}`); } } }),
 });
