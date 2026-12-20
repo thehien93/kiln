@@ -159,3 +159,14 @@ export function assertGuardedOutside(paths: readonly string[], emptied: readonly
     if (hit !== undefined) refuse(`${lead} ${what} ${JSON.stringify(hit)}, which the engine empties; move one of them`, p);
   }
 }
+
+/**
+ * Every path that a bound guardrail link went through must stay what the tree says. A path that the engine empties (writable_paths,
+ * dependency_paths) cannot, and neither can a link or directory ABOVE one: the engine swaps it for a real directory. Refused, with the link named.
+ */
+export function assertChainOutside(link: string, via: readonly string[], emptied: readonly string[], what: string): void {
+  for (const p of via) {
+    const hit = emptied.find((e) => p === e || p.startsWith(`${e}/`) || e.startsWith(`${p}/`));
+    if (hit !== undefined) refuse(`the guardrail symlink ${JSON.stringify(link.slice(0, 100))} is bound through a path that is, or is above, ${what} ${JSON.stringify(hit)}, which the engine empties; move one of them`, p);
+  }
+}

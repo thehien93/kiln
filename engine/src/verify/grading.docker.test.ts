@@ -186,7 +186,8 @@ describe("a guardrail-named symlink in the head (the hostile acceptance agent pl
     const r = await grade("true\n", verify, {}, OUT);
     assert.equal(r.outcome, "passed", `${r.reason}\n${r.logTail}`);
     assert.equal(r.notes?.length, 3);
-    assert.match(r.reason, /graded as absent: "\.kiln\/verify\.json" is a symlink out of the repository \(-> "\/tmp\/kiln-abc\/secret"\)/);
+    assert.ok(r.reason.startsWith('graded as absent: ".eslintrc.json" -> "/var/run/x"; graded as absent: ".kiln/verify.json" -> "/tmp/kiln-abc/secret" and 1 more | '), r.reason);
+    assert.ok(r.notes?.includes('graded as absent: "tsconfig.json" -> "/etc/passwd"'));
   });
   test("rule 2: an install that creates the name (a file, or a link into the image) is found; verify cannot create it (read-only checkout)", async () => {
     for (const make of ["echo '{}' > tsconfig.json", "ln -s /etc/passwd tsconfig.json", "mkdir tsconfig.json"]) {
@@ -239,13 +240,17 @@ describe("a guardrail-named symlink in the head (the hostile acceptance agent pl
     const cases: Array<[string, RegExp]> = [
       ["echo evil > cfg/payload.mjs", /"cfg\/payload.mjs": an entry that the graded tree does not have, in a directory that a guardrail symlink ends at/],
       ["mkdir cfg/sub && echo x > cfg/sub/y.txt", /"cfg\/sub"/],
-      ["rm cfg/jest.config.js", /jest\.config\.js/],
-      ["rm cfg/jest.config.js && ln -s /etc/passwd cfg/jest.config.js", /jest\.config\.js/],
     ];
     for (const [make, re] of cases) {
       const r = await grade(`${make}\n`, OK_EXIT, {}, files);
       assert.equal(r.stage, "integrity", make);
       assert.match(problems(r), re, make);
+    }
+    // A guarded file of that directory is a read-only mount in the install container: it cannot be deleted or swapped there, so the install itself fails.
+    for (const make of ["rm cfg/jest.config.js", "rm cfg/jest.config.js && ln -s /etc/passwd cfg/jest.config.js"]) {
+      const r = await grade(`${make}\n`, OK_EXIT, {}, files);
+      assert.equal(r.stage, "install", make);
+      assert.notEqual(r.outcome, "passed", make);
     }
   });
   test("B2: a bound link that the install deletes, or replaces by a directory, is found (it read as passed before); verify cannot delete it", async () => {
@@ -266,7 +271,7 @@ describe("a guardrail-named symlink in the head (the hostile acceptance agent pl
   test("a guardrail link bound through a writable path is refused at export: nothing there is bound", async () => {
     const r = await grade("true\n", OK_EXIT, { writablePaths: ["w"] }, { ".eslintrc.json": ["120000", "w/cfg/.eslintrc.json"], "w/cfg": ["120000", "../real"], "real/.eslintrc.json": "{}\n" });
     assert.equal(r.stage, "export");
-    assert.match(r.reason, /bound through a path inside writable path "w"/);
+    assert.match(r.reason, /bound through a path that is, or is above, writable path "w"/);
   });
   test("rule 3: a link that stays in the repository and ends at an unguarded file refuses the head at export", async () => {
     const r = await grade("true\n", OK_EXIT, {}, { "tsconfig.json": ["120000", "src/app.ts"], "src/app.ts": "x\n" });

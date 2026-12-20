@@ -9,7 +9,7 @@ import { readEvidence } from "./evidence.ts";
 import { ExportRejectedError, VerifyError, VerifyInfraError, VerifyInputError } from "./errors.ts";
 import { exportTree, exportTreeObject } from "./export.ts";
 import type { ExportOptions } from "./export.ts";
-import { assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
+import { assertChainOutside, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
 import type { GraderFiles } from "./grader-files.ts";
 import { ensureVerifyImage } from "./image.ts";
 import { assertDependencyOutsideWritable, assertVerifyId, commandArgv, normalizeWritablePaths } from "./input.ts";
@@ -234,8 +234,8 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
     assertGuardedOutside(named, p.writable, "writable path");
     assertGuardedOutside(named, p.dependency, "dependency path");
     for (const [link, via] of files.chains) {
-      assertGuardedOutside(via, p.writable, "writable path", `the guardrail symlink ${JSON.stringify(link.slice(0, 100))} is bound through a path inside`);
-      assertGuardedOutside(via, p.dependency, "dependency path", `the guardrail symlink ${JSON.stringify(link.slice(0, 100))} is bound through a path inside`);
+      assertChainOutside(link, via, p.writable, "writable path");
+      assertChainOutside(link, via, p.dependency, "dependency path");
     }
   } catch (e) {
     const err = toVerifyError("export", p.id, e);

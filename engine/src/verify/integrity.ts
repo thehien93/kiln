@@ -171,6 +171,8 @@ export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
   return problems;
 }
 
+/** A link above a dependency or writable path: the engine itself swaps it for a real directory (prepare), so it is not there as a link and that is expected. */
+const parentOf = (plan: IntegrityPlan, path: string): boolean => [...plan.writablePaths, ...plan.dependencyPaths].some((w) => w.startsWith(`${path}/`));
 const guardedOrFalse = (plan: IntegrityPlan, path: string): boolean => {
   try {
     return isGuarded(plan.globs, path);
@@ -185,7 +187,7 @@ function missingLinks(plan: IntegrityPlan, listed: Listed): string[] {
   for (const { path, type } of listed.entries) if (path !== undefined) types.set(path, type);
   const out: string[] = [];
   for (const path of plan.linkTargets.keys()) {
-    if (inside(plan.writablePaths, path) || inside(plan.dependencyPaths, path)) continue;
+    if (inside(plan.writablePaths, path) || inside(plan.dependencyPaths, path) || parentOf(plan, path)) continue;
     const type = types.get(path);
     if (type === undefined) out.push(`${show(path)}: a symlink of the graded tree that is missing`);
     // A guarded name that is now a file, link or special file, or any special file, is a problem of the main loop already: no second line for it.

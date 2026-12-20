@@ -11,7 +11,7 @@ import { DbError, InvalidSpecError, SlotCreateError } from "../workspace/index.t
 import { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
 import { exportTreeObject } from "./export.ts";
 import { MAX_LINKS, MAX_LINK_TARGET_BYTES } from "./link-targets.ts";
-import { MAX_GUARDED_FILES, UNMOUNTABLE, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
+import { MAX_GUARDED_FILES, UNMOUNTABLE, assertChainOutside, assertGuardedOutside, planGraderFiles } from "./grader-files.ts";
 import { toVerifyError } from "./report.ts";
 import { buildFixture } from "./test-fixture.ts";
 import type { Fixture } from "./test-fixture.ts";
@@ -128,6 +128,13 @@ describe("planGraderFiles on real git trees (L49)", () => {
     assert.throws(() => assertGuardedOutside(["node_modules/x/package.json"], ["node_modules"], "dependency path"), (err: unknown) => err instanceof ExportRejectedError && /inside dependency path "node_modules"/.test(err.message));
     assert.throws(() => assertGuardedOutside(["out"], ["out"], "writable path"), ExportRejectedError);
     assert.doesNotThrow(() => assertGuardedOutside(["node_modules2/package.json", "package.json"], ["node_modules"], "dependency path"));
+  });
+  test("assertChainOutside refuses a chain that goes through an emptied path, through a path inside it, or through a path ABOVE it; a sibling with the same prefix is fine", () => {
+    for (const via of [["w"], ["w/cfg/x"], ["a"]]) {
+      assert.throws(() => assertChainOutside("l", via, via[0] === "a" ? ["a/b/c"] : ["w"], "writable path"), (err: unknown) => err instanceof ExportRejectedError && /bound through a path that is, or is above, writable path/.test(err.message), via.join());
+    }
+    assert.doesNotThrow(() => assertChainOutside("l", ["w2", "w2/x", "ab", "a/bc"], ["w", "a/b"], "writable path"));
+    assert.doesNotThrow(() => assertChainOutside("l", [], ["w"], "writable path"));
   });
   test("a path with a backslash is refused, never read as unguarded", async () => {
     const sha = await fx.commit({ "a\\b.txt": "x\n" });

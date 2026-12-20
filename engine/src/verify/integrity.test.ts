@@ -106,6 +106,12 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     assert.match(judgeListing(listed([e("cfg/x.json"), e("tsconfig.base.json", "d"), e("src/plain", "l")], [], links), chain).join("\n"), /"tsconfig.base.json": a symlink of the graded tree that is now a directory/);
     assert.match(judgeListing(listed([e("cfg/x.json"), e("tsconfig.base.json", "l"), e("src/plain", "f")], [], links), chain).join("\n"), /"src\/plain": a symlink of the graded tree that is now a file/);
   });
+  test("a link above a dependency or writable path may be a real directory in the checkout (the engine swaps it itself); a sibling that shares the prefix may not", () => {
+    const p = plan({ linkTargets: new Map([["ws/inner", b64("../src")], ["ws2", b64("x")]]), dependencyPaths: ["ws/inner/node_modules"], writablePaths: ["out/deep"] });
+    assert.deepEqual(judgeListing(listed([e("ws", "d"), e("ws/inner", "d"), e("ws2", "l")], [], new Map([["ws2", b64("x")]])), p), []);
+    const q = plan({ linkTargets: new Map([["wsx", b64("x")]]), dependencyPaths: ["ws"], writablePaths: [] });
+    assert.match(judgeListing(listed([e("wsx", "d")]), q).join("\n"), /"wsx": a symlink of the graded tree that is now a directory/);
+  });
   test("a real parent directory of a guarded file replaced by a link is a problem (a link the graded tree does not have), and so is a link kept where the graded tree has a directory", () => {
     const chain = plan({ expected: new Set(["real/.eslintrc.json"]), guardedLinks: new Map(), linkTargets: new Map() });
     const p = judgeListing(listed([e("real", "l"), e("real/.eslintrc.json")], [], new Map([["real", b64("/tmp/x")]])), chain);
