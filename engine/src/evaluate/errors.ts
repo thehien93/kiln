@@ -40,6 +40,9 @@ export const EVALUATE_CODES = {
   verdict_invalid: "infra",
   diff_failed: "infra",
   diff_refused: "policy",
+  // required_over_budget of the brief: the task, contract or an instruction-file diff does not fit. A retry builds the same brief, so it is BLOCKED, never an infra retry.
+  brief_over_budget: "policy",
+  file_list_refused: "infra",
   docker_failed: "infra",
   checkout_failed: "infra",
   cleanup_failed: "infra",

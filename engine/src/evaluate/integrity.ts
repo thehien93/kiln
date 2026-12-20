@@ -16,14 +16,15 @@ export const MAX_WALK_RECORDS = 200_000;
 const DIR_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 
 /** `git ls-tree -r -z --full-tree`: `<mode> <type> <sha>\t<path>\0`. Gitlinks (160000) hold no files. */
-export function parseLsTree(buf: Buffer): Want[] {
+export function parseLsTree(buf: Buffer, linksAsFiles = false): Want[] {
   const out: Want[] = [];
   for (const rec of buf.toString("latin1").split("\0")) {
     if (rec === "") continue;
     const m = /^(100644|100755|120000|160000) (blob|commit) ([0-9a-f]{40})\t([\s\S]+)$/.exec(rec);
     if (m === null) throw new Error(`ls-tree record not understood: ${JSON.stringify(rec.slice(0, 80))}`);
     if (m[1] === "160000") continue;
-    out.push({ path: m[4]!, kind: m[1] === "120000" ? "l" : "f", exec: m[1] === "100755", blob: m[3]! });
+    // With linksAsFiles (container.ts defangLinks) a link is expected as a regular file with the same blob id, never as a link.
+    out.push({ path: m[4]!, kind: m[1] === "120000" && !linksAsFiles ? "l" : "f", exec: m[1] === "100755", blob: m[3]! });
   }
   return out;
 }
@@ -55,9 +56,9 @@ export function outputPrefixes(dirs: readonly string[]): string[] {
   });
 }
 
-export function treeViolations(lsTree: Buffer, walk: Buffer, allowedDirs: readonly string[]): Violation[] {
+export function treeViolations(lsTree: Buffer, walk: Buffer, allowedDirs: readonly string[], linksAsFiles = false): Violation[] {
   const prefixes = outputPrefixes(allowedDirs);
-  const want = new Map(parseLsTree(lsTree).map((w) => [w.path, w]));
+  const want = new Map(parseLsTree(lsTree, linksAsFiles).map((w) => [w.path, w]));
   const have = new Map<string, Have>();
   for (const h of parseWalk(walk)) have.set(h.path, h);
   const out: Violation[] = [];

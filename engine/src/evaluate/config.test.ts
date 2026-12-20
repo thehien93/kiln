@@ -20,7 +20,7 @@ test("every tool the kit names has a decision and a reason; the denied ones are 
   }
   const denied = Object.entries(kit.tools.tools).filter(([, r]) => !r.allow).map(([n]) => n).sort();
   assert.deepEqual(denied, ["browser_close", "browser_drop", "browser_emulate_media", "browser_evaluate", "browser_file_upload", "browser_run_code_unsafe"]);
-  assert.deepEqual(kit.tools.builtin, ["Read", "Glob", "Grep"]);
+  assert.deepEqual(kit.tools.builtin, ["Read"], "Glob and Grep are not tools of CLI 2.1.335: a name that is not a tool is not listed");
 });
 
 test("settings: an allowlist of read tools and the MCP tools, with Bash, Edit, Write and the net denied by name as well", () => {
@@ -33,6 +33,8 @@ test("settings: an allowlist of read tools and the MCP tools, with Bash, Edit, W
   assert.ok(s.permissions.allow.includes("mcp__playwright__browser_navigate"));
   assert.ok(!s.permissions.allow.includes("mcp__playwright__browser_evaluate") && s.permissions.deny.includes("mcp__playwright__browser_evaluate"));
   assert.ok(s.permissions.deny.includes("Read(//work/.git/**)"));
+  assert.ok(s.permissions.allow.includes("Read(//kiln-files/**)"), "the file list outside the checkout");
+  assert.ok(!JSON.stringify(s).includes("Glob") && !JSON.stringify(s).includes("Grep"));
   const lists = toolLists(kit);
   assert.equal(lists.mcpAllow.length, Object.values(kit.tools.tools).filter((r) => r.allow).length);
 });
@@ -42,7 +44,7 @@ test("argv: the flags that keep the PR's files from loading, the verdict schema,
   for (const f of ["-p", "--bare", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]) assert.ok(argv.includes(f), f);
   assert.equal(argv[argv.indexOf("--setting-sources") + 1], "user");
   assert.equal(argv[argv.indexOf("--permission-mode") + 1], "dontAsk");
-  assert.equal(argv[argv.indexOf("--tools") + 1], "Read,Glob,Grep");
+  assert.equal(argv[argv.indexOf("--tools") + 1], "Read");
   assert.equal(argv[argv.indexOf("--mcp-config") + 1], EVAL_FILES.mcp);
   assert.equal(argv[argv.indexOf("--settings") + 1], EVAL_FILES.settings);
   assert.ok(argv.some((a) => a.startsWith("--json-schema=") && a.includes('"decision"')));

@@ -1,6 +1,6 @@
 {
   "server": "playwright",
-  "builtin": ["Read", "Glob", "Grep"],
+  "builtin": ["Read"],
   "tools": {
     "browser_navigate": { "allow": true, "reason": "opens the app; confined to the app origin by the browser (dead proxy, host rules, allowed origins) and by the slot network" },
     "browser_navigate_back": { "allow": true, "reason": "history inside the app" },

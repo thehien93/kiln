@@ -162,3 +162,12 @@ test("M3: the record limit is exact: MAX_WALK_RECORDS records parse, one more is
   assert.equal(parseWalk(Buffer.from(one.repeat(MAX_WALK_RECORDS), "latin1")).length, MAX_WALK_RECORDS);
   assert.throws(() => parseWalk(Buffer.from(one.repeat(MAX_WALK_RECORDS + 1), "latin1")), /too many records/);
 });
+
+test("B4: with links replaced by files, a link is expected as a file of the same blob id, and a real link in its place is a violation", () => {
+  const H = "a".repeat(40);
+  const ls = Buffer.from(`120000 blob ${H}\tl\0`, "latin1");
+  const walk = (k: string): Buffer => Buffer.from(`${k} 0 ${H} l\0`, "latin1");
+  assert.deepEqual(treeViolations(ls, walk("f"), [], true), [], "the defanged file is the expected state");
+  assert.deepEqual(treeViolations(ls, walk("l"), [], true).map((v) => v.why), ["kind"], "a link that is back is a change");
+  assert.deepEqual(treeViolations(ls, walk("l"), []).map((v) => v.why), [], "control: without the option a link is the expected state");
+});

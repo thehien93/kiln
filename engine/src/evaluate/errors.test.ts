@@ -23,7 +23,7 @@ test("each code keeps its class (spec 4.2 and 4.4): an infra failure is never a 
     evaluator_same_as_implementer: "policy", evaluator_model_unknown: "config", checkout_changed: "policy", checkout_unverifiable: "infra",
     budget_exceeded: "policy", cli_not_started: "config", auth_failed: "config", model_config: "config", rate_limited: "infra", api_error: "infra",
     timed_out: "infra", stalled: "infra", cli_crashed: "infra", context_exceeded: "infra", output_too_large: "infra", verdict_missing: "infra",
-    verdict_invalid: "infra", diff_failed: "infra", diff_refused: "policy", docker_failed: "infra", checkout_failed: "infra", cleanup_failed: "infra",
+    verdict_invalid: "infra", diff_failed: "infra", diff_refused: "policy", brief_over_budget: "policy", file_list_refused: "infra", docker_failed: "infra", checkout_failed: "infra", cleanup_failed: "infra",
   };
   assert.deepEqual(Object.keys(expected).sort(), Object.keys(EVALUATE_CODES).sort());
   for (const [c, cls] of Object.entries(expected)) assert.equal(classifyEvaluate(c as EvaluateCode), cls, c);

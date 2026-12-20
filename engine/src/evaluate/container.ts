@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createContainer, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Slot } from "../workspace/index.ts";
 import { dockerEnv, docker } from "../workspace/docker-cli.ts";
@@ -22,7 +25,7 @@ export const EVAL_ENV: Readonly<Record<string, string>> = {
  */
 export const evalCliEnv = (direct: readonly string[] = []): Record<string, string> => ({ ...EVAL_ENV, ...proxyEnv([EVAL_APP_ALIAS, ...direct]) });
 
-export type EvalBox = { container: ContainerHandle; volume: string; slot: Slot };
+export type EvalBox = { container: ContainerHandle; volume: string; slot: Slot; /** Host dir of the file list mount, removed by removeBoxFiles. */ listDir?: string };
 
 const names = (slot: Slot): { container: string; volume: string } => ({ container: `kiln.${slot.key}.eval`, volume: `kiln.${slot.key}.eval-work` });
 
@@ -31,22 +34,31 @@ const names = (slot: Slot): { container: string; volume: string } => ({ containe
  * /tmp, the slot network. No mount of the runner's volume, `$KILN_HOME`, engine.git, the host HOME or the docker
  * socket. Everything carries the slot labels, so `destroySlot` removes it on every path.
  */
-export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: string; extraAlias?: string }): Promise<EvalBox> {
+export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: string; extraAlias?: string; fileList?: string }): Promise<EvalBox> {
   const n = names(slot);
   try {
     // A box of an earlier run in this slot (same names) is removed first: every run starts from a new volume and a new container.
     await docker(["rm", "-f", "--volumes", n.container]).catch(() => undefined);
     await docker(["volume", "rm", "--force", n.volume]).catch(() => undefined);
+    // The file list (names of the head) lives outside the checkout, on a read-only mount: the evaluator can read it and not change it.
+    const listDir = o.fileList === undefined ? undefined : await mkdtemp(join(tmpdir(), "kiln-filelist-"));
+    if (listDir !== undefined) {
+      await writeFile(join(listDir, "files.txt"), o.fileList!, { mode: 0o644 });
+      await chmod(listDir, 0o755);
+    }
     await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume]);
     const container = await createContainer({
       name: n.container, image: o.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,
       ...(o.extraAlias === undefined ? {} : { networkAlias: o.extraAlias }),
       user: `${UID}:${UID}`, workdir: EVAL_CHECKOUT, env: EVAL_ENV, command: ["sleep", "infinity"],
-      mounts: [{ type: "volume", source: n.volume, target: EVAL_CHECKOUT }, { type: "bind", source: o.mirrorPath, target: "/mirror.git", readonly: true }],
+      mounts: [
+        { type: "volume", source: n.volume, target: EVAL_CHECKOUT }, { type: "bind", source: o.mirrorPath, target: "/mirror.git", readonly: true },
+        ...(listDir === undefined ? [] : [{ type: "bind" as const, source: listDir, target: "/kiln-files", readonly: true }]),
+      ],
       tmpfs: [{ target: EVAL_HOME, sizeMb: 256, uid: UID }, { target: "/tmp", sizeMb: 512, uid: UID }],
     });
     await startContainer(container);
-    return { container, volume: n.volume, slot };
+    return { container, volume: n.volume, slot, ...(listDir === undefined ? {} : { listDir }) };
   } catch (e) {
     throw new EvaluateFailure("docker_failed", `the eval container could not be started: ${String((e as Error).message).slice(0, 200)}`);
   }
@@ -56,10 +68,25 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
 export async function cloneEvalCheckout(project: ProjectGit, box: EvalBox, sha: string, base: string): Promise<void> {
   try {
     await cloneWorkspace(project, box.container, { sha, base, onNonEmpty: "refuse" });
+    await defangLinks(box);
   } catch (e) {
     if (e instanceof TransferError) throw new EvaluateFailure("checkout_failed", `the evaluator checkout failed: ${e.code}`);
     throw e;
   }
+}
+
+/**
+ * Second layer for B4 (review of #108), independent of the CLI's permission rules: no symlink of the PR survives in the
+ * evaluator's checkout. Each one becomes a regular file with the link's target text, as `core.symlinks=false` would write it
+ * (same blob id). The CLI, the MCP server or a tool bug then has no link to follow out of the checkout (to the key file, HOME,
+ * /proc, /mirror.git, /etc). The post-run check expects exactly this (`linksAsFiles`). Reasons for this choice over refusing
+ * a PR with links: honest PRs have links (`node_modules/.bin`, docs), and a refusal would block them; the evaluator reads
+ * text, and the diff already shows each link as its target text.
+ */
+export async function defangLinks(box: EvalBox): Promise<number> {
+  const r = await execInContainer(box.container, { args: ["node", "/opt/kiln/kiln-defang-links.mjs", EVAL_CHECKOUT], timeoutMs: 120_000 });
+  if (r.exitCode !== 0) throw new EvaluateFailure("checkout_failed", `links in the checkout could not be replaced: ${r.stderr.toString().slice(0, 120)}`);
+  return Number(r.stdout.toString().trim());
 }
 
 /** Write a file into the HOME tmpfs through stdin (never through an argument), mode 0600. */
@@ -99,4 +126,9 @@ export async function freezeEval(box: EvalBox): Promise<void> {
   } catch (e) {
     throw new EvaluateFailure("checkout_unverifiable", `the eval container could not be stopped: ${String((e as Error).message).slice(0, 200)}`);
   }
+}
+
+/** Remove the host files of the box (the file list). The containers and the volume go with `destroySlot`. */
+export async function removeBoxFiles(box: EvalBox): Promise<void> {
+  if (box.listDir !== undefined) await rm(box.listDir, { recursive: true, force: true });
 }

@@ -61,6 +61,20 @@ describe("the tool allowlist, against the real @playwright/mcp", () => {
     assert.deepEqual(seen, Object.entries(kit.tools.tools).filter(([, r]) => r.allow).map(([n]) => n).sort());
   });
 
+  test("M8: only initialize, ping, notifications, tools/list and tools/call reach the server; every other method is refused", async () => {
+    const c = await session(ALL);
+    try {
+      for (const method of ["resources/list", "resources/read", "prompts/list", "prompts/get", "completion/complete", "logging/setLevel", "sampling/createMessage", "roots/list", "tasks/list", "x/anything", "tools/list_changed"]) {
+        const r = await c.request(method, {});
+        assert.equal(r.error?.code, -32601, method);
+      }
+      assert.ok((await c.tools()).length > 10, "control: tools/list still works");
+      assert.equal((await c.request("ping", {})).error, undefined, "ping is forwarded");
+    } finally {
+      c.close();
+    }
+  });
+
   test("a denied tool is refused by the guard and never reaches the server", async () => {
     const c = await session(ALL);
     try {

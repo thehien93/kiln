@@ -103,7 +103,7 @@ test("an honest run gives the verdict; the CLI saw the brief on stdin, an explic
   assert.ok(!JSON.stringify(s.argv).includes(KEY) && !JSON.stringify(s.env).includes(KEY), "the key is not in the argv or the env");
   for (const flag of ["--bare", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]) assert.ok(s.argv.includes(flag), flag);
   assert.equal(s.argv[s.argv.indexOf("--setting-sources") + 1], "user");
-  assert.equal(s.argv[s.argv.indexOf("--tools") + 1], "Read,Glob,Grep");
+  assert.equal(s.argv[s.argv.indexOf("--tools") + 1], "Read");
   assert.ok(s.argv.includes("--append-system-prompt=BASE instructions"));
   assert.ok(s.ls.includes("CLAUDE.md") && s.ls.includes(".mcp.json"), "the PR's files are in the checkout, as data");
   assert.ok(!s.home.includes(".claude.json"), "nothing from the checkout was written into HOME");

@@ -4,9 +4,10 @@ import type { Slot } from "../workspace/index.ts";
 import { checkEvalCheckout } from "./check.ts";
 import { buildEvaluatorArgv, renderMcpConfig, renderPlaywrightConfig, renderSettings, EVAL_CHECKOUT } from "./config.ts";
 import type { EvaluatorKit } from "./config.ts";
-import { cloneEvalCheckout, containerExec, installKit, startEvalBox } from "./container.ts";
+import { cloneEvalCheckout, containerExec, installKit, removeBoxFiles, startEvalBox } from "./container.ts";
 import type { EvalBox } from "./container.ts";
 import { evalCliEnv } from "./container.ts";
+import { makeFileList } from "./filelist.ts";
 import { assertEvaluatorDiffers } from "./models.ts";
 import type { AgentIdentity } from "./models.ts";
 import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
@@ -17,6 +18,7 @@ export type { EvaluateClass, EvaluateCode } from "./errors.ts";
 export { assertEvaluatorDiffers } from "./models.ts";
 export type { AgentIdentity } from "./models.ts";
 export { makeEvalDiff } from "./diff.ts";
+export { FILE_LIST_PATH, briefRefused, makeFileList } from "./filelist.ts";
 export { loadEvaluatorKit } from "./config.ts";
 
 export type EvaluatorRunInput = {
@@ -63,7 +65,16 @@ export type EvaluatorRunOutput = { verdict: Verdict; costUsd?: number; box: Eval
  */
 export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOutput> {
   assertEvaluatorDiffers(i.evaluator, i.implementers);
-  const box = await startEvalBox(i.slot, { image: i.image, mirrorPath: i.project.mirrorGit });
+  const fileList = await makeFileList(i.project, i.headSha);
+  const box = await startEvalBox(i.slot, { image: i.image, mirrorPath: i.project.mirrorGit, fileList });
+  try {
+    return await runInBox(i, box);
+  } finally {
+    await removeBoxFiles(box);
+  }
+}
+
+async function runInBox(i: EvaluatorRunInput, box: EvalBox): Promise<EvaluatorRunOutput> {
   await cloneEvalCheckout(i.project, box, i.headSha, i.baseBranch);
   await installKit(box.container, {
     settings: renderSettings(i.kit), mcp: renderMcpConfig(i.kit, i.appOrigin), playwright: renderPlaywrightConfig(i.kit, i.appOrigin), key: i.apiKey,
@@ -74,6 +85,7 @@ export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOu
     argv: i.prepareArgv?.(argv) ?? argv, env: evalCliEnv(), stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
   });
   await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image });
-  const verdict = readVerdict(out.verdictText, i.task, i.headSha);
+  // The `agent` field of the verdict was written by the model; the engine's own record replaces it.
+  const verdict = { ...readVerdict(out.verdictText, i.task, i.headSha), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex": assertEvaluatorDiffers refused anything else
   return { verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box };
 }

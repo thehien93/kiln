@@ -3,8 +3,7 @@
     "defaultMode": "dontAsk",
     "allow": [
       "Read(//work/**)",
-      "Glob(//work/**)",
-      "Grep(//work/**)"
+      "Read(//kiln-files/**)"
     ],
     "deny": [
       "Bash",

@@ -78,7 +78,7 @@ export async function checkEvalCheckout(project: ProjectGit, box: EvalBox, o: { 
     if (w.truncated || w.timedOut === true || w.exitCode !== 0) throw unverifiable(`the tree walk ended with ${w.exitCode}: ${w.stderr.toString().slice(0, 120)}`);
     let found;
     try {
-      found = treeViolations(want, w.stdout, o.outputDirs ?? ALLOWED_OUTPUT_DIRS);
+      found = treeViolations(want, w.stdout, o.outputDirs ?? ALLOWED_OUTPUT_DIRS, true);
     } catch (e) {
       throw unverifiable(String((e as Error).message).slice(0, 120));
     }

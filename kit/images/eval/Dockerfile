@@ -3,7 +3,7 @@
 # Same pinned base as the runner and verify images (multi-arch index digest).
 FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 
-# Must equal the runner image's CLAUDE_VERSION (engine/src/evaluate/image.test.ts checks it).
+# Must equal the runner image's CLAUDE_VERSION (engine/src/evaluate/config.test.ts checks it).
 ARG CLAUDE_VERSION=2.1.335
 # 0.0.88 depends on one exact playwright-core version, which fixes the Chromium revision that is downloaded below.
 ARG PLAYWRIGHT_MCP_VERSION=0.0.88
@@ -35,7 +35,7 @@ RUN printf '[safe]\n\tdirectory = /mirror.git\n' > /etc/gitconfig
 RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \
  && mkdir -p /work /opt/kiln \
  && chown 10001:10001 /work
-COPY kiln-mcp-guard.mjs kiln-tree-walk.mjs api-key-helper /opt/kiln/
+COPY kiln-mcp-guard.mjs kiln-tree-walk.mjs kiln-defang-links.mjs api-key-helper /opt/kiln/
 RUN chmod 0755 /opt/kiln/api-key-helper
 
 USER 10001
