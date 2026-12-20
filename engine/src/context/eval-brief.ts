@@ -22,7 +22,12 @@ export type EvalBriefInput = {
   task: Task;
   /** contract.md as stored. */
   contractMd: string;
-  /** `git diff <base> <head>` output, starting with `diff --git`. Never `git show` or `git format-patch`: those carry the commit message. */
+  /**
+   * `git diff <opts> <base> <head>` output, starting with `diff --git`. Never `git show`, `git format-patch` or `--binary`.
+   * The parser cannot see a diff that was cut where the rest looks complete. The caller proves the diff whole with
+   * `wholeDiffProblems(diff, { numstat, raw })` (`diff-whole.ts`: it lists the exact git commands), which must return no problem, before
+   * the diff is passed here.
+   */
   diff: string;
   /** Result of the verify run on this head. */
   verify: VerifyResult;
@@ -107,7 +112,7 @@ function render(i: EvalBriefInput, evidence: readonly { name: string; text: stri
   out.push(diffFiles.length === 0 && omitted.length === 0 ? "The diff is empty." : fence("diff", diffFiles.map((f) => f.text).join("")), "");
   if (omitted.length > 0 || omittedEvidence.length > 0) {
     out.push("## Cut for the token budget", "");
-    if (omitted.length > 0) out.push("The diff of these files is not shown. Read them in your checkout and compare with the base before you judge:", fence("omitted", omitted.join("\n")), "");
+    if (omitted.length > 0) out.push("The diff of these files is not shown. Read them in your checkout and compare with the base before you judge. A name with a non-ASCII or special character is written in git's quoted form, with octal escapes:", fence("omitted", omitted.join("\n")), "");
     if (omittedEvidence.length > 0) out.push(`Evidence left out: ${omittedEvidence.join(", ")}.`, "");
   }
   return `${out.join("\n").trimEnd()}\n`;
