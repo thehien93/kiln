@@ -70,7 +70,7 @@ test("a guardrail link bound through a path that the engine empties (a middle li
   const d = await verifyHead(opts({ sha, dependencyPaths: ["w"] }));
   assert.equal(d.stage, "export");
   assert.match(d.reason, /bound through a path that is, or is above, dependency path "w"/);
-  const above = await fx.commit({ ".eslintrc.json": ["120000", "ws/.eslintrc.json"], ws: ["120000", "../real"], "real/.eslintrc.json": "{}\n" });
+  const above = await fx.commit({ ".eslintrc.json": ["120000", "ws/.eslintrc.json"], ws: ["120000", "real"], "real/.eslintrc.json": "{}\n" });
   const a = await verifyHead(opts({ sha: above, writablePaths: ["ws/out"] }));
   assert.equal(a.stage, "export");
   assert.match(a.reason, /bound through a path that is, or is above, writable path "ws\/out"/);

@@ -74,7 +74,7 @@ describe("planGraderFiles on real git trees (L49)", () => {
     assert.equal(g.guardedLinks.size, 0);
     for (const [n] of targets) assert.ok(!g.paths.includes(n) && !g.mounts.includes(n), n);
     assert.equal(g.notes.length, targets.length);
-    assert.match(g.notes[0]!, /graded as absent: ".*" is a symlink out of the repository \(-> ".*"\)/);
+    assert.match(g.notes[0]!, /^graded as absent: ".*" -> ".*"$/);
     assert.deepEqual(tarNames((await exportTreeObject(fx.project, g.checkoutTree!)).tar).filter((n) => targets.some(([t]) => t === n)), [], "the checkout tree has none of them");
     assert.ok(tarNames((await exportTreeObject(fx.project, g.checkoutTree!)).tar).includes("src/keep.ts"));
     assert.equal(await planGraderFiles({ project: fx.project, sha: fx.sha }).then((x) => x.checkoutTree), undefined, "no such link: the commit is exported as it is");
