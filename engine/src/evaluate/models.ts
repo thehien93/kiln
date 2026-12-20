@@ -12,37 +12,57 @@ export type ModelKey =
   | { kind: "alias"; runtime: string; families: readonly string[] }
   | { kind: "unknown"; runtime: string };
 
-const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku"] as const;
+// Families named in the vendor docs (models overview, "Model IDs and versioning", checked 2026-12). `fable` and `mythos`
+// have ids only, no short alias is documented for them.
+const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable", "mythos"] as const;
 const ALIASES: Readonly<Record<string, readonly string[]>> = { opus: ["opus"], sonnet: ["sonnet"], haiku: ["haiku"], opusplan: ["opus", "sonnet"] };
 
-/** Provider prefixes of the same model: `anthropic/`, Bedrock `anthropic.` and `us.anthropic.`, Vertex `@date`. */
+/**
+ * Spellings of the same model, removed before comparing. Documented: dated snapshot `-YYYYMMDD` (Claude API), Google
+ * `@YYYYMMDD`, Bedrock `anthropic.` / `global.anthropic.` prefix and `-v1:0` / `-v1` suffix, short alias without the
+ * date, context suffix `[1m]`, OpenAI snapshot `-YYYY-MM-DD`. Not found in the docs available here, but seen in CLIs and
+ * older docs, so also handled: `-latest`, and the `-0` minor of an alias (`claude-sonnet-4-0` is `claude-sonnet-4`).
+ */
 function strip(raw: string): string {
   let m = raw.trim().toLowerCase();
-  m = m.replace(/\[[a-z0-9]+\]$/, ""); // context suffix such as [1m]
-  m = m.replace(/^(?:[a-z0-9-]+\/)+/, ""); // anthropic/, vertex_ai/
+  m = m.replace(/\[[a-z0-9]+\]$/, "");
+  m = m.replace(/^(?:[a-z0-9-]+\/)+/, "");
   m = m.replace(/^(?:(?:us|eu|apac|global)\.)?anthropic\./, "");
-  m = m.replace(/-v\d+:\d+$/, ""); // Bedrock revision
-  m = m.replace(/@\d{8}$/, "").replace(/-latest$/, "").replace(/-\d{8}$/, "");
+  m = m.replace(/-v\d+(?::\d+)?$/, "");
+  m = m.replace(/@\d{8}$/, "").replace(/-latest$/, "").replace(/-\d{8}$/, "").replace(/-\d{4}-\d{2}-\d{2}$/, "");
   return m;
 }
+
+/** `4-0` and `4` are one version; `4-5` is another. */
+const versionOf = (nums: readonly string[]): string => {
+  const v = [...nums];
+  while (v.length > 1 && v.at(-1) === "0") v.pop();
+  return v.join(".");
+};
 
 function claudeKey(raw: string): ModelKey {
   const m = strip(raw);
   const alias = ALIASES[m];
   if (alias !== undefined) return { kind: "alias", runtime: "claude", families: alias };
-  // claude-sonnet-4-5, claude-opus-4-1, claude-3-5-haiku, claude-haiku-4-5: family and a numeric version in any order.
+  // claude-sonnet-4-5, claude-opus-4-1, claude-3-5-haiku, claude-haiku-4-5, claude-opus-5: family and a numeric version in any order.
+  // A token this code does not know (`-fast`, `-thinking`) is ignored: two names of one family and version that differ only
+  // in such a suffix are the same model for this check (fail closed).
   const parts = /^claude-(.+)$/.exec(m)?.[1]?.split("-") ?? [];
   const families = parts.filter((p) => (CLAUDE_FAMILIES as readonly string[]).includes(p));
   const version = parts.filter((p) => /^\d{1,2}$/.test(p));
-  if (families.length !== 1 || parts.length !== families.length + version.length || version.length === 0) return { kind: "unknown", runtime: "claude" };
-  return { kind: "id", runtime: "claude", family: families[0]!, id: `${families[0]!}-${version.join(".")}` };
+  if (families.length !== 1 || version.length === 0 || parts.some((p) => !/^[a-z0-9]+$/.test(p))) return { kind: "unknown", runtime: "claude" };
+  return { kind: "id", runtime: "claude", family: families[0]!, id: `${families[0]!}-${versionOf(version)}` };
 }
 
 function codexKey(raw: string): ModelKey {
   const m = strip(raw);
-  // gpt-5, gpt-5.1-codex, gpt-5-codex-mini, o3, o4-mini: the whole normalised name is the identity.
-  if (/^(?:gpt-\d+(?:\.\d+)?(?:-[a-z0-9]+)*|o\d+(?:-[a-z0-9]+)*)$/.test(m)) return { kind: "id", runtime: "codex", family: m.split("-")[0]!, id: m };
-  return { kind: "unknown", runtime: "codex" };
+  // gpt-5, gpt-5.1-codex, gpt-5-codex-mini, o3, o4-mini: the base (`gpt-5.1`, `o3`) is the identity. Anything after it
+  // (-codex, -mini, a snapshot date) is a suffix this code does not know: names that differ only there are the same.
+  const gpt = /^(gpt-\d+(?:\.\d+)?o?)(?:-[a-z0-9]+)*$/.exec(m)?.[1];
+  const o = /^(o\d+)(?:-[a-z0-9]+)*$/.exec(m)?.[1];
+  const base = gpt ?? o;
+  if (base === undefined) return { kind: "unknown", runtime: "codex" };
+  return { kind: "id", runtime: "codex", family: base.split("-")[0]!, id: base.replace(/\.0$/, "") };
 }
 
 export function modelKey(a: AgentIdentity): ModelKey {
@@ -57,8 +77,10 @@ function mayBeSame(a: ModelKey, b: ModelKey): boolean {
   if (a.runtime !== b.runtime) return false;
   if (a.kind === "id" && b.kind === "id") return a.id === b.id;
   if (a.kind === "alias" && b.kind === "alias") return a.families.some((f) => b.families.includes(f));
-  const [alias, id] = a.kind === "alias" ? [a, b] : [b, a];
-  return alias.kind === "alias" && id.kind === "id" && alias.families.includes(id.family);
+  // One alias and one id (the two same-kind cases are handled above).
+  if (a.kind === "alias" && b.kind === "id") return a.families.includes(b.family);
+  if (a.kind === "id" && b.kind === "alias") return b.families.includes(a.family);
+  return true;
 }
 
 /**
