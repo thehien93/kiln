@@ -1,5 +1,7 @@
 import { binarySides, keyOf, pathToken, prefixed, splitPair } from "./diff-paths.ts";
 import type { Pair } from "./diff-paths.ts";
+import { EMPTY_INFO, factsOf, noteHeader } from "./diff-facts.ts";
+import type { Facts, Info } from "./diff-facts.ts";
 
 /**
  * An allow-list check of `git diff` text (spec 5.6: the evaluator gets a diff, never a commit message). Every
@@ -20,10 +22,11 @@ import type { Pair } from "./diff-paths.ts";
  * and, outside the headers, between two hunks, before a `\ No newline` marker whose hunk counts are met, between two
  * sections, and the empty diff.
  *
- * So the caller must make sure `git diff` exited 0 and its output was not cut. As a second check at no risk, each
- * section reports `added`, `removed` and `binary`: they are the columns of `git diff --numstat` (same options, same order,
- * one row per file, so a type change, which is a deleted and a new section of the same name, is one row; a binary file is `-` `-`; for a section without `contentChanged` a `-` `-` row also matches 0 and 0, since a mode change of a binary file has no `Binary files` line). A cut that drops hunks, a binary line or whole sections changes them.
- * The only cut this does not show is the one before a `\ No newline` marker, which no numstat column counts.
+ * So the caller must make sure `git diff` exited 0 and its output was not cut, and proves it with `wholeDiffProblems`
+ * (`diff-whole.ts`), which compares every section (status, similarity, paths, modes, blob ids, added and removed counts,
+ * binary) with `git diff --numstat -z` and `git diff --raw -z --no-abbrev` of the same change and lists the differences. Each
+ * section carries `facts` (what its header says in the terms of `--raw`) for that comparison. The one cut that stays unseen
+ * is the loss of the final `\ No newline at end of file` marker of the whole diff: no raw or numstat column reflects it.
  *
  * The paths of one section must agree: the `diff --git` names with `---`, `+++`, `rename`, `copy` and `Binary files`.
  * What it cannot see (L20): hunk lines are code, the text after the closing `@@` is git's function-context
@@ -78,10 +81,12 @@ export type DiffSection = {
   binary: boolean;
   /** The section has an `index` line: content differs. A section without one (mode change, pure rename or copy) cannot say whether the file is binary, and numstat prints `-` `-` for a binary file there. */
   contentChanged: boolean;
+  /** What the header says in the terms of `git diff --raw`: `wholeDiffProblems` compares it with the real output. */
+  facts: Facts;
 };
 type Phase = "start" | "ext" | "new" | "body" | "done";
 type Move = { kind: "rename" | "copy"; from: string | null; to: string | null };
-type State = { phase: Phase; tokens: string[]; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; added: number; removed: number; sections: DiffSection[]; from: number };
+type State = { phase: Phase; tokens: string[]; info: Info; cands: Pair[]; move: Move | null; hunk: { old: number; new: number } | null; lastHunk: boolean; added: number; removed: number; sections: DiffSection[]; from: number };
 
 /** Drop the readings of `diff --git` that a later line contradicts. An empty list is refused when the section closes. */
 const keep = (s: State, f: (p: Pair) => boolean): void => {
@@ -103,6 +108,7 @@ function extHeader(s: State, line: string): string | undefined {
   const h = HEADERS.find((x) => x.re.test(line));
   if (h !== undefined) {
     s.tokens.push(h.token);
+    s.info = noteHeader(s.info, h.token, line);
     return undefined;
   }
   const r = RENAME.exec(line);
@@ -129,6 +135,7 @@ function startSection(s: State, line: string, i: number, lines: readonly string[
   s.cands = splitPair(line.slice("diff --git ".length));
   s.move = null;
   s.tokens = [];
+  s.info = EMPTY_INFO;
   s.added = 0;
   s.removed = 0;
   s.phase = "ext";
@@ -149,7 +156,7 @@ function closeSection(s: State, lines: readonly string[], end: number): string |
   if (same.length === 0) return "the paths of this section do not agree: diff --git, ---, +++, rename, copy and Binary files must name the same files, and different names need rename or copy lines";
   // At most one reading is left: the readings differ in where the first name ends, so their `a` names differ
   // in length, and a section needs `a` equal to one fixed name (b, or the rename/copy source).
-  s.sections.push({ file: same[0]!.label, text: `${lines.slice(s.from, end).join("\n")}\n`, added: s.added, removed: s.removed, binary: s.tokens.includes("bin"), contentChanged: s.tokens.includes("idx") });
+  s.sections.push({ file: same[0]!.label, text: `${lines.slice(s.from, end).join("\n")}\n`, added: s.added, removed: s.removed, binary: s.tokens.includes("bin"), contentChanged: s.tokens.includes("idx"), facts: factsOf(s.info, m === null ? null : m.kind, same[0]!.a, same[0]!.b, s.tokens.includes("hunk") || s.tokens.includes("bin")) });
   return undefined;
 }
 
@@ -212,7 +219,7 @@ export function parseDiff(diff: string): { problem: string; sections?: undefined
   if (diff === "") return { sections: [] };
   const lines = diff.split("\n");
   if (lines.pop() !== "") return { problem: "does not end with a newline" };
-  const s: State = { phase: "start", tokens: [], cands: [], move: null, hunk: null, lastHunk: false, added: 0, removed: 0, sections: [], from: 0 };
+  const s: State = { phase: "start", tokens: [], info: EMPTY_INFO, cands: [], move: null, hunk: null, lastHunk: false, added: 0, removed: 0, sections: [], from: 0 };
   for (const [i, line] of lines.entries()) {
     if (s.hunk !== null) {
       const r = hunkLine(s, line);
