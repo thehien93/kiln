@@ -1,13 +1,26 @@
 # Cài đặt Kiln để chạy ticket thật
 
-Hướng dẫn này dành cho người vận hành. Nó gồm những việc chỉ chủ repo làm được (issue #19) và lần chạy đầu tiên (issue #20). Muốn phát triển chính Kiln thì chỉ cần phần "Bắt đầu" trong [`README.md`](../README.md).
+Hướng dẫn này dành cho người vận hành. Nó gồm những việc chỉ chủ repo làm được (issue #19) và lần chạy đầu tiên (issue #20).
 
 **Trạng thái:** `kiln install` và `kiln doctor` chưa có (issue #34), nên các bước dưới đây làm tay. Kiln chưa chạy ticket thật nào.
+
+## 0. Chuẩn bị máy
+
+- Node.js 24 trở lên (`node --version`), pnpm 10, git.
+- Docker đang chạy (Docker Desktop hoặc OrbStack).
+- Bản clone của repo Kiln, đã cài package:
+
+  ```sh
+  pnpm install --frozen-lockfile
+  pnpm kiln --help
+  ```
+
+Lệnh thứ hai in ra danh sách lệnh là máy đã sẵn sàng.
 
 ## 1. Chọn repo thử nghiệm
 
 - Repo không chứa dữ liệu khách hàng.
-- Không workflow nào của repo đưa secret cho nhánh `kiln/*`. Kiln push code do agent viết lên các nhánh đó, nên workflow `push` hay `pull_request` sẽ chạy code chưa ai kiểm. Đặt secret trong một environment có người duyệt, hoặc loại `kiln/**` khỏi workflow.
+- Không workflow nào của repo đưa secret cho nhánh `kiln/*`. Kiln push code do agent viết lên các nhánh đó, nên workflow `push` hay `pull_request` sẽ chạy code chưa ai kiểm. Loại `kiln/**` khỏi các workflow dùng secret, hoặc đặt secret trong một environment có người duyệt nếu gói GitHub của bạn có tính năng đó cho repo này.
 
 ## 2. Tạo GitHub App
 
@@ -75,6 +88,16 @@ Tạo một key riêng cho Kiln và đặt giới hạn chi tiêu ở trang qu�
 | `ANTHROPIC_API_KEY` hoặc `OPENAI_API_KEY` | Key của model |
 | `KILN_HOME` (tuỳ chọn) | Nơi Kiln giữ dữ liệu, mặc định `~/.kiln` |
 
+Cách nhập key mà không để lại trong lịch sử shell (dán key rồi Enter; màn hình không hiện gì):
+
+```sh
+read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+export KILN_GITHUB_APP_ID=<số> KILN_GITHUB_INSTALLATION_ID=<số>
+export KILN_GITHUB_APP_KEY_FILE="$HOME/.config/kiln/github-app.pem"
+```
+
+Các biến này chỉ có trong cửa sổ terminal đang mở.
+
 **Không bao giờ** đưa key hay nội dung file `.pem` vào chat, issue, commit hay `.kiln/project.yaml`.
 
 Kiểm App trước khi chạy. Lệnh này xin một token và không in nó ra. Chạy ở thư mục gốc của repo Kiln, thay `OWNER/REPO`:
@@ -83,19 +106,31 @@ Kiểm App trước khi chạy. Lệnh này xin một token và không in nó ra
 node --input-type=module -e '
 import { readFileSync } from "node:fs";
 import { createTokenProvider } from "./engine/src/publish/index.ts";
-const e = process.env;
-const p = createTokenProvider({ appId: e.KILN_GITHUB_APP_ID, installationId: e.KILN_GITHUB_INSTALLATION_ID, privateKey: readFileSync(e.KILN_GITHUB_APP_KEY_FILE, "utf8"), repository: process.argv[1], clock: () => new Date() });
-p.getToken().then((t) => console.log("OK, het han:", t.expiresAt.toISOString()), (x) => { console.error(x.code, x.message); process.exitCode = 1; });
+try {
+  const [appId, installationId, keyFile] = ["KILN_GITHUB_APP_ID", "KILN_GITHUB_INSTALLATION_ID", "KILN_GITHUB_APP_KEY_FILE"].map((n) => {
+    if (!process.env[n]) throw new Error("chua dat bien " + n);
+    return process.env[n];
+  });
+  const p = createTokenProvider({ appId, installationId, privateKey: readFileSync(keyFile, "utf8"), repository: process.argv[1] ?? "", clock: () => new Date() });
+  console.log("OK, het han:", (await p.getToken()).expiresAt.toISOString());
+} catch (x) {
+  console.error(x.code ?? "LOI", x.message);
+  process.exitCode = 1;
+}
 ' OWNER/REPO
 ```
 
 | Kết quả | Nghĩa là |
 |---|---|
 | `OK, het han: ...` | App, key, installation ID và quyền đều đúng |
-| `TOKEN_UNAUTHORIZED` | File key không phải của App này, hoặc đồng hồ máy lệch |
-| `TOKEN_NOT_FOUND` | Sai installation ID hoặc sai App ID |
-| `TOKEN_CONFIG` | Một biến sai dạng, hoặc file không phải private key RSA |
+| `LOI chua dat bien ...` | Biến đó chưa được export trong terminal này |
+| `ENOENT` | Sai đường dẫn tới file `.pem` |
+| `TOKEN_CONFIG` | Một ID không phải là số, `OWNER/REPO` sai dạng, hoặc file không phải private key RSA |
+| `TOKEN_NOT_FOUND` | Sai installation ID, App ID hoặc key |
+| `TOKEN_UNAUTHORIZED` | Sai App ID hoặc key, hoặc đồng hồ máy lệch |
+| `TOKEN_FORBIDDEN` | GitHub từ chối, ví dụ App bị tạm ngưng |
 | `TOKEN_MALFORMED ... unexpected status 422` | App thiếu quyền ở mục 2, hoặc chưa được cài vào repo này |
+| `TOKEN_NETWORK`, `TOKEN_TIMEOUT`, `TOKEN_SERVER`, `RATE_LIMITED` | Lỗi mạng hoặc lỗi phía GitHub; thử lại sau |
 
 ## 5. Chuẩn bị repo sản phẩm
 
@@ -126,6 +161,7 @@ Bật Docker, rồi chạy ở gốc repo Kiln:
 pnpm kiln run /path/to/task.yaml --repo /path/to/product-repo --base main
 ```
 
+- Lần chạy đầu, Kiln tự build hai image Docker (`kiln-runner` và `kiln-verify`). Việc này cần mạng và có thể mất nhiều phút (giới hạn 20 phút mỗi image), nên đừng tưởng nó bị treo.
 - `--repo` nên là bản clone trên máy: bước lấy code hiện không dùng token của App, nên không đọc được URL của repo private. Nhớ pull nhánh base trước.
 - Container của agent chỉ ra ngoài tới API của model và `registry.npmjs.org`. Cần thêm nơi khác thì dùng `--allow host:port`.
 - Với Codex, `--codex-pricing` là file JSON có `inputPerMTok`, `cachedInputPerMTok`, `outputPerMTok` (USD cho một triệu token). Thiếu nó Kiln từ chối chạy, vì không tính được chi phí.
