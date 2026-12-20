@@ -20,7 +20,7 @@
 // is reported as rule "file-too-large" (fingerprint = hash of its content) so it fails unless allowed.
 //
 // Limits compared with gitleaks (https://github.com/gitleaks/gitleaks):
-//   - 17 high-confidence rules instead of 150+; a secret of another shape passes;
+//   - 18 high-confidence rules instead of 150+; a secret of another shape passes;
 //   - no entropy detection, so a random password, a generic `api_key = "..."` and an AWS secret access
 //     key (40 random characters, no prefix) pass unless they sit in a URL with a password;
 //   - no history scan: it sees the files (or the text) it is given, not earlier commits;
@@ -109,6 +109,9 @@ const PATTERNS = [
   { rule: "private-key", prefix: true, find: findPrivateKeys },
   { rule: "aws-access-key-id", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}(?:AKIA|ASIA)([0-9A-Z]{16})${R}`, "g") },
   { rule: "github-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}gh[pousr]_([A-Za-z0-9]{36,})`, "g") },
+  // `ghs_<app id>_<JWT>`, about 520 characters, since October 2026. The lookahead leaves the old format to the rule above, so its
+  // fingerprints in an allow list stay valid and nothing is reported twice.
+  { rule: "github-app-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}ghs_(?![A-Za-z0-9]{36})([A-Za-z0-9._-]{36,})`, "g") },
   { rule: "github-fine-grained-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}github_pat_([A-Za-z0-9_]{50,})`, "g") },
   { rule: "slack-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}xox[abeoprs]-([A-Za-z0-9-]{20,})`, "g") },
   { rule: "slack-app-token", prefix: true, accept: tokenAccepted, re: new RegExp(`${L}xapp-[0-9]-([A-Za-z0-9-]{30,})`, "g") },

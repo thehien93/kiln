@@ -1,6 +1,18 @@
+import { makePartMasker } from "../git/env.ts";
 import { PublishError } from "./errors.ts";
 
-const TOKEN_RE = /^[\x21-\x7e]{8,512}$/;
+/**
+ * The longest token Kiln takes. GitHub gives no maximum: App installation tokens have about 520 characters since October 2026
+ * (`ghs_<app id>_<JWT>`) and their length varies. The bound only keeps a broken answer out of a header.
+ */
+export const MAX_TOKEN_CHARS = 4096;
+const MIN_TOKEN_CHARS = 8;
+
+/** Printable ASCII without spaces, within the bounds. GitHub may change the format again, so nothing else is assumed. */
+export function isTokenShape(value: unknown): value is string {
+  return typeof value === "string" && value.length >= MIN_TOKEN_CHARS && value.length <= MAX_TOKEN_CHARS && /^[\x21-\x7e]+$/.test(value);
+}
+
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const USER = "x-access-token";
 
@@ -29,7 +41,7 @@ export function tokenOrigin(url: string): string {
  * every env value and its base64 forms, also masks the bare token.
  */
 export function gitAuthEnv(remoteUrl: string, token: string): Record<string, string> {
-  if (typeof token !== "string" || !TOKEN_RE.test(token)) {
+  if (!isTokenShape(token)) {
     throw new PublishError("INVALID_ARGUMENT", "token has an unexpected shape");
   }
   const origin = tokenOrigin(remoteUrl);
@@ -62,12 +74,14 @@ function base64Windows(secret: string): string[] {
  */
 export function makeTokenRedactor(token: string): (text: string) => string {
   const basic = Buffer.from(`${USER}:${token}`).toString("base64");
-  const forms = new Set<string>([token, encodeURIComponent(token), basic, `Authorization: Basic ${basic}`]);
+  const header = `Authorization: Basic ${basic}`;
+  const forms = new Set<string>([token, encodeURIComponent(token), basic, header]);
   for (const s of [token, `${USER}:${token}`]) for (const w of base64Windows(s)) forms.add(w);
   const ordered = [...forms].filter((f) => f.length > 0).sort((a, b) => b.length - a.length);
+  const maskPart = makePartMasker(ordered.filter((f) => f !== header));
   return (text) => {
     let out = text.replace(/\b(Basic|Bearer) [A-Za-z0-9+/=_-]+/gi, "$1 ***");
     for (const f of ordered) out = out.split(f).join("***");
-    return out;
+    return maskPart(out);
   };
 }

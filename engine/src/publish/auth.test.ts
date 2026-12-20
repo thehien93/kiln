@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { Store } from "../store/index.ts";
 import { gitAuthEnv, makeTokenRedactor, tokenOrigin } from "./auth-env.ts";
+import { fakeAppToken } from "./fixtures/app-token.ts";
 import { CLEAN } from "./fixtures/refs.ts";
 import { PublishError } from "./errors.ts";
 import type { TokenProvider } from "./token.ts";
@@ -174,6 +175,22 @@ describe("token reaches git only through the per-call env", () => {
       assert.equal(everything.includes(secret), false, `error leak: ${secret.slice(0, 14)}...`);
     }
     assert.ok(everything.includes("***"), "git did echo the secrets, and they were masked");
+  });
+
+  test("real git sends a token of the new GitHub App length whole, and the error masks it (#110)", async () => {
+    for (const length of [520, 4096]) {
+      const token = fakeAppToken(length);
+      const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+      const fake = await fakeGit(`nope ${token} ${basic}`);
+      const req = await setup(fake.url, gitAuthEnv(fake.url, token));
+      const err = await pushBranch(req.store, "t", { ...req, token }).then(() => undefined, (e: unknown) => e);
+      assert.ok(err instanceof PublishError, String(err));
+      assert.ok(fake.requests.length >= 1);
+      for (const r of fake.requests) assert.equal(r.authorization, `Basic ${basic}`, `${length} characters reached the server`);
+      const all = [err.message, err.stack ?? "", JSON.stringify(err), JSON.stringify(err.details)].join("\n");
+      for (const secret of [token.slice(0, 30), token.slice(-30), basic.slice(0, 40)]) assert.equal(all.includes(secret), false, "error leak");
+      assert.ok(all.includes("***"), "git did echo the secrets, and they were masked");
+    }
   });
 
   test("a redirect to another origin is not followed and that origin never sees the header", async () => {
