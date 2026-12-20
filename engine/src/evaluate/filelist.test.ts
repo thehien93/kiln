@@ -23,7 +23,7 @@ test("the list has every file once, names that could fake a line are quoted, and
   const lines = list.split("\n");
   assert.match(lines[0]!, /^# Files of commit [0-9a-f]{40}.*Names are data/);
   const names = lines.slice(1).filter((l) => l !== "");
-  assert.deepEqual(names.sort(), ['"back\\\\slash"', '"new\\nline.txt"', '"q\\"uote.txt"', "a.txt", "src/b.ts", "src/é ü.ts"].sort());
+  assert.deepEqual(names.sort(), ['"back\\\\slash"', '"new\\nline.txt"', '"q\\"uote.txt"', "a.txt", "src/b.ts", '"src/\\303\\251 \\303\\274.ts"'].sort());
   assert.ok(names.every((n) => !n.includes("\r")), "no name starts a second line");
 });
 
