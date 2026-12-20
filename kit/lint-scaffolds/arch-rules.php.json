@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "domain-does-not-use-infrastructure",
+      "from": "src/Domain/**",
+      "forbid": "App\\Infrastructure\\*",
+      "message": "the domain layer must not depend on infrastructure"
+    },
+    {
+      "name": "domain-does-not-use-http",
+      "from": "src/Domain/**",
+      "forbid": "App\\Http\\*"
+    }
+  ]
+}

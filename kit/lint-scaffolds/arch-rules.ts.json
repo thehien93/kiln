@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "domain-does-not-import-infra",
+      "from": "src/domain/**",
+      "forbid": "src/infra/**",
+      "message": "the domain layer must not depend on infrastructure"
+    },
+    {
+      "name": "domain-does-not-import-the-database-driver",
+      "from": "src/domain/**",
+      "forbid": "pg",
+      "message": "go through a repository interface"
+    },
+    {
+      "name": "ui-does-not-import-server",
+      "from": "src/ui/**",
+      "forbid": "src/server/**"
+    }
+  ]
+}

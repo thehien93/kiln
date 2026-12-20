@@ -8,6 +8,8 @@
 // - A required tier without commands in .kiln/checks.json fails. V2 to V4 are only skipped when the file
 //   says {"off": "<reason>"}; V1 cannot be off (it carries docs-lint, the secret scan and the other
 //   built-in checks). The engine does not count a skipped tier as passed.
+// - V2 also runs the built-in arch rules when .kiln/arch-rules.json exists (kit/lint-scaffolds/README.md); with
+//   that file, a V2 without commands passes on the rules alone.
 // - The exit code is the verdict and starts as failure. It becomes 0 only after a passing verify.json has
 //   been written AND read back. Every error path (cannot write, evidence dir replaced, exception, signal)
 //   exits non-zero. SIGKILL cannot be caught; a missing verify.json is a failure to the engine.
@@ -18,6 +20,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, ex
 import { constants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { RULES_FILE, checkArch, formatViolation, parseRules } from "./arch-check.mjs";
 import { lintDocs } from "./docs-lint.mjs";
 import { findMakefileShadows, findPlaceholders } from "./project-checks.mjs";
 import { createBudget, runCommand } from "./run-command.mjs";
@@ -184,6 +187,25 @@ function builtinDocsLint() {
   return `docs-lint: ${problems.length} problems: ${problems.slice(0, 10).map((p) => `${p.path} ${p.rule}`).join("; ")}`;
 }
 
+/** V2: forbidden import edges from .kiln/arch-rules.json. Returns null when there is no rules file, else {problem}. */
+function builtinArchRules() {
+  let text;
+  try {
+    text = readFileSync(join(root, RULES_FILE), "utf8");
+  } catch (error) {
+    return error.code === "ENOENT" ? null : { problem: `arch-rules: cannot read ${RULES_FILE}: ${error.message}` };
+  }
+  try {
+    const { violations, scanned } = checkArch(root, parseRules(text));
+    const lines = violations.slice(0, MAX_LOG_LINES).map((v) => formatViolation({ ...v, file: redactPath(v.file) }));
+    writeFileSync(join(evidenceDir, "V2-arch-rules.log"), `${lines.join("\n")}\nchecked ${scanned} files\n`);
+    if (violations.length === 0) return { problem: null };
+    return { problem: `arch-rules: ${violations.length} violations: ${lines.slice(0, 10).join("; ")}` };
+  } catch (error) {
+    return { problem: `arch-rules: ${error.message}` };
+  }
+}
+
 function builtinSecretScan(config) {
   let allow = [];
   try {
@@ -206,7 +228,14 @@ async function runTier(tier, config, env) {
     const problem = builtinMakefiles() ?? builtinPlaceholders() ?? builtinDocsLint() ?? builtinSecretScan(config);
     if (problem !== null) return record(tier, "fail", problem);
   }
+  let archRan = false;
+  if (tier === "V2") {
+    const arch = builtinArchRules();
+    if (arch?.problem) return record(tier, "fail", arch.problem);
+    archRan = arch !== null;
+  }
   const commands = cfg?.commands ?? [];
+  if (commands.length === 0 && archRan) return record(tier, "pass", "arch rules passed");
   if (commands.length === 0) {
     return record(tier, "fail", `${tier} is required but has no commands: configure it in .kiln/checks.json (docs/runbooks/verify.md)`);
   }
@@ -216,7 +245,7 @@ async function runTier(tier, config, env) {
       return record(tier, "fail", `${tier} command ${i + 1} of ${commands.length} failed (${result.detail}): ${argv.join(" ")}; log ${tier}-${i + 1}.log`);
     }
   }
-  return record(tier, "pass", `${commands.length} command${commands.length === 1 ? "" : "s"} passed`);
+  return record(tier, "pass", `${commands.length} command${commands.length === 1 ? "" : "s"} passed${archRan ? ", arch rules passed" : ""}`);
 }
 
 /** One run per evidence folder, and no stale verify.json. Exits 2 with a message when it cannot. */

@@ -34,11 +34,11 @@ export async function changedPaths(gitDir: string, from: string, to: string): Pr
 // bare repo reads `.gitattributes` from the HEAD tree, which is PR-controlled
 // (`-diff`, `binary` or a diff driver there would change what gets compared).
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const ATTR_SOURCE = `--attr-source=${EMPTY_TREE}`;
+export const ATTR_SOURCE = `--attr-source=${EMPTY_TREE}`;
 
 // Config that changes diff text or its default format, pinned to git's defaults
 // so the output is the same under any config and any git version we support.
-const DIFF_PINS: readonly string[] = [
+export const DIFF_PINS: readonly string[] = [
   "diff.noprefix=false", "diff.mnemonicPrefix=false", "diff.srcPrefix=a/", "diff.dstPrefix=b/",
   "diff.suppressBlankEmpty=false", "diff.renames=true", "diff.context=3", "diff.interHunkContext=0",
   "diff.algorithm=myers", "diff.indentHeuristic=true", "diff.ignoreSubmodules=none",
