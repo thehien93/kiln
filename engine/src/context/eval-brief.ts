@@ -23,11 +23,10 @@ export type EvalBriefInput = {
   /** contract.md as stored. */
   contractMd: string;
   /**
-   * `git diff <base> <head>` output, starting with `diff --git`. Never `git show`, `git format-patch` or `--binary`.
-   * The caller must pass the output of a `git diff` that exited 0 and was not cut: a diff cut exactly between two sections,
-   * between two hunks, after `new mode` or before a `\ No newline` marker looks complete (`diff-lines.ts` lists the cut points
-   * it cannot see), so the parser cannot tell it from a whole one. `report.diffSections` carries the `--numstat` columns of every
-   * section for the second check.
+   * `git diff <opts> <base> <head>` output, starting with `diff --git`. Never `git show`, `git format-patch` or `--binary`.
+   * The parser cannot see a diff that was cut where the rest looks complete. The caller proves the diff whole with
+   * `wholeDiffProblems(diff, { numstat, raw })` (`diff-whole.ts`: it lists the exact git commands), which must return no problem, before
+   * the diff is passed here.
    */
   diff: string;
   /** Result of the verify run on this head. */
@@ -44,8 +43,6 @@ export type EvalBriefReport = {
   budgetTokens: number;
   estimatedTokens: number;
   requiredTokens: number;
-  /** Every section of the diff: its file and the `git diff --numstat` columns, so the caller can compare them with the real numstat and prove the diff was not cut. */
-  diffSections: { file: string; added: number; removed: number; binary: boolean; contentChanged: boolean }[];
   /** Files whose diff is not in the brief. The evaluator is told to read them in its checkout. */
   omittedDiffFiles: string[];
   /** Evidence entries cut for the budget. */
@@ -148,7 +145,7 @@ export function buildEvalBrief(input: EvalBriefInput): EvalBriefResult {
     }
     if (best === files.length || (best >= 0 && ev === 1)) {
       const text = fits(ev, best)!;
-      return { ok: true, text, report: { budgetTokens: budget, estimatedTokens: estimateTokens(text), requiredTokens, diffSections: files.map(({ file, added, removed, binary, contentChanged }) => ({ file, added, removed, binary, contentChanged })), omittedDiffFiles: files.slice(best).map((f) => f.file), omittedEvidence: allEvidence.slice(ev).map((e) => e.name) } };
+      return { ok: true, text, report: { budgetTokens: budget, estimatedTokens: estimateTokens(text), requiredTokens, omittedDiffFiles: files.slice(best).map((f) => f.file), omittedEvidence: allEvidence.slice(ev).map((e) => e.name) } };
     }
   }
   throw new ContextError("invalid_input", "unreachable: required text fits but no layout does");

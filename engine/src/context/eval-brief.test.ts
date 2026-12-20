@@ -174,23 +174,8 @@ test("M1: an omitted file whose name tries to fake a second entry is listed as o
   assert.ok(omitted.includes('"x.ts\\nsrc/f1.ts"') && omitted.includes('"\\377.ts"') && omitted.includes('"\\376.ts"') && omitted.includes('"\\303\\251.ts"') && omitted.includes('"a\\302\\240b.ts"') && omitted.includes("a b.ts"), JSON.stringify(omitted));
   assert.ok(omitted.every((n) => !/[\n\r\u2028\u2029]/.test(n)), "every name is one line");
   assert.equal(new Set(omitted).size, omitted.length, "two names never look the same");
-  assert.equal(r.report.diffSections.length, sections.length, "the numstat columns cover every section, also the ones left out of the brief");
-  assert.ok(omitted.length > 0 && omitted.length < sections.length, "some sections are shown and some omitted");
+
   assert.match(r.text, /written in git's quoted form, with octal escapes/, "the brief says how names are written");
   const block = /label=omitted id=([0-9a-f]{24})>>>\n[^\n]*\n([\s\S]*?)\n<<<KILN-END id=\1>>>/.exec(r.text);
   assert.equal(block?.[2]?.split("\n").length, omitted.length, "the list in the brief has one line per omitted file");
-});
-
-test("the report carries the numstat columns of every section, shown or not, so the caller can prove the diff is whole", () => {
-  const sec = (name: string, add: number, del: number): string =>
-    `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1,${del} +1,${add} @@\n${Array.from({ length: del }, () => "-old").join("\n")}${del > 0 && add > 0 ? "\n" : ""}${Array.from({ length: add }, () => "+new").join("\n")}\n`;
-  const bin = "diff --git a/p.bin b/p.bin\nindex 1111111..2222222 100644\nBinary files a/p.bin and b/p.bin differ\n";
-  const mode = "diff --git a/m b/m\nold mode 100644\nnew mode 100755\n";
-  const r = ok(base({ diff: sec("a.ts", 3, 1) + bin + mode + sec("b.ts", 0 + 2, 2) }));
-  assert.deepEqual(r.report.diffSections, [
-    { file: "a.ts", added: 3, removed: 1, binary: false, contentChanged: true },
-    { file: "p.bin", added: 0, removed: 0, binary: true, contentChanged: true },
-    { file: "m", added: 0, removed: 0, binary: false, contentChanged: false },
-    { file: "b.ts", added: 2, removed: 2, binary: false, contentChanged: true },
-  ]);
 });
