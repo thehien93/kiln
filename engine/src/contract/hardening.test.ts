@@ -348,6 +348,13 @@ test("secret_ref: a GitHub App token of the format of October 2026 is refused an
   }
 });
 
+test("secret_ref: 36 characters after the GitHub prefix are a token, 35 are a variable name (#110)", () => {
+  const withRef = (v: string) => projectYaml.replace("secret_ref: env:GH_TOKEN_KILN", `secret_ref: env:${v}`);
+  const name = `${"gh"}s_1234567_${"aB3d".repeat(10)}`.slice(0, 4 + 35);
+  assert.equal(loadProject(withRef(name)).tracker?.secret_ref, `env:${name}`);
+  expect(() => loadProject(withRef(`${name}Z`)), "secret_ref_invalid", "/tracker/secret_ref");
+});
+
 test("loadPlan without a task throws a ContractError, not a TypeError", () => {
   const text = JSON.stringify(plan);
   for (const opts of [undefined, {}, { task: undefined }, { task: null }] as unknown[]) {

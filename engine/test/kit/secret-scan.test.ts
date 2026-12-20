@@ -98,3 +98,17 @@ test("GitHub tokens of both formats are found once, under the rule and fingerpri
   assert.equal(redactPath(`a/${token}/b`), "a/[redacted:github-app-token]/b");
   assert.deepEqual(scanText(`${"gh"}s_APPID_JWT ${"gh"}s_${"x".repeat(60)} ${"gh"}s_${"x_".repeat(30)} my_ghs_count`), [], "the format name and placeholders are no finding");
 });
+
+test("the bounds of the GitHub rules: 36 characters, and every token of either shape has a rule (#110)", () => {
+  const body = "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zCqW7eR5tY2uI9";
+  const rules = (text: string): string[] => scanText(text, { path: "a.txt" }).map((f) => f.rule);
+  const s = `${"gh"}s_`;
+  for (const n of [1, 7, 34, 35]) assert.deepEqual(rules(`${s}${body.slice(0, n)}_${body}`), ["github-app-token"], `${n} characters before the first _`);
+  for (const n of [36, 37]) assert.deepEqual(rules(`${s}${body.slice(0, n)}_${body}`), ["github-token"], `${n} characters before the first _`);
+  const mixed = `1234567_${body}`;
+  assert.deepEqual(rules(`${s}${mixed.slice(0, 35)} `), []);
+  assert.deepEqual(rules(`${s}${mixed.slice(0, 36)} `), ["github-app-token"]);
+  for (const sign of [".", "_", "-"]) assert.deepEqual(rules(`${s}1234567${sign}${body.slice(0, 28)} `), ["github-app-token"], `a token with ${sign}`);
+  assert.deepEqual(rules(`${s}${body.slice(0, 35)} `), []);
+  assert.deepEqual(rules(`${s}${body.slice(0, 36)} `), ["github-token"]);
+});

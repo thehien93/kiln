@@ -88,41 +88,68 @@ function secretsIn(value: string): string[] {
 
 /** The shortest start of a secret that is masked when a line stops inside the secret. */
 const MIN_CUT_LENGTH = 8;
+/** The shortest part of a secret that is masked anywhere. Shorter parts would match ordinary text. */
+const MIN_PART_LENGTH = 16;
+/** Per-call env that holds no secret: the whole value is masked, parts of a name, a date or a path are not. */
+const PLAIN_ENV_RE = /^GIT_(AUTHOR|COMMITTER)_|^GIT_(ASKPASS|SSH_COMMAND|CONFIG_COUNT)$|^GIT_CONFIG_KEY_/;
+
+function maskParts(text: string, parts: ReadonlySet<string>): string {
+  let out = "";
+  let done = 0;
+  for (let i = 0; i + MIN_PART_LENGTH <= text.length; i++) {
+    if (!parts.has(text.slice(i, i + MIN_PART_LENGTH))) continue;
+    if (i > done || out === "") out += `${text.slice(done, i)}***`;
+    done = i + MIN_PART_LENGTH;
+  }
+  return out + text.slice(done);
+}
+
+function maskLineEnd(line: string, forms: readonly string[]): string {
+  let cut = line.length;
+  for (const form of forms) {
+    const start = form.slice(0, MIN_CUT_LENGTH);
+    for (let i = line.indexOf(start, Math.max(0, line.length - form.length)); i >= 0 && i < cut; i = line.indexOf(start, i + 1)) {
+      if (form.startsWith(line.slice(i))) cut = i;
+    }
+  }
+  return cut === line.length ? line : `${line.slice(0, cut)}***`;
+}
 
 /**
- * Masks the start of a secret at the end of a line. Git cuts its own messages at 4096 characters, so an echoed secret can
- * reach us without its end, and a search for the whole value does not find it.
+ * Masks what is left of a secret that was cut or split before it reached us: git cuts its own messages at 4096 characters and
+ * puts `remote: ` before each line, and a search for the whole value finds neither. `forms` are the spellings of the secrets.
  */
-export function maskCutSecrets(text: string, forms: readonly string[]): string {
+export function makePartMasker(forms: readonly string[]): (text: string) => string {
   const long = forms.filter((f) => f.length >= MIN_CUT_LENGTH);
-  return text.replace(/[^\r\n]+/g, (line) => {
-    let cut = line.length;
-    for (const form of long) {
-      const start = form.slice(0, MIN_CUT_LENGTH);
-      for (let i = line.indexOf(start, Math.max(0, line.length - form.length)); i >= 0 && i < cut; i = line.indexOf(start, i + 1)) {
-        if (form.startsWith(line.slice(i))) cut = i;
-      }
+  let parts: Set<string> | undefined;
+  return (text) => {
+    if (long.length === 0 || text === "") return text;
+    if (parts === undefined) {
+      parts = new Set();
+      for (const f of long) for (let i = 0; i + MIN_PART_LENGTH <= f.length; i++) parts.add(f.slice(i, i + MIN_PART_LENGTH));
     }
-    return cut === line.length ? line : `${line.slice(0, cut)}***`;
-  });
+    return maskParts(text, parts).replace(/[^\r\n]+/g, (line) => maskLineEnd(line, long));
+  };
 }
 
 /** Replaces each per-call env value, and its base64 and percent-encoded forms, with `***`. A header value also hides its bare token. */
 export function makeRedactor(extra: Env): (s: string) => string {
   const forms = new Set<string>();
-  for (const v of Object.values(extra ?? {})) {
+  const secretForms = new Set<string>();
+  for (const [name, v] of Object.entries(extra ?? {})) {
     for (const secret of secretsIn(v)) {
       if (secret.length < MIN_SECRET_LENGTH) continue;
-      forms.add(secret);
-      forms.add(encodeURIComponent(secret));
-      forms.add(encodeURIComponent(secret).toLowerCase());
-      for (const c of base64Chunks(secret)) forms.add(c);
+      for (const f of [secret, encodeURIComponent(secret), encodeURIComponent(secret).toLowerCase(), ...base64Chunks(secret)]) {
+        forms.add(f);
+        if (!PLAIN_ENV_RE.test(name)) secretForms.add(f);
+      }
     }
   }
+  const maskPart = makePartMasker([...secretForms]);
   const ordered = [...forms].filter((f) => f.length > 0).sort((a, b) => b.length - a.length);
   return (text) => {
     let out = text.replace(/(\w+:\/\/)[^/@\s]*@/g, "$1***@").replace(/\b(Basic|Bearer) [A-Za-z0-9+/=_-]+/gi, "$1 ***");
     for (const f of ordered) out = out.split(f).join("***");
-    return maskCutSecrets(out, ordered);
+    return maskPart(out);
   };
 }

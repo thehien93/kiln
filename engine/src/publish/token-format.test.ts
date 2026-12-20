@@ -56,17 +56,53 @@ describe("GitHub App token format of October 2026 (#110)", () => {
           for (let n = 8; n < form.length; n++) {
             for (const end of ["", "\nfatal: the end", "\r\n"]) {
               const out = redact(`remote: nope ${form.slice(0, n)}${end}`);
-              assert.ok(out.startsWith("remote: nope ***") && out.endsWith(end), `cut after ${n} characters: the rest of the message stays`);
-              const left = out.slice("remote: nope ***".length, out.length - end.length);
+              const before = /^remote: nope ?\*\*\*/.exec(out)?.[0]; // the blank belongs to the spelling `Basic <token>`
+              assert.ok(before !== undefined && out.endsWith(end), `cut after ${n} characters: the rest of the message stays`);
+              const left = out.slice(before.length, out.length - end.length);
               assert.ok(left.length < 8, `cut after ${n} characters leaves ${left.length}`);
             }
           }
         }
-        const twice = redact(`starts with ${token.slice(0, 8)} and was ${token.slice(0, 30)}`);
+        const twice = redact(`starts with ${token.slice(0, 8)} and was ${token.slice(0, 12)}`);
         assert.equal(twice, `starts with ${token.slice(0, 8)} and was ***`, "an earlier harmless start does not hide the cut one");
         assert.equal(redact("fatal: repository not found\nhint: try again"), "fatal: repository not found\nhint: try again");
       }
     }
+  });
+
+  test("parts of a token are masked wherever they stand: text after the cut, a lost start, a split over lines", () => {
+    const token = fakeAppToken();
+    const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+    for (const redact of [makeTokenRedactor(token), makeRedactor(gitAuthEnv(URL_, token))]) {
+      for (const form of [token, basic]) {
+        const part = form.slice(100, 400);
+        for (const text of [`'${form.slice(0, 300)}' is bad`, `${form.slice(0, 300)}... [truncated]`, `...${form.slice(-300)} end`, `remote: ${form.slice(0, 200)}\nremote: ${form.slice(200)}\n`, `a ${part} b ${part} c`]) {
+          const out = redact(text);
+          for (let i = 0; i + 16 <= form.length; i++) assert.equal(out.includes(form.slice(i, i + 16)), false, `${text.slice(0, 12)}: part at ${i}`);
+        }
+        assert.equal(redact(`a ${part} b ${part} c`), "a *** b *** c", "the text around a part stays");
+      }
+    }
+  });
+
+  test("the bounds: 8 characters at the end of a line, 16 elsewhere, and not one less", () => {
+    const token = `${fakeAppToken(500)}_the-End-0987654321`; // a tail that stands nowhere else in the token
+    const inner = (n: number): string => token.slice(200, 200 + n);
+    for (const redact of [makeTokenRedactor(token), makeRedactor(gitAuthEnv(URL_, token))]) {
+      assert.equal(redact(`x ${token.slice(0, 7)}`), `x ${token.slice(0, 7)}`);
+      assert.equal(redact(`x ${token.slice(0, 8)}`), "x ***");
+      assert.equal(redact(`x ${inner(15)} y`), `x ${inner(15)} y`);
+      assert.equal(redact(`x ${inner(16)} y`), "x *** y");
+      assert.equal(redact(`x ${token.slice(-16)} y`), "x *** y", "the last 16 characters");
+      assert.equal(redact(inner(16)), "***", "nothing around it");
+    }
+  });
+
+  test("names, dates and commands of the per-call env are masked whole, never in part, so messages stay readable", () => {
+    const env = { GIT_AUTHOR_NAME: "Kiln Engine of the project", GIT_COMMITTER_DATE: "2026-12-20T10:00:00Z", GIT_SSH_COMMAND: "/usr/bin/ssh -o BatchMode=yes" };
+    const redact = makeRedactor(env);
+    for (const text of ["author Kiln Engine of the", "date 2026-12-20T10:00", "cannot run /usr/bin/ssh -o BatchMode"]) assert.equal(redact(text), text);
+    assert.equal(redact(`by ${env.GIT_AUTHOR_NAME}.`), "by ***.");
   });
 
   test("masking a cut token does not slow down on a hostile message", () => {
