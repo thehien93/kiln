@@ -68,7 +68,7 @@ const NAMES = ["é.txt", "q\"uote.txt", "back\\slash.txt", "tab\there.txt", "new
 
 // What the brief shows for a name: the name, or git's quoted spelling when it would break a line.
 const shown = (name: string): string => {
-  if (!/["\\\t\r\n\u2028\u2029]/.test(name) && name === name.trim()) return name;
+  if (/^[ -~]*$/.test(name) && !/["\\]/.test(name) && name === name.trim()) return name;
   const body = Array.from(Buffer.from(name)).map((b) => (b >= 0x80 ? `\\${b.toString(8)}` : String.fromCharCode(b))).join("");
   return JSON.stringify(body).replace(/\\\\(\d{3})/g, "\\$1");
 };
@@ -94,7 +94,8 @@ test("quoting follows git: names print quoted by default, plain with core.quoteP
   assert.ok(quoted.includes('"b/\\303\\251.txt"'), quoted);
   const raw = realDiff((d) => w(d, "k", "k"), (d) => w(d, "é.txt", "x\n"), ["--full-index"], ["-c", "core.quotePath=false"]);
   assert.ok(raw.includes("b/é.txt") && !raw.includes('"'));
-  assert.equal(parseDiff(raw).sections?.[0]?.file, "é.txt");
+  assert.equal(parseDiff(raw).sections?.[0]?.file, shown("é.txt"), "plain non-ASCII from git is shown quoted");
+  assert.equal(parseDiff(raw).sections?.[0]?.file, parseDiff(quoted).sections?.[0]?.file, "the same name has the same label either way git printed it");
   const spaced = realDiff((d) => w(d, "k", "k"), (d) => w(d, "my file.txt", "x\n"));
   assert.match(spaced, /^\+\+\+ b\/my file\.txt\t$/m, "git adds a trailing tab after a name with a space");
   assert.equal(parseDiff(spaced).problem, undefined);
@@ -102,7 +103,7 @@ test("quoting follows git: names print quoted by default, plain with core.quoteP
 
 test("a diff of many files returns each decoded name in order", () => {
   const d = realDiff((d) => w(d, "k", "k"), (d) => { w(d, "é.txt", "1\n"); w(d, "plain.txt", "2\n"); w(d, "sp ace.txt", "3\n"); });
-  assert.deepEqual(parseDiff(d).sections?.map((x) => x.file), ["plain.txt", "sp ace.txt", "é.txt"]);
+  assert.deepEqual(parseDiff(d).sections?.map((x) => x.file), ["plain.txt", "sp ace.txt", "\"\\303\\251.txt\""]);
   assert.equal(parseDiff(d).sections?.map((x) => x.text).join(""), d, "the sections cover the diff exactly");
   assert.equal(parseDiff("").sections?.length, 0);
 });

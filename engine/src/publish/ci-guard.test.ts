@@ -53,6 +53,14 @@ describe("isCiPath", () => {
     ".githubx/workflows/a.yml", ".circleci-notes.md", "drone.yml.md",
   ];
   for (const p of allowed) test(`allows ${JSON.stringify(p)}`, () => assert.equal(isCiPath(p), false));
+
+  // `.` does not match a line terminator: each pattern that uses `.*` is tested with each of them inside the name.
+  const TERMINATORS = ["\n", "\r", "\u2028", "\u2029"];
+  const WILD = [(t: string) => `.gitlab-ci${t}x.yml`, (t: string) => `azure-pipelines${t}x.yaml`, (t: string) => `Jenkinsfile.${t}x`, (t: string) => `cloudbuild.${t}x.json`, (t: string) => `cloudbuild${t}.yml`.replace(`${t}.yml`, `.${t}.yml`)];
+  for (const make of WILD) for (const t of TERMINATORS) for (const dir of ["", "sub/dir/"]) {
+    const p = `${dir}${make(t)}`;
+    test(`blocks a CI file name with a line terminator inside: ${JSON.stringify(p)}`, () => assert.equal(isCiPath(p), true));
+  }
 });
 
 describe("assertNoCiChange", () => {
