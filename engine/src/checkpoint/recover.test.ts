@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { makeRedactor } from "../adapters/agent/index.ts";
 import { initDossier, readAllHandoffs } from "../dossier/index.ts";
 import { runGit } from "../git/index.ts";
 import { cleanup } from "../git/test-helpers.ts";
@@ -12,6 +13,8 @@ import type { Assignment, RecoverContext } from "./index.ts";
 import { REF, TASK, listTree, makeFx, put, show, wgit } from "./test-fixtures.ts";
 import type { Fx } from "./test-fixtures.ts";
 
+/** No part of it stands twice, so a part that is left can only come from the cut. */
+const KEY = Array.from({ length: 24 }, (_, i) => (i * 7919 + 4093).toString(36)).join("-");
 const dirs: string[] = [];
 const stores: Fx["store"][] = [];
 after(async () => { for (const s of stores) s.close(); await cleanup(...dirs); });
@@ -43,7 +46,7 @@ async function setup(role = "implement"): Promise<Rec> {
   const slot: SlotInfo = { projectId: "proj", slotId: "s1", containers: [], networks: [], volumes: [] };
   const destroyed: string[] = [];
   const ctx: RecoverContext = {
-    ...fx.ctx, store: fx.store, home,
+    ...fx.ctx, store: fx.store, home, redact: makeRedactor({ MODEL_KEY: KEY }),
     pushFor: () => ({ remoteUrl: fx.remote, base: fx.base, scanner: CLEAN }),
     runnerFor: () => fx.runner,
     slots: { list: async () => [slot], destroy: async (p, s) => { destroyed.push(`${p}.${s}`); } },
@@ -118,6 +121,29 @@ describe("recovery", () => {
     assert.equal((await runGit(["rev-parse", REF], { gitDir: r.fx.project.engineGit })).stdout.toString().trim(), head, "same commit, no second one");
     assert.equal(r.fx.store.listOpenRuns().length, 1);
     assert.equal(r.fx.store.getPushState("proj", REF).pendingPushSha, null);
+  });
+
+  test("the crash handoff of a recovery holds no part of the model key, wherever the note is cut", async () => {
+    for (const keep of [17, 50, KEY.length]) {
+      const r = await setup();
+      const run = r.fx.store.listOpenRuns()[0]!;
+      r.fx.store.appendEvent({ taskId: TASK, runId: run.id, type: AGENT_EVENT, payload: `${KEY}${"y".repeat(8192 - keep)}` });
+      await recoverCrashedRuns({ ...r.ctx, reason: `killed ${KEY}` });
+      const h = readAllHandoffs(dossierOf(r))[0]!.handoff;
+      const text = JSON.stringify(h);
+      assert.equal(h.summary, "run bị ngắt: killed [redacted]");
+      assert.match(h.notes.join("\n"), /event stream tail:\n[^]*y{4000}/);
+      for (let i = 0; i + 16 <= KEY.length; i++) assert.ok(!text.includes(KEY.slice(i, i + 16)), `a part of the key is left (${keep}, ${i})`);
+    }
+  });
+
+  test("the event note keeps the end of the stream and says what is missing", async () => {
+    const r = await setup();
+    const run = r.fx.store.listOpenRuns()[0]!;
+    r.fx.store.appendEvent({ taskId: TASK, runId: run.id, type: AGENT_EVENT, payload: `first${"y".repeat(9000)}last` });
+    await recoverCrashedRuns(r.ctx);
+    const note = readAllHandoffs(dossierOf(r))[0]!.handoff.notes.find((n) => n.startsWith("event stream tail:"))!;
+    assert.match(note, /^event stream tail:\n\[cut: \d+ earlier characters\]\ny+last$/);
   });
 
   test("the run.checkpoint event keeps at most 50 restores and their count", async () => {

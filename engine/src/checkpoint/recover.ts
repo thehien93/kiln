@@ -22,8 +22,8 @@ export interface RecoverContext extends Omit<CheckpointContext, "runner" | "stor
   /** Remote, base branch tip, scanner and auth for the push of this task. */
   pushFor: (task: Task, a: Assignment) => CheckpointRequest["push"];
   verifyFor?: (task: Task) => VerifyResult | null;
-  /** Model keys to scrub from the event stream tail. */
-  secrets?: readonly string[];
+  /** Masks the model key in the crash handoff. Required: a caller that forgets it would store the key. */
+  redact: (text: string) => string;
   reason?: string;
   /** Test seams; default to the real docker-backed functions. */
   runnerFor?: (a: Assignment) => CheckpointContext["runner"];
@@ -130,7 +130,7 @@ async function handoff(ctx: RecoverContext, task: Task, run: Run, a: Assignment,
     taskId: task.id, assignment: a,
     reason: result ? (ctx.reason ?? "the engine restarted while the run was active") : "the engine restarted and the workspace was already gone",
     diffStat: stat, changed: result?.changed ?? [], journal: journalTail(d), verify: ctx.verifyFor?.(task) ?? null,
-    eventTail: eventTail(ctx.store, task.id, run.id), restores: result?.restores ?? [], ...(ctx.secrets ? { secrets: ctx.secrets } : {}),
+    eventTail: eventTail(ctx.store, task.id, run.id), restores: result?.restores ?? [], redact: ctx.redact,
   };
   storeCrashHandoff(ctx.store, d, buildCrashHandoff(facts), run.id);
 }
