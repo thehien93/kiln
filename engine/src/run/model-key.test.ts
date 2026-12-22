@@ -95,6 +95,19 @@ describe("a model key that the agent prints", () => {
     }
   });
 
+  test("masked first, cut after: the recorded event, the stderr tail and the text of an event end in the mark", async () => {
+    // The key starts three characters before each cut. The other order would leave fewer than 8 characters of
+    // it, too few for the part rule, so only the order can turn these red.
+    const lines = readFileSync(fixture("claude-2.1.336-success.jsonl"), "utf8").split("\n").filter((l) => l !== "");
+    const last = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
+    delete last.structured_output;
+    const final = JSON.stringify({ ...last, is_error: true, result: `${"z".repeat(497)}${KEY}` }); // an error keeps its text
+    const { events, result } = await runOver({ stdout: [`${"z".repeat(997)}${KEY}\n`, ...lines.slice(0, -1).map((l) => `${l}\n`), `${final}\n`], stderr: [`${KEY}${"e".repeat(4093)}`] });
+    assert.match(events[0]!, /^z{997}\[re$/, "the recorded event");
+    assert.match(result.stderrTail, /^ed\]e{4093}$/, "the stderr tail");
+    assert.ok(result.events.some((e) => /^z{497}\[re$/.test(e.text ?? "")), "the text of the final event");
+  });
+
   test("stderr that is cut inside the key, and masked text that makes it shorter", async () => {
     // 64 KiB of stderr are kept and then the last 4 KiB of the masked text: many keys shrink the first to less than the second.
     const keys = `${LONG_KEY}\n`.repeat(Math.ceil((64 * 1024) / (LONG_KEY.length + 1)) + 1);
