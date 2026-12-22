@@ -72,10 +72,17 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
 }
 
 /** The evaluator's own checkout of exactly `sha`, cloned from the read-only mirror inside the container. */
-export async function cloneEvalCheckout(project: ProjectGit, box: EvalBox, sha: string, base: string): Promise<void> {
+/** Tests only: limits of the checkout scripts (`kiln-limits.mjs` reads them from the environment). */
+export type WalkLimits = { maxBytes?: number; maxEntries?: number };
+
+export function walkLimitEnv(l: WalkLimits | undefined): Record<string, string> {
+  return { ...(l?.maxEntries === undefined ? {} : { KILN_WALK_MAX_ENTRIES: String(l.maxEntries) }), ...(l?.maxBytes === undefined ? {} : { KILN_WALK_MAX_BYTES: String(l.maxBytes) }) };
+}
+
+export async function cloneEvalCheckout(project: ProjectGit, box: EvalBox, sha: string, base: string, limits?: WalkLimits): Promise<void> {
   try {
     await cloneWorkspace(project, box.container, { sha, base, onNonEmpty: "refuse" });
-    await defangLinks(box);
+    await defangLinks(box, limits === undefined ? {} : { limits });
   } catch (e) {
     if (e instanceof TransferError) throw new EvaluateFailure("checkout_failed", `the evaluator checkout failed: ${e.code}`);
     throw e;
@@ -90,12 +97,13 @@ export async function cloneEvalCheckout(project: ProjectGit, box: EvalBox, sha: 
  * a PR with links: honest PRs have links (`node_modules/.bin`, docs), and a refusal would block them; the evaluator reads
  * text, and the diff already shows each link as its target text.
  */
-export async function defangLinks(box: EvalBox, o: { maxEntries?: number; dir?: string } = {}): Promise<number> {
-  const limit = o.maxEntries === undefined ? [] : ["env", `KILN_WALK_MAX_ENTRIES=${o.maxEntries}`];
+export async function defangLinks(box: EvalBox, o: { limits?: WalkLimits; dir?: string } = {}): Promise<number> {
+  const set = Object.entries(walkLimitEnv(o.limits)).map(([k, v]) => `${k}=${v}`);
+  const limit = set.length === 0 ? [] : ["env", ...set];
   const r = await execInContainer(box.container, { args: [...limit, "node", "/opt/kiln/kiln-defang-links.mjs", o.dir ?? EVAL_CHECKOUT], timeoutMs: 120_000 });
-  // Exit 3 (too many entries) and 4 (a link of the head cannot be written as a file) are about the content of the head: the same
-  // head fails the same way, so a retry is pointless: BLOCKED with the reason. Anything else is a failure of the machine.
-  if (r.exitCode === 3 || r.exitCode === 4) throw new EvaluateFailure("checkout_refused", `the head cannot be checked out for the evaluator: ${r.stderr.toString().slice(0, 160)}`);
+  // Exit 3 (over a limit of kiln-limits.mjs: entries or bytes) is about the content of the head: the same head fails the same way,
+  // so a retry is pointless: BLOCKED with the reason. Anything else is a failure of the machine.
+  if (r.exitCode === 3) throw new EvaluateFailure("checkout_refused", `the head cannot be checked out for the evaluator: ${r.stderr.toString().slice(0, 160)}`);
   if (r.exitCode !== 0) throw new EvaluateFailure("checkout_failed", `links in the checkout could not be replaced: ${r.stderr.toString().slice(0, 120)}`);
   return Number(r.stdout.toString().trim());
 }

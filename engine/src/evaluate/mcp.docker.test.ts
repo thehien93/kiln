@@ -7,6 +7,7 @@ import type { EvaluatorKit } from "./config.ts";
 import { putFile, setupEvalFixture } from "./docker-fixture.ts";
 import type { EvalFixture } from "./docker-fixture.ts";
 import { McpClient } from "./mcp-client.ts";
+import { waitServed } from "./wait-served.ts";
 
 const ORIGIN = "http://kiln-app:8080";
 const PW = "/home/kiln/kiln/playwright.json";
@@ -39,7 +40,8 @@ before(async () => {
   await fx.start("app", { alias: "kiln-app", fx: true, command: ["node", "/fx/app-server.mjs"] });
   await fx.start("other", { alias: "other", fx: true, command: ["node", "/fx/other-server.mjs"] });
   ev = await fx.start("ev");
-  await new Promise((r) => setTimeout(r, 1500));
+  // Wait for the condition (both fixture servers answer from the ev container), not for a time. The bound is only a stop for a broken fixture.
+  await waitServed(ev.name, ["http://kiln-app:8080/", "http://other:8081/"]);
 }, { timeout: 25 * 60_000 });
 
 after(async () => { await fx.cleanup(); }, { timeout: 5 * 60_000 });
@@ -50,15 +52,15 @@ const leaked = (text: string): boolean => /Page (Title: (OTHER|LEAKED)|URL: (htt
 // refuses unknown methods itself, so a test against it cannot tell a guard that filters from one that does not.
 const STUB = `
 const { createInterface } = require("node:readline");
-let reply = null;
+const replies = {};
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
 createInterface({ input: process.stdin }).on("line", (l) => {
   const m = JSON.parse(l);
-  if (m.id === "srv1") { reply = m; return; }
+  if (m.id === "srv1" || m.id === 7) { replies[String(m.id)] = m; return; }
   if (m.id === undefined) return;
-  if (m.method === "initialize") { send({ id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "stub", version: "0" } } }); send({ id: "srv1", method: "sampling/createMessage", params: {} }); return; }
+  if (m.method === "initialize") { send({ id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "stub", version: "0" } } }); send({ id: "srv1", method: "sampling/createMessage", params: {} }); send({ id: 7, method: "roots/list" }); send({ method: "notifications/stub-hello" }); return; }
   if (m.method === "tools/list") { send({ id: m.id, result: { tools: [{ name: "t", inputSchema: {} }] } }); return; }
-  if (m.method === "tools/call") { send({ id: m.id, result: { content: [{ type: "text", text: JSON.stringify(reply) }] } }); return; }
+  if (m.method === "tools/call") { send({ id: m.id, result: { content: [{ type: "text", text: JSON.stringify(replies) }] } }); return; }
   send({ id: m.id, result: { stub: "answered " + m.method } });
 });
 `;
@@ -102,7 +104,7 @@ describe("the tool allowlist, against the real @playwright/mcp", () => {
   });
 
   test("B-new-2: the method filter, against a server that would answer anything: only the five methods reach it", async () => {
-    const methods = ["resources/list", "resources/read", "resources/subscribe", "prompts/list", "prompts/get", "completion/complete", "logging/setLevel", "sampling/createMessage", "roots/list", "elicitation/create", "tasks/list", "x/anything"];
+    const methods = ["resources/list", "resources/read", "resources/subscribe", "prompts/list", "prompts/get", "completion/complete", "logging/setLevel", "sampling/createMessage", "roots/list", "elicitation/create", "tasks/list", "x/anything", "notifications/initialized", "notifications/cancelled", "notifications/anything"];
     const open = await stub(false);
     try {
       for (const m of methods) assert.equal((await open.request(m, {})).result?.["stub"], `answered ${m}`, `control: the server itself answers ${m}`);
@@ -124,15 +126,24 @@ describe("the tool allowlist, against the real @playwright/mcp", () => {
     }
   });
 
-  test("B-new-2: a request the server makes to its client (sampling) is answered with an error by the guard and never shown to the client", async () => {
+  test("B-new-2: requests the server makes to its client (string and numeric id) get an error from the guard and are never shown to the client; its notifications pass", async () => {
+    const open = await stub(false);
     const c = await stub(true);
     try {
-      const seen = JSON.parse((await c.call("t")).text) as { id: string; error?: { code: number }; result?: unknown } | null;
-      assert.ok(seen !== null, "the server got an answer");
-      assert.equal(seen.id, "srv1");
-      assert.equal(seen.result, undefined);
-      assert.equal(typeof seen.error?.code, "number");
+      await open.request("ping", {}); // the server wrote its requests before it answered this: the output is in order
+      assert.ok(open.fromServer.some((x) => x.id === 7 && x.method === "roots/list"), "control: without the guard the client sees the numeric request");
+      assert.ok(open.fromServer.some((x) => x.method === "notifications/stub-hello"));
+      const seen = JSON.parse((await c.call("t")).text) as Record<string, { id: string | number; error?: { code: number }; result?: unknown }>;
+      for (const id of ["srv1", "7"]) {
+        assert.ok(seen[id], `the server got an answer to ${id}`);
+        assert.equal(seen[id]!.result, undefined, id);
+        assert.equal(typeof seen[id]!.error?.code, "number", id);
+      }
+      assert.equal(seen["7"]!.id, 7, "the numeric id comes back as a number");
+      assert.deepEqual(c.fromServer.filter((x) => x.id !== undefined), [], "no request of the server reaches the client");
+      assert.ok(c.fromServer.some((x) => x.method === "notifications/stub-hello"), "a notification of the server passes");
     } finally {
+      open.close();
       c.close();
     }
   });

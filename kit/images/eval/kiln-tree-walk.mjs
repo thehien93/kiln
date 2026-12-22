@@ -6,15 +6,16 @@
 // is skipped; a `.git` anywhere else is listed like any other entry. Limits are enforced while walking.
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, readlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { EXIT_OVER_LIMIT, MAX_BYTES, MAX_ENTRIES } from "./kiln-limits.mjs";
 
 const root = process.argv[2];
-const MAX_ENTRIES = Number(process.env.KILN_WALK_MAX_ENTRIES ?? 200000);
-const MAX_BYTES = Number(process.env.KILN_WALK_MAX_BYTES ?? 2 * 1024 ** 3);
 let entries = 0;
 let bytes = 0;
-const fail = (why) => {
+// Exit 3 is only "over a limit" (the head was already that big, or the evaluator wrote that much): the engine treats it as
+// policy. Every other failure of the walk exits 5 and stays "could not be checked".
+const fail = (why, code = 5) => {
   process.stderr.write(`kiln-tree-walk: ${why}\n`);
-  process.exit(3);
+  process.exit(code);
 };
 const blobId = (head, chunks) => {
   const h = createHash("sha1").update(head);
@@ -42,7 +43,7 @@ function hashFile(path, size) {
 function walk(dir, rel) {
   for (const name of readdirSync(dir, { encoding: "buffer" })) {
     if (rel.length === 0 && name.equals(Buffer.from(".git"))) continue;
-    if (++entries > MAX_ENTRIES) fail(`more than ${MAX_ENTRIES} entries`);
+    if (++entries > MAX_ENTRIES) fail(`more than ${MAX_ENTRIES} entries`, EXIT_OVER_LIMIT);
     const path = Buffer.concat([dir, Buffer.from("/"), name]);
     const relPath = rel.length === 0 ? name : Buffer.concat([rel, Buffer.from("/"), name]);
     const st = lstatSync(path);
@@ -58,7 +59,7 @@ function walk(dir, rel) {
       id = blobId(`blob ${target.length}\0`, [target]);
     } else if (st.isFile()) {
       bytes += st.size;
-      if (bytes > MAX_BYTES) fail(`more than ${MAX_BYTES} bytes of files`);
+      if (bytes > MAX_BYTES) fail(`more than ${MAX_BYTES} bytes of files`, EXIT_OVER_LIMIT);
       kind = "f";
       id = hashFile(path, st.size) ?? "-";
       if (id === "-") kind = "o";

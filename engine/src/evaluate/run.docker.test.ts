@@ -36,6 +36,7 @@ const stdin = readFileSync(0, "utf8");
 writeFileSync("/work/test-results/seen.json", JSON.stringify({ key: readFileSync("/home/kiln/.kiln-api-key", "utf8"), keyMode: (statSync("/home/kiln/.kiln-api-key").mode & 0o777).toString(8), argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), stdin, ls: readdirSync("/work"), home: readdirSync("/home/kiln") }));
 if (mode === "write-home") writeFileSync("/home/kiln/.claude.json", "{}");
 if (mode === "edit") appendFileSync("/work/a.txt", "changed by the evaluator\\n");
+if (mode === "grow") writeFileSync("/work/test-results/big.bin", Buffer.alloc(40000, 97));
 if (mode === "output") writeFileSync("/work/test-results/report.xml", "<ok/>");
 if (mode === "crash") process.exit(3);
 console.log(JSON.stringify(JSON.parse(readFileSync("/home/kiln/fake-result.json", "utf8"))));
@@ -72,11 +73,15 @@ const base = (over: Partial<EvaluatorRunInput> = {}): EvaluatorRunInput => ({
 });
 
 /** Run with the fake installed: the files are written into the HOME tmpfs right after the kit, through a wrapped exec. */
+/** Counts the runs of the fake CLI (a paid step in production). */
+let cliRuns = 0;
+
 async function go(over: Partial<EvaluatorRunInput> = {}, mode = "ok", result = resultLine(acceptVerdict(sha))) {
   const { containerExec } = await import("./container.ts");
   const input = base({
     ...over,
     execFor: (box) => async (req) => {
+      if (req.argv.includes("/home/kiln/fake.mjs")) cliRuns += 1;
       await putHomeFile(box.container, "/home/kiln/fake.mjs", FAKE);
       await putHomeFile(box.container, "/home/kiln/fake-mode.json", JSON.stringify({ mode }));
       await putHomeFile(box.container, "/home/kiln/fake-result.json", result);
@@ -158,4 +163,17 @@ test("the verdict agent is the engine's own record of the evaluator, never what 
   const out = await go({ evaluator: { runtime: "claude", model: "claude-opus-4-5" } });
   assert.equal(out.verdict.decision, "accept");
   assert.deepEqual(out.verdict.agent, { runtime: "claude", model: "claude-opus-4-5" }, "the fake CLI wrote claude-opus-4-1 into the verdict");
+});
+
+test("B-new-3: a head over the byte limit is refused before the paid step (policy, no CLI run); an evaluator that fills the checkout past it is policy too, never an infra retry", async () => {
+  cliRuns = 0;
+  const a = await failure(go({ walkLimits: { maxBytes: 5 } }));
+  assert.equal(a.code, "checkout_refused");
+  assert.equal(a.class, "policy");
+  assert.equal(cliRuns, 0, "no CLI run is paid for a head that the walk would refuse");
+  const b = await failure(go({ walkLimits: { maxBytes: 20_000 } }, "grow"));
+  assert.equal(b.code, "checkout_refused", "the head fits, the evaluator's 40000 bytes do not");
+  assert.equal(b.class, "policy");
+  const ok = await go({ walkLimits: { maxBytes: 20_000 } });
+  assert.equal(ok.verdict.decision, "accept", "control: the same limit passes an honest run");
 });

@@ -14,6 +14,8 @@ export class McpClient {
   readonly #pending = new Map<number, (r: McpReply) => void>();
   #id = 0;
   stderr = "";
+  /** Every message of the server that is not an answer: notifications and requests of the server. Test support. */
+  readonly fromServer: Array<{ method: string; id?: unknown }> = [];
 
   constructor(command: string, args: readonly string[]) {
     this.#child = spawn(command, [...args], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" } });
@@ -22,7 +24,9 @@ export class McpClient {
     createInterface({ input: this.#child.stdout }).on("line", (line) => {
       let m: McpReply;
       try { m = JSON.parse(line) as McpReply; } catch { return; }
-      if (typeof m.id === "number") { this.#pending.get(m.id)?.(m); this.#pending.delete(m.id); }
+      const o = m as { method?: unknown; id?: unknown };
+      if (typeof o.method === "string") this.fromServer.push({ method: o.method, ...(o.id === undefined ? {} : { id: o.id }) });
+      if (typeof m.id === "number" && o.method === undefined) { this.#pending.get(m.id)?.(m); this.#pending.delete(m.id); }
     });
   }
 

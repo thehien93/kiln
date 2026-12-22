@@ -4,6 +4,7 @@ import type { Slot } from "../workspace/index.ts";
 import { checkEvalCheckout } from "./check.ts";
 import { buildEvaluatorArgv, renderMcpConfig, renderPlaywrightConfig, renderSettings, EVAL_CHECKOUT } from "./config.ts";
 import type { EvaluatorKit } from "./config.ts";
+import type { WalkLimits } from "./container.ts";
 import { cloneEvalCheckout, containerExec, installKit, removeBoxFiles, startEvalBox } from "./container.ts";
 import type { EvalBox } from "./container.ts";
 import { evalCliEnv } from "./container.ts";
@@ -54,6 +55,8 @@ export type EvaluatorRunInput = {
   prepareArgv?: (argv: string[]) => string[];
   /** Tests: other ways to run a command in the container. */
   execFor?: (box: EvalBox) => ExecFn;
+  /** Tests: smaller limits for the checkout (the scripts read them from the environment). Production passes nothing. */
+  walkLimits?: WalkLimits;
 };
 
 export type EvaluatorRunOutput = { verdict: Verdict; costUsd?: number; box: EvalBox };
@@ -77,7 +80,7 @@ export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOu
 }
 
 async function runInBox(i: EvaluatorRunInput, box: EvalBox): Promise<EvaluatorRunOutput> {
-  await cloneEvalCheckout(i.project, box, i.headSha, i.baseBranch);
+  await cloneEvalCheckout(i.project, box, i.headSha, i.baseBranch, i.walkLimits);
   await installKit(box.container, {
     settings: renderSettings(i.kit), mcp: renderMcpConfig(i.kit, i.appOrigin), playwright: renderPlaywrightConfig(i.kit, i.appOrigin), key: i.apiKey,
   });
@@ -87,7 +90,7 @@ async function runInBox(i: EvaluatorRunInput, box: EvalBox): Promise<EvaluatorRu
   const out = await runEvaluatorCli(exec, {
     argv: i.prepareArgv?.(argv) ?? argv, env: evalCliEnv(), redact, stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
   });
-  await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image });
+  await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image, ...(i.walkLimits === undefined ? {} : { walkLimits: i.walkLimits }) });
   // The `agent` field of the verdict was written by the model; the engine's own record replaces it.
   const verdict = { ...readVerdict(out.verdictText, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex": assertEvaluatorDiffers refused anything else
   return { verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box };

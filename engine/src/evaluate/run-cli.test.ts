@@ -56,17 +56,48 @@ test("no result event: a crash, a CLI that is not there, a start error", async (
   assert.equal(await codeOf({ lines: [], exit: { code: null, startError: "docker exec failed" } }), "cli_not_started");
 });
 
+// No real timer ends these runs: the clock is a stand-in that only moves when the test fires one named timer, so the outcome
+// is certain on any machine, loaded or not. The two limits get different values so that the timer that fired is known.
+type Fake = { timers: Array<{ fn: () => void; ms: number; live: boolean }>; setTimeout(fn: () => void, ms: number): unknown; clearTimeout(h: unknown): void };
+function fakeClock(): Fake {
+  const timers: Fake["timers"] = [];
+  return {
+    timers,
+    setTimeout(fn, ms) { const t = { fn, ms, live: true }; timers.push(t); return t; },
+    clearTimeout(h) { (h as { live: boolean }).live = false; },
+  };
+}
+/** Fires the live timer with this limit once at least `registered` timers exist (the run has started, or has re-armed after a line). */
+async function fire(clock: Fake, ms: number, registered: number): Promise<void> {
+  while (clock.timers.length < registered) await new Promise((r) => setImmediate(r));
+  const t = clock.timers.find((x) => x.live && x.ms === ms);
+  assert.ok(t, `a live timer of ${ms} ms`);
+  t.live = false;
+  t.fn();
+}
+const TIMEOUT = 111_111;
+const STALL = 222_222;
+
 test("a run that goes on too long is killed: timed_out; one that falls silent: stalled", async () => {
   const seen = { killed: [] as string[] };
-  assert.equal(await codeOf({ hang: true, lines: [] }, { timeoutMs: 40, stallMs: 5000 }, seen), "timed_out");
+  const c1 = fakeClock();
+  const p1 = codeOf({ hang: true, lines: [] }, { timeoutMs: TIMEOUT, stallMs: STALL, clock: c1 }, seen);
+  await fire(c1, TIMEOUT, 2);
+  assert.equal(await p1, "timed_out");
   assert.deepEqual(seen.killed, ["SIGKILL"]);
   const seen2 = { killed: [] as string[] };
-  assert.equal(await codeOf({ hang: true, lines: [] }, { timeoutMs: 5000, stallMs: 40 }, seen2), "stalled");
+  const c2 = fakeClock();
+  const p2 = codeOf({ hang: true, lines: [] }, { timeoutMs: TIMEOUT, stallMs: STALL, clock: c2 }, seen2);
+  await fire(c2, STALL, 2);
+  assert.equal(await p2, "stalled");
   assert.deepEqual(seen2.killed, ["SIGKILL"]);
 });
 
 test("a timeout wins over a verdict that was already printed: the run is infra, never a decision", async () => {
-  assert.equal(await codeOf({ hang: true, lines: [resultLine(acceptVerdict())] }, { timeoutMs: 40, stallMs: 5000 }), "timed_out");
+  const c = fakeClock();
+  const p = codeOf({ hang: true, lines: [resultLine(acceptVerdict())] }, { timeoutMs: TIMEOUT, stallMs: STALL, clock: c });
+  await fire(c, TIMEOUT, 3); // 3: the two timers of the start and the stall timer re-armed after the printed line
+  assert.equal(await p, "timed_out");
 });
 
 test("output over the limit is cut and counted: output_too_large, even when the verdict was in it", async () => {

@@ -193,7 +193,7 @@ test("defang: a failure that comes from the content of the head is policy (BLOCK
   await docker(["start", box.container.name]);
   const dir = "/tmp/defang-many";
   await sh(`rm -rf ${dir}; mkdir -p ${dir} && cd ${dir} && touch f1 f2 f3 f4 f5 f6 f7 f8`);
-  const e = await rejection(defangLinks(box, { maxEntries: 3, dir }));
+  const e = await rejection(defangLinks(box, { limits: { maxEntries: 3 }, dir }));
   assert.equal(e.code, "checkout_refused");
   assert.equal(e.class, "policy");
   assert.match(e.message, /too many entries/);
@@ -212,4 +212,20 @@ test("m1: a box that fails to start leaves no file list dir behind", async () =>
   const ok = await startEvalBox(other, { image: evalImage, mirrorPath: project.mirrorGit, fileList: "x\n" });
   assert.equal(lists().length, before.length + 1, "control: a box that starts keeps its dir");
   await removeBoxFiles(ok);
+});
+
+test("B-new-3: over the byte limit is policy (BLOCKED) in both places: before the run in defang, after it in the walk; the walk exits 5 for failures that are not a limit (limits.test.ts), which stay checkout_unverifiable", async () => {
+  await fresh();
+  const d = await rejection(defangLinks(box, { limits: { maxBytes: 5 } }));
+  assert.equal(d.code, "checkout_refused");
+  assert.equal(d.class, "policy");
+  assert.match(d.message, /more than 5 bytes/);
+  await check(); // control: with the production limits the same checkout passes
+  const w = await rejection(checkEvalCheckout(project, box, { sha, image: evalImage, walkLimits: { maxBytes: 5 } }));
+  assert.equal(w.code, "checkout_refused");
+  assert.equal(w.class, "policy");
+  assert.match(w.message, /over a limit/);
+  await fresh();
+  const n = await rejection(checkEvalCheckout(project, box, { sha, image: evalImage, walkLimits: { maxEntries: 2 } }));
+  assert.equal(n.code, "checkout_refused", "the entry limit too");
 });

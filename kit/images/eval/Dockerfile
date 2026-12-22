@@ -33,7 +33,7 @@ RUN printf '[safe]\n\tdirectory = /mirror.git\n' > /etc/gitconfig
 RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \
  && mkdir -p /work /opt/kiln \
  && chown 10001:10001 /work
-COPY kiln-mcp-guard.mjs kiln-tree-walk.mjs kiln-defang-links.mjs api-key-helper /opt/kiln/
+COPY kiln-mcp-guard.mjs kiln-tree-walk.mjs kiln-defang-links.mjs kiln-limits.mjs api-key-helper /opt/kiln/
 RUN chmod 0755 /opt/kiln/api-key-helper
 
 USER 10001

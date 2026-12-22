@@ -7,8 +7,8 @@ import { parseBundleHeader } from "../transfer/bundle.ts";
 import { TransferError } from "../transfer/index.ts";
 import { gitCmd } from "../transfer/runner.ts";
 import { EVAL_CHECKOUT } from "./config.ts";
-import { freezeEval } from "./container.ts";
-import type { EvalBox } from "./container.ts";
+import { freezeEval, walkLimitEnv } from "./container.ts";
+import type { EvalBox, WalkLimits } from "./container.ts";
 import { EvaluateFailure } from "./errors.ts";
 import { treeViolations } from "./integrity.ts";
 
@@ -67,14 +67,17 @@ async function withHelper<T>(box: EvalBox, image: string, fn: (c: ContainerHandl
  * of `sha` taken from engine.git (see integrity.ts), apart from new files under an allowed output folder.
  * Anything else: checkout_changed (policy), and the caller drops the verdict. Cannot be read: checkout_unverifiable (infra).
  */
-export async function checkEvalCheckout(project: ProjectGit, box: EvalBox, o: { sha: string; image: string; outputDirs?: readonly string[] }): Promise<void> {
+export async function checkEvalCheckout(project: ProjectGit, box: EvalBox, o: { sha: string; image: string; outputDirs?: readonly string[]; walkLimits?: WalkLimits }): Promise<void> {
   const sha = assertSha(o.sha, "sha");
   await freezeEval(box);
   const want = await expectedTree(project, sha);
   await withHelper(box, o.image, async (helper) => {
     const head = await headOf(helper);
     if (head !== sha) throw new EvaluateFailure("checkout_changed", `HEAD of the evaluator checkout moved to ${head.slice(0, 12)}`);
-    const w = await execInContainer(helper, { args: ["node", WALKER, EVAL_CHECKOUT], maxOutputBytes: MAX_WALK_BYTES, timeoutMs: 120_000 });
+    const w = await execInContainer(helper, { args: ["node", WALKER, EVAL_CHECKOUT], maxOutputBytes: MAX_WALK_BYTES, timeoutMs: 120_000, ...(o.walkLimits === undefined ? {} : { env: walkLimitEnv(o.walkLimits) }) });
+    // Exit 3 is "over a limit" only (kiln-limits.mjs). Either the head was already that big, or the evaluator wrote that much into
+    // the checkout: both are about the head and the run, not a machine fault, so a retry would only pay for the same run again.
+    if (!w.truncated && w.timedOut !== true && w.exitCode === 3) throw new EvaluateFailure("checkout_refused", `the evaluator checkout is over a limit: ${w.stderr.toString().slice(0, 120)}`);
     if (w.truncated || w.timedOut === true || w.exitCode !== 0) throw unverifiable(`the tree walk ended with ${w.exitCode}: ${w.stderr.toString().slice(0, 120)}`);
     let found;
     try {
