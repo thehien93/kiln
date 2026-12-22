@@ -12,5 +12,5 @@ export { MAX_BASE_FILE_BYTES, dirReader, gitBaseReader, loadLessons, loadSkill }
 export type { BaseReader, LoadedSkill } from "./base-files.ts";
 export { buildEvalBrief } from "./eval-brief.ts";
 export type { EvalBriefInput, EvalBriefReport, EvalBriefResult } from "./eval-brief.ts";
-export { wholeDiffProblems } from "./diff-whole.ts";
+export { NOT_PROVED, wholeDiffProblems } from "./diff-whole.ts";
 export type { GitSummaries } from "./diff-whole.ts";

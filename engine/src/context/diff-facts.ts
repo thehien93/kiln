@@ -16,6 +16,8 @@ export type Facts = {
   /** From the `index` line; null when the section has none (the blob did not change). */
   oldId: string | null;
   newId: string | null;
+  /** The mode printed at the end of the `index` line, which git prints only when the mode did not change. */
+  indexMode: string | null;
   /** The section prints a hunk or a `Binary files` line. Without one, an added or deleted file must be the empty blob. */
   body: boolean;
 };
@@ -62,6 +64,6 @@ export function factsOf(info: Info, move: "rename" | "copy" | null, a: string, b
   const newMode = fm !== null ? (fm.kind === "new" ? fm.mode : "000000") : info.newMode ?? info.indexMode;
   return {
     status, similarity: info.similarity, oldName: status === "A" ? null : a, newName: status === "D" ? null : b,
-    oldMode, newMode, oldId: info.oldId, newId: info.newId, body,
+    oldMode, newMode, oldId: info.oldId, newId: info.newId, indexMode: info.indexMode, body,
   };
 }

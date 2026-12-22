@@ -144,7 +144,7 @@ test("facts: what each section header says, in the terms of --raw", () => {
   const facts = (n: string, i = 0) => parseDiff(byName(n, "first").diff).sections![i]!.facts;
   const ID = /^[0-9a-f]{40}$/;
   const add = facts("add, text", 0);
-  assert.deepEqual({ ...add, oldId: null, newId: null }, { status: "A", similarity: null, oldName: null, newName: "a", oldMode: "000000", newMode: "100644", oldId: null, newId: null, body: true });
+  assert.deepEqual({ ...add, oldId: null, newId: null }, { status: "A", similarity: null, oldName: null, newName: "a", oldMode: "000000", newMode: "100644", oldId: null, newId: null, indexMode: null, body: true });
   assert.match(add.oldId!, /^0+$/);
   assert.match(add.newId!, ID);
   const del = facts("delete, text");
@@ -184,4 +184,51 @@ test("type change: the counts of both sections are added, not only the first sec
   const add = (d: string): string => d.replace(/@@ -1 \+0,0 @@\n-t\n/, "@@ -1 +1 @@\n-t\n+y\n");
   assert.notEqual(add(s.diff), s.diff, "the deleted symlink section was found");
   has(problemsOf(s, { diff: add }), /^counts \+21 -1 in the diff, \+20 -1 in --numstat$/, "an added line in the deleted section");
+});
+
+// Finding 2 of #117: every id and mode of every header line, the middle of a type change included.
+test("type change: the id of every side of both index lines is compared, the zero ids of the middle too", () => {
+  const t = byName("type change, file to symlink");
+  assert.deepEqual(problemsOf(t, {}), []);
+  const ZERO = "0".repeat(40);
+  const idx = t.diff.split("\n").filter((l) => l.startsWith("index "));
+  assert.equal(idx.length >= 2, true);
+  const del = idx.find((l) => l.endsWith(`..${ZERO}`) || l.includes(`..${ZERO} `))!;
+  const add = idx.find((l) => l.startsWith(`index ${ZERO}..`))!;
+  assert.ok(del !== undefined && add !== undefined, `${idx.join(" | ")}`);
+  const flip = (id: string): string => `${id.slice(0, -1)}${id.endsWith("1") ? "2" : "1"}`;
+  const edit = (from: string, to: string) => (d: string): string => { assert.ok(d.includes(from)); return d.replace(from, to); };
+  const re = /does not match the blob ids of --raw/;
+  has(problemsOf(t, { diff: edit(del, del.replace(`..${ZERO}`, `..${flip(ZERO)}`)) }), re, "the new id of the deleted section");
+  has(problemsOf(t, { diff: edit(add, add.replace(`index ${ZERO}`, `index ${flip(ZERO)}`)) }), re, "the old id of the new section");
+  const [dOld] = del.slice("index ".length).split("..");
+  has(problemsOf(t, { diff: edit(del, del.replace(dOld!, flip(dOld!))) }), re, "the old id of the deleted section");
+  const aNew = add.slice(add.indexOf("..") + 2).split(" ")[0]!;
+  has(problemsOf(t, { diff: edit(add, add.replace(`..${aNew}`, `..${flip(aNew)}`)) }), re, "the new id of the new section");
+  const both = problemsOf(t, { diff: (d) => d.replace(del, del.replace(`..${ZERO}`, `..${flip(ZERO)}`)).replace(add, add.replace(`index ${ZERO}`, `index ${flip(ZERO)}`)) });
+  assert.equal(both.filter((x) => re.test(x)).length, 2, `both sections are reported: ${both.join(" | ")}`);
+  // the issue's example, abbreviated: 0000000..3a0df71 changed to 0000001..3a0df71 in the second section
+  const short = byName("type change, file to symlink");
+  const abbreviated = short.diff.replaceAll(ZERO, "0000000");
+  has(wholeDiffProblems(abbreviated.replace("index 0000000..", "index 0000001.."), short), re, "an abbreviated zero id");
+});
+
+test("the mode of an index line is the mode on both sides, and every mode line is compared with --raw", () => {
+  const a = byName("add, text");
+  assert.deepEqual(problemsOf(a, {}), []);
+  has(problemsOf(a, { diff: (d) => d.replace(/^(index 0+\.\.[0-9a-f]+)$/m, "$1 100644") }), /the index line mode 100644 of \["a"\] is not the mode on both sides \(000000\.\.100644\)/, "a mode on the index line of a new file");
+  const e = byName("edit, two hunks");
+  has(problemsOf(e, { diff: (d) => d.replace(/^(index [0-9a-f]+\.\.[0-9a-f]+) 100644$/m, "$1 100755") }), /modes 100755\.\.100755 in the diff, 100644\.\.100644 in --raw/, "the mode of an index line against raw");
+  const m = byName("mode change, text");
+  has(problemsOf(m, { diff: (d) => d.replace("old mode 100644", "old mode 100755") }), /modes 100755\.\.100755 in the diff/, "old mode line");
+  has(problemsOf(m, { diff: (d) => d.replace("new mode 100755", "new mode 100644") }), /modes 100644\.\.100644 in the diff/, "new mode line");
+  const ix = byName("mode change with text edit");
+  const withMode = (mode: string) => (d: string): string => d.replace(/^(index [0-9a-f]+\.\.[0-9a-f]+)$/m, `$1 ${mode}`);
+  has(problemsOf(ix, { diff: withMode("100644") }), /the index line mode 100644 of \["a"\] is not the mode on both sides \(100644\.\.100755\)/, "an index mode equal to the old mode only");
+  has(problemsOf(ix, { diff: withMode("100755") }), /the index line mode 100755 of \["a"\] is not the mode on both sides \(100644\.\.100755\)/, "an index mode equal to the new mode only");
+  const ty = byName("type change, file to symlink");
+  const newIdx = ty.diff.split("\n").find((l) => l.startsWith(`index ${"0".repeat(40)}..`))!;
+  has(problemsOf(ty, { diff: (d) => d.replace(newIdx, `${newIdx} 120000`) }), /the index line mode 120000 of \["a"\] is not the mode on both sides \(000000\.\.120000\)/, "an index mode on the second section of a type change");
+  has(problemsOf(byName("delete, text"), { diff: (d) => d.replace("deleted file mode 100644", "deleted file mode 100755") }), /modes 100755\.\.000000 in the diff/, "deleted file mode line");
+  has(problemsOf(byName("add, text"), { diff: (d) => d.replace("new file mode 100644", "new file mode 100755") }), /modes 000000\.\.100755 in the diff/, "new file mode line");
 });
