@@ -24,6 +24,7 @@ export const EVALUATE_CODES = {
   evaluator_same_as_implementer: "policy",
   evaluator_model_unknown: "config",
   checkout_changed: "policy",
+  checkout_refused: "policy",
   checkout_unverifiable: "infra",
   budget_exceeded: "policy",
   cli_not_started: "config",

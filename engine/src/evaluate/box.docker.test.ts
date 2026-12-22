@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
@@ -14,7 +16,7 @@ import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts"
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { checkEvalCheckout } from "./check.ts";
 import { EVAL_FILES } from "./config.ts";
-import { cloneEvalCheckout, defangLinks, installKit, startEvalBox } from "./container.ts";
+import { cloneEvalCheckout, defangLinks, installKit, removeBoxFiles, startEvalBox } from "./container.ts";
 import { removeAllBoxFiles } from "./container.ts";
 import type { EvalBox } from "./container.ts";
 import { EvaluateFailure } from "./errors.ts";
@@ -165,4 +167,49 @@ test("the file list is outside the checkout, readable, and read-only for the eva
   const w = await execInContainer(box.container, { args: ["sh", "-c", `echo x >> ${FILE_LIST_PATH}; rm -f ${FILE_LIST_PATH}; echo y > /kiln-files/other`] });
   assert.notEqual(w.exitCode, 0, "the list cannot be changed, replaced or joined by another file");
   assert.ok(!FILE_LIST_PATH.startsWith("/work"), "outside the checkout, so the post-run check does not see it");
+});
+
+const rejection = async (p: Promise<unknown>): Promise<EvaluateFailure> => {
+  try { await p; } catch (e) { assert.ok(e instanceof EvaluateFailure, String(e)); return e; }
+  return assert.fail("expected a failure");
+};
+
+// B-new-1 (review of #108): names are bytes. These names are legal in git and a head controls them.
+test("defang: names a head controls do not break it: a link next to a file with the old temp name, and names that are not valid UTF-8", async () => {
+  await docker(["start", box.container.name]);
+  const dir = "/tmp/defang-names";
+  await sh(`rm -rf ${dir}; mkdir -p ${dir}/sub && cd ${dir} && ln -s target a && echo x > a.kiln-defang && ln -s zz "$(printf 'b\\377a')" && printf data > "$(printf 'c\\377\\376name')" && ln -s up "sub/$(printf '\\377')" && ln -s ../elsewhere sub/CLAUDE.md`);
+  const n = await defangLinks(box, { dir });
+  assert.equal(n, 4);
+  assert.equal((await sh(`find ${dir} -type l | wc -l`)).trim(), "0");
+  assert.equal(await sh(`cat ${dir}/a`), "target");
+  assert.equal(await sh(`cat ${dir}/a.kiln-defang`), "x\n");
+  assert.equal(await sh(`cat "${dir}/$(printf 'b\\377a')"`), "zz");
+  assert.equal(await sh(`cat ${dir}/sub/CLAUDE.md`), "../elsewhere");
+  assert.equal((await sh(`ls ${dir} | wc -l`)).trim(), "4", "no temporary name is left behind");
+});
+
+test("defang: a failure that comes from the content of the head is policy (BLOCKED) with its reason, never infra; a failure of the machine stays infra", async () => {
+  await docker(["start", box.container.name]);
+  const dir = "/tmp/defang-many";
+  await sh(`rm -rf ${dir}; mkdir -p ${dir} && cd ${dir} && touch f1 f2 f3 f4 f5 f6 f7 f8`);
+  const e = await rejection(defangLinks(box, { maxEntries: 3, dir }));
+  assert.equal(e.code, "checkout_refused");
+  assert.equal(e.class, "policy");
+  assert.match(e.message, /too many entries/);
+  const m = await rejection(defangLinks(box, { dir: "/tmp/does-not-exist" }));
+  assert.equal(m.code, "checkout_failed");
+  assert.equal(m.class, "infra");
+});
+
+test("m1: a box that fails to start leaves no file list dir behind", async () => {
+  const lists = (): string[] => readdirSync(tmpdir()).filter((n) => n.startsWith("kiln-filelist-")).sort();
+  const before = lists();
+  const other = { ...slot, key: `${slot.key}x` } as typeof slot;
+  const e = await rejection(startEvalBox(other, { image: evalImage, mirrorPath: "relative/not-absolute", fileList: "x\n" }));
+  assert.equal(e.code, "docker_failed");
+  assert.deepEqual(lists(), before, "the dir made before docker create is removed in the failure path");
+  const ok = await startEvalBox(other, { image: evalImage, mirrorPath: project.mirrorGit, fileList: "x\n" });
+  assert.equal(lists().length, before.length + 1, "control: a box that starts keeps its dir");
+  await removeBoxFiles(ok);
 });

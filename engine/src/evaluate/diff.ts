@@ -40,6 +40,10 @@ async function git(project: ProjectGit, args: readonly string[], limit: number, 
  * with identical options (the head comment of context/diff-whole.ts lists them) must each exit 0 and not be cut: the diff,
  * `--numstat -z` and `--raw -z --no-abbrev`. Then `wholeDiffProblems` compares them. Any problem refuses the diff, it is
  * never shortened and never only logged. An empty diff while the two trees differ is refused too.
+ *
+ * One exception to "identical options" (context/diff-whole.ts says identical): the two summaries leave out `--unified=3`,
+ * because `-U<n>` turns `--numstat` and `--raw` into patches. `--unified` only sets the size of hunks: it changes no file,
+ * count or mode. Every other option is the same in all three commands. diff.test.ts pins that the summaries are not patches.
  */
 export async function makeEvalDiff(project: ProjectGit, baseSha: string, headSha: string, maxBytes: number = MAX_EVAL_DIFF_BYTES, run: GitRunner = runGit): Promise<string> {
   assertSha(baseSha, "baseSha");

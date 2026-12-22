@@ -36,13 +36,14 @@ const names = (slot: Slot): { container: string; volume: string } => ({ containe
  */
 export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: string; extraAlias?: string; fileList?: string }): Promise<EvalBox> {
   const n = names(slot);
+  let listDir: string | undefined;
   try {
     // A box of an earlier run in this slot (same names) is removed first: every run starts from a new volume and a new container.
     await docker(["rm", "-f", "--volumes", n.container]).catch(() => undefined);
     await docker(["volume", "rm", "--force", n.volume]).catch(() => undefined);
     // The file list (names of the head) lives outside the checkout, on a read-only mount: the evaluator can read it and not change it.
-    const listDir = o.fileList === undefined ? undefined : await mkdtemp(join(tmpdir(), "kiln-filelist-"));
-    if (listDir !== undefined) {
+    if (o.fileList !== undefined) {
+      listDir = await mkdtemp(join(tmpdir(), "kiln-filelist-"));
       createdListDirs.add(listDir);
       await writeFile(join(listDir, "files.txt"), o.fileList!, { mode: 0o644 });
       await chmod(listDir, 0o755);
@@ -61,6 +62,11 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
     await startContainer(container);
     return { container, volume: n.volume, slot, ...(listDir === undefined ? {} : { listDir }) };
   } catch (e) {
+    // The box is lost with the error, so nothing will ever call removeBoxFiles for it.
+    if (listDir !== undefined) {
+      await rm(listDir, { recursive: true, force: true }).catch(() => undefined);
+      createdListDirs.delete(listDir);
+    }
     throw new EvaluateFailure("docker_failed", `the eval container could not be started: ${String((e as Error).message).slice(0, 200)}`);
   }
 }
@@ -84,8 +90,12 @@ export async function cloneEvalCheckout(project: ProjectGit, box: EvalBox, sha: 
  * a PR with links: honest PRs have links (`node_modules/.bin`, docs), and a refusal would block them; the evaluator reads
  * text, and the diff already shows each link as its target text.
  */
-export async function defangLinks(box: EvalBox): Promise<number> {
-  const r = await execInContainer(box.container, { args: ["node", "/opt/kiln/kiln-defang-links.mjs", EVAL_CHECKOUT], timeoutMs: 120_000 });
+export async function defangLinks(box: EvalBox, o: { maxEntries?: number; dir?: string } = {}): Promise<number> {
+  const limit = o.maxEntries === undefined ? [] : ["env", `KILN_WALK_MAX_ENTRIES=${o.maxEntries}`];
+  const r = await execInContainer(box.container, { args: [...limit, "node", "/opt/kiln/kiln-defang-links.mjs", o.dir ?? EVAL_CHECKOUT], timeoutMs: 120_000 });
+  // Exit 3 (too many entries) and 4 (a link of the head cannot be written as a file) are about the content of the head: the same
+  // head fails the same way, so a retry is pointless: BLOCKED with the reason. Anything else is a failure of the machine.
+  if (r.exitCode === 3 || r.exitCode === 4) throw new EvaluateFailure("checkout_refused", `the head cannot be checked out for the evaluator: ${r.stderr.toString().slice(0, 160)}`);
   if (r.exitCode !== 0) throw new EvaluateFailure("checkout_failed", `links in the checkout could not be replaced: ${r.stderr.toString().slice(0, 120)}`);
   return Number(r.stdout.toString().trim());
 }

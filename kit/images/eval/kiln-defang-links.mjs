@@ -2,34 +2,51 @@
 // review of #108). This is what `git checkout` writes with core.symlinks=false, and the file has the same blob id as the
 // link, so the engine can still compare the tree with `git ls-tree`. After this the evaluator's tools cannot be pointed
 // out of the checkout through a link of the PR: there is no link to follow. Never follows a link (lstat only).
+// Names are bytes, not text: every path is a Buffer (a name that is not valid UTF-8 is a legal name in git), and no
+// temporary name is made inside the checkout (it could collide with a name of the head): the link is removed and the file
+// is created with `wx` in its place. Nothing else runs in the checkout at this point.
 // Usage: node kiln-defang-links.mjs <checkout>. The top-level `.git` is left alone. Prints the number of links replaced.
-import { lstatSync, readdirSync, readlinkSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+// Exit codes: 0 ok, 2 usage, 3 too many entries, 4 the content of the head cannot be handled (reason on stderr), other = a
+// failure of the machine. The engine treats 3 and 4 as a verdict about the head (BLOCKED), never as a reason to retry.
+import { lstatSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from "node:fs";
 
-const root = process.argv[2];
-if (!root) {
+const rootArg = process.argv[2];
+if (!rootArg) {
   process.stderr.write("usage: kiln-defang-links.mjs <checkout>\n");
   process.exit(2);
 }
+const root = Buffer.from(rootArg);
+const MAX = Number(process.env.KILN_WALK_MAX_ENTRIES ?? 200000);
+const DOT_GIT = Buffer.from(".git");
+const SLASH = Buffer.from("/");
 let replaced = 0;
 let seen = 0;
-const MAX = Number(process.env.KILN_WALK_MAX_ENTRIES ?? 200000);
+
+function refuse(code, why) {
+  process.stderr.write(`kiln-defang-links: ${why}\n`);
+  process.exit(code);
+}
+
+function replace(path) {
+  const target = readlinkSync(path, { encoding: "buffer" });
+  unlinkSync(path);
+  writeFileSync(path, target, { mode: 0o644, flag: "wx" });
+  replaced += 1;
+}
+
 function walk(dir, top) {
-  for (const name of readdirSync(dir)) {
-    if (top && name === ".git") continue;
-    if (++seen > MAX) {
-      process.stderr.write("kiln-defang-links: too many entries\n");
-      process.exit(3);
-    }
-    const path = join(dir, name);
+  for (const name of readdirSync(dir, { encoding: "buffer" })) {
+    if (top && name.equals(DOT_GIT)) continue;
+    if (++seen > MAX) refuse(3, "too many entries");
+    const path = Buffer.concat([dir, SLASH, name]);
     const st = lstatSync(path);
     if (st.isSymbolicLink()) {
-      const target = readlinkSync(path, { encoding: "buffer" });
-      const tmp = `${path}.kiln-defang`;
-      writeFileSync(tmp, target, { mode: 0o644, flag: "wx" });
-      unlinkSync(path);
-      renameSync(tmp, path);
-      replaced += 1;
+      try {
+        replace(path);
+      } catch (e) {
+        if (e && (e.code === "ENAMETOOLONG" || e.code === "EFBIG")) refuse(4, `a link of the head cannot be written as a file: ${e.code}`);
+        throw e;
+      }
     } else if (st.isDirectory()) walk(path, false);
   }
 }

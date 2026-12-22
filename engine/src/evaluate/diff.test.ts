@@ -118,3 +118,24 @@ test("M1: a file turned into a symlink (two sections, one name) is an honest dif
   const g = await commitFiles(project.engineGit, { "f.txt": entry("160000", "3".repeat(40)), "other.txt": "o\n" }, { parent: b });
   assert.ok((await makeEvalDiff(project, b, g)).includes("Subproject commit"));
 });
+
+test("m3: the two summaries differ from the diff only by --unified, and they are numstat and raw, not patches", async () => {
+  const calls: Array<{ args: readonly string[]; out: Buffer }> = [];
+  const spy: typeof runGit = async (args, o) => {
+    const r = await runGit(args, o);
+    calls.push({ args, out: r.stdout });
+    return r;
+  };
+  await makeEvalDiff(project, base, head, undefined, spy);
+  const diffCall = calls.find((c) => c.args.includes("--unified=3") && !c.args.includes("--numstat") && !c.args.includes("--raw"));
+  const numstat = calls.find((c) => c.args.includes("--numstat"));
+  const raw = calls.find((c) => c.args.includes("--raw"));
+  assert.ok(diffCall && numstat && raw, "three commands");
+  const drop = (a: readonly string[], ...x: string[]): string[] => a.filter((o) => !x.includes(o) && !o.startsWith("--unified"));
+  assert.deepEqual(drop(numstat.args, "--numstat", "-z"), drop(diffCall.args));
+  assert.deepEqual(drop(raw.args, "--raw", "-z", "--no-abbrev"), drop(diffCall.args));
+  assert.ok(!numstat.args.some((a) => a.startsWith("--unified")) && !raw.args.some((a) => a.startsWith("--unified")));
+  for (const c of [numstat, raw]) assert.ok(!c.out.toString("latin1").includes("diff --git") && !c.out.toString("latin1").includes("\n@@ "), "not a patch");
+  assert.ok(numstat.out.length > 0 && numstat.out.at(-1) === 0 && raw.out.at(-1) === 0, "NUL terminated records");
+  assert.ok(diffCall.out.toString().startsWith("diff --git"));
+});

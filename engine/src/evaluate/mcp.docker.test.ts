@@ -46,6 +46,32 @@ after(async () => { await fx.cleanup(); }, { timeout: 5 * 60_000 });
 
 const leaked = (text: string): boolean => /Page (Title: (OTHER|LEAKED)|URL: (http:\/\/other|data:|file:|view-source:|chrome:))/.test(text) || text.includes("FETCHED:OTHER");
 
+// A server that answers every method with a success: only the guard can make these methods fail. The real server
+// refuses unknown methods itself, so a test against it cannot tell a guard that filters from one that does not.
+const STUB = `
+const { createInterface } = require("node:readline");
+let reply = null;
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.id === "srv1") { reply = m; return; }
+  if (m.id === undefined) return;
+  if (m.method === "initialize") { send({ id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "stub", version: "0" } } }); send({ id: "srv1", method: "sampling/createMessage", params: {} }); return; }
+  if (m.method === "tools/list") { send({ id: m.id, result: { tools: [{ name: "t", inputSchema: {} }] } }); return; }
+  if (m.method === "tools/call") { send({ id: m.id, result: { content: [{ type: "text", text: JSON.stringify(reply) }] } }); return; }
+  send({ id: m.id, result: { stub: "answered " + m.method } });
+});
+`;
+const STUB_PATH = "/home/kiln/stub-mcp.cjs";
+const GUARD = ["node", "/opt/kiln/kiln-mcp-guard.mjs", "--allow", "t", "--origin", ORIGIN, "--cwd", "/tmp", "--", "node", STUB_PATH];
+
+async function stub(guarded: boolean): Promise<McpClient> {
+  await putFile(ev, STUB_PATH, STUB);
+  const c = new McpClient("docker", ["exec", "-i", ev.name, ...(guarded ? GUARD : ["node", STUB_PATH])]);
+  await c.start();
+  return c;
+}
+
 describe("the tool allowlist, against the real @playwright/mcp", () => {
   test("every tool the server offers has a decision in the kit, and only the allowed ones get through the guard", async () => {
     const raw = await session({ ...ALL, guard: false });
@@ -72,6 +98,56 @@ describe("the tool allowlist, against the real @playwright/mcp", () => {
       assert.equal((await c.request("ping", {})).error, undefined, "ping is forwarded");
     } finally {
       c.close();
+    }
+  });
+
+  test("B-new-2: the method filter, against a server that would answer anything: only the five methods reach it", async () => {
+    const methods = ["resources/list", "resources/read", "resources/subscribe", "prompts/list", "prompts/get", "completion/complete", "logging/setLevel", "sampling/createMessage", "roots/list", "elicitation/create", "tasks/list", "x/anything"];
+    const open = await stub(false);
+    try {
+      for (const m of methods) assert.equal((await open.request(m, {})).result?.["stub"], `answered ${m}`, `control: the server itself answers ${m}`);
+    } finally {
+      open.close();
+    }
+    const c = await stub(true);
+    try {
+      for (const m of methods) {
+        const r = await c.request(m, {});
+        assert.equal(r.error?.code, -32601, `${m} is refused by the guard`);
+        assert.equal(r.result, undefined, m);
+      }
+      assert.equal((await c.request("ping", {})).result?.["stub"], "answered ping", "ping reaches the server");
+      assert.deepEqual((await c.tools()).map((t) => t.name), ["t"], "tools/list reaches the server and its list is passed on");
+      assert.equal((await c.call("t")).isError, false);
+    } finally {
+      c.close();
+    }
+  });
+
+  test("B-new-2: a request the server makes to its client (sampling) is answered with an error by the guard and never shown to the client", async () => {
+    const c = await stub(true);
+    try {
+      const seen = JSON.parse((await c.call("t")).text) as { id: string; error?: { code: number }; result?: unknown } | null;
+      assert.ok(seen !== null, "the server got an answer");
+      assert.equal(seen.id, "srv1");
+      assert.equal(seen.result, undefined);
+      assert.equal(typeof seen.error?.code, "number");
+    } finally {
+      c.close();
+    }
+  });
+
+  test("the tool list of the real server is exactly its allowed tools, unchanged by the filter (names and schemas)", async () => {
+    const raw = await session({ ...ALL, guard: false });
+    const guarded = await session(ALL);
+    try {
+      const all = await raw.tools();
+      const allowed = all.filter((t) => kit.tools.tools[t.name]?.allow === true);
+      assert.ok(allowed.length > 0 && allowed.length < all.length);
+      assert.deepEqual(await guarded.tools(), allowed);
+    } finally {
+      raw.close();
+      guarded.close();
     }
   });
 
