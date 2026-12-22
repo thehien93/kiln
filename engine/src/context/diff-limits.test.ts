@@ -4,7 +4,7 @@ import { MAX_DIFF_BYTES, parseDiff } from "./diff-lines.ts";
 import { MAX_NAMES_LINE, MAX_SPLITS, binarySides, keyOf, labelOf, pathToken, prefixed, splitPair } from "./diff-paths.ts";
 import type { Pair } from "./diff-paths.ts";
 import { MAX_SUMMARY_BYTES, wholeDiffProblems } from "./diff-whole.ts";
-import { buildEvalBrief } from "./index.ts";
+import { ContextError, buildEvalBrief } from "./index.ts";
 import type { EvalBriefInput } from "./index.ts";
 import { TASK } from "./test-fixtures.ts";
 
@@ -168,13 +168,20 @@ test("a line that cannot be a pair is not counted as many splits: it simply name
   assert.deepEqual(splitPair(`x${" b/y".repeat(MAX_SPLITS + 8)}`), { pairs: [] }, "no a/ at the start: no candidate, and no refusal for ambiguity");
   assert.deepEqual(splitPair(`a/x${" y".repeat(MAX_SPLITS * 4)}`), { pairs: [] }, "no b/ after any space");
   assert.deepEqual(binarySides(`x${" and y".repeat(MAX_SPLITS + 8)}`), { sides: [] });
+  // an unsafe character in a plain name makes it no pair, wherever it is: it must not be counted as many splits either
+  assert.deepEqual(splitPair(`a/x${" b/y".repeat(MAX_SPLITS + 8)}\u0001`), { pairs: [] }, "an unsafe character at the end, in the right name");
+  assert.deepEqual(splitPair(`a/x\u0001${" b/y".repeat(MAX_SPLITS + 8)}`), { pairs: [] }, "an unsafe character in the left name");
 });
 
 test("the size limit comes first, in every entry point", () => {
   const justOver = "é".repeat(MAX_DIFF_BYTES / 2 + 1); // 2 bytes each: one byte over, and it is not a diff at all
   assert.match(parseDiff(justOver).problem ?? "", /over 8388608 bytes/);
-  assert.match(wholeDiffProblems(justOver, { raw: Buffer.alloc(0), numstat: Buffer.alloc(0) })[0] ?? "", /the diff is over 8388608 bytes/);
-  assert.throws(() => buildEvalBrief(base(justOver)), /diff is over 8388608 bytes/);
+  const one = "x".repeat(MAX_DIFF_BYTES + 1);
+  assert.match(parseDiff(one).problem ?? "", /^the diff is over 8388608 bytes$/, "one byte over");
+  assert.deepEqual(wholeDiffProblems(justOver, { raw: Buffer.alloc(0), numstat: Buffer.alloc(0) }), ["the diff is over 8388608 bytes"]);
+  assert.deepEqual(wholeDiffProblems(one, { raw: Buffer.alloc(0), numstat: Buffer.alloc(0) }), ["the diff is over 8388608 bytes"]);
+  assert.ok(!wholeDiffProblems("x".repeat(MAX_DIFF_BYTES), { raw: Buffer.alloc(0), numstat: Buffer.alloc(0) }).join("|").includes("over 8388608"), "exactly the limit is read");
+  for (const d of [justOver, one]) assert.throws(() => buildEvalBrief(base(d)), (e) => e instanceof ContextError && e.message === "invalid_input: diff is over 8388608 bytes");
   const atLimit = "é".repeat(MAX_DIFF_BYTES / 2);
   assert.match(parseDiff(atLimit).problem ?? "", /line 1: not a git diff line|does not end with a newline/, "exactly the limit is read (and refused as text, not as size)");
   assert.ok(!/over 8388608/.test(parseDiff(atLimit).problem ?? ""));

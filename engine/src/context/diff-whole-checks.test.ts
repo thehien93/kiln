@@ -205,6 +205,8 @@ test("type change: the id of every side of both index lines is compared, the zer
   has(problemsOf(t, { diff: edit(del, del.replace(dOld!, flip(dOld!))) }), re, "the old id of the deleted section");
   const aNew = add.slice(add.indexOf("..") + 2).split(" ")[0]!;
   has(problemsOf(t, { diff: edit(add, add.replace(`..${aNew}`, `..${flip(aNew)}`)) }), re, "the new id of the new section");
+  const both = problemsOf(t, { diff: (d) => d.replace(del, del.replace(`..${ZERO}`, `..${flip(ZERO)}`)).replace(add, add.replace(`index ${ZERO}`, `index ${flip(ZERO)}`)) });
+  assert.equal(both.filter((x) => re.test(x)).length, 2, `both sections are reported: ${both.join(" | ")}`);
   // the issue's example, abbreviated: 0000000..3a0df71 changed to 0000001..3a0df71 in the second section
   const short = byName("type change, file to symlink");
   const abbreviated = short.diff.replaceAll(ZERO, "0000000");
@@ -220,6 +222,13 @@ test("the mode of an index line is the mode on both sides, and every mode line i
   const m = byName("mode change, text");
   has(problemsOf(m, { diff: (d) => d.replace("old mode 100644", "old mode 100755") }), /modes 100755\.\.100755 in the diff/, "old mode line");
   has(problemsOf(m, { diff: (d) => d.replace("new mode 100755", "new mode 100644") }), /modes 100644\.\.100644 in the diff/, "new mode line");
+  const ix = byName("mode change with text edit");
+  const withMode = (mode: string) => (d: string): string => d.replace(/^(index [0-9a-f]+\.\.[0-9a-f]+)$/m, `$1 ${mode}`);
+  has(problemsOf(ix, { diff: withMode("100644") }), /the index line mode 100644 of \["a"\] is not the mode on both sides \(100644\.\.100755\)/, "an index mode equal to the old mode only");
+  has(problemsOf(ix, { diff: withMode("100755") }), /the index line mode 100755 of \["a"\] is not the mode on both sides \(100644\.\.100755\)/, "an index mode equal to the new mode only");
+  const ty = byName("type change, file to symlink");
+  const newIdx = ty.diff.split("\n").find((l) => l.startsWith(`index ${"0".repeat(40)}..`))!;
+  has(problemsOf(ty, { diff: (d) => d.replace(newIdx, `${newIdx} 120000`) }), /the index line mode 120000 of \["a"\] is not the mode on both sides \(000000\.\.120000\)/, "an index mode on the second section of a type change");
   has(problemsOf(byName("delete, text"), { diff: (d) => d.replace("deleted file mode 100644", "deleted file mode 100755") }), /modes 100755\.\.000000 in the diff/, "deleted file mode line");
   has(problemsOf(byName("add, text"), { diff: (d) => d.replace("new file mode 100644", "new file mode 100755") }), /modes 000000\.\.100755 in the diff/, "new file mode line");
 });
