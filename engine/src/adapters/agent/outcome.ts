@@ -24,7 +24,9 @@ type Decision = { exitReason: ExitReason; detail?: string; handoff?: Handoff; ra
 
 type Read = { handoff?: Handoff; plan?: Plan; raw?: string; why?: string; dropped: number };
 
-function readHandoff(text: string | undefined, ctx: OutcomeContext): Read {
+function readHandoff(raw: string | undefined, ctx: OutcomeContext): Read {
+  // Before the parse: a valid handoff or plan is stored and goes into the next brief, so it must not carry a key either.
+  const text = raw === undefined ? undefined : ctx.redact(raw);
   const what = ctx.stage === "plan" ? "plan" : "handoff";
   if (text === undefined || text.trim() === "") return { why: `the final event carried no ${what} text`, dropped: 0 };
   try {
@@ -33,7 +35,7 @@ function readHandoff(text: string | undefined, ctx: OutcomeContext): Read {
     return { handoff: loaded.handoff, dropped: loaded.dropped.length };
   } catch (err) {
     const why = err instanceof ContractError ? err.message : `${what} could not be read`;
-    return { raw: ctx.redact(text).slice(0, MAX_RAW_HANDOFF_CHARS), why: ctx.redact(why), dropped: 0 };
+    return { raw: text.slice(0, MAX_RAW_HANDOFF_CHARS), why: ctx.redact(why), dropped: 0 };
   }
 }
 

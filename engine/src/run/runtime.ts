@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createClaudeRunner, createCodexRunner } from "../adapters/agent/index.ts";
+import { createClaudeRunner, createCodexRunner, makeRedactor } from "../adapters/agent/index.ts";
 import type { AgentRunner, CodexPricing, ExecFn } from "../adapters/agent/index.ts";
 import { recoverCrashedRuns } from "../checkpoint/index.ts";
 import { loadProject, loadTask, resolveLimits, schemaPath } from "../contract/index.ts";
@@ -136,7 +136,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     startup: async () => {
       await sweepQuarantine(git, { tmpDir });
       return await recoverCrashedRuns({
-        project: git, store, clock, tmpDir, home: o.home, secrets: Object.values(agentEnv),
+        project: git, store, clock, tmpDir, home: o.home, redact: makeRedactor(agentEnv),
         pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
         ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
       });
