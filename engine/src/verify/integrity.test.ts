@@ -111,6 +111,8 @@ describe("judgeListing: each rule has a case that only that rule flags (L59)", (
     assert.deepEqual(judgeListing(listed([e("ws", "d"), e("ws/inner", "d"), e("ws2", "l")], [], new Map([["ws2", b64("x")]])), p), []);
     const q = plan({ linkTargets: new Map([["wsx", b64("x")]]), dependencyPaths: ["ws"], writablePaths: [] });
     assert.match(judgeListing(listed([e("wsx", "d")]), q).join("\n"), /"wsx": a symlink of the graded tree that is now a directory/);
+    const r = plan({ linkTargets: new Map([["ws", b64("x")]]), dependencyPaths: ["wsx/node_modules"], writablePaths: [] });
+    assert.match(judgeListing(listed([e("ws", "d")]), r).join("\n"), /"ws": a symlink of the graded tree that is now a directory/, "a name that is only the start of another name is not above it");
   });
   test("a real parent directory of a guarded file replaced by a link is a problem (a link the graded tree does not have), and so is a link kept where the graded tree has a directory", () => {
     const chain = plan({ expected: new Set(["real/.eslintrc.json"]), guardedLinks: new Map(), linkTargets: new Map() });
