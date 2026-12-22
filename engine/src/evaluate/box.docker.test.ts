@@ -196,7 +196,7 @@ test("defang: a failure that comes from the content of the head is policy (BLOCK
   const e = await rejection(defangLinks(box, { limits: { maxEntries: 3 }, dir }));
   assert.equal(e.code, "checkout_refused");
   assert.equal(e.class, "policy");
-  assert.match(e.message, /too many entries/);
+  assert.match(e.message, /more than 3 entries/);
   const m = await rejection(defangLinks(box, { dir: "/tmp/does-not-exist" }));
   assert.equal(m.code, "checkout_failed");
   assert.equal(m.class, "infra");
