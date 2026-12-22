@@ -6,6 +6,7 @@ import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } 
 import type { RunCtx } from "./docker-run.ts";
 import { isGuarded } from "./grader-files.ts";
 import { show } from "./show.ts";
+import { LISTING_MAX_BYTES } from "./listing-budget.ts";
 export { show } from "./show.ts";
 
 /**
@@ -23,7 +24,7 @@ export { show } from "./show.ts";
  *   checkout's own copy because the install container saw it too.
  */
 /** Limits of the check. A head that goes over them is refused (a verdict), not passed. */
-export const INTEGRITY_LIMITS = { maxEntries: 300_000, maxOutputBytes: 64 * 1024 * 1024, timeoutMs: 10 * 60_000, maxProblems: 20 } as const;
+export const INTEGRITY_LIMITS = { maxEntries: 300_000, maxOutputBytes: LISTING_MAX_BYTES, timeoutMs: 10 * 60_000, maxProblems: 20 } as const;
 
 export type IntegrityLimits = { [K in keyof typeof INTEGRITY_LIMITS]: number };
 

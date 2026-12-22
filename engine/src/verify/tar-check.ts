@@ -1,9 +1,12 @@
 import { ExportRejectedError } from "./errors.ts";
+import { EXPORT_LISTING_BUDGET, listingBytes } from "./listing-budget.ts";
 
 export interface TarLimits {
   /** Sum of the sizes of all file members. */
   maxBytes: number;
   maxEntries: number;
+  /** The most that the integrity listing of this tree may print (estimated, see listing-budget.ts). Default `EXPORT_LISTING_BUDGET`. */
+  maxListingBytes?: number;
 }
 
 export interface TarSummary {
@@ -78,6 +81,8 @@ type Pax = { path?: string; linkpath?: string; size?: number };
 
 interface Member {
   kind: Kind;
+  /** The size of a symlink's target in bytes, for the estimate of the listing. */
+  linkBytes?: number;
   path: string;
   parts: string[];
   size: number;
@@ -95,7 +100,7 @@ function readMember(h: Buffer, flag: string, pax: Pax): Member {
   if (kind === "link" && (link.length === 0 || link.length > MAX_NAME || link.includes("\0"))) {
     throw new ExportRejectedError(`tar: symlink target is not acceptable: ${JSON.stringify(path.slice(0, 80))}`);
   }
-  return { kind, path, parts, size: kind === "file" ? (pax.size ?? octal(h, 124, 12, "size")) : 0 };
+  return { kind, ...(kind === "link" ? { linkBytes: Buffer.byteLength(link) } : {}), path, parts, size: kind === "file" ? (pax.size ?? octal(h, 124, 12, "size")) : 0 };
 }
 
 /** No duplicates, and nothing below a symlink or a file: later members could not be placed where the checks assumed. */
@@ -118,6 +123,8 @@ export function checkTar(tar: Buffer, limits: TarLimits): TarSummary {
   const seen = new Map<string, Kind>();
   let pos = 0;
   let bytes = 0;
+  let listing = 0;
+  const maxListing = limits.maxListingBytes ?? EXPORT_LISTING_BUDGET;
   let pax: Pax = {};
   let zeroBlocks = 0;
   while (pos + BLOCK <= tar.length) {
@@ -141,7 +148,9 @@ export function checkTar(tar: Buffer, limits: TarLimits): TarSummary {
     pax = {};
     register(seen, m);
     bytes += m.size;
+    listing += listingBytes(Buffer.byteLength(m.path), m.linkBytes);
     if (seen.size > limits.maxEntries) throw new ExportRejectedError(`tar: more than ${limits.maxEntries} entries`);
+    if (listing > maxListing) throw new ExportRejectedError(`tar: the names of the tree would make an integrity listing of more than ${maxListing} bytes (the sizes of all paths and symlink targets, as base64)`);
     if (bytes > limits.maxBytes) throw new ExportRejectedError(`tar: more than ${limits.maxBytes} bytes of file content`);
     if (pos + m.size > tar.length) throw new ExportRejectedError("tar: truncated member");
     pos += Math.ceil(m.size / BLOCK) * BLOCK;

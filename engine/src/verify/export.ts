@@ -20,6 +20,8 @@ export interface ExportOptions {
   /** Cap on the tar stream and on the sum of file sizes (default 512 MiB). */
   maxBytes?: number;
   maxEntries?: number;
+  /** Cap on the estimated integrity listing of the tree (default `EXPORT_LISTING_BUDGET`, 48 MiB). */
+  maxListingBytes?: number;
 }
 
 export interface Export {
@@ -67,6 +69,6 @@ async function archive(project: ProjectGit, oid: string, opts: ExportOptions, co
     if (e instanceof GitError && e.code === "OUTPUT_LIMIT") throw new ExportRejectedError(`the export is larger than ${maxBytes} bytes`);
     throw e;
   });
-  const summary = checkTar(r.stdout, { maxBytes, maxEntries: opts.maxEntries ?? EXPORT_LIMITS.maxEntries });
+  const summary = checkTar(r.stdout, { maxBytes, maxEntries: opts.maxEntries ?? EXPORT_LIMITS.maxEntries, ...(opts.maxListingBytes === undefined ? {} : { maxListingBytes: opts.maxListingBytes }) });
   return { sha, tar: r.stdout, summary };
 }
