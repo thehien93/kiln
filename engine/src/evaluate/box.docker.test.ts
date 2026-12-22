@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -203,15 +204,25 @@ test("defang: a failure that comes from the content of the head is policy (BLOCK
 });
 
 test("m1: a box that fails to start leaves no file list dir behind", async () => {
-  const lists = (): string[] => readdirSync(tmpdir()).filter((n) => n.startsWith("kiln-filelist-")).sort();
-  const before = lists();
-  const other = { ...slot, key: `${slot.key}x` } as typeof slot;
-  const e = await rejection(startEvalBox(other, { image: evalImage, mirrorPath: "relative/not-absolute", fileList: "x\n" }));
-  assert.equal(e.code, "docker_failed");
-  assert.deepEqual(lists(), before, "the dir made before docker create is removed in the failure path");
-  const ok = await startEvalBox(other, { image: evalImage, mirrorPath: project.mirrorGit, fileList: "x\n" });
-  assert.equal(lists().length, before.length + 1, "control: a box that starts keeps its dir");
-  await removeBoxFiles(ok);
+  // The dirs are counted in a private TMPDIR: the shared one also gets the dirs of every other suite running at the same time (L10).
+  const outer = process.env.TMPDIR;
+  const priv = await mkdtemp(join(tmpdir(), "kiln-m1-"));
+  process.env.TMPDIR = priv;
+  try {
+    const lists = (): string[] => readdirSync(priv).filter((n) => n.startsWith("kiln-filelist-"));
+    const other = { ...slot, key: `${slot.key}x` } as typeof slot;
+    const e = await rejection(startEvalBox(other, { image: evalImage, mirrorPath: "relative/not-absolute", fileList: "x\n" }));
+    assert.equal(e.code, "docker_failed");
+    assert.deepEqual(lists(), [], "the dir made before docker create is removed in the failure path");
+    const ok = await startEvalBox(other, { image: evalImage, mirrorPath: project.mirrorGit, fileList: "x\n" });
+    assert.equal(lists().length, 1, "control: a box that starts keeps its dir");
+    await removeBoxFiles(ok);
+    assert.deepEqual(lists(), [], "and removeBoxFiles removes it");
+  } finally {
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
+    await rm(priv, { recursive: true, force: true });
+  }
 });
 
 test("B-new-3: over the byte limit is policy (BLOCKED) in both places: before the run in defang, after it in the walk; the walk exits 5 for failures that are not a limit (limits.test.ts), which stay checkout_unverifiable", async () => {
