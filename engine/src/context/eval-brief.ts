@@ -2,7 +2,7 @@ import type { Task, VerifyResult } from "../contract/index.ts";
 import { taskText } from "./brief-render.ts";
 import { DEFAULT_BUDGET_TOKENS } from "./brief.ts";
 import type { BriefError } from "./brief.ts";
-import { parseDiff } from "./diff-lines.ts";
+import { MAX_DIFF_BYTES, parseDiff } from "./diff-lines.ts";
 import { ContextError } from "./errors.ts";
 import { AGENT_INSTRUCTION_GLOBS, compileGlobSet, matchGuardrail } from "../guardrails/index.ts";
 import { clip, fence, sanitize } from "./fence.ts";
@@ -27,7 +27,10 @@ export type EvalBriefInput = {
    * `git diff <opts> <base> <head>` output, starting with `diff --git`. Never `git show`, `git format-patch` or `--binary`.
    * The parser cannot see a diff that was cut where the rest looks complete. The caller proves the diff whole with
    * `wholeDiffProblems(diff, { numstat, raw })` (`diff-whole.ts`: it lists the exact git commands), which must return no problem, before
-   * the diff is passed here.
+   * the diff is passed here. What that does NOT prove, so what the evaluator still reads as untrusted text: the text, the order and the kind (context, `+`, `-`) of the hunk lines when the counts stay the same;
+   * the start line numbers of a hunk header and the text after the closing @@; a `\ No newline at end of file` marker: its presence and its place;
+   * the order of the hunks of one file (the list `NOT_PROVED`, pinned by a test). No blob is read: the content is never checked against the ids.
+   * A diff over 8 MiB is refused before it is read, and so is a `diff --git` line over 33 000 characters.
    */
   diff: string;
   /** Result of the verify run on this head. */
@@ -67,7 +70,6 @@ function isInstructionFile(file: string): boolean {
 const RUN_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const SHA = /^[0-9a-f]{40,64}$/;
 const EVIDENCE_NAME = /^[a-z][a-z0-9._-]{0,30}$/;
-const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_EVIDENCE_ENTRIES = 20;
 const MAX_EVIDENCE_TEXT_BYTES = 256 * 1024;
 function checkDiff(diff: string): void {
