@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -25,10 +25,14 @@ test("the list of what is not proved is exactly this", () => {
 });
 
 test("both texts list every item of the pinned list", () => {
-  const whole = readFileSync(new URL("./diff-whole.ts", import.meta.url), "utf8").replaceAll("\n * ", " ");
+  // Only the head comment of diff-whole.ts counts: the file also holds NOT_PROVED itself, so a search of the whole file proves nothing.
+  const wholeSrc = readFileSync(new URL("./diff-whole.ts", import.meta.url), "utf8");
+  const end = wholeSrc.indexOf("export type GitSummaries");
+  assert.ok(end > 0, "the marker after the head comment is found");
+  const head = wholeSrc.slice(0, end).replaceAll("\n * ", " ");
   const brief = readFileSync(new URL("./eval-brief.ts", import.meta.url), "utf8").replaceAll("\n   * ", " ");
   for (const item of NOT_PROVED) {
-    assert.ok(whole.includes(item), `diff-whole.ts lacks: ${item}`);
+    assert.ok(head.includes(item), `the head comment of diff-whole.ts lacks: ${item}`);
     assert.ok(brief.includes(item), `EvalBriefInput.diff lacks: ${item}`);
   }
 });
@@ -67,13 +71,17 @@ test("1b. the order and the kind of hunk lines change, the counts stay: a - and 
 /** What git itself prints for one modified file with a one-character path, in a scratch repository of the given hash. */
 function rawBytesOfOneFile(format: "sha1" | "sha256"): number {
   const dir = mkdtempSync(join(tmpdir(), "kiln-raw-"));
-  const git = (...a: string[]): Buffer => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir, env: { PATH: process.env["PATH"] ?? "", HOME: dir } });
-  git("init", "-q", `--object-format=${format}`);
-  writeFileSync(join(dir, "a"), "a\n");
-  git("add", "a");
-  git("commit", "-qm", "1");
-  writeFileSync(join(dir, "a"), "b\n");
-  return git("diff", "--raw", "-z", "--no-abbrev", "HEAD").length;
+  try {
+    const git = (...a: string[]): Buffer => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir, env: { PATH: process.env["PATH"] ?? "", HOME: dir } });
+    git("init", "-q", `--object-format=${format}`);
+    writeFileSync(join(dir, "a"), "a\n");
+    git("add", "a");
+    git("commit", "-qm", "1");
+    writeFileSync(join(dir, "a"), "b\n");
+    return git("diff", "--raw", "-z", "--no-abbrev", "HEAD").length;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 test("the summary limit: the sha1 worst case (150,000 files, one-character paths) has a --raw under MAX_SUMMARY_BYTES, and a sha256 one with that many files is refused", () => {
