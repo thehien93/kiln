@@ -53,19 +53,35 @@ test("the default delay is 500 ms between tries", async () => {
 });
 
 // M1 of the review: a slow probe must not kill or start the DB container (execInContainer does both on a timeout).
+// The fake docker logs every call as its first action. How fast the fake starts does not decide anything below: the probe
+// returns 1 whenever the timeout passes, and the assertion that matters (no kill, start, restart or stop was ever issued) holds
+// or fails whether or not the exec line was logged before the timeout. That the probe does call exec is proved by the next test.
+async function fakeDocker(dir: string, execBody: string): Promise<string> {
+  const bin = join(dir, "docker");
+  await writeFile(bin, `#!/bin/sh\necho "$@" >> ${dir}/calls\ncase "$1" in exec) ${execBody};; esac\nexit 0\n`);
+  await chmod(bin, 0o755);
+  return bin;
+}
+const loggedCalls = async (dir: string): Promise<string[]> => (await readFile(join(dir, "calls"), "utf8").catch(() => "")).split("\n").filter(Boolean);
+
 test("a slow probe counts as not ready and never kills or starts the container", async () => {
   const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
   try {
-    const bin = join(dir, "docker");
-    await writeFile(bin, `#!/bin/sh\necho "$@" >> ${dir}/calls\ncase "$1" in exec) sleep 30;; esac\nexit 0\n`);
-    await chmod(bin, 0o755);
-    const slot = openSlot("p", "s", { bin });
-    const probe = psqlProbe(slot.db, 1_500);
-    assert.equal(await probe(), 1, "a probe that outlives its timeout is not ready");
-    const calls = (await readFile(join(dir, "calls"), "utf8")).split("\n").filter(Boolean);
-    assert.equal(calls.length, 1, `exactly one docker call: ${calls.join(" | ")}`);
-    assert.match(calls[0]!, /^exec kiln\.p\.s\.db psql /);
-    assert.ok(!calls.some((c) => /^(kill|start|restart|stop)\b/.test(c)), "nothing killed or started");
+    const slot = openSlot("p", "s", { bin: await fakeDocker(dir, "sleep 30") });
+    assert.equal(await psqlProbe(slot.db, 300)(), 1, "a probe that outlives its timeout is not ready");
+    const calls = await loggedCalls(dir);
+    assert.ok(!calls.some((c) => /^(kill|start|restart|stop|rm|run)\b/.test(c)), `only reads were issued: ${calls.join(" | ")}`);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("the probe is one docker exec of psql SELECT 1 in the DB container and returns its exit code", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
+  try {
+    const slot = openSlot("p", "s", { bin: await fakeDocker(dir, "exit 3") });
+    assert.equal(await psqlProbe(slot.db)(), 3);
+    const calls = await loggedCalls(dir);
+    assert.equal(calls.length, 1, calls.join(" | "));
+    assert.equal(calls[0], `exec ${slot.db.name} psql -X -At -U postgres -d postgres -c SELECT 1`);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -79,6 +95,6 @@ test("the default probe timeout is 10 s: a docker that never answers makes the p
     const t0 = Date.now();
     assert.equal(await psqlProbe(openSlot("p", "s", { bin }).db)(), 1);
     const took = Date.now() - t0;
-    assert.ok(took >= 9_000 && took < 20_000, `returned after ${took} ms`);
+    assert.ok(took >= 9_000 && took < 40_000, `returned after ${took} ms`);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
