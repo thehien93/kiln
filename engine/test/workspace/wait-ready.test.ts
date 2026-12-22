@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSlot } from "../../src/workspace/index.ts";
-import { psqlProbe, waitForExitZero } from "./wait-ready.ts";
+import { PSQL_PROBE_TIMEOUT_MS, psqlProbe, waitForExitZero } from "./wait-ready.ts";
 
 // Issue #122: the old wait ended when `run` returned a non-empty text, and pg_isready prints a text with exit 1 while
 // postgres starts. The probe here is that very command: text and exit 1 twice, then exit 0.
@@ -57,14 +57,28 @@ test("a slow probe counts as not ready and never kills or starts the container",
   const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
   try {
     const bin = join(dir, "docker");
-    await writeFile(bin, `#!/bin/sh\necho "$@" >> ${dir}/calls\ncase "$1" in exec) sleep 5;; esac\nexit 0\n`);
+    await writeFile(bin, `#!/bin/sh\necho "$@" >> ${dir}/calls\ncase "$1" in exec) sleep 30;; esac\nexit 0\n`);
     await chmod(bin, 0o755);
     const slot = openSlot("p", "s", { bin });
-    const probe = psqlProbe(slot.db, 300);
+    const probe = psqlProbe(slot.db, 1_500);
     assert.equal(await probe(), 1, "a probe that outlives its timeout is not ready");
     const calls = (await readFile(join(dir, "calls"), "utf8")).split("\n").filter(Boolean);
     assert.equal(calls.length, 1, `exactly one docker call: ${calls.join(" | ")}`);
     assert.match(calls[0]!, /^exec kiln\.p\.s\.db psql /);
     assert.ok(!calls.some((c) => /^(kill|start|restart|stop)\b/.test(c)), "nothing killed or started");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("the default probe timeout is 10 s: a docker that never answers makes the probe return 1 at about that time", async () => {
+  assert.equal(PSQL_PROBE_TIMEOUT_MS, 10_000);
+  const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
+  try {
+    const bin = join(dir, "docker");
+    await writeFile(bin, "#!/bin/sh\nexec sleep 60\n");
+    await chmod(bin, 0o755);
+    const t0 = Date.now();
+    assert.equal(await psqlProbe(openSlot("p", "s", { bin }).db)(), 1);
+    const took = Date.now() - t0;
+    assert.ok(took >= 9_000 && took < 20_000, `returned after ${took} ms`);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

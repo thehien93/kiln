@@ -22,7 +22,10 @@ export async function waitForExitZero(what: string, probe: () => Promise<number>
  * It goes through `runDocker`, never `execInContainer`: on a timeout `execInContainer` kills every process of the container and
  * starts it again (exec.ts), which would kill postgres in the middle of the wait. A slow probe here only counts as not ready.
  */
-export function psqlProbe(db: ContainerHandle, timeoutMs = 10_000): () => Promise<number> {
+/** A probe that takes longer than this counts as not ready. */
+export const PSQL_PROBE_TIMEOUT_MS = 10_000;
+
+export function psqlProbe(db: ContainerHandle, timeoutMs = PSQL_PROBE_TIMEOUT_MS): () => Promise<number> {
   return async () => {
     const r = await runDocker(["exec", db.name, "psql", "-X", "-At", "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"], { bin: db.bin, timeoutMs });
     return r.timedOut ? 1 : (r.exitCode ?? 1);
