@@ -115,7 +115,8 @@ function result(final: { final: Final; costUsd?: number } | undefined, stopped: 
     const f = final.final;
     if (f.outcome !== "ok") throw failed(f.outcome, `the CLI ended with ${f.outcome}: ${oneLine(redact(f.message ?? ""))}`);
     if (f.handoffText === undefined || f.handoffText.trim() === "") throw new EvaluateFailure("verdict_missing", "the final event has no structured output");
-    return { verdictText: f.handoffText, ...(final.costUsd === undefined ? {} : { costUsd: final.costUsd }) };
+    // L116: masked where it enters the engine, before the verdict is parsed, valid or not.
+    return { verdictText: redact(f.handoffText), ...(final.costUsd === undefined ? {} : { costUsd: final.costUsd }) };
   }
   if (exit.code === 126 || exit.code === 127) throw new EvaluateFailure("cli_not_started", `the CLI could not be executed (exit ${exit.code})`);
   throw new EvaluateFailure("cli_crashed", `the CLI ended with ${exit.code ?? exit.signal ?? "no status"} and no result event`);

@@ -117,3 +117,16 @@ test("the model key never reaches an error message: whole, with its end cut off 
   try { await runEvaluatorCli(fakeExec({ lines: [errorEvent(`Invalid API key ${KEY}`)] }), req()); } catch (e) { control = (e as Error).message; }
   assert.ok(control.includes(KEY.slice(0, 20)), "control: without the redactor the key is in the message, so the test can fail");
 });
+
+test("L116: a valid verdict that carries the key in its evidence is masked before it is parsed and kept: whole, cut and split", async () => {
+  const redact = makeRedactor({ ANTHROPIC_API_KEY: KEY });
+  for (const piece of [KEY, KEY.slice(0, -10), KEY.slice(10), `${KEY.slice(0, 30)}\n${KEY.slice(30)}`]) {
+    const v = acceptVerdict();
+    v.acceptance_criteria[0]!.evidence = `The page printed ${piece} and then showed the name intact in the list.`;
+    const out = await runEvaluatorCli(fakeExec({ lines: [resultLine(v)] }), req({ redact }));
+    for (let i = 0; i + 16 <= KEY.length; i++) assert.ok(!out.verdictText.includes(KEY.slice(i, i + 16)), `part at ${i} survived`);
+    assert.equal(readVerdict(out.verdictText, TASK, SHA, redact).decision, "accept", "the verdict is still a verdict");
+  }
+  const control = await runEvaluatorCli(fakeExec({ lines: [resultLine({ ...acceptVerdict(), acceptance_criteria: [{ ac_index: 1, status: "pass", evidence: `printed ${KEY} fine here ok` }, acceptVerdict().acceptance_criteria[1]!] })] }), req());
+  assert.ok(control.verdictText.includes(KEY), "control: without the redactor the key stays, so the test can fail");
+});
