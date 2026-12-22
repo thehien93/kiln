@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { waitForExitZero } from "./wait-ready.ts";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openSlot } from "../../src/workspace/index.ts";
+import { psqlProbe, waitForExitZero } from "./wait-ready.ts";
 
 // Issue #122: the old wait ended when `run` returned a non-empty text, and pg_isready prints a text with exit 1 while
 // postgres starts. The probe here is that very command: text and exit 1 twice, then exit 0.
@@ -40,4 +44,27 @@ test("every exit code but 0 is not ready (pg_isready: 1 rejecting, 2 no answer, 
   const never = startingDatabase(1_000);
   await assert.rejects(waitForExitZero("db", never.probe, { delayMs: 0 }), /in 60 tries/);
   assert.equal(never.calls(), 60, "the default bound is exactly 60 tries");
+});
+
+test("the default delay is 500 ms between tries", async () => {
+  const t0 = Date.now();
+  await assert.rejects(waitForExitZero("db", async () => 1, { tries: 2 }), /in 2 tries of 500 ms/);
+  assert.ok(Date.now() - t0 >= 450, `${Date.now() - t0} ms: one delay of 500 ms between the two tries`);
+});
+
+// M1 of the review: a slow probe must not kill or start the DB container (execInContainer does both on a timeout).
+test("a slow probe counts as not ready and never kills or starts the container", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
+  try {
+    const bin = join(dir, "docker");
+    await writeFile(bin, `#!/bin/sh\necho "$@" >> ${dir}/calls\ncase "$1" in exec) sleep 5;; esac\nexit 0\n`);
+    await chmod(bin, 0o755);
+    const slot = openSlot("p", "s", { bin });
+    const probe = psqlProbe(slot.db, 300);
+    assert.equal(await probe(), 1, "a probe that outlives its timeout is not ready");
+    const calls = (await readFile(join(dir, "calls"), "utf8")).split("\n").filter(Boolean);
+    assert.equal(calls.length, 1, `exactly one docker call: ${calls.join(" | ")}`);
+    assert.match(calls[0]!, /^exec kiln\.p\.s\.db psql /);
+    assert.ok(!calls.some((c) => /^(kill|start|restart|stop)\b/.test(c)), "nothing killed or started");
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

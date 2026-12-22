@@ -126,11 +126,10 @@ test("creates and drops of one slot never overlap (per-slot serialization)", asy
   } finally { await rm(f.dir, { recursive: true, force: true }); }
 });
 
-// Issue #122, criterion 3. The engine never starts or restarts the DB container of a slot after it is created (startDb waits for it;
-// nothing else calls `docker start` on it, and the DB container is never the target of execInContainer, which would restart it), so
-// a create or drop on a starting database can only come from outside. Docker reports such a container as "running", and postgres
-// then answers "the database system is starting up": that is an infrastructure fault (DB_FAILED), never a verdict and never a
-// wrong database state. Nothing is created or dropped half-way, and the caller's infra retry may try again.
+// Issue #122, criterion 3. The engine never restarts the DB container; a database that is starting, whether after an operator's
+// docker start or after postgres restarted itself, answers psql with an error before any statement runs, which is DB_FAILED
+// (infra), and the caller's retry covers it. Docker reports such a container as "running" while postgres says "the database
+// system is starting up". Nothing is created or dropped half-way.
 test("a database that is still starting up is DB_FAILED, an infra error, and leaves nothing half made", async () => {
   const f = await fake();
   try {

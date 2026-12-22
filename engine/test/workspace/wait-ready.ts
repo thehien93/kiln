@@ -1,3 +1,6 @@
+import { runDocker } from "../../src/workspace/docker-cli.ts";
+import type { ContainerHandle } from "../../src/workspace/index.ts";
+
 /**
  * Wait until a probe says yes, where "yes" is the exit code 0 of a command and never the presence of output text:
  * `pg_isready` prints "rejecting connections" with exit 1 while postgres starts (issue #122). The wait is bounded and
@@ -12,4 +15,16 @@ export async function waitForExitZero(what: string, probe: () => Promise<number>
     if (i < tries) await new Promise((r) => setTimeout(r, delayMs));
   }
   throw new Error(`${what} did not answer with exit 0 in ${tries} tries of ${delayMs} ms`);
+}
+
+/**
+ * Exit code of `psql -c "SELECT 1"` in the DB container, over the unix socket like every other psql of the engine (db.ts `sql`).
+ * It goes through `runDocker`, never `execInContainer`: on a timeout `execInContainer` kills every process of the container and
+ * starts it again (exec.ts), which would kill postgres in the middle of the wait. A slow probe here only counts as not ready.
+ */
+export function psqlProbe(db: ContainerHandle, timeoutMs = 10_000): () => Promise<number> {
+  return async () => {
+    const r = await runDocker(["exec", db.name, "psql", "-X", "-At", "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"], { bin: db.bin, timeoutMs });
+    return r.timedOut ? 1 : (r.exitCode ?? 1);
+  };
 }

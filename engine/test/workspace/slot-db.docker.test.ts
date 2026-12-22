@@ -6,7 +6,7 @@ import type { ContainerHandle, RunDatabase, Slot } from "../../src/workspace/ind
 import { docker } from "../../src/workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "./docker-helpers.ts";
 import type { TestEnv } from "./docker-helpers.ts";
-import { waitForExitZero } from "./wait-ready.ts";
+import { psqlProbe, waitForExitZero } from "./wait-ready.ts";
 
 const APP = await readFile(new URL("./pg-app.cjs", import.meta.url), "utf8");
 const SLOT_INDEX = 4;
@@ -185,7 +185,7 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
       await docker(["start", slot.db.name]);
     }
     // The same kind of connection as `psql` above (the unix socket), and the exit code, not the text: pg_isready prints text while it rejects.
-    await waitForExitZero("the restarted database", async () => (await execInContainer(slot.db, { args: ["psql", "-X", "-At", "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"], timeoutMs: 10_000 })).exitCode ?? 1);
+    await waitForExitZero("the restarted database", psqlProbe(slot.db));
     await stopped.drop();
     const bare = { ...slot, db: { ...slot.db, name: "kiln.no-such.db" } };
     await assert.rejects(createRunDatabase(bare), (e: Error) => (e as { code?: string }).code === "INVALID_SPEC");
