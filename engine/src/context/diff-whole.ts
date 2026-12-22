@@ -11,7 +11,10 @@ import type { DiffSection } from "./diff-lines.ts";
  *   raw:     git diff --raw -z --no-abbrev <opts> <base> <head>
  *
  * `<opts>` is the same in all three (for example `-M`, `-C --find-copies-harder`, `--full-index` or nothing), run in the same
- * repository with the same config, and never `--binary`. Pass the bytes of the three outputs; each command must have exited 0.
+ * repository with the same config, and never `--binary`. The one exception: `--unified` (`-U<n>`) may be given to the diff
+ * (it only changes the context lines) and is NEVER given to the two summaries, because with it git prints a patch after the
+ * raw or numstat records. Such a summary is refused (a patch is not a record it knows). Pass the bytes of the three outputs;
+ * each command must have exited 0.
  *
  * It returns the list of differences: empty when the diff is whole, never throws. Both summaries are parsed strictly: a
  * record it does not know is a difference. It compares, entry by entry and in order: the number of entries, the status

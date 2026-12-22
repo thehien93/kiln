@@ -76,3 +76,12 @@ test("the things that ARE proved still show: the same edits that change a count 
   const at = lines.findIndex((l) => l.startsWith("+") && !l.startsWith("+++"));
   assert.ok(run(r, [...lines.slice(0, at), "+extra", ...lines.slice(at)].join("\n")).length > 0, "an added line breaks the hunk count or the numstat");
 });
+
+test("a summary that is a patch is refused: --unified is never given to --numstat or --raw", () => {
+  const withU = realGit({ ...inPosition(CASES.find((c) => c.name === "edit, two hunks")!, "last"), flags: ["--full-index", "-U1"] });
+  assert.match(withU.raw.toString("latin1"), /\n@@ |\0@@ |diff --git/, "git printed a patch into --raw because of -U");
+  const found = wholeDiffProblems(withU.diff, withU);
+  assert.ok(found.some((p) => /^--(raw|numstat) -z/.test(p)), found.join(" | "));
+  const noU = realGit(inPosition(CASES.find((c) => c.name === "edit, two hunks")!, "last"));
+  assert.deepEqual(wholeDiffProblems(withU.diff, { raw: noU.raw, numstat: noU.numstat }), [], "the diff may use -U when the summaries do not");
+});
