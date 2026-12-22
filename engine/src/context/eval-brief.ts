@@ -26,7 +26,7 @@ export type EvalBriefInput = {
    * `git diff <opts> <base> <head>` output, starting with `diff --git`. Never `git show`, `git format-patch` or `--binary`.
    * The parser cannot see a diff that was cut where the rest looks complete. The caller proves the diff whole with
    * `wholeDiffProblems(diff, { numstat, raw })` (`diff-whole.ts`: it lists the exact git commands), which must return no problem, before
-   * the diff is passed here. What that does NOT prove, so what the evaluator still reads as untrusted text: the text of a hunk line when the counts stay the same;
+   * the diff is passed here. What that does NOT prove, so what the evaluator still reads as untrusted text: the text, the order and the kind (context, `+`, `-`) of the hunk lines when the counts stay the same;
    * the start line numbers of a hunk header and the text after the closing @@; a `\ No newline at end of file` marker: its presence and its place;
    * the order of the hunks of one file (the list `NOT_PROVED`, pinned by a test). No blob is read: the content is never checked against the ids.
    * A diff over 8 MiB is refused before it is read, and so is a `diff --git` line over 33 000 characters.

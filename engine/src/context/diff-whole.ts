@@ -23,13 +23,14 @@ import type { DiffSection } from "./diff-lines.ts";
  * the same blob on both sides), the added and removed counts, and binary (`-`).
  *
  * Limits, applied before anything is read: the diff is at most `MAX_DIFF_BYTES` (8 MiB), and `--numstat` and `--raw` at most
- * `MAX_SUMMARY_BYTES` (16 MiB) each: a diff of 8 MiB lists at most about 100 000 files, and `--raw` prints about 120 bytes and
- * the path once or twice per file. Over a limit the answer is a problem that names it, never a partial check. A single
+ * `MAX_SUMMARY_BYTES` (16 MiB) each: a diff of 8 MiB has at most about 150,000 sections. `--raw` prints 102 bytes (sha1) or
+ * 160 bytes (sha256) per file with a one-character path. With sha1 that is under 16 MiB. A sha256 repository with that many files
+ * is refused, which is accepted. Over a limit the answer is a problem that names it, never a partial check. A single
  * `diff --git` or `Binary files` line is limited too (`MAX_NAMES_LINE`, in `diff-paths.ts`).
  *
  * WHAT THIS DOES NOT PROVE (`NOT_PROVED`, pinned by a test that changes each item on a real diff and finds no problem). The
  * ids are compared with `--raw`, but nothing here reads the blobs, so the content is never checked against them:
- *   1. the text of a hunk line when the counts stay the same (context, `+` and `-` lines alike);
+ *   1. the text, the order and the kind (context, `+`, `-`) of the hunk lines when the counts stay the same (a swap of a `-` and a `+` line, of two `+` lines, or of a change line and a context line keeps every count);
  *   2. the start line numbers of a hunk header and the text after the closing @@;
  *   3. a `\ No newline at end of file` marker: its presence and its place (also in the middle of a hunk, and the last line of the diff);
  *   4. the order of the hunks of one file.
@@ -42,7 +43,7 @@ export const MAX_SUMMARY_BYTES = 16 * 1024 * 1024;
 
 /** What `wholeDiffProblems` does not prove; each item is changed on a real diff by a test, and the head comment above lists the same. */
 export const NOT_PROVED: readonly string[] = [
-  "the text of a hunk line when the counts stay the same",
+  "the text, the order and the kind (context, `+`, `-`) of the hunk lines when the counts stay the same",
   "the start line numbers of a hunk header and the text after the closing @@",
   "a `\\ No newline at end of file` marker: its presence and its place",
   "the order of the hunks of one file",
