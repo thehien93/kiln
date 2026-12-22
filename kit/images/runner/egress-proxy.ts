@@ -130,11 +130,15 @@ export function createProxy(options: ProxyOptions): net.Server {
     }
     log(`ALLOW ${target} ${up.remoteAddress ?? ""}`);
     const close = (): void => { up.destroy(); client.destroy(); };
+    // The upstream closing is not an error: what it sent may still sit in the client's write buffer (a slow client), so the
+    // client is ended, which flushes that and then closes it. destroy() would drop those bytes. The idle timeout below still
+    // bounds a client that never reads.
+    const upstreamDone = (): void => { up.destroy(); client.end(); };
     up.on("error", close);
     client.removeAllListeners("error");
     client.on("error", close);
     client.on("close", close);
-    up.on("close", close);
+    up.on("close", upstreamDone);
     client.setTimeout(idleMs, close);
     up.setTimeout(idleMs, close);
     client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
