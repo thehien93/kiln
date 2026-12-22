@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { NOT_PROVED, wholeDiffProblems } from "./diff-whole.ts";
+import { MAX_SUMMARY_BYTES, NOT_PROVED, wholeDiffProblems } from "./diff-whole.ts";
 import { CASES, inPosition } from "./fixtures/cases.ts";
 import { realGit } from "./fixtures/real-diff.ts";
 import type { RealGit } from "./fixtures/real-diff.ts";
@@ -14,7 +17,7 @@ const run = (r: RealGit, d: string): string[] => wholeDiffProblems(d, r);
 
 test("the list of what is not proved is exactly this", () => {
   assert.deepEqual([...NOT_PROVED], [
-    "the text of a hunk line when the counts stay the same",
+    "the text, the order and the kind (context, `+`, `-`) of the hunk lines when the counts stay the same",
     "the start line numbers of a hunk header and the text after the closing @@",
     "a `\\ No newline at end of file` marker: its presence and its place",
     "the order of the hunks of one file",
@@ -22,10 +25,14 @@ test("the list of what is not proved is exactly this", () => {
 });
 
 test("both texts list every item of the pinned list", () => {
-  const whole = readFileSync(new URL("./diff-whole.ts", import.meta.url), "utf8").replaceAll("\n * ", " ");
+  // Only the head comment of diff-whole.ts counts: the file also holds NOT_PROVED itself, so a search of the whole file proves nothing.
+  const wholeSrc = readFileSync(new URL("./diff-whole.ts", import.meta.url), "utf8");
+  const end = wholeSrc.indexOf("export type GitSummaries");
+  assert.ok(end > 0, "the marker after the head comment is found");
+  const head = wholeSrc.slice(0, end).replaceAll("\n * ", " ");
   const brief = readFileSync(new URL("./eval-brief.ts", import.meta.url), "utf8").replaceAll("\n   * ", " ");
   for (const item of NOT_PROVED) {
-    assert.ok(whole.includes(item), `diff-whole.ts lacks: ${item}`);
+    assert.ok(head.includes(item), `the head comment of diff-whole.ts lacks: ${item}`);
     assert.ok(brief.includes(item), `EvalBriefInput.diff lacks: ${item}`);
   }
 });
@@ -37,6 +44,65 @@ test("1. the text of a hunk line changes, the counts stay: no problem", () => {
   assert.deepEqual(run(r, changed), []);
   const added = real("add, text");
   assert.deepEqual(run(added, added.diff.replace("+line 3\n", "+EVIL\n")), []);
+});
+
+test("1b. the order and the kind of hunk lines change, the counts stay: a - and a + line swapped, two + lines swapped, a change line and a context line swapped: no problem", () => {
+  const swapAt = (diff: string, pick: (lines: string[], i: number) => boolean): string => {
+    const lines = diff.split("\n");
+    const i = lines.findIndex((_, k) => k + 1 < lines.length && pick(lines, k));
+    assert.ok(i >= 0, "a pair of that shape exists in the diff");
+    [lines[i], lines[i + 1]] = [lines[i + 1]!, lines[i]!];
+    return lines.join("\n");
+  };
+  const body = (l: string | undefined): boolean => l !== undefined && /^[-+ ]/.test(l) && !l.startsWith("---") && !l.startsWith("+++");
+  const two = real("edit, two hunks");
+  const minusPlus = swapAt(two.diff, (l, k) => l[k]!.startsWith("-") && body(l[k]) && l[k + 1]!.startsWith("+") && body(l[k + 1]));
+  assert.notEqual(minusPlus, two.diff);
+  assert.deepEqual(run(two, minusPlus), [], "a - line and a + line swapped");
+  const ctx = swapAt(two.diff, (l, k) => l[k]!.startsWith(" ") && body(l[k + 1]) && !l[k + 1]!.startsWith(" "));
+  assert.notEqual(ctx, two.diff);
+  assert.deepEqual(run(two, ctx), [], "a context line and a change line swapped");
+  const add = real("add, text");
+  const plusPlus = swapAt(add.diff, (l, k) => l[k]!.startsWith("+") && body(l[k]) && l[k + 1]!.startsWith("+") && body(l[k + 1]));
+  assert.notEqual(plusPlus, add.diff);
+  assert.deepEqual(run(add, plusPlus), [], "two + lines swapped");
+});
+
+/** What git itself prints for one modified file with a one-character path, in a scratch repository of the given hash. */
+function rawBytesOfOneFile(format: "sha1" | "sha256"): number {
+  const dir = mkdtempSync(join(tmpdir(), "kiln-raw-"));
+  try {
+    const git = (...a: string[]): Buffer => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir, env: { PATH: process.env["PATH"] ?? "", HOME: dir } });
+    git("init", "-q", `--object-format=${format}`);
+    writeFileSync(join(dir, "a"), "a\n");
+    git("add", "a");
+    git("commit", "-qm", "1");
+    writeFileSync(join(dir, "a"), "b\n");
+    return git("diff", "--raw", "-z", "--no-abbrev", "HEAD").length;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the summary limit: the sha1 worst case (150,000 files, one-character paths) has a --raw under MAX_SUMMARY_BYTES, and a sha256 one with that many files is refused", () => {
+  const sections = 150_000;
+  assert.equal(MAX_SUMMARY_BYTES, 16 * 1024 * 1024);
+  // The comment says 102 bytes (sha1) and 160 bytes (sha256) a file; git prints no more than that (measured: 101 and 149).
+  const one1 = rawBytesOfOneFile("sha1");
+  const one256 = rawBytesOfOneFile("sha256");
+  assert.ok(one1 <= 102 && one1 > 90, `sha1 entry ${one1}`);
+  assert.ok(one256 <= 160 && one256 > 140, `sha256 entry ${one256}`);
+  assert.ok(sections * 102 < MAX_SUMMARY_BYTES, "with the 102 of the comment, the worst case is under the limit");
+  assert.ok(sections * 160 > MAX_SUMMARY_BYTES, "with the 160 of the comment, a sha256 repository with that many files is over it");
+  const entry = (hex: number, i: number): Buffer => Buffer.from(`:100644 100644 ${"1".repeat(hex)} ${"2".repeat(hex)} M\0${String.fromCharCode(97 + (i % 26))}\0`, "latin1");
+  assert.equal(entry(40, 0).length, one1, "the entries built here have the length git prints");
+  const sha1 = Buffer.concat(Array.from({ length: sections }, (_, i) => entry(40, i)));
+  assert.ok(sha1.length < MAX_SUMMARY_BYTES, `${sha1.length} bytes`);
+  const none = Buffer.alloc(0);
+  assert.ok(!wholeDiffProblems("", { numstat: none, raw: sha1 }).some((p) => /is over/.test(p)), "the sha1 worst case is not refused for its size");
+  const sha256 = Buffer.concat(Array.from({ length: 120_000 }, (_, i) => entry(64, i)));
+  assert.ok(sha256.length > MAX_SUMMARY_BYTES, `${sha256.length} bytes`);
+  assert.ok(wholeDiffProblems("", { numstat: none, raw: sha256 }).some((p) => /--raw -z output is over/.test(p)));
 });
 
 test("2. the start line numbers of a hunk header and the text after @@ change: no problem", () => {
