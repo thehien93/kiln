@@ -186,7 +186,7 @@ test("defang: names a head controls do not break it: a link next to a file with 
   assert.equal(await sh(`cat ${dir}/a.kiln-defang`), "x\n");
   assert.equal(await sh(`cat "${dir}/$(printf 'b\\377a')"`), "zz");
   assert.equal(await sh(`cat ${dir}/sub/CLAUDE.md`), "../elsewhere");
-  assert.equal((await sh(`ls ${dir} | wc -l`)).trim(), "4", "no temporary name is left behind");
+  assert.equal((await sh(`ls ${dir} | wc -l`)).trim(), "5", "no temporary name is left behind (4 entries and sub)");
 });
 
 test("defang: a failure that comes from the content of the head is policy (BLOCKED) with its reason, never infra; a failure of the machine stays infra", async () => {
