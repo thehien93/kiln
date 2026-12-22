@@ -73,23 +73,83 @@ export function labelOf(bytes: Buffer): string {
 
 export type Pair = { a: string; b: string; label: string };
 
-/** Every way to split `a/X b/Y` into two valid tokens. Plain names may hold spaces, so there can be more than one. */
-export function splitPair(rest: string): Pair[] {
-  const out: Pair[] = [];
-  for (let i = rest.indexOf(" "); i >= 0; i = rest.indexOf(" ", i + 1)) {
-    const a = prefixed(rest.slice(0, i), "a/");
-    const b = prefixed(rest.slice(i + 1), "b/");
-    if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) out.push({ a: keyOf(a), b: keyOf(b), label: labelOf(b) });
+/**
+ * The longest `diff --git` or `Binary files` line accepted, in characters after the keyword. Git paths are at most 4096
+ * bytes on Linux (PATH_MAX; 1024 on macOS) and the engine runs on those; a name that git quotes grows to at most four
+ * characters per byte (`\ooo`), so two paths with their `a/` and `b/` stay under 2 * (4 * 4096 + 3) + 5 = 32 779. A line
+ * over the limit is refused with the reason, never skipped: an honest name is never refused, a name no file system holds is.
+ */
+export const MAX_NAMES_LINE = 33_000;
+/** The most ways one line may split into two names. A name with many ` b/` inside it is refused with the reason, not guessed. */
+export const MAX_SPLITS = 32;
+
+type Scan = { first: number; last: number; closing: Int32Array };
+const NOT_SCANNED = -1;
+
+/**
+ * One pass over the line, so that every way to split it is judged in constant time (a line of hostile length took
+ * quadratic time when each split re-read the line). `first` and `last` are the first and last character a plain token may
+ * not hold; `closing[p]` is where a quoted token read from `p` ends (its first closing quote), or -1 when the escapes
+ * between are not git's. The reading is the one of `unquote`, only run once and from the right.
+ */
+function scan(rest: string): Scan {
+  const n = rest.length;
+  const closing = new Int32Array(n + 1).fill(NOT_SCANNED);
+  let first = n;
+  let last = -1;
+  for (let p = n - 1; p >= 0; p--) {
+    const c = rest[p]!;
+    if (UNSAFE_PLAIN.test(c)) { first = p; if (last < 0) last = p; }
+    if (c === '"') closing[p] = p;
+    else if (c === "\\") {
+      if (OCTAL.test(rest.slice(p + 1, p + 4))) closing[p] = closing[p + 4] ?? NOT_SCANNED;
+      else if (p + 1 < n && ESCAPES[rest[p + 1]!] !== undefined) closing[p] = closing[p + 2] ?? NOT_SCANNED;
+    } else if (!UNSAFE_PLAIN.test(c)) closing[p] = closing[p + 1] ?? NOT_SCANNED;
+  }
+  return { first, last, closing };
+}
+
+/** Could `rest.slice(0, i)` and `rest.slice(s)` both be tokens? A superset of the real answer: every candidate is then checked in full. */
+function plausible(rest: string, sc: Scan, i: number, s: number, dev: boolean): boolean {
+  const nul = (at: number): boolean => dev && rest.startsWith("/dev/null", at);
+  const left = rest[0] === '"' ? sc.closing[1] === i - 1 : i <= sc.first && (rest.startsWith("a/") || nul(0));
+  const right = rest[s] === '"' ? sc.closing[s + 1] === rest.length - 1 : sc.last < s && (rest.startsWith("b/", s) || nul(s));
+  return left && right;
+}
+
+function candidates(rest: string, sep: string, dev: boolean): number[] | undefined {
+  const sc = scan(rest);
+  const out: number[] = [];
+  for (let i = rest.indexOf(sep); i >= 0; i = rest.indexOf(sep, i + 1)) {
+    if (plausible(rest, sc, i, i + sep.length, dev)) out.push(i);
+    if (out.length > MAX_SPLITS) return undefined;
   }
   return out;
 }
 
-/** The `Binary files L and R differ` form: either side may be /dev/null (null). One entry per way to split it. */
-export function binarySides(rest: string): { a: string | null | undefined; b: string | null | undefined }[] {
-  const key = (x: Buffer | null | undefined): string | null | undefined => (x === null || x === undefined ? x : keyOf(x));
-  const out: { a: string | null | undefined; b: string | null | undefined }[] = [];
-  for (let i = rest.indexOf(" and "); i >= 0; i = rest.indexOf(" and ", i + 1)) {
-    out.push({ a: key(prefixed(rest.slice(0, i), "a/")), b: key(prefixed(rest.slice(i + 5), "b/")) }); // an undefined side never matches in the caller
+const tooMany = `the names can be split in more than ${MAX_SPLITS} ways`;
+const tooLong = (n: number): string => `the line of names is ${n} characters, over the limit of ${MAX_NAMES_LINE}`;
+
+/** Every way to split `a/X b/Y` into two valid tokens. Plain names may hold spaces, so there can be more than one. */
+export function splitPair(rest: string): { pairs: Pair[]; problem?: undefined } | { problem: string; pairs?: undefined } {
+  if (rest.length > MAX_NAMES_LINE) return { problem: tooLong(rest.length) };
+  const at = candidates(rest, " ", false);
+  if (at === undefined) return { problem: tooMany };
+  const pairs: Pair[] = [];
+  for (const i of at) {
+    const a = prefixed(rest.slice(0, i), "a/");
+    const b = prefixed(rest.slice(i + 1), "b/");
+    if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) pairs.push({ a: keyOf(a), b: keyOf(b), label: labelOf(b) });
   }
-  return out;
+  return { pairs };
+}
+
+type Side = string | null | undefined;
+/** The `Binary files L and R differ` form: either side may be /dev/null (null). One entry per way to split it; an undefined side never matches in the caller. */
+export function binarySides(rest: string): { sides: { a: Side; b: Side }[]; problem?: undefined } | { problem: string; sides?: undefined } {
+  if (rest.length > MAX_NAMES_LINE) return { problem: tooLong(rest.length) };
+  const at = candidates(rest, " and ", true);
+  if (at === undefined) return { problem: tooMany };
+  const key = (x: Buffer | null | undefined): Side => (x === null || x === undefined ? x : keyOf(x));
+  return { sides: at.map((i) => ({ a: key(prefixed(rest.slice(0, i), "a/")), b: key(prefixed(rest.slice(i + 5), "b/")) })) };
 }

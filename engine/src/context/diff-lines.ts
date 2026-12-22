@@ -28,6 +28,11 @@ import type { Facts, Info } from "./diff-facts.ts";
  * section carries `facts` (what its header says in the terms of `--raw`) for that comparison. The one cut that stays unseen
  * is the loss of the final `\ No newline at end of file` marker of the whole diff: no raw or numstat column reflects it.
  *
+ * Limits, applied before any line is read: the diff is at most `MAX_DIFF_BYTES`; a `diff --git` or `Binary files` line is at most
+ * `MAX_NAMES_LINE` characters and may split into at most `MAX_SPLITS` ways (`diff-paths.ts`: the splitting is linear, and
+ * the reasons for the numbers are there). A diff over a limit is refused with the reason, never read in part.
+ * What the whole-diff check does not prove is listed in `diff-whole.ts` (`NOT_PROVED`).
+ *
  * The paths of one section must agree: the `diff --git` names with `---`, `+++`, `rename`, `copy` and `Binary files`.
  * What it cannot see (L20): hunk lines are code, the text after the closing `@@` is git's function-context
  * guess from the implementer's file, and a file name is whatever the implementer chose. All of them are data; the
@@ -119,7 +124,9 @@ function extHeader(s: State, line: string): string | undefined {
 }
 
 function binaryProblem(s: State, rest: string): string | undefined {
-  const sides = binarySides(rest);
+  const split = binarySides(rest);
+  if (split.problem !== undefined) return split.problem;
+  const sides = split.sides;
   keep(s, (c) => sides.some((x) => (x.a === null || x.a === c.a) && (x.b === null || x.b === c.b)));
   s.tokens.push("bin");
   s.phase = "done";
@@ -132,7 +139,9 @@ function startSection(s: State, line: string, i: number, lines: readonly string[
     const p = closeSection(s, lines, i);
     if (p !== undefined) return p;
   }
-  s.cands = splitPair(line.slice("diff --git ".length));
+  const split = splitPair(line.slice("diff --git ".length));
+  if (split.problem !== undefined) return split.problem;
+  s.cands = split.pairs;
   s.move = null;
   s.tokens = [];
   s.info = EMPTY_INFO;
@@ -214,8 +223,12 @@ function lineProblem(s: State, line: string, i: number, lines: readonly string[]
   return undefined;
 }
 
+/** The largest diff any entry point reads (`parseDiff`, `wholeDiffProblems`, `buildEvalBrief`); it is checked before a line is read. */
+export const MAX_DIFF_BYTES = 8 * 1024 * 1024;
+
 /** The sections of a valid diff, or the reason the first offending line is not git diff text. */
 export function parseDiff(diff: string): { problem: string; sections?: undefined } | { problem?: undefined; sections: DiffSection[] } {
+  if (Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) return { problem: `the diff is over ${MAX_DIFF_BYTES} bytes` };
   if (diff === "") return { sections: [] };
   const lines = diff.split("\n");
   if (lines.pop() !== "") return { problem: "does not end with a newline" };
