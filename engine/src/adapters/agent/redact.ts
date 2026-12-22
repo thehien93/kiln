@@ -1,6 +1,9 @@
+import { makePartMasker } from "../../git/env.ts";
+
 const SECRET_NAME = /key|token|secret|password|passwd|credential|auth/i;
 const BASE64_LEAD_SKIP = [0, 2, 3];
 const MIN_VARIANT = 8;
+const MARK = "[redacted]";
 
 /** The base64 text a secret leaves inside a longer base64 string, for each of the three byte alignments. */
 function base64Variants(secret: string): string[] {
@@ -20,8 +23,8 @@ function base64Variants(secret: string): string[] {
 /**
  * Returns a function that masks every secret-looking env value in a text, in its raw form and as base64 (all three
  * alignments, also url-safe). A value counts as secret when its name looks like one (4+ characters) or when it is
- * long (20+, not a path). Used on stderr, events, details and raw handoff text: keys travel in env only and must
- * never come back out in results.
+ * long (20+, not a path). Parts of a secret are masked too (see makePartMasker): a text can reach us cut. Used on
+ * everything that comes back from an agent: keys travel in env only and must never come back out in results.
  */
 export function makeRedactor(env: Readonly<Record<string, string>>): (text: string) => string {
   const secrets = new Set<string>();
@@ -35,9 +38,10 @@ export function makeRedactor(env: Readonly<Record<string, string>>): (text: stri
     }
   }
   const ordered = [...secrets].sort((a, b) => b.length - a.length);
+  const maskPart = makePartMasker(ordered, MARK);
   return (text) => {
     let out = text;
-    for (const s of ordered) out = out.split(s).join("[redacted]");
-    return out;
+    for (const s of ordered) out = out.split(s).join(MARK);
+    return maskPart(out);
   };
 }

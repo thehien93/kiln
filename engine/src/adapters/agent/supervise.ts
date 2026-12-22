@@ -358,6 +358,6 @@ export async function supervise(p: SuperviseParams): Promise<Supervised> {
   const err = started.error;
   const name = err instanceof Error ? err.name : "error";
   const message = err instanceof Error ? err.message : "";
-  out.startError = p.redact(`exec failed (${name}): ${message}`.slice(0, 300));
+  out.startError = p.redact(`exec failed (${name}): ${message}`).slice(0, 300);
   return out;
 }

@@ -1,3 +1,4 @@
+import { makeRedactor } from "../adapters/agent/index.ts";
 import type { RunResult } from "../adapters/agent/index.ts";
 import { buildCrashHandoff, diffStat, eventTail, journalTail, recordAssignment, storeCrashHandoff } from "../checkpoint/index.ts";
 import type { Assignment, CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
@@ -64,7 +65,7 @@ async function crashHandoff(d: RunDeps, run: Run, a: Assignment, result: RunResu
   const facts = {
     taskId: d.cfg.task.task_id, assignment: a, reason, diffStat: await diffStat(d.git.engineGit, a.assignedSha, cp.head), changed: cp.changed,
     journal: journalTail(d.dossier), verify: null, eventTail: eventTail(d.store, d.cfg.task.task_id, run.id), restores: cp.restores,
-    secrets: Object.values(d.agentEnv),
+    redact: makeRedactor(d.agentEnv),
   };
   storeCrashHandoff(d.store, d.dossier, buildCrashHandoff(facts), run.id);
 }
