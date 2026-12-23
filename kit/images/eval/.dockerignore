@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!kiln-mcp-guard.mjs
+!kiln-tree-walk.mjs
+!api-key-helper
+!kiln-defang-links.mjs
+!kiln-limits.mjs
+!npm/package.json
+!npm/package-lock.json
