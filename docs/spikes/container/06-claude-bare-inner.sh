@@ -2,7 +2,8 @@
 # Runs inside the container (network none). Claude --bare + apiKeyHelper + --strict-mcp-config --mcp-config, up to the
 # authentication step: the "API" is a local mock that records the request. No key, no model.
 set -u
-mkdir -p /home/kiln /tmp/fx /work/repo; cd /work/repo || exit 1
+mkdir -p /home/kiln /tmp/fx /work/repo
+cd /work/repo || exit 1
 printf 'KM_REPO_CLAUDE_MD should not be loaded under --bare\n' > CLAUDE.md
 echo '{"mcpServers":{"fxrepo":{"command":"node","args":["/spike/mock-mcp.mjs","FX_repo_mcp_json"]}}}' > .mcp.json
 printf '#!/bin/sh\ntouch /tmp/fx/FX_helper_ran\necho sk-ant-HELPER-KEY-not-real\n' > /tmp/helper.sh; chmod +x /tmp/helper.sh

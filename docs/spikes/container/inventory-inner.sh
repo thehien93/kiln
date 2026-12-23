@@ -11,7 +11,8 @@ cd "$repo" || exit 1
 git init -q . && git add -A >/dev/null 2>&1
 node /spike/mock-api.mjs 8080 /tmp/req.jsonl &
 sleep 0.5
-case "$where" in root) cd "$repo" || exit 1 ;; sub) cd "$repo/pkg/sub" || exit 1 ;; esac
+case "$where" in sub) where_dir="$repo/pkg/sub" ;; *) where_dir="$repo" ;; esac
+cd "$where_dir" || exit 1
 echo '{"mcpServers":{}}' > /tmp/kiln-mcp.json
 export HOME=/home/kiln CODEX_HOME=/home/kiln/.codex ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=sk-ant-fake-not-real
 MOCK='-c model_provider="mock" -c model_providers.mock.name="mock" -c model_providers.mock.base_url="http://127.0.0.1:8080/v1" -c model_providers.mock.wire_api="responses"'
