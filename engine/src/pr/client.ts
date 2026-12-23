@@ -1,0 +1,138 @@
+import { GithubError, encodeRef } from "../doctor/github.ts";
+import type { GithubMethod, GithubResponse, GithubWriteClient } from "../doctor/github.ts";
+import { PrError } from "./errors.ts";
+import { MAX_LIST, assertRepo, isSha, parsePull, parsePullList } from "./shapes.ts";
+import type { PullRequest } from "./shapes.ts";
+
+export type { PullRequest } from "./shapes.ts";
+
+const BRANCH_RE = /^kiln\/[A-Za-z0-9][A-Za-z0-9._#-]{0,200}$/;
+const MAX_COMMENT_CHARS = 60_000;
+const MAX_TITLE_CHARS = 256;
+const MAX_BODY_CHARS = 65_000;
+
+/**
+ * Spec 4.3 names the branch `kiln/<task_id>` and a task id holds `#`. The git layer's own ref check refuses `#`
+ * (engine/src/git/validate.ts), so a push of such a branch cannot work yet: this check follows the spec.
+ */
+export function assertTaskBranch(v: unknown): string {
+  if (typeof v !== "string" || !BRANCH_RE.test(v) || v.includes("..") || v.endsWith(".") || v.endsWith(".lock") || v.includes("/.")) {
+    throw new PrError("BAD_ARGUMENT", "branch must be kiln/<task id>");
+  }
+  return v;
+}
+
+export interface PrClient {
+  readonly repo: string;
+  /** Pull requests in every state whose head branch is `branch` of THIS repository and whose base is this repository. */
+  listByBranch(branch: string): Promise<PullRequest[]>;
+  /** Creates a draft PR. A PrError OUTCOME_UNKNOWN means it may exist: list before doing anything else. Never retried here. */
+  createDraft(input: { branch: string; base: string; title: string; body: string }): Promise<PullRequest>;
+  /** Marks a draft ready for review. Does nothing when it already is. Needs GraphQL (REST cannot do it). */
+  markReady(pr: PullRequest): Promise<void>;
+  comment(number: number, text: string): Promise<void>;
+  /** Closes without merging. */
+  close(number: number): Promise<void>;
+  read(number: number): Promise<PullRequest>;
+  /** The head SHA of `branch` on GitHub, or undefined when the branch does not exist. */
+  branchHead(branch: string): Promise<string | undefined>;
+}
+
+/** What each status means. 401 and 403 stay infrastructure: the answer carries no header here to tell a rate limit from a refusal, so they get the bounded retry. */
+function failure(res: GithubResponse, write: boolean): PrError {
+  const s = res.status;
+  if (s >= 500) return new PrError(write ? "OUTCOME_UNKNOWN" : "GITHUB_UNAVAILABLE", `GitHub answered ${s}`, s);
+  if (s === 401 || s === 403 || s === 429) return new PrError("GITHUB_UNAVAILABLE", `GitHub answered ${s}`, s);
+  return new PrError("GITHUB_REFUSED", `GitHub answered ${s}`, s);
+}
+
+export function createPrClient(opts: { github: GithubWriteClient; repo: string }): PrClient {
+  const repo = assertRepo(opts.repo);
+  const gh = opts.github;
+  const [owner] = repo.split("/") as [string];
+
+  async function read(path: string): Promise<GithubResponse> {
+    try {
+      return await gh.get(path);
+    } catch (e) {
+      if (e instanceof GithubError) throw new PrError("GITHUB_UNAVAILABLE", `GitHub gave no usable answer (${e.code})`);
+      throw e;
+    }
+  }
+
+  async function write(method: GithubMethod, path: string, body: unknown): Promise<GithubResponse> {
+    try {
+      return await gh.send(method, path, body);
+    } catch (e) {
+      if (!(e instanceof GithubError)) throw e;
+      if (e.outcomeUnknown) throw new PrError("OUTCOME_UNKNOWN", `the write may have been applied (${e.code})`);
+      throw new PrError("GITHUB_UNAVAILABLE", `the write was not sent (${e.code})`);
+    }
+  }
+
+  /** A 2xx answer to a write that we cannot read does not tell us the write failed. */
+  function afterWrite<T>(parse: () => T): T {
+    try {
+      return parse();
+    } catch (e) {
+      if (e instanceof PrError && e.code === "BAD_ANSWER") throw new PrError("OUTCOME_UNKNOWN", "the write was answered with something unreadable");
+      throw e;
+    }
+  }
+
+  return {
+    repo,
+    async listByBranch(branch) {
+      assertTaskBranch(branch);
+      const head = encodeURIComponent(`${owner}:${branch}`);
+      const res = await read(`/repos/${repo}/pulls?head=${head}&state=all&per_page=${MAX_LIST}`);
+      if (res.status !== 200) throw failure(res, false);
+      // The `head` filter is a hint: a fork's PR with the same branch name is dropped here, by repository.
+      return parsePullList(res.body).filter((p) => p.headRepo === repo && p.headRef === branch && p.baseRepo === repo);
+    },
+    async createDraft(input) {
+      assertTaskBranch(input.branch);
+      if (input.title.length === 0 || input.title.length > MAX_TITLE_CHARS) throw new PrError("BAD_ARGUMENT", "title is empty or too long");
+      if (input.body.length > MAX_BODY_CHARS) throw new PrError("BAD_ARGUMENT", "body is too long");
+      const res = await write("POST", `/repos/${repo}/pulls`, { title: input.title, head: input.branch, base: input.base, body: input.body, draft: true });
+      if (res.status !== 201) throw failure(res, true);
+      return afterWrite(() => parsePull(res.body));
+    },
+    async markReady(pr) {
+      if (!pr.draft) return;
+      const query = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}";
+      const res = await write("POST", "/graphql", { query, variables: { id: pr.nodeId } });
+      if (res.status !== 200) throw failure(res, true);
+      afterWrite(() => {
+        const data = (res.body as { data?: { markPullRequestReadyForReview?: { pullRequest?: { isDraft?: unknown } } } } | null)?.data;
+        if (data?.markPullRequestReadyForReview?.pullRequest?.isDraft !== false) throw new PrError("BAD_ANSWER", "not marked ready");
+      });
+    },
+    async comment(number, text) {
+      if (!Number.isSafeInteger(number) || number <= 0) throw new PrError("BAD_ARGUMENT", "bad pull request number");
+      if (text.length === 0 || text.length > MAX_COMMENT_CHARS) throw new PrError("BAD_ARGUMENT", "comment is empty or too long");
+      const res = await write("POST", `/repos/${repo}/issues/${number}/comments`, { body: text });
+      if (res.status !== 201) throw failure(res, true);
+    },
+    async close(number) {
+      if (!Number.isSafeInteger(number) || number <= 0) throw new PrError("BAD_ARGUMENT", "bad pull request number");
+      const res = await write("PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" });
+      if (res.status !== 200) throw failure(res, true);
+    },
+    async read(number) {
+      if (!Number.isSafeInteger(number) || number <= 0) throw new PrError("BAD_ARGUMENT", "bad pull request number");
+      const res = await read(`/repos/${repo}/pulls/${number}`);
+      if (res.status !== 200) throw failure(res, false);
+      return parsePull(res.body);
+    },
+    async branchHead(branch) {
+      assertTaskBranch(branch);
+      const res = await read(`/repos/${repo}/git/ref/heads/${encodeRef(branch)}`);
+      if (res.status === 404) return undefined;
+      if (res.status !== 200) throw failure(res, false);
+      const sha = ((res.body as { object?: { sha?: unknown } } | null)?.object ?? {}).sha;
+      if (!isSha(sha)) throw new PrError("BAD_ANSWER", "GitHub answer: bad branch head");
+      return sha;
+    },
+  };
+}
