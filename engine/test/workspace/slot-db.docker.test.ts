@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { createContainer, createRunDatabase, createSlot, destroySlot, dropRunDatabase, execInContainer, gradingEnv, startContainer, DB_IMAGE } from "../../src/workspace/index.ts";
 import type { ContainerHandle, RunDatabase, Slot } from "../../src/workspace/index.ts";
-import { docker } from "../../src/workspace/docker-cli.ts";
+import { holdDbLock } from "../../src/workspace/db-lock.ts";
+import { docker, dockerEnv } from "../../src/workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "./docker-helpers.ts";
 import type { TestEnv } from "./docker-helpers.ts";
 import { PSQL_PROBE_TIMEOUT_MS, psqlProbe, waitForExitZero } from "./wait-ready.ts";
@@ -189,6 +191,42 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
     await stopped.drop();
     const bare = { ...slot, db: { ...slot.db, name: "kiln.no-such.db" } };
     await assert.rejects(createRunDatabase(bare), (e: Error) => (e as { code?: string }).code === "INVALID_SPEC");
+  });
+
+  // Issue #99: the in-process queue does not cover separate processes; the advisory lock in the database does (L56, L57).
+  // The test holds the lock itself, starts three real processes, and waits until PostgreSQL shows all three waiting for it.
+  // Without the database lock they never wait, and the test fails at that wait, on every run.
+  test("three processes creating the same database at once: one wins, two get INVALID_SPEC, and all three wait on the database lock", async () => {
+    const childCode = `const m = await import(process.argv[1]); await new Promise((r) => process.stdin.once("data", r));
+      try { await m.createRunDatabase(m.openSlot(process.argv[2], process.argv[3]), { name: process.argv[4] }); console.log("OK"); } catch (e) { console.log("ERR " + e.code); } process.exit(0);`;
+    const index = new URL("../../src/workspace/index.ts", import.meta.url).href;
+    const lock = await holdDbLock(slot.db);
+    let released = false;
+    const release = async (): Promise<void> => { if (!released) { released = true; await lock.release(); } };
+    const procs = [0, 1, 2].map(() => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", childCode, index, project, slot.slotId, "run_race"], { env: dockerEnv(), stdio: ["pipe", "pipe", "inherit"] });
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => { out += d.toString(); });
+      const done = new Promise<string>((res) => child.once("close", () => res(out.trim())));
+      child.stdin.write("go\n");
+      return { child, done };
+    });
+    try {
+      const deadline = Date.now() + 90_000;
+      while (Number(await psql("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")) < 3) {
+        assert.ok(Date.now() < deadline, "three sessions never waited on the advisory lock");
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await release();
+      const results = (await Promise.all(procs.map((p) => p.done))).sort();
+      assert.deepEqual(results, ["ERR INVALID_SPEC", "ERR INVALID_SPEC", "OK"]);
+      assert.equal(await psql("SELECT count(*) FROM pg_database WHERE datname = 'run_race'"), "1");
+    } finally {
+      for (const p of procs) p.child.kill("SIGKILL");
+      await release();
+      await dropRunDatabase(slot, "run_race");
+    }
+    assert.equal(await psql("SELECT (SELECT count(*) FROM pg_roles WHERE rolname = 'u_run_race') + (SELECT count(*) FROM pg_database WHERE datname = 'run_race')"), "0");
   });
 
   test("destroySlot removes the DB container and its volume with the rest, by label", async () => {
