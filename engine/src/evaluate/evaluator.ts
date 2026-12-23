@@ -9,6 +9,7 @@ import { cloneEvalCheckout, containerExec, installKit, removeBoxFiles, startEval
 import type { EvalBox } from "./container.ts";
 import { evalCliEnv } from "./container.ts";
 import { makeRedactor } from "../git/env.ts";
+import { withCost } from "./errors.ts";
 import { makeFileList } from "./filelist.ts";
 import { assertEvaluatorDiffers } from "./models.ts";
 import type { AgentIdentity } from "./models.ts";
@@ -83,8 +84,12 @@ async function runInBox(i: EvaluatorRunInput, box: EvalBox): Promise<EvaluatorRu
   const out = await runEvaluatorCli(exec, {
     argv: i.prepareArgv?.(argv) ?? argv, env: evalCliEnv(), redact, stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
   });
-  await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image, ...(i.walkLimits === undefined ? {} : { walkLimits: i.walkLimits }) });
-  // The `agent` field of the verdict was written by the model; the engine's own record replaces it.
-  const verdict = { ...readVerdict(out.verdictText, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex": assertEvaluatorDiffers refused anything else
-  return { verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box };
+  try {
+    await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image, ...(i.walkLimits === undefined ? {} : { walkLimits: i.walkLimits }) });
+    // The `agent` field of the verdict was written by the model; the engine's own record replaces it.
+    const verdict = { ...readVerdict(out.verdictText, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex" here
+    return { verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box };
+  } catch (e) {
+    throw withCost(e, out.costUsd); // the paid run happened: the failure carries its cost
+  }
 }

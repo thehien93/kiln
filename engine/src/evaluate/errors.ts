@@ -62,12 +62,21 @@ export function classifyEvaluate(code: EvaluateCode): EvaluateClass {
 /** A classified end of the run that is not a verdict. Thrown inside the module, returned to the caller. */
 export class EvaluateFailure extends Error {
   readonly code: EvaluateCode;
-  constructor(code: EvaluateCode, message: string) {
+  /** What the run cost before it failed, when the CLI reported it (the total of its result event). A timeout or a stall reports none: the caller then charges the budget it gave. */
+  readonly costUsd?: number;
+  constructor(code: EvaluateCode, message: string, costUsd?: number) {
     super(message.slice(0, 1000));
     this.name = "EvaluateFailure";
     this.code = code;
+    if (costUsd !== undefined) this.costUsd = costUsd;
   }
   get class(): EvaluateClass {
     return classifyEvaluate(this.code);
   }
+}
+
+/** The same failure with the cost of the paid run it came after, unless it already has one. Anything else is returned as it is. */
+export function withCost(e: unknown, costUsd: number | undefined): unknown {
+  if (!(e instanceof EvaluateFailure) || costUsd === undefined || e.costUsd !== undefined) return e;
+  return new EvaluateFailure(e.code, e.message, costUsd);
 }

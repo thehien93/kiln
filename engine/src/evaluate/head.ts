@@ -10,6 +10,7 @@ import { removeBoxFiles } from "./container.ts";
 import { makeEvalDiff } from "./diff.ts";
 import { FILE_LIST_PATH, briefRefused } from "./filelist.ts";
 import { runEvaluator } from "./evaluator.ts";
+import type { EvaluatorRunInput } from "./evaluator.ts";
 import { assertEvaluatorDiffers } from "./models.ts";
 import type { AgentIdentity } from "./models.ts";
 
@@ -45,6 +46,8 @@ export type EvaluateHeadInput = {
   budgetUsd: number;
   timeoutMs: number;
   stallMs: number;
+  /** Tests only (a fake CLI, smaller checkout limits). Production passes nothing. */
+  forTests?: Pick<EvaluatorRunInput, "prepareArgv" | "execFor" | "walkLimits">;
 };
 
 export type EvaluateHeadResult =
@@ -76,7 +79,7 @@ export async function evaluateHead(i: EvaluateHeadInput): Promise<EvaluateHeadRe
     const out = await runEvaluator({
       project: i.project, slot: i.slot, image: i.image, task: i.task, baseBranch: i.baseBranch, headSha: i.headSha, evaluator: i.evaluator,
       implementers: i.implementers, kit: i.kit, appOrigin: app.origin, brief: brief.text, systemPrompt: i.systemPrompt, apiKey: i.apiKey,
-      budgetUsd: i.budgetUsd, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
+      budgetUsd: i.budgetUsd, timeoutMs: i.timeoutMs, stallMs: i.stallMs, ...i.forTests,
     });
     await removeBoxFiles(out.box);
     const cleanupFailed = !(await stop());
