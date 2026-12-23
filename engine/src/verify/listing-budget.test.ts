@@ -43,6 +43,23 @@ test("an exact boundary: a limit equal to the estimate passes, one byte less is 
   assert.throws(() => checkTar(t, { ...BIG, maxListingBytes: want - 1 }), (e: unknown) => e instanceof ExportRejectedError && /integrity listing of more than/.test(e.message));
 });
 
+test("bytes, not characters: a path and a symlink target of 3-byte characters are counted by their UTF-8 length, to the byte", () => {
+  const cjk = "日".repeat(80);
+  assert.equal(cjk.length, 80);
+  assert.equal(Buffer.byteLength(cjk), 240);
+  const t = tar([pax({ path: `${cjk}/file` }), { name: "x", content: "" }, pax({ path: `${cjk}/link`, linkpath: `${cjk}/target` }), { name: "x", type: "2" }]);
+  // an independent count: the bytes of "日…/file" and of "日…/link" and "日…/target" in UTF-8
+  const want = listingBytes(Buffer.from(`${cjk}/file`).length) + listingBytes(Buffer.from(`${cjk}/link`).length, Buffer.from(`${cjk}/target`).length);
+  assert.ok(want > listingBytes(`${cjk}/file`.length) + listingBytes(`${cjk}/link`.length, `${cjk}/target`.length) + 200, "the two counts differ by far, so only the byte count passes both limits below");
+  assert.equal(checkTar(t, { ...BIG, maxListingBytes: want }).entries, 2);
+  assert.throws(() => checkTar(t, { ...BIG, maxListingBytes: want - 1 }), (e: unknown) => e instanceof ExportRejectedError && /integrity listing of more than/.test(e.message));
+  const onlyPath = tar([pax({ path: `${cjk}/file` }), { name: "x", content: "" }]);
+  assert.throws(() => checkTar(onlyPath, { ...BIG, maxListingBytes: listingBytes(Buffer.byteLength(`${cjk}/file`)) - 1 }), ExportRejectedError, "a path alone, one byte under its byte count");
+  const onlyTarget = tar([{ name: "l", type: "2", link: "a" }, pax({ path: "m", linkpath: `${cjk}/target` }), { name: "x", type: "2" }]);
+  assert.throws(() => checkTar(onlyTarget, { ...BIG, maxListingBytes: listingBytes(1, 1) + listingBytes(1, Buffer.byteLength(`${cjk}/target`)) - 1 }), ExportRejectedError, "a target alone, one byte under its byte count");
+  assert.equal(checkTar(onlyTarget, { ...BIG, maxListingBytes: listingBytes(1, 1) + listingBytes(1, Buffer.byteLength(`${cjk}/target`)) }).entries, 2);
+});
+
 test("the default budget: names just under 48 MiB of listing pass, one more entry is refused, and the tar is far under the 512 MiB stream cap", () => {
   const per = listingBytes(3000);
   const fit = Math.floor(EXPORT_LISTING_BUDGET / per);

@@ -41,6 +41,7 @@ export type { IntegrityPlan, IntegrityResult, Listed } from "./integrity.ts";
 export { PACKAGE_MANAGERS, guardMounts, rebuildArgv } from "./steps.ts";
 export type { Export, ExportOptions } from "./export.ts";
 export { checkTar } from "./tar-check.ts";
+export { MAX_GUARD_MOUNT_BYTES, guardMountArgBytes, guardMountsBytes } from "./mount-budget.ts";
 export { EXPORT_LISTING_BUDGET, LISTING_MAX_BYTES, listingBytes } from "./listing-budget.ts";
 export type { TarLimits, TarSummary } from "./tar-check.ts";
 export { parseEvidence, MAX_EVIDENCE_BYTES } from "./evidence.ts";

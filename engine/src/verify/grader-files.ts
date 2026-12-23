@@ -11,11 +11,13 @@ import { exportTreeObject } from "./export.ts";
 import { showCapped } from "./show.ts";
 import { linkClassifier } from "./guarded-links.ts";
 import { MAX_LINKS, readLinkTargets } from "./link-targets.ts";
+import { MAX_GUARD_MOUNT_BYTES, guardMountsBytes } from "./mount-budget.ts";
 import type { Export, ExportOptions } from "./export.ts";
 
 /**
  * Most guardrail files that are bind-mounted one by one. More is refused: a head cannot make the container spec unbounded.
- * Each mount is about 200 bytes of `docker create` arguments, and macOS allows 1 MiB of arguments, so 2048 stays well under it.
+ * The count alone does not bound the command line: the names are the head's and each mount holds its path twice, so the bytes are
+ * capped too (`MAX_GUARD_MOUNT_BYTES`, in `mount-budget.ts`, with the argument for the number).
  */
 export const MAX_GUARDED_FILES = 2048;
 /** Lines of `notes` kept: the rest is only counted. */
@@ -32,6 +34,8 @@ export interface GraderFilesInput {
   projectGuardrails?: readonly string[];
   kitDir?: string;
   export?: ExportOptions;
+  /** The cap on the bytes of the mount arguments; default MAX_GUARD_MOUNT_BYTES. A caller can only lower it. */
+  maxMountBytes?: number;
   /** The cap on guardrail files; default MAX_GUARDED_FILES. A caller can only lower it. */
   maxFiles?: number;
 }
@@ -143,6 +147,9 @@ export async function planGraderFiles(i: GraderFilesInput): Promise<GraderFiles>
   }
   const max = Math.min(i.maxFiles ?? MAX_GUARDED_FILES, MAX_GUARDED_FILES);
   if (guarded.size > max) throw new ExportRejectedError(`the commit has ${guarded.size} guardrail files, more than the ${max} that can be mounted`);
+  const maxMountBytes = Math.min(i.maxMountBytes ?? MAX_GUARD_MOUNT_BYTES, MAX_GUARD_MOUNT_BYTES);
+  const mountBytes = guardMountsBytes(mounts);
+  if (mountBytes > maxMountBytes) throw new ExportRejectedError(`the guardrail mounts of the commit would need ${mountBytes} bytes of docker arguments, more than the ${maxMountBytes} that are allowed (${mounts.length} files; the names are too long or too many)`);
   const tree = await writeListing(gitDir, guarded);
   const checkoutTree = absent.size === 0 ? undefined : await writeListing(gitDir, new Map([...listing].filter(([p]) => !absent.has(p))));
   return { globs, paths: [...guarded.keys()], mounts, linkTargets, chains, guardedLinks, absent, checkoutTree, notes: [...absent].slice(0, MAX_NOTES).map(([p, t]) => `graded as absent: ${showCapped(p, 40, 44)} -> ${showCapped(t, 40, 44)}`), sealedDirs: [...sealed].sort(), files: await exportTreeObject(i.project, tree, i.export) };
