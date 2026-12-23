@@ -1,4 +1,4 @@
-import { InvalidSpecError, SlotCreateError, SlotDestroyError, SlotPoolFullError } from "./errors.ts";
+import { InvalidSpecError, SlotCreateError, SlotDestroyError } from "./errors.ts";
 import { createSlot, destroySlot } from "./slot.ts";
 import type { Slot, SlotOptions } from "./slot.ts";
 
@@ -29,10 +29,19 @@ export interface PoolOptions {
   now?: () => Date;
 }
 
+/**
+ * A full pool is not an error: the task only waits (spec 4.2), so it must not be counted against a retry limit.
+ * `quarantined` says how many of the `size` numbers are out of use until a human clears them.
+ */
+export type AcquireResult = { kind: "acquired"; slot: Slot } | { kind: "full"; size: number; quarantined: number };
+
 export interface SlotPool {
-  /** Give the task the lowest free slot, created new: new containers, networks and volumes, nothing of an earlier task. */
-  acquire: (taskId: string) => Promise<Slot>;
-  /** Remove the task's slot completely. If the removal fails the slot is quarantined and reported. No-op for a task without a slot. */
+  /** Give the task the lowest free slot, created new: new containers, networks and volumes, nothing of an earlier task. A failed create throws. */
+  acquire: (taskId: string) => Promise<AcquireResult>;
+  /**
+   * Remove the task's slot completely. If the removal fails the slot is quarantined and reported. No-op for a task without a slot.
+   * A release during the task's own create waits for that create to settle, then removes what it made: the number stays taken until then.
+   */
   release: (taskId: string) => Promise<"released" | "quarantined" | "none">;
   /** Try the removal of a quarantined slot again (after a human fixed the cause). Returns whether the slot is free again. */
   retryQuarantined: (slotId: string) => Promise<boolean>;
@@ -56,6 +65,8 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
   /** Numbers held by a task, being created or removed, or quarantined. */
   const taken = new Set<number>();
   const tasks = new Map<string, number>();
+  /** Creates in flight by task; each promise settles (never rejects) after the create and, on a failure, its quarantine. */
+  const creating = new Map<string, Promise<void>>();
   const bad = new Map<number, Quarantine>();
   const slotId = (index: number): string => `s${index}`;
   const bin = opts.slot.bin;
@@ -75,13 +86,7 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     }
   }
 
-  async function acquire(taskId: string): Promise<Slot> {
-    if (tasks.has(taskId)) throw new InvalidSpecError(`task ${JSON.stringify(taskId)} already holds a slot`);
-    let index = 0;
-    while (index < opts.size && taken.has(index)) index++;
-    if (index >= opts.size) throw new SlotPoolFullError(opts.projectId, opts.size, bad.size);
-    taken.add(index);
-    tasks.set(taskId, index);
+  async function create1(taskId: string, index: number): Promise<Slot> {
     try {
       return await create({ ...opts.slot, projectId: opts.projectId, slotId: slotId(index), ...(opts.slot.ports ? { slotIndex: index } : {}) });
     } catch (e) {
@@ -95,7 +100,22 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     }
   }
 
+  async function acquire(taskId: string): Promise<AcquireResult> {
+    if (tasks.has(taskId)) throw new InvalidSpecError(`task ${JSON.stringify(taskId)} already holds a slot`);
+    let index = 0;
+    while (index < opts.size && taken.has(index)) index++;
+    if (index >= opts.size) return { kind: "full", size: opts.size, quarantined: bad.size };
+    taken.add(index);
+    tasks.set(taskId, index);
+    const made = create1(taskId, index);
+    const settled = made.then(() => undefined, () => undefined);
+    creating.set(taskId, settled);
+    void settled.then(() => { if (creating.get(taskId) === settled) creating.delete(taskId); });
+    return { kind: "acquired", slot: await made };
+  }
+
   async function release(taskId: string): Promise<"released" | "quarantined" | "none"> {
+    await creating.get(taskId);
     const index = tasks.get(taskId);
     if (index === undefined) return "none";
     tasks.delete(taskId);

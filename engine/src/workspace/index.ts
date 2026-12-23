@@ -6,7 +6,7 @@ export type { ExecOptions, ExecResult } from "./exec.ts";
 export { ensureRunnerImage, hashDir, RUNNER_IMAGE_DIR } from "./image.ts";
 export { createSlot, destroySlot, listSlots, findSlot, openSlot, normalizeAllowlist, proxyEnv } from "./slot.ts";
 export { createSlotPool } from "./pool.ts";
-export type { Quarantine, PoolOptions, SlotPool } from "./pool.ts";
+export type { AcquireResult, Quarantine, PoolOptions, SlotPool } from "./pool.ts";
 export type { Slot, SlotInfo, SlotOptions } from "./slot.ts";
 export { DB_IMAGE, DB_ALIAS, DB_PORT, TEMPLATE_DB, RUNNER_DB, createRunDatabase, dropRunDatabase } from "./db.ts";
 export type { RunDatabase } from "./db.ts";

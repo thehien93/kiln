@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
-import { createSlotPool, execInContainer } from "../../src/workspace/index.ts";
+import { createSlotPool } from "../../src/workspace/index.ts";
 import type { ContainerHandle, Quarantine, Slot, SlotPool } from "../../src/workspace/index.ts";
 import { docker } from "../../src/workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "./docker-helpers.ts";
+import { probe } from "./probe.ts";
 import type { TestEnv } from "./docker-helpers.ts";
 
 // Most slots alive at once in this file: 2 (the I3 pair). Each slot has an internal and an egress network, so 4 networks.
@@ -20,17 +21,22 @@ function makePool(size: number): SlotPool {
     slot: { mirrorPath: t.mirror, env: {}, allowlist: [], image: t.image, labels: t.labels, database: true, ports: { app: BASE } },
   });
 }
-const run = async (c: ContainerHandle, args: string[]): Promise<string> => (await execInContainer(c, { args, timeoutMs: 60_000 })).stdout.toString().trim();
+const run = async (c: ContainerHandle, args: string[]): Promise<string> => (await probe(c, args)).stdout.trim();
 const sh = (c: ContainerHandle, script: string): Promise<string> => run(c, ["sh", "-c", script]);
 const bg = (c: ContainerHandle, args: string[]): Promise<string> => docker(["exec", "-d", c.name, ...args]);
 const ipOf = (name: string, network: string): Promise<string> => docker(["inspect", "--format", `{{(index .NetworkSettings.Networks "${network}").IPAddress}}`, name]);
 const tcp = async (from: ContainerHandle, host: string, port: number): Promise<string> => {
-  const r = await execInContainer(from, { timeoutMs: 60_000, args: ["node", "-e", `const s = require("net").connect({ host: process.argv[1], port: Number(process.argv[2]), timeout: 8000 });
-    s.on("connect", () => { console.log("open"); s.destroy(); }); s.on("timeout", () => { console.log("timeout"); s.destroy(); }); s.on("error", (e) => console.log("ERR " + e.code));`, host, String(port)] });
-  return r.stdout.toString().trim() || `NO OUTPUT (exit ${r.exitCode}): ${r.stderr.toString().slice(0, 300)}`;
+  const r = await probe(from, ["node", "-e", `const s = require("net").connect({ host: process.argv[1], port: Number(process.argv[2]), timeout: 8000 });
+    s.on("connect", () => { console.log("open"); s.destroy(); }); s.on("timeout", () => { console.log("timeout"); s.destroy(); }); s.on("error", (e) => console.log("ERR " + e.code));`, host, String(port)]);
+  return r.stdout.trim() || `NO OUTPUT (exit ${r.exitCode}): ${r.stderr.slice(0, 300)}`;
 };
 const query = async (c: ContainerHandle, url: string, sql: string): Promise<{ rows?: string[][]; error?: string }> =>
   JSON.parse(await run(c, ["node", "-e", APP, "query", url, sql]));
+async function take(pool: SlotPool, task: string): Promise<Slot> {
+  const r = await pool.acquire(task);
+  if (r.kind !== "acquired") throw new Error(`pool is full for ${task}`);
+  return r.slot;
+}
 const procs = async (c: ContainerHandle, marker: string): Promise<number> =>
   Number(await sh(c, `grep -l '${marker.slice(0, -1)}[${marker.slice(-1)}]' /proc/[0-9]*/cmdline 2>/dev/null | wc -l`));
 
@@ -52,7 +58,7 @@ describe("I3: two slots of one pool, running side by side", () => {
 
   before(async () => {
     pool = makePool(2);
-    [a, b] = await Promise.all([pool.acquire("task-a"), pool.acquire("task-b")]);
+    [a, b] = await Promise.all([take(pool, "task-a"), take(pool, "task-b")]);
     // B's checkout for the evaluator: a container with its own volume, labelled for B so destroying B removes it.
     await docker(["volume", "create", "--label", `kiln.slot=${b.key}`, "--label", `kiln.test=${t.id}`, `${b.workVolume}.eval`]);
     await docker(["run", "-d", "--name", `kiln.${b.key}.eval`, "--label", `kiln.slot=${b.key}`, "--label", `kiln.test=${t.id}`, "--network", b.network,
@@ -145,7 +151,7 @@ describe("I3: two slots of one pool, running side by side", () => {
 describe("I4: nothing of task 1 is left when task 2 gets the same slot", () => {
   test("background process, /tmp, $HOME, /work and a DB table of task 1 are gone for task 2", async () => {
     const pool = makePool(1);
-    const one = await pool.acquire("task-1");
+    const one = await take(pool, "task-1");
     await bg(one.runner, ["sleep", "4242"]);
     await sh(one.runner, "echo x > /tmp/left; echo x > /home/kiln/left; echo x > /work/left");
     await query(one.runner, one.runnerDatabaseUrl ?? "", "CREATE TABLE left_behind (v text)");
@@ -154,7 +160,7 @@ describe("I4: nothing of task 1 is left when task 2 gets the same slot", () => {
     const idsOne = [await docker(["inspect", "--format", "{{.Id}}", one.runner.name]), await docker(["inspect", "--format", "{{.Id}}", one.db.name])];
     assert.equal(await pool.release("task-1"), "released");
     assert.deepEqual(await leftovers(t.id), [], "release removed every container, network and volume");
-    const two = await pool.acquire("task-2");
+    const two = await take(pool, "task-2");
     try {
       assert.equal(two.slotId, one.slotId, "same slot");
       assert.notEqual(await docker(["inspect", "--format", "{{.Id}}", two.runner.name]), idsOne[0]);
@@ -172,7 +178,7 @@ describe("a slot that cannot be removed is quarantined and reported", () => {
   test("a foreign container on the slot network blocks the removal: the slot is quarantined, reported, not handed out, and freed after a retry", async () => {
     reports.length = 0;
     const pool = makePool(1);
-    const slot = await pool.acquire("task-q");
+    const slot = await take(pool, "task-q");
     const stray = `kiln.test.${t.id}.stray`;
     await docker(["run", "-d", "--name", stray, "--label", `kiln.test=${t.id}`, "--network", slot.network, "--user", "10001:10001", t.image, "sleep", "infinity"]);
     try {
@@ -181,14 +187,14 @@ describe("a slot that cannot be removed is quarantined and reported", () => {
       assert.equal(reports[0]?.slotId, slot.slotId);
       assert.equal(reports[0]?.taskId, "task-q");
       assert.ok(reports[0]?.leftover.some((l) => l.startsWith("network ")), JSON.stringify(reports[0]));
-      await assert.rejects(pool.acquire("task-next"), (e: Error) => (e as { code?: string }).code === "SLOT_POOL_FULL");
+      assert.deepEqual(await pool.acquire("task-next"), { kind: "full", size: 1, quarantined: 1 });
       assert.equal(await pool.retryQuarantined(slot.slotId), false, "still blocked");
     } finally {
       await docker(["rm", "-f", stray]);
     }
     assert.equal(await pool.retryQuarantined(slot.slotId), true);
     assert.deepEqual(await leftovers(t.id), []);
-    const again = await pool.acquire("task-next");
+    const again = await take(pool, "task-next");
     assert.equal(again.slotId, slot.slotId);
     assert.equal(await pool.release("task-next"), "released");
     assert.deepEqual(await leftovers(t.id), []);

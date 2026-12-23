@@ -17,7 +17,6 @@ export const WORKSPACE_ERROR_CLASSES: Readonly<Record<string, ErrorClass>> = {
   IMAGE_BUILD_FAILED: "infra",
   PROXY_START_FAILED: "infra",
   DB_FAILED: "infra",
-  SLOT_POOL_FULL: "infra",
 };
 
 export function classifyWorkspaceError(code: string): ErrorClass {

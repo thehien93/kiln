@@ -14,7 +14,7 @@ test("every error code in errors.ts is classified as policy, config or infra, an
   const expected: Record<string, string> = {
     INVALID_SPEC: "config", SLOT_EXISTS: "config", SLOT_NAME_CONFLICT: "config", EXEC_CALLBACK_FAILED: "config",
     DOCKER_UNAVAILABLE: "infra", DOCKER_COMMAND_FAILED: "infra", SLOT_CREATE_FAILED: "infra", SLOT_DESTROY_FAILED: "infra",
-    IMAGE_BUILD_FAILED: "infra", PROXY_START_FAILED: "infra", DB_FAILED: "infra", SLOT_POOL_FULL: "infra",
+    IMAGE_BUILD_FAILED: "infra", PROXY_START_FAILED: "infra", DB_FAILED: "infra",
   };
   for (const [c, cls] of Object.entries(expected)) assert.equal(classifyWorkspaceError(c), cls, c);
   assert.deepEqual(Object.keys(expected).sort(), [...codes].sort());
