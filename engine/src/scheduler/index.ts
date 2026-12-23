@@ -5,4 +5,6 @@ export { createHeartbeat } from "./heartbeat.ts";
 export type { Heartbeat, HeartbeatOptions } from "./heartbeat.ts";
 export { runWorkers, MAX_CONCURRENCY, HEARTBEAT_MS, STALL_MS } from "./worker.ts";
 export type { RunContext, WorkerOptions } from "./worker.ts";
+export { breakerGate } from "./gate.ts";
+export type { BreakerAnswer } from "./gate.ts";
 export type { DispatchDeps, MayDispatch, Claimed, Skip, SkipReason } from "./types.ts";
