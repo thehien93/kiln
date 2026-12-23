@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { test } from "node:test";
-import { createProxy } from "../../../kit/images/runner/egress-proxy.ts";
+import { createProxy, HALF_CLOSE_DEFAULT_MS, HALF_CLOSE_LIMIT } from "../../../kit/images/runner/egress-proxy.ts";
 import type { ProxyOptions } from "../../../kit/images/runner/egress-proxy.ts";
 
 // Issue #128. A client may send its request, half-close (FIN) and wait for the reply. Every wait below is on an event; the 5 s and
@@ -295,6 +295,23 @@ test("an explicit halfCloseTimeoutMs is the delay of the half-close deadline, an
       await hang(sawEnd, "the upstream never saw the FIN");
       assert.equal(armed.filter((a) => a.delay === 123_457).length, 1);
       await out; // closed by the idle timeout, which ends the test
+    } finally { r.stop(); }
+  });
+});
+
+// The statement of the limit is pinned in full, and the number in it is the delay that the timers really get (L113).
+test("the limit of the half-close deadline is stated, and its number is the default delay of both deadlines", async () => {
+  assert.equal(HALF_CLOSE_LIMIT, "after the client's FIN was read, a client RST is not seen by the proxy; the half-close deadline (30 s by default) closes the upstream");
+  assert.equal(HALF_CLOSE_DEFAULT_MS, 30_000);
+  await withTimerSpy(async (armed) => {
+    let saw!: () => void;
+    const sawEnd = new Promise<void>((res) => { saw = res; });
+    const r = await rig((s) => { s.resume(); s.on("end", saw); }, { idleTimeoutMs: 300 });
+    try {
+      const out = hang(session(r.port, (c) => c.end()), "no close");
+      await hang(sawEnd, "the upstream never saw the FIN");
+      assert.deepEqual(armed.map((a) => a.delay), [HALF_CLOSE_DEFAULT_MS]);
+      await out;
     } finally { r.stop(); }
   });
 });

@@ -23,6 +23,13 @@ export interface ProxyOptions {
   maxConnections?: number;
 }
 
+// Default of the half-close deadline and of the drain deadline: one source for the number in the text below and in the timers.
+export const HALF_CLOSE_DEFAULT_MS = 30_000;
+// What the half-close deadline does not do, pinned by a test (#137). After the proxy has read a client's FIN, Node no longer reads
+// that socket, so a later client RST is not seen; only a write would show it, as EPIPE. The deadline is what closes the upstream.
+export const HALF_CLOSE_LIMIT =
+  `after the client's FIN was read, a client RST is not seen by the proxy; the half-close deadline (${HALF_CLOSE_DEFAULT_MS / 1000} s by default) closes the upstream`;
+
 const BLOCKED_V4: Array<[string, number]> = [
   ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16],
   ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16],
@@ -91,18 +98,17 @@ export function createProxy(options: ProxyOptions): net.Server {
   const log = options.log ?? (() => {});
   const idleMs = options.idleTimeoutMs ?? 600_000;
   const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
-  const drainMs = options.drainTimeoutMs ?? 30_000;
-  const halfCloseMs = options.halfCloseTimeoutMs ?? 30_000;
+  const drainMs = options.drainTimeoutMs ?? HALF_CLOSE_DEFAULT_MS;
+  const halfCloseMs = options.halfCloseTimeoutMs ?? HALF_CLOSE_DEFAULT_MS;
   // allowHalfOpen (#128): a client may send its request, end() and wait for the reply. Without the flag Node ends the accepted
   // socket's write side the moment the client's FIN arrives, and the reply has nowhere to go. It is safe with the rest of this file:
   //  - the client's FIN reaches the upstream through pipe() (up.end()); the upstream decides when the tunnel ends. A client FIN no
-  //    longer destroys the upstream at once. Instead it arms a half-close deadline (halfCloseTimeoutMs, 30 s, absolute): when the
-  //    upstream has not closed by then, both sockets are destroyed. So a client that sent FIN to a silent upstream holds a slot
-  //    for 30 s at most, not for the idle timeout. A reply that is still running when the deadline passes is cut: a client that
-  //    half-closes is expected to get its reply within that bound. Limit: once the FIN was read, Node no longer reads the socket, so a
-  //    later client RST is not seen by the proxy (only a write would show it, as EPIPE); this deadline is what closes the upstream.
+  //    longer destroys the upstream at once. Instead it arms an absolute half-close deadline (halfCloseTimeoutMs): when the upstream
+  //    has not closed by then, both sockets are destroyed. So a client that sent FIN to a silent upstream holds a slot for that long
+  //    at most, not for the idle timeout. A reply still running when the deadline passes is cut. Limit: HALF_CLOSE_LIMIT above;
   //  - a half-closed client that never reads is closed by the idle timeout, and once the upstream is done by the drain deadline;
-  //  - the upstream closing still ends the client (#123), an upstream error or a client error or reset still destroys both;
+  //  - the upstream closing still ends the client (#123); an upstream error destroys both; a client error or reset destroys both at
+  //    once when no FIN was read before it, and by the half-close deadline when one was (HALF_CLOSE_LIMIT);
   //  - a FIN before the request head is complete is handled here ("end" below), not by Node, so it does not hold a slot.
   const server = net.createServer({ allowHalfOpen: true }, (client) => {
     client.on("error", () => client.destroy());
