@@ -1,6 +1,7 @@
 import { DB_ALIAS, RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Mount } from "../workspace/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
+import { PACKAGE_MANAGERS, rebuildProblem } from "../contract/rebuild.ts";
 import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { tarFailureIsContent } from "./tar-check.ts";
 import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
@@ -87,13 +88,12 @@ export async function runInstall(ctx: RunCtx, vols: Volumes, argv: readonly stri
   return await runInstallLike(ctx, vols, "install", argv, timeoutMs, { npm_config_ignore_scripts: "true", npm_config_ignore_pnpmfile: "true" });
 }
 
-/** Names of an npm package: the allowlist is a list of these and nothing else (it becomes arguments of `<pm> rebuild`). */
-const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
-export const PACKAGE_MANAGERS: readonly string[] = ["pnpm", "npm"];
+export { PACKAGE_MANAGERS };
 
+/** The allowlist becomes arguments of `<pm> rebuild`, so it is checked with the same rule as the project loader (contract/rebuild.ts). */
 export function rebuildArgv(manager: string, packages: readonly string[]): string[] {
-  if (!PACKAGE_MANAGERS.includes(manager)) throw new VerifyInputError(`rebuild manager must be one of ${PACKAGE_MANAGERS.join(", ")}`);
-  for (const p of packages) if (!PACKAGE_NAME.test(p) || p.length > 214) throw new VerifyInputError(`rebuild allowlist entry is not a package name: ${JSON.stringify(p.slice(0, 60))}`);
+  const problem = rebuildProblem(manager, packages);
+  if (problem !== undefined) throw new VerifyInputError(problem);
   return [manager, "rebuild", ...packages];
 }
 

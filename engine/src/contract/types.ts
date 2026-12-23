@@ -30,6 +30,8 @@ export type Project = {
     writable_paths?: string[];
     dependency_paths?: string[];
     services?: string[];
+    /** Packages whose build scripts may run after the install (spec 7.4 step 1), read at base. See `rebuild.ts`. */
+    rebuild?: { manager: "pnpm" | "npm"; packages: string[] };
   };
   agents: { implement: AgentSpec; evaluate?: AgentSpec; plan?: AgentSpec };
   risk?: { high?: string[]; medium?: string[]; max_low_diff_lines?: number };

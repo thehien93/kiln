@@ -8,6 +8,13 @@
     "strings": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "command": { "type": "string", "minLength": 1 },
     "trustMode": { "type": "string", "enum": ["supervised", "auto"] },
+    "packageManager": { "type": "string", "enum": ["pnpm", "npm"] },
+    "packageName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 214,
+      "pattern": "^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$"
+    },
     "agent": {
       "type": "object",
       "additionalProperties": false,
@@ -64,7 +71,17 @@
         "required_checks": { "$ref": "#/$defs/strings" },
         "writable_paths": { "$ref": "#/$defs/strings" },
         "dependency_paths": { "$ref": "#/$defs/strings" },
-        "services": { "$ref": "#/$defs/strings" }
+        "services": { "$ref": "#/$defs/strings" },
+        "rebuild": {
+          "description": "Optional. The packages whose build scripts (install, postinstall) may run after the engine's install, which runs no script and no pnpmfile (spec 7.4 step 1). Read from this file at BASE, never from the graded head: a head that adds a package here does not get it built. Missing: no package is built. Names only: no version, glob, flag or path. At most 50 names of at most 214 bytes. The build scripts of these packages run with network access through the slot's egress allowlist (the package registry and whatever the script downloads; Prisma needs binaries.prisma.sh:443 next to the registry, given to the engine with --allow binaries.prisma.sh:443), so list a package only if you trust its scripts. The name rule and the manager list live in this file and are read by engine/src/contract/rebuild.ts.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["manager", "packages"],
+          "properties": {
+            "manager": { "$ref": "#/$defs/packageManager" },
+            "packages": { "type": "array", "maxItems": 50, "uniqueItems": true, "items": { "$ref": "#/$defs/packageName" } }
+          }
+        }
       }
     },
     "agents": {
