@@ -57,7 +57,7 @@ test("not proved: a list over 1000 entries is refused, 1000 is read", async () =
 });
 
 test("not proved: a directory swapped while install runs is detected, not prevented", async () => {
-  assert.equal(textOf("install_swap"), "A directory of the target swapped for a symlink while install runs is detected after the write and reported as install_target_changed, not prevented.");
+  assert.equal(textOf("install_swap"), "A directory of the target swapped for a symlink while install runs is reported as install_target_changed only if it is still swapped after the write; a swap that is undone before then is not detected, and the file stays outside the target. Nothing is prevented.");
   const { mkdtemp, mkdir, rename, symlink, stat } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -74,6 +74,27 @@ test("not proved: a directory swapped while install runs is detected, not preven
   assert.deepEqual(r.changed, ["scripts/verify"]);
   assert.ok((await stat(join(outside, "verify"))).isFile(), "the write was not prevented: it landed outside");
   void mkdir;
+
+  // The limit, as behaviour: the swap is undone before the second check, so nothing is reported.
+  const dir2 = await mkdtemp(join(tmpdir(), "kiln-sw-"));
+  const outside2 = await mkdtemp(join(tmpdir(), "kiln-out-"));
+  const { unlink } = await import("node:fs/promises");
+  const r2 = await installKit({ target: dir2, hooks: {
+    beforeOpen: async (rel) => {
+      if (rel !== "scripts/verify") return;
+      await rename(join(dir2, "scripts"), join(dir2, "scripts.real"));
+      await symlink(outside2, join(dir2, "scripts"));
+    },
+    afterWrite: async (rel) => {
+      if (rel !== "scripts/verify") return;
+      await unlink(join(dir2, "scripts"));
+      await rename(join(dir2, "scripts.real"), join(dir2, "scripts"));
+    },
+  } });
+  assert.deepEqual(r2.changed, [], "an undone swap is not detected");
+  assert.ok(r2.created.includes("scripts/verify"));
+  assert.ok((await stat(join(outside2, "verify"))).isFile(), "the file is outside the target");
+  await assert.rejects(stat(join(dir2, "scripts", "verify")));
 });
 
 test("not proved: a non-ghs_ token is refused by prefix alone, even when GitHub accepts it", async () => {

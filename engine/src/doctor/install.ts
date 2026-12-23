@@ -38,8 +38,8 @@ export type InstallOptions = {
  */
 export type InstallResult = { created: string[]; kept: string[]; changed: string[] };
 
-/** Test seams: run at the two points of the race window. Production code passes none. */
-export type InstallHooks = { afterEnsureDir?: (rel: string) => Promise<void>; beforeOpen?: (rel: string) => Promise<void> };
+/** Test seams: run at the points of the race window (`afterWrite`: after the file is closed, before the second check). Production code passes none. */
+export type InstallHooks = { afterEnsureDir?: (rel: string) => Promise<void>; beforeOpen?: (rel: string) => Promise<void>; afterWrite?: (rel: string) => Promise<void> };
 
 type Source = { rel: string; mode: number };
 
@@ -99,10 +99,11 @@ async function parentInside(realTarget: string, rel: string): Promise<boolean> {
  * (scripts/verify) is kept. `.kiln/project.yaml` gets the id, the repo path and, when given, the remote and base branch.
  *
  * Symlinks: one that exists in the target is refused or kept, never followed. A directory swapped for a symlink
- * WHILE install runs is detected, not prevented: the real path of the parent is checked just before the open
- * (a swap before that point stops the write) and again after the write (a swap in between cannot be stopped, the
- * file lands outside, and it is reported in `changed`). Nothing is deleted. `target` itself must be a real directory, not a symlink; its real path is read once
- * (parents of it may be symlinks, as /tmp is on macOS).
+ * WHILE install runs is NOT prevented. The real path of the parent is checked just before the open (a swap before
+ * that point stops the write) and again after the write. A swap that is still in place at the second check is
+ * reported in `changed`. A swap made after the first check and undone before the second is NOT detected: the file
+ * lands outside the target and nothing is reported. Nothing is deleted. `target` itself must be a real directory,
+ * not a symlink; its real path is read once (parents of it may be symlinks, as /tmp is on macOS).
  */
 export async function installKit(o: InstallOptions): Promise<InstallResult> {
   if (!isAbsolute(o.target)) throw new InstallError("target must be an absolute path");
@@ -132,6 +133,7 @@ export async function installKit(o: InstallOptions): Promise<InstallResult> {
       } finally {
         await h.close();
       }
+      await o.hooks?.afterWrite?.(f.rel);
       (await parentInside(realTarget, f.rel) ? result.created : result.changed).push(f.rel);
     } catch (e) {
       if ((e as { code?: string }).code !== "EEXIST") throw e;
