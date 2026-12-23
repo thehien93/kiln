@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { activeSwitch } from "../run/switches.ts";
+import { activeSwitch, listSwitches } from "../run/switches.ts";
 import { handoffOf, makeEnv, planWith, resultOf } from "../run/test-kit.ts";
 import type { Env } from "../run/test-kit.ts";
 import { runCli } from "./commands.ts";
@@ -39,6 +39,7 @@ test("kiln pause sets the flag and kiln resume removes it, for one project or al
   assert.ok(activeSwitch(c.home, "any"));
   assert.equal(await c.run("resume", "--home", c.home), 0);
   assert.equal(activeSwitch(c.home, "any"), undefined);
+  mkdirSync(join(c.home, "projects", "p1"), { recursive: true });
   assert.equal(await c.run("pause", "--project", "p1", "--home", c.home), 0);
   assert.equal(activeSwitch(c.home, "p2"), undefined);
   assert.ok(activeSwitch(c.home, "p1"));
@@ -102,4 +103,31 @@ test("the real binary: pause and resume work, and help lists the commands", asyn
   assert.equal((await kiln("resume", "--home", home)).code, 0);
   assert.ok(!existsSync(join(home, "kill-switch", "pause")));
   assert.match((await kiln("--help")).stdout, /run <task\.yaml>[\s\S]*pause[\s\S]*resume/);
+});
+
+test("pause and resume --project refuse a project this home has never seen, and write nothing", async () => {
+  const c = cli();
+  mkdirSync(join(c.home, "projects", "known"), { recursive: true });
+  assert.equal(await c.run("pause", "--project", "typo", "--home", c.home), 1);
+  assert.match(c.err.join(""), /unknown project "typo"/);
+  assert.deepEqual(listSwitches(c.home), []);
+  assert.equal(await c.run("resume", "--project", "typo", "--home", c.home), 1);
+  assert.equal(await c.run("pause", "--project", "../known", "--home", c.home), 1, "an id that is not a safe name is refused too");
+  assert.equal(await c.run("pause", "--project", "known", "--home", c.home), 0);
+});
+
+test("pause records who and when, and the flag is still there for a new process", async () => {
+  const c = cli({ env: { USER: "ann" } });
+  mkdirSync(join(c.home, "projects", "p1"), { recursive: true });
+  assert.equal(await c.run("pause", "--project", "p1", "--home", c.home), 0);
+  assert.match(c.out.join(""), /by ann at 2026-12-06T10:00:00.000Z/);
+  const script = `import { listSwitches } from ${JSON.stringify(new URL("../run/switches.ts", import.meta.url).href)};\nprocess.stdout.write(JSON.stringify(listSwitches(process.argv[1])));`;
+  const out = await new Promise<string>((res, rej) => execFile(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script, c.home], { env: {} }, (e, so) => (e ? rej(e) : res(so))));
+  assert.deepEqual(JSON.parse(out), [{ name: "pause.p1", source: "kiln pause", at: "2026-12-06T10:00:00.000Z", by: "ann" }]);
+});
+
+test("KILN_USER wins over USER as the name recorded", async () => {
+  const c = cli({ env: { USER: "ann", KILN_USER: "ops-bot" } });
+  assert.equal(await c.run("pause", "--home", c.home), 0);
+  assert.equal(listSwitches(c.home)[0]?.by, "ops-bot");
 });

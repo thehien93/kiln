@@ -10,7 +10,7 @@ import type { Io } from "../entry.ts";
 import { runTask } from "../run/loop.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
-import { pause, resume } from "../run/switches.ts";
+import { pause, projectExists, resume } from "../run/switches.ts";
 import type { EndStatus } from "../run/types.ts";
 
 export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4 };
@@ -84,8 +84,13 @@ function switchCommand(kind: "pause" | "resume", args: string[], io: Io, ctx: Cl
     return USAGE_ERROR;
   }
   const home = homeOf(values.home, ctx);
+  if (values.project !== undefined && !projectExists(home, values.project)) {
+    io.stderr(`kiln ${kind}: unknown project ${JSON.stringify(values.project)}: ${join(home, "projects", values.project)} does not exist (a project exists once a run has started in this home)\n`);
+    return FAILED;
+  }
   if (kind === "pause") {
-    io.stdout(`kiln: paused (${pause(home, values.project, ctx.clock())}): the next agent spawn is blocked\n`);
+    const by = ctx.env["KILN_USER"] ?? ctx.env["USER"] ?? "unknown";
+    io.stdout(`kiln: paused (${pause(home, values.project, ctx.clock(), by)}) by ${by} at ${ctx.clock().toISOString()}: the next agent spawn${values.project === undefined ? "" : ` of project ${values.project}`} is blocked\n`);
     return 0;
   }
   const removed = resume(home, values.project);

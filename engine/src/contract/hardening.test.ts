@@ -258,7 +258,7 @@ test("resolveLimits fills every limit from the spec 2 example", () => {
   const full = resolveLimits(loadProject(projectYaml));
   assert.deepEqual(full, { ...DEFAULT_LIMITS, setup_infra_retries: 5 });
   const bare = loadProject(projectYaml.replace(/^limits:.*\n/m, ""));
-  assert.deepEqual(resolveLimits(bare), { max_attempts: 3, max_runs: 20, max_infra_retries: 5, stage_timeout_min: 60, run_budget_usd: 3, task_budget_usd: 40, max_concurrency: 3, max_merge_laps: 5, setup_infra_retries: 5 });
+  assert.deepEqual(resolveLimits(bare), { max_attempts: 3, max_runs: 20, max_infra_retries: 5, stage_timeout_min: 60, run_budget_usd: 3, task_budget_usd: 40, daily_budget_usd: 100, budget_time_zone: "UTC", max_concurrency: 3, max_merge_laps: 5, setup_infra_retries: 5 });
 });
 
 test("resolveLimits: setup_infra_retries follows max_infra_retries unless set", () => {
@@ -279,6 +279,18 @@ test("limits have maxima, and max_runs must exceed 4 + 2 * max_attempts", () => 
   expect(withLimits("run_budget_usd: 100000"), "schema_invalid", "/limits/run_budget_usd");
   expect(withLimits("max_concurrency: 1000"), "schema_invalid", "/limits/max_concurrency");
   expect(withLimits("stage_timeout_min: 100000"), "schema_invalid", "/limits/stage_timeout_min");
+});
+
+test("daily budget: optional, bounded, with a visible default; the budget day needs a real IANA zone", () => {
+  const withLimits = (l: string) => () => loadProject(projectYaml.replace(/^limits:.*\n/m, `limits: { ${l} }\n`));
+  const defaults = resolveLimits(withLimits("max_attempts: 2")());
+  assert.deepEqual([defaults.daily_budget_usd, defaults.budget_time_zone], [100, "UTC"]);
+  const set = resolveLimits(withLimits("daily_budget_usd: 25.5, budget_time_zone: Asia/Ho_Chi_Minh")());
+  assert.deepEqual([set.daily_budget_usd, set.budget_time_zone], [25.5, "Asia/Ho_Chi_Minh"]);
+  expect(withLimits("daily_budget_usd: 0"), "schema_invalid", "/limits/daily_budget_usd");
+  expect(withLimits("daily_budget_usd: 100001"), "schema_invalid", "/limits/daily_budget_usd");
+  expect(withLimits("budget_time_zone: \"\""), "schema_invalid", "/limits/budget_time_zone");
+  for (const bad of ["Mars/Olympus", "+07:00", "UTC+7", "../x"]) expect(withLimits(`budget_time_zone: "${bad}"`), "limits_invalid", "/limits/budget_time_zone");
 });
 
 // 7. task --------------------------------------------------------------------------------------

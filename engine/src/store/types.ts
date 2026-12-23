@@ -108,3 +108,19 @@ export function requireText(name: string, value: string): void {
   }
 }
 
+
+export interface SpendRun {
+  runId: number;
+  taskId: string;
+  reservedAt: string;
+  events: { type: string; payload: unknown }[];
+}
+
+/** A payload that is not valid JSON reads as null (the budget then counts the run at its reserved maximum). */
+export function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
