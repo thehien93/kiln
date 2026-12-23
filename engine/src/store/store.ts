@@ -236,6 +236,7 @@ export class Store {
     requireText("project", project);
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PROJECT_EVENTS) throw new StoreError("INVALID_ARGUMENT", `limit must be an integer between 1 and ${MAX_PROJECT_EVENTS}`);
     if (types.length > MAX_EVENT_TYPES) throw new StoreError("INVALID_ARGUMENT", `at most ${MAX_EVENT_TYPES} event types`);
+    if (types.some((t) => typeof t !== "string")) throw new StoreError("INVALID_ARGUMENT", "event types must be strings");
     if (types.length === 0) return [];
     const marks = types.map(() => "?").join(",");
     return this.#call(() =>

@@ -93,7 +93,7 @@ export function evaluateBreaker(newestFirst: readonly StoreEvent[], threshold: n
   if (head === undefined) return complete ? { status: "closed", streak: null } : undecided;
   if (head.kind !== "fail") return { status: "closed", streak: null };
   const cls = head.cls;
-  if (cls === undefined) return groups.length === 1 && !complete ? undecided : { status: "closed", streak: null };
+  if (cls === undefined) return { status: "closed", streak: null }; // no streak can start from an unclassified failure
   const tasks = new Set<string>(head.tasks);
   if (tasks.size >= threshold) return openDecision(cls, [...tasks]);
   for (const g of groups.slice(1)) {

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { MAX_EVENT_TYPES, MAX_PROJECT_EVENTS, Store } from "../store/index.ts";
+import { MAX_EVENT_TYPES, MAX_PROJECT_EVENTS, Store, StoreError } from "../store/index.ts";
 import type { StoreEvent } from "../store/index.ts";
 import { BREAKER_EVENT_LIMIT, BREAKER_EVENT_TYPES, BREAKER_THRESHOLD, REASON_CLASS, breakerResetEvent, evaluateBreaker as evalNewestFirst, projectBreaker } from "./breaker.ts";
 import type { BreakerDecision } from "./breaker.ts";
@@ -131,7 +131,7 @@ test("evaluateBreaker: incomplete input is undecided in each undecided shape, an
   assert.equal(evalNewestFirst([], 3, true).status, "closed");
   assert.equal(evalNewestFirst([f("t2"), f("t1")], 3, false).status, "undecided");
   assert.equal(evalNewestFirst([f("t2"), f("t1")], 3, true).status, "closed");
-  assert.equal(evalNewestFirst([ev("t9", "task.blocked", { reason: "max_attempts" })], 3, false).status, "undecided", "newest is unclassified and the group may continue");
+  assert.equal(evalNewestFirst([ev("t9", "task.blocked", { reason: "max_attempts" })], 3, false).status, "closed", "no streak can start from an unclassified failure, whatever is older");
   assert.equal(evalNewestFirst([ev("t9", "task.blocked", { reason: "max_attempts" }), f("t1")], 3, false).status, "closed");
   assert.equal(evalNewestFirst([f("t2"), ev("t1", "pr.opened", {})], 3, false).status, "closed", "a success ends it");
   assert.equal(evalNewestFirst([ev("t3", "pr.opened", {}), f("t2")], 3, false).status, "closed", "newest is a success");
@@ -178,6 +178,7 @@ test("listProjectEvents: the project's events of the named types, newest first, 
   assert.throws(() => s.listProjectEvents("A", Array.from({ length: MAX_EVENT_TYPES + 1 }, (_, i) => `t${i}`), 5), /event types/);
   assert.equal(s.listProjectEvents("A", Array.from({ length: MAX_EVENT_TYPES }, (_, i) => `t${i}`), 5).length, 0);
   assert.throws(() => s.listProjectEvents("", ["x"], 5));
+  for (const bad of [[1], [null], [{}], ["a", undefined]]) assert.throws(() => s.listProjectEvents("A", bad as never, 5), (e: unknown) => e instanceof StoreError && e.code === "INVALID_ARGUMENT", JSON.stringify(bad));
   s.close();
 });
 

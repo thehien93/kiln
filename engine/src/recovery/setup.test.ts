@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeRedactor } from "../adapters/agent/redact.ts";
-import { FINDINGS_MAX_BYTES, tailBytes } from "./bound.ts";
+import { CUT_MARKER, CUT_NO_LINE_MARKER, FINDINGS_MAX_BYTES, RAW_LOG_MAX_BYTES, boundLog, tailBytes } from "./bound.ts";
 import { classifySetupFailure } from "./setup.ts";
 import type { ClassifySetupInput, SetupRunRequest, SetupRunResult } from "./setup.ts";
 
@@ -118,7 +118,7 @@ test("input is checked", async () => {
 const headFails = (log: string) => world((req) => (req.sha === BASE ? pass : fail(log)));
 
 test("findings are bounded in bytes whatever the log size", async () => {
-  const w = headFails("x".repeat(5 * 1024 * 1024));
+  const w = headFails("xxxxxxxxx\n".repeat(500 * 1024));
   const r = await classifySetupFailure(w.input());
   assert.equal(r.class === "agent" && Buffer.byteLength(r.findings), 16384);
 });
@@ -171,4 +171,64 @@ test("a secret split by a zero-width character, a bidi mark or a C1 control is s
     assert.ok(r.class === "agent");
     assert.ok(!r.findings.includes(secret.slice(0, 15)) && !r.findings.includes(secret.slice(15)), JSON.stringify(hidden));
   }
+});
+
+const TOKEN = "ghp_AbCdEf0123456789SecretTokenValueXYZ";
+const tokenRedact = makeRedactor({ GITHUB_TOKEN: TOKEN });
+
+test("a raw cut inside a secret: no end of it is shown, at 1, 6, 10 and 19 kept bytes, with a zero-width tail after it", () => {
+  for (const keep of [1, 6, 10, 19]) {
+    const tail = TOKEN.slice(-keep);
+    const zw = "\u200b".repeat(40);
+    const alone = `earlier line\n${TOKEN}${zw}`;
+    const out = boundLog(alone, tokenRedact, keep + Buffer.byteLength(zw));
+    assert.ok(!out.includes(tail), `alone, ${keep}: ${out}`);
+    assert.ok(out.includes("[log cut"), "the cut is said");
+    const more = `earlier line\n${TOKEN}${zw}\nnext line`;
+    const out2 = boundLog(more, tokenRedact, keep + Buffer.byteLength(zw) + 10);
+    assert.ok(!out2.includes(tail) && out2.endsWith("next line"), `with a following line, ${keep}: ${out2}`);
+  }
+});
+
+test("no line break in the kept part: all of it goes, and the marker says so", () => {
+  const out = boundLog("x".repeat(100), none, 50);
+  assert.equal(out, CUT_NO_LINE_MARKER);
+  for (const br of ["\r", "\u0085", "\u2028", "\u2029"]) assert.ok(boundLog(`${"x".repeat(60)}${br}tail`, none, 20).endsWith("tail"), JSON.stringify(br));
+  assert.equal(boundLog("short", none, 50), "short", "an uncut log is untouched");
+  assert.equal(boundLog("x".repeat(50), none, 50), "x".repeat(50), "exactly the limit is not a cut");
+});
+
+test("a cut inside a PEM block drops through its END line; a whole block stays for the redactor", () => {
+  const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nKgwggSkAgEAAoIBAQC7VJTUt9Us8cKj\n";
+  const cutInside = `line one\n${body}-----END PRIVATE KEY-----\nafter`;
+  const out = boundLog(cutInside, none, Buffer.byteLength(`${body.slice(10)}-----END PRIVATE KEY-----\nafter`));
+  assert.ok(!out.includes("Kgwgg") && !out.includes("END PRIVATE KEY") && out.endsWith("after"), out);
+  const whole = `-----BEGIN PRIVATE KEY-----\n${body}-----END PRIVATE KEY-----\nafter`;
+  const kept = boundLog(`junk\n${whole}`, none, Buffer.byteLength(whole) + 1);
+  assert.ok(kept.includes("-----BEGIN PRIVATE KEY-----") && kept.includes("Kgwgg"), "BEGIN kept: not an orphan END");
+  const two = `cutline\nrest of key\n-----END RSA PRIVATE KEY-----\n-----END PRIVATE KEY-----\nafter`;
+  assert.equal(boundLog(`z\n${two}`, none, Buffer.byteLength(two)), CUT_MARKER + "after");
+});
+
+test("the line break itself goes with the cut line, and a later complete block is not touched by an earlier orphan END", () => {
+  assert.equal(boundLog("zzz\nabc\ndef", none, 8), `${CUT_MARKER}abc\ndef`);
+  const later = "-----BEGIN PRIVATE KEY-----\nb\n-----END PRIVATE KEY-----";
+  const raw = `zz\nrest\n-----END RSA PRIVATE KEY-----\nmid\n${later}\nafter`;
+  assert.equal(boundLog(`q\n${raw}`, none, Buffer.byteLength(raw)), `${CUT_MARKER}mid\n${later}\nafter`);
+});
+
+test("a multibyte character on the cut is never split or turned into a replacement character", () => {
+  const raw = `é${"\n"}ab\ncd`;
+  for (let max = 3; max <= 6; max++) {
+    const out = boundLog(`ééééé\nline two\n${raw}`, none, max + 6);
+    assert.ok(!out.includes("\ufffd"), String(max));
+  }
+  const out = boundLog("é".repeat(40) + "\nok", none, 3 + 1);
+  assert.ok(!out.includes("\ufffd"));
+});
+
+test("the cut keeps the raw cap of a real size: 5 MiB in, the end of the log out", () => {
+  assert.equal(RAW_LOG_MAX_BYTES, 1024 * 1024);
+  const out = boundLog(`${"noise\n".repeat(900_000)}FATAL end`, none);
+  assert.ok(out.endsWith("FATAL end") && Buffer.byteLength(out) <= 16384);
 });
