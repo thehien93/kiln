@@ -19,7 +19,7 @@ git clone -q --mirror "$BASE/src" "$BASE/mirror.git"
 git clone -q --mirror "$BASE/src" "$BASE/engine.git"
 BASE_SHA=$(git -C "$BASE/engine.git" rev-parse main)
 echo "host uid=$(id -u) mirror owner uid=$(stat -f %u "$BASE/mirror.git") base=$BASE_SHA"
-mirror_sum() { (cd "$BASE/mirror.git" && find . -type f -exec shasum {} + | sort | shasum | cut -c1-16; find . | wc -l); }
+mirror_sum() { (cd "$BASE/mirror.git" || exit 1; find . -type f -exec shasum {} + | sort | shasum | cut -c1-16; find . | wc -l); }
 BEFORE=$(mirror_sum | tr '\n' ' '); echo "mirror fingerprint before: $BEFORE"
 
 # runner: uid 1001 (image default), mirror ro, volume rw, nothing else
@@ -80,7 +80,7 @@ git -C "$BASE/engine.git" merge-base --is-ancestor "$BASE_SHA" kiln/t1 && echo "
 
 echo; echo "== G. second, different runner uid (2002) does the same against the same ro mirror, binary-safe over docker exec"
 docker run --rm --label "$LABEL" --user 2002 -e HOME=/tmp -v "$BASE/mirror.git:/mirror.git:ro" "$IMAGE" sh -c \
-  "git clone -q --no-local /mirror.git /tmp/ws2 && cd /tmp/ws2 && head -c 300000 /dev/urandom > blob.bin && git -c user.name=s -c user.email=s@x add blob.bin && git -c user.name=s -c user.email=s@x commit -q -m big && git bundle create - HEAD ^$BASE_SHA" > "$BASE/t2.bundle"; echo "uid2002 bundle rc=$? bytes=$(wc -c < "$BASE/t2.bundle")"
+  "git clone -q --no-local /mirror.git /tmp/ws2 && cd /tmp/ws2 || exit 1 && head -c 300000 /dev/urandom > blob.bin && git -c user.name=s -c user.email=s@x add blob.bin && git -c user.name=s -c user.email=s@x commit -q -m big && git bundle create - HEAD ^$BASE_SHA" > "$BASE/t2.bundle"; echo "uid2002 bundle rc=$? bytes=$(wc -c < "$BASE/t2.bundle")"
 git -C "$BASE/engine.git" bundle verify "$BASE/t2.bundle" 2>&1 | tail -1
 git -C "$BASE/engine.git" fetch -q "$BASE/t2.bundle" 'HEAD:refs/heads/kiln/t2'; echo "fetch rc=$?"
 echo "== H. foreign ref in a bundle is visible to the host (I8 check input): list-heads shows names"

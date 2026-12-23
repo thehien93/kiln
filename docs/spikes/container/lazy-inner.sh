@@ -9,7 +9,8 @@ mkdir -p "$repo" /home/kiln/.codex /tmp/fx
 node /spike/make-fixture.mjs "$repo" /tmp/manifest.json
 case "$mode" in noov) find "$top" -name 'AGENTS.override.md' -delete ;; esac
 echo "payload KM_LAZY_TARGET_FILE" > "$repo/pkg/sub/target.txt"
-cd "$repo" && git init -q . && git add -A >/dev/null 2>&1
+cd "$repo" || exit 1
+git init -q . && git add -A >/dev/null 2>&1
 node /spike/mock-lazy.mjs /tmp/req.jsonl "$repo/pkg/sub/target.txt" "$repo/pkg/sub" &
 sleep 0.5
 export HOME=/home/kiln CODEX_HOME=/home/kiln/.codex ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=sk-ant-fake-not-real
