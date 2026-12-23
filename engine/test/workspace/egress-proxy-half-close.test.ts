@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import net from "node:net";
+import { test } from "node:test";
+import { createProxy } from "../../../kit/images/runner/egress-proxy.ts";
+import type { ProxyOptions } from "../../../kit/images/runner/egress-proxy.ts";
+
+// Issue #128. A client may send its request, half-close (FIN) and wait for the reply. Every wait below is on an event; the 5 s and
+// 15 s timers only turn a hang into a failure and never decide an outcome.
+const HANG_MS = 15_000;
+const REPLY = Buffer.from("REPLY-" + "r".repeat(40_000));
+
+async function listen(server: net.Server): Promise<number> {
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return (server.address() as net.AddressInfo).port;
+}
+
+function hang<T>(p: Promise<T>, what: string): Promise<T> {
+  let t!: NodeJS.Timeout;
+  const guard = new Promise<never>((_, rej) => { t = setTimeout(() => rej(new Error(what)), HANG_MS); t.unref(); });
+  return Promise.race([p, guard]).finally(() => clearTimeout(t));
+}
+
+interface Rig { port: number; proxyUp: () => net.Socket; stop: () => void }
+
+async function rig(upstreamHandler: (s: net.Socket) => void, extra: Partial<ProxyOptions> = {}, onClient?: (s: net.Socket) => void): Promise<Rig> {
+  const upstream = net.createServer({ allowHalfOpen: true }, (s) => { s.on("error", () => {}); upstreamHandler(s); });
+  const upPort = await listen(upstream);
+  let up: net.Socket | undefined;
+  const proxy = createProxy({
+    allow: new Set(["api.test:443"]),
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    connect: () => { up = net.connect({ host: "127.0.0.1", port: upPort }); return up; },
+    headerTimeoutMs: 20_000, idleTimeoutMs: 20_000, ...extra,
+  });
+  if (onClient) proxy.on("connection", onClient);
+  const port = await listen(proxy);
+  return { port, proxyUp: () => up!, stop: () => { proxy.close(); upstream.close(); } };
+}
+
+// Resolves with what the client received after the 200 line, once the connection is closed.
+function session(port: number, onHead: (c: net.Socket) => void, opts: { pipelined?: string } = {}): Promise<{ body: Buffer; ms: number }> {
+  return new Promise((resolve) => {
+    const c = net.connect({ host: "127.0.0.1", port, allowHalfOpen: true });
+    const got: Buffer[] = [];
+    const t0 = Date.now();
+    let headDone = false;
+    c.on("error", () => {});
+    c.on("end", () => c.end()); // a polite client answers the proxy's FIN, so the socket can close
+    c.on("data", (d) => {
+      got.push(d);
+      if (!headDone && Buffer.concat(got).includes("\r\n\r\n")) { headDone = true; onHead(c); }
+    });
+    c.on("close", () => {
+      const all = Buffer.concat(got);
+      resolve({ body: all.subarray(all.indexOf("\r\n\r\n") + 4), ms: Date.now() - t0 });
+    });
+    c.write("CONNECT api.test:443 HTTP/1.1\r\n\r\n" + (opts.pipelined ?? ""));
+    if (opts.pipelined !== undefined) c.end();
+  });
+}
+
+// An upstream that answers only after it has seen the end of the request, so only a proxy that forwards the FIN and keeps the
+// client's write side open can deliver the reply.
+function answerAfterEnd(s: net.Socket): void {
+  const seen: Buffer[] = [];
+  s.on("data", (d) => seen.push(d));
+  s.on("end", () => { assert.equal(Buffer.concat(seen).toString(), "REQ"); s.end(REPLY); });
+}
+
+test("a client that sends its request and half-closes gets the whole reply, then the close", async () => {
+  const r = await rig(answerAfterEnd);
+  try {
+    const out = await hang(session(r.port, (c) => { c.write("REQ"); c.end(); }), "no close after a half-close");
+    assert.equal(out.body.length, REPLY.length, `the client got ${out.body.length} of ${REPLY.length} bytes`);
+    assert.ok(out.body.equals(REPLY));
+  } finally { r.stop(); }
+});
+
+test("the request and the FIN sent in the same packet as the CONNECT head are forwarded and answered", async () => {
+  const r = await rig(answerAfterEnd);
+  try {
+    const out = await hang(session(r.port, () => {}, { pipelined: "REQ" }), "no close after a pipelined half-close");
+    assert.ok(out.body.equals(REPLY), `the client got ${out.body.length} of ${REPLY.length} bytes`);
+  } finally { r.stop(); }
+});
+
+test("a half-closed client that never reads is closed by the idle timeout", async () => {
+  // Writes to the client never complete (the stub), the upstream replies after the end of the request and then stays open.
+  // Only the "200" line is written; every later write to the client never completes.
+  const stuck = (s: net.Socket): void => {
+    const w = s as unknown as { _write: (...a: unknown[]) => void };
+    const orig = w._write.bind(s);
+    let first = true;
+    w._write = (...a) => { if (first) { first = false; orig(...a); } };
+  };
+  const r = await rig((s) => { s.on("data", () => {}); s.on("end", () => s.write(Buffer.alloc(8192, 0x61))); }, { idleTimeoutMs: 300 }, stuck);
+  try {
+    const out = await hang(session(r.port, (c) => { c.write("REQ"); c.end(); }), "the idle timeout did not close a half-closed client");
+    assert.equal(out.body.length, 0);
+  } finally { r.stop(); }
+});
+
+test("a client FIN reaches the upstream, and an upstream that ignores it is closed by the idle timeout", async () => {
+  let sawEnd!: () => void;
+  const ended = new Promise<void>((r) => { sawEnd = r; });
+  const r = await rig((s) => { s.on("data", () => {}); s.on("end", sawEnd); }, { idleTimeoutMs: 300 });
+  try {
+    const out = hang(session(r.port, (c) => c.end()), "the idle timeout did not close the tunnel");
+    await hang(ended, "the upstream never saw the client's FIN");
+    await out;
+    assert.equal(r.proxyUp().destroyed, true);
+  } finally { r.stop(); }
+});
+
+test("a FIN before the request head is complete closes the client at once and opens no tunnel", async () => {
+  let connects = 0;
+  const upstream = net.createServer(() => {});
+  const upPort = await listen(upstream);
+  const proxy = createProxy({ allow: new Set(["api.test:443"]), lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    connect: () => { connects++; return net.connect({ host: "127.0.0.1", port: upPort }); }, headerTimeoutMs: 20_000 });
+  const port = await listen(proxy);
+  try {
+    await hang(new Promise<void>((resolve) => {
+      const c = net.connect({ host: "127.0.0.1", port, allowHalfOpen: true });
+      c.on("error", () => {});
+      c.on("data", () => {});
+      c.on("close", () => resolve());
+      c.write("CONNECT api.te");
+      c.end();
+    }), "a FIN inside the head held the connection open");
+    assert.equal(connects, 0);
+  } finally { proxy.close(); upstream.close(); }
+});
+
+test("a half-closed client whose upstream is then reset is closed at once", async () => {
+  const r = await rig((s) => { s.on("data", () => {}); s.on("end", () => s.resetAndDestroy()); });
+  try {
+    await hang(session(r.port, (c) => c.end()), "an upstream reset did not close a half-closed client");
+  } finally { r.stop(); }
+});
+
+test("a client reset closes the upstream although the client had half-closed first", async () => {
+  const r = await rig((s) => { s.resume(); });
+  try {
+    const out = session(r.port, (c) => { c.end(); setImmediate(() => c.resetAndDestroy()); });
+    await hang(out, "no close after a reset");
+    await hang(new Promise<void>((res) => { if (r.proxyUp().destroyed) res(); else r.proxyUp().once("close", () => res()); }), "the proxy's upstream stayed open after a client reset");
+  } finally { r.stop(); }
+});
+
+// A client that takes one byte per interval after the upstream is done (M3 of the review of #129).
+function trickle(sock: net.Socket, intervalMs: number): void {
+  const s = sock as unknown as { _write: (c: Buffer, e: BufferEncoding | undefined, cb: (e?: Error | null) => void) => void; _writev?: unknown };
+  const write = s._write.bind(sock);
+  let first = true;
+  s._writev = undefined; // every chunk goes through _write, which is split into one-byte writes
+  s._write = (chunk, enc, cb) => {
+    if (first) { first = false; write(chunk, enc, cb); return; }
+    let i = 0;
+    const next = (e?: Error | null): void => {
+      if (e || i >= chunk.length) { cb(e); return; }
+      const b = chunk.subarray(i, ++i);
+      setTimeout(() => write(b, enc, next), intervalMs).unref();
+    };
+    next();
+  };
+}
+
+test("a client that takes one byte per interval after the upstream closed is destroyed at the drain deadline", async () => {
+  const r = await rig((s) => s.end(Buffer.alloc(4000, 0x61)), { drainTimeoutMs: 400, idleTimeoutMs: 60_000 }, (s) => trickle(s, 10));
+  try {
+    const out = await hang(session(r.port, () => {}), "the trickling client was never closed");
+    assert.ok(out.body.length > 0 && out.body.length < 4000, `got ${out.body.length} of 4000 bytes`);
+    assert.ok(out.ms >= 400, `closed after ${out.ms} ms, before the deadline`);
+  } finally { r.stop(); }
+});
+
+test("a client that drains within the deadline still gets every byte", async () => {
+  const r = await rig((s) => s.end(Buffer.alloc(300, 0x61)), { drainTimeoutMs: 30_000, idleTimeoutMs: 60_000 }, (s) => trickle(s, 1));
+  try {
+    const out = await hang(session(r.port, () => {}), "no close");
+    assert.equal(out.body.length, 300);
+  } finally { r.stop(); }
+});
+
+// The drain timer is observed through the timer functions themselves: every setTimeout of the proxy that is not its own socket
+// timeout is recorded with its delay, so a deadline that is never armed, armed with the wrong delay, kept alive, armed for a client
+// that is already gone or never cleared is seen without waiting for it to fire. Only the proxy under test runs while the spy is on.
+interface Armed { delay: number; timer: NodeJS.Timeout; cleared: boolean }
+async function withTimerSpy(body: (armed: Armed[]) => Promise<void>): Promise<void> {
+  const armed: Armed[] = [];
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: () => void, delay?: number, ...a: unknown[]) => {
+    const timer = (set as (...x: unknown[]) => NodeJS.Timeout)(fn, delay, ...a);
+    if (delay === 30_000 || delay === 123_457) armed.push({ delay, timer, cleared: false });
+    return timer;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((t?: NodeJS.Timeout) => { for (const x of armed) if (x.timer === t) x.cleared = true; clear(t); }) as typeof clearTimeout;
+  try { await body(armed); } finally { globalThis.setTimeout = set; globalThis.clearTimeout = clear; }
+}
+
+test("the drain deadline defaults to 30 s, does not keep the process alive, and is cleared when the client closes", async () => {
+  await withTimerSpy(async (armed) => {
+    let proxyClientClosed!: () => void;
+    const gone = new Promise<void>((res) => { proxyClientClosed = res; });
+    // This listener runs before the proxy's own, so the check waits one more turn of the event loop.
+    const r = await rig((s) => s.end(Buffer.alloc(100, 0x61)), {}, (c) => c.once("close", () => setImmediate(proxyClientClosed)));
+    try {
+      await hang(session(r.port, () => {}), "no close");
+      await hang(gone, "the proxy's client socket never closed");
+      const mine = armed.filter((a) => a.delay === 30_000);
+      assert.equal(mine.length, 1);
+      assert.equal(mine[0]!.timer.hasRef(), false);
+      assert.equal(mine[0]!.cleared, true);
+    } finally { r.stop(); }
+  });
+});
+
+test("an explicit drainTimeoutMs is the delay of the deadline", async () => {
+  await withTimerSpy(async (armed) => {
+    const r = await rig((s) => s.end(Buffer.alloc(100, 0x61)), { drainTimeoutMs: 123_457 });
+    try {
+      await hang(session(r.port, () => {}), "no close");
+      assert.equal(armed.filter((a) => a.delay === 123_457).length, 1);
+    } finally { r.stop(); }
+  });
+});
+
+test("no drain deadline is armed for a client that is already gone when the upstream closes", async () => {
+  await withTimerSpy(async (armed) => {
+    const r = await rig((s) => s.resume());
+    try {
+      await hang(session(r.port, (c) => c.resetAndDestroy()), "no close after a reset");
+      await hang(new Promise<void>((res) => { if (r.proxyUp().destroyed) res(); else r.proxyUp().once("close", () => res()); }), "upstream open");
+      assert.equal(armed.length, 0, "a deadline was armed for a destroyed client");
+    } finally { r.stop(); }
+  });
+});

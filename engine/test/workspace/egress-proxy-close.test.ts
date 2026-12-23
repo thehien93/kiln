@@ -113,7 +113,8 @@ test("guard: an upstream that fails with an error closes the client at once, wit
 });
 
 // The upstream keeps its half-open sockets and ignores a FIN, so the only thing that can close the proxy's upstream connection is
-// the proxy's own handler for the client leaving. The proxy-side upstream socket is the one `connect` returned; the test waits
+// the proxy's own handler for the client leaving. Since #128 a client FIN no longer is such a handler: it is a half-close, forwarded
+// to the upstream, and the tunnel then ends when the upstream ends or the idle timeout (300 ms here) fires. A reset still closes at once. The proxy-side upstream socket is the one `connect` returned; the test waits
 // for its `close` event (the 5 s timer only turns a hang into a failure).
 async function clientLeaves(how: "fin" | "rst"): Promise<void> {
   const upstream = net.createServer({ allowHalfOpen: true }, (s) => { s.on("error", () => {}); s.resume(); });
@@ -125,7 +126,7 @@ async function clientLeaves(how: "fin" | "rst"): Promise<void> {
     allow: new Set(["api.test:443"]),
     lookup: async () => [{ address: "93.184.216.34", family: 4 }],
     connect: () => { proxyUp = net.connect({ host: "127.0.0.1", port: upPort }); proxyUp.on("close", upClosed); return proxyUp; },
-    headerTimeoutMs: 20_000, idleTimeoutMs: 20_000,
+    headerTimeoutMs: 20_000, idleTimeoutMs: how === "fin" ? 300 : 20_000,
   });
   const port = await listen(proxy);
   try {
@@ -139,6 +140,6 @@ async function clientLeaves(how: "fin" | "rst"): Promise<void> {
   } finally { proxy.close(); upstream.close(); }
 }
 
-test("a client that half-closes (FIN) closes the proxy's upstream connection although the upstream ignores the FIN", async () => { await clientLeaves("fin"); });
+test("a client that half-closes (FIN) gets its upstream closed by the idle timeout when the upstream ignores the FIN", async () => { await clientLeaves("fin"); });
 
 test("a client that resets (RST) closes the proxy's upstream connection although the upstream ignores FIN", async () => { await clientLeaves("rst"); });
