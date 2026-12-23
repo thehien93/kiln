@@ -14,3 +14,4 @@ export type { StoreErrorCode } from "./errors.ts";
 export { MIGRATIONS } from "./migrations.ts";
 export type { Migration } from "./migrations.ts";
 export type { TaskLock } from "./lock.ts";
+export type { TransitionCommit, TransitionExpected, TransitionNext } from "./transition.ts";

@@ -147,7 +147,7 @@ test("opening a database from a newer version fails with SCHEMA_TOO_NEW and leav
   raw.exec("PRAGMA user_version = 99");
   raw.close();
   const err = throwsCode(() => Store.open(path, { clock }), "SCHEMA_TOO_NEW");
-  assert.deepEqual([err.details.found, err.details.supported], [99, 1]);
+  assert.deepEqual([err.details.found, err.details.supported], [99, MIGRATIONS.length]);
   const after = new DatabaseSync(path);
   assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 99);
   after.close();
@@ -156,7 +156,7 @@ test("opening a database from a newer version fails with SCHEMA_TOO_NEW and leav
 test("versioned migrations: a later version upgrades in place and an older build then refuses the file", () => {
   store.createTask({ id: "T1", project: "p", maxRuns: 1 });
   store.close();
-  const v2 = [...MIGRATIONS, { version: 2, sql: "ALTER TABLE tasks ADD COLUMN note TEXT;" }];
+  const v2 = [...MIGRATIONS, { version: MIGRATIONS.length + 1, sql: "ALTER TABLE tasks ADD COLUMN note TEXT;" }];
   const upgraded = Store.open(path, { clock, migrations: v2 });
   assert.equal(upgraded.getTask("T1")?.id, "T1");
   upgraded.close();
@@ -164,7 +164,7 @@ test("versioned migrations: a later version upgrades in place and an older build
 });
 
 test("a failing migration rolls back and reports MIGRATION_FAILED", () => {
-  const bad = [...MIGRATIONS, { version: 2, sql: "CREATE TABLE ok_before (a); SELECT * FROM missing_table_xyz;" }];
+  const bad = [...MIGRATIONS, { version: MIGRATIONS.length + 1, sql: "CREATE TABLE ok_before (a); SELECT * FROM missing_table_xyz;" }];
   const p = join(dir, "bad.sqlite");
   throwsCode(() => Store.open(p, { clock, migrations: bad }), "MIGRATION_FAILED");
   const good = Store.open(p, { clock });
