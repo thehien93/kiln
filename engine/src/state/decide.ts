@@ -1,7 +1,7 @@
 import { PRE_MERGE_RUNNING, TABLE, type Cond, type Row } from "./table.ts";
 import {
   EVENTS, MAX_DETAIL, RESUME_STAGES, STAGES, STATES,
-  type Action, type CeilingReason, type DecideContext, type Decision, type EngineEvent, type Refusal, type RefusalCode,
+  type Action, type CeilingReason, type DecideContext, type FailureClass, type Decision, type EngineEvent, type Refusal, type RefusalCode,
   type ResumeStage, type Stage, type State, type TaskView, type Transition,
 } from "./types.ts";
 
@@ -99,6 +99,14 @@ function cancelActions(from: State, to: State, actions: readonly Action[]): read
   return [...new Set<Action>([...actions, "withdraw-from-merge-queue", "close-open-pr"])];
 }
 
+/** The failure class (spec 4.4) of a ceiling: rebase work is `conflict`, an evaluator reject `evaluate`, a spent budget or run allowance `policy`. */
+function ceilingClass(hit: CeilingReason, event: string): FailureClass {
+  if (hit === "max-infra") return "infra";
+  if (hit === "budget" || hit === "max-runs") return "policy";
+  if (hit === "max-merge-laps" || event.startsWith("rebase-")) return "conflict";
+  return event === "reject" ? "evaluate" : "verify";
+}
+
 const NO_CEILING_TARGETS: readonly State[] = ["BLOCKED", "CANCELLED", "MERGED"];
 
 /** Decide the transition for `event` on `task`: the next position and counters, or a typed refusal. Pure: it writes nothing. */
@@ -111,6 +119,7 @@ export function decide(task: TaskView, event: EngineEvent, ctx: DecideContext): 
   const from = task.state as State;
   let to: State = row.to === "same" ? from : row.to;
   let blockReason = row.reason;
+  let failureClass = row.failureClass;
   const next = { attempts: bump(task.attempts, row.attempts), infra: bump(task.infra, row.infra), mergeLaps: bump(task.mergeLaps, row.mergeLaps) };
   let rowId = row.id;
   const subject = row.ceilingOnly || (row.ceilings && PRE_MERGE_RUNNING.includes(from) && !NO_CEILING_TARGETS.includes(to));
@@ -120,6 +129,7 @@ export function decide(task: TaskView, event: EngineEvent, ctx: DecideContext): 
     if (hit) {
       to = "BLOCKED";
       blockReason = hit;
+      failureClass = ceilingClass(hit, event.name);
       rowId = row.ceilingOnly ? row.id : `ceiling:${row.id}`;
     }
   }
@@ -134,6 +144,7 @@ export function decide(task: TaskView, event: EngineEvent, ctx: DecideContext): 
     actions: cancelActions(from, to, blocked ? [] : row.actions),
   };
   if (to === "BLOCKED" && blockReason) result.reason = blockReason;
+  if (to === "BLOCKED" && failureClass) result.failureClass = failureClass;
   if (typeof event.detail === "string" && event.detail.length > 0) result.detail = event.detail.slice(0, MAX_DETAIL);
   return result;
 }

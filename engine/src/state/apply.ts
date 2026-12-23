@@ -7,6 +7,7 @@ export function transitionPayload(t: Transition): TransitionPayload {
   if (t.stage !== null) p.stage = t.stage;
   if (t.resumeStage !== null) p.resumeStage = t.resumeStage;
   if (t.reason !== undefined) p.reason = t.reason;
+  if (t.failureClass !== undefined) p.failure_class = t.failureClass;
   if (t.detail !== undefined) p.detail = t.detail;
   return p;
 }

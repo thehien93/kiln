@@ -14,6 +14,10 @@ export type Stage = (typeof STAGES)[number];
 export const RESUME_STAGES = ["plan", "implement", "rebase", "verify"] as const;
 export type ResumeStage = (typeof RESUME_STAGES)[number];
 
+/** Why a task is BLOCKED (spec 4.4). The circuit breaker of #35 counts by it, so every entry into BLOCKED has one. */
+export const FAILURE_CLASSES = ["infra", "env", "verify", "evaluate", "spec", "conflict", "policy", "security"] as const;
+export type FailureClass = (typeof FAILURE_CLASSES)[number];
+
 export const TERMINAL_STATES: readonly State[] = ["DONE", "REVERTED", "CANCELLED"];
 
 /** Kebab-case names of the events of the table in spec 4.2. */
@@ -107,6 +111,8 @@ export interface Transition {
   mergeLaps: number;
   maxRuns: number;
   reason?: string;
+  /** Set on every transition into BLOCKED (a BLOCKED -> BLOCKED no-op has none). */
+  failureClass?: FailureClass;
   detail?: string;
   actions: readonly Action[];
 }
@@ -133,6 +139,7 @@ export interface TransitionPayload {
   attempts: number;
   infra: number;
   reason?: string;
+  failure_class?: FailureClass;
   detail?: string;
 }
 
