@@ -92,6 +92,22 @@ CREATE TABLE locks (
 ) STRICT;
 `,
   },
+  {
+    version: 2,
+    // State machine columns (spec 4.2, 4.3). `version` is the task version (task_id@vN), not a row counter.
+    // A week 1 row that is RUNNING gets stage `implement`, so decide() accepts it.
+    sql: `
+ALTER TABLE tasks ADD COLUMN stage TEXT CHECK (stage IS NULL OR stage IN ('plan', 'implement', 'rebase'));
+ALTER TABLE tasks ADD COLUMN resume_stage TEXT CHECK (resume_stage IS NULL OR resume_stage IN ('plan', 'implement', 'rebase', 'verify'));
+ALTER TABLE tasks ADD COLUMN merge_laps INTEGER NOT NULL DEFAULT 0 CHECK (merge_laps >= 0);
+ALTER TABLE tasks ADD COLUMN lease_owner TEXT;
+ALTER TABLE tasks ADD COLUMN lease_until TEXT;
+ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1);
+ALTER TABLE tasks ADD COLUMN ticket_hash TEXT;
+ALTER TABLE tasks ADD COLUMN pr_number INTEGER CHECK (pr_number IS NULL OR pr_number >= 1);
+UPDATE tasks SET stage = 'implement' WHERE status = 'RUNNING';
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {
