@@ -112,18 +112,33 @@ test("guard: an upstream that fails with an error closes the client at once, wit
   } finally { proxy.close(); upstream.close(); }
 });
 
-test("guard: when the client resets first the upstream connection is closed", async () => {
-  let upstreamClosed!: () => void;
-  const closed = new Promise<void>((r) => { upstreamClosed = r; });
-  const upstream = net.createServer((s) => { s.on("error", () => {}); s.on("close", upstreamClosed); });
+// The upstream keeps its half-open sockets and ignores a FIN, so the only thing that can close the proxy's upstream connection is
+// the proxy's own handler for the client leaving. The proxy-side upstream socket is the one `connect` returned; the test waits
+// for its `close` event (the 5 s timer only turns a hang into a failure).
+async function clientLeaves(how: "fin" | "rst"): Promise<void> {
+  const upstream = net.createServer({ allowHalfOpen: true }, (s) => { s.on("error", () => {}); s.resume(); });
   const upPort = await listen(upstream);
-  const proxy = createProxy({ allow: new Set(["api.test:443"]), lookup: async () => [{ address: "93.184.216.34", family: 4 }], connect: () => net.connect({ host: "127.0.0.1", port: upPort }), idleTimeoutMs: 20_000 });
+  let proxyUp!: net.Socket;
+  let upClosed!: () => void;
+  const closed = new Promise<void>((r) => { upClosed = r; });
+  const proxy = createProxy({
+    allow: new Set(["api.test:443"]),
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    connect: () => { proxyUp = net.connect({ host: "127.0.0.1", port: upPort }); proxyUp.on("close", upClosed); return proxyUp; },
+    headerTimeoutMs: 20_000, idleTimeoutMs: 20_000,
+  });
   const port = await listen(proxy);
   try {
     const c = net.connect({ host: "127.0.0.1", port });
     c.on("error", () => {});
-    c.once("data", () => c.resetAndDestroy());
+    c.on("data", () => {});
+    c.once("data", () => { if (how === "fin") c.end(); else c.resetAndDestroy(); });
     c.write("CONNECT api.test:443 HTTP/1.1\r\n\r\n");
-    await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error("the upstream stayed open after the client left")), 5_000).unref())]);
+    await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error(`the proxy's upstream stayed open after the client sent ${how}`)), 5_000).unref())]);
+    assert.equal(proxyUp.destroyed, true);
   } finally { proxy.close(); upstream.close(); }
-});
+}
+
+test("a client that half-closes (FIN) closes the proxy's upstream connection although the upstream ignores the FIN", async () => { await clientLeaves("fin"); });
+
+test("a client that resets (RST) closes the proxy's upstream connection although the upstream ignores FIN", async () => { await clientLeaves("rst"); });
