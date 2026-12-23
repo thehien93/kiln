@@ -1,0 +1,5 @@
+#!/bin/sh
+# apiKeyHelper of the evaluator CLI (kit/settings/evaluator.json). The engine writes the key to this file in the
+# container's tmpfs HOME before the run. It is not in the environment, so the browser and the MCP server, which
+# the CLI starts as children, do not inherit it.
+exec cat -- "$HOME/.kiln-api-key"
