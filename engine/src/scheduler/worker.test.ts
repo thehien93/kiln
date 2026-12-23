@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import { Store, StoreError } from "../store/index.ts";
-import { LEASE_MS, makeDeps, manualClock, tempDb } from "./testkit.ts";
+import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
+import { LEASE_MS, LIMITS, makeDeps, manualClock, tempDb } from "./testkit.ts";
 import { runWorkers, type RunContext, type WorkerOptions } from "./worker.ts";
 
 const db = tempDb("worker");
@@ -24,8 +25,15 @@ async function until(cond: () => boolean): Promise<void> {
 const parkedSleep = (_ms: number, signal: AbortSignal): Promise<void> =>
   new Promise((res) => { if (signal.aborted) res(); else signal.addEventListener("abort", () => res(), { once: true }); });
 
-/** What a real runTask does when its step is over: the task leaves the active states (here PR_OPEN). */
-const finish = (c: RunContext): void => { c.write(() => store.setTaskStatus(c.task.id, "PR_OPEN")); };
+/** What a real runTask does when its step is over: the task leaves the active states (here BLOCKED, by the state machine). */
+const finish = (c: RunContext): void => {
+  c.write(() => {
+    const t = store.getTask(c.task.id)!;
+    const d = decide(taskView(t), { name: "deps-unsatisfied" }, baseContext(LIMITS));
+    if (d.kind !== "transition") throw new Error(d.message);
+    applyTransition(store, t.id, taskView(t), d);
+  });
+};
 
 function opts(over: Partial<WorkerOptions> & Pick<WorkerOptions, "runTask" | "signal">): WorkerOptions {
   return {
@@ -134,9 +142,9 @@ test("stall: no event for 5 minutes aborts the run, the task takes the crash row
   clock.advance(1); watch!();
   await until(() => runs.length === 2);
   assert.deepEqual(calls, [1]);
-  const t = store.getTask("T1")!;
-  assert.equal(t.infra, 1);
-  assert.match(String(store.listEvents("T1").filter((e) => e.type === "task.transition").at(-1)?.payload && JSON.stringify(store.listEvents("T1").filter((e) => e.type === "task.transition").at(-1)!.payload)), /stalled/);
+  assert.equal(store.getTask("T1")!.infra, 1);
+  const crash = store.listEvents("T1").filter((e) => e.type === "task.transition").map((e) => e.payload as { event: string; detail?: string }).find((p) => p.event === "infra-error");
+  assert.match(crash?.detail ?? "", /stalled/);
   ctl.abort();
   await p;
 });

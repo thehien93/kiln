@@ -55,7 +55,6 @@ test("the old worker wakes up after its lease was taken over: every write for th
     ["event", () => store.appendEvent({ taskId: "T1", type: "agent.note" })],
     ["run", () => store.reserveRun("T1", "implementer")],
     ["counter", () => store.incrementCounter("T1", "attempts")],
-    ["status", () => store.setTaskStatus("T1", "DONE")],
     ["transition", () => dec.kind === "transition" && applyTransition(store, "T1", taskView(t), dec)],
     ["handoff", () => store.recordHandoff({ taskId: "T1", number: 1, runId: 1, path: "h", checksum: "c" })],
   ];

@@ -29,8 +29,7 @@ export function makeDeps(store: Store, now: () => Date, over: Partial<DispatchDe
 
 /** Put a task in RUNNING/implement the way the state machine would have left it (week 3 tests only). */
 export function makeRunning(store: Store, id: string, project = "p"): void {
-  store.createTask({ id, project, maxRuns: 10 });
-  store.setTaskStatus(id, "RUNNING");
+  store.createTask({ id, project, maxRuns: 10, status: "RUNNING" });
   // stage is written by the state machine; here, directly, to build a fixture
   store.commitTransition({
     taskId: id,

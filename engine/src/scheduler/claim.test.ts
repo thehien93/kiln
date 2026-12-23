@@ -41,12 +41,12 @@ test("a claim built on a stale view writes nothing: no lease, no event (rolled b
   store.createTask({ id: "T1", project: "p", maxRuns: 5 });
   const d = makeDeps(store, clock.now);
   // Another writer moves the task between the read and the claim.
-  const racing = { ...d, mayDispatch: () => { store.setTaskStatus("T1", "BLOCKED"); return { allow: true } as const; } };
+  const racing = { ...d, mayDispatch: () => { store.incrementCounter("T1", "attempts"); return { allow: true } as const; } };
   const res = dispatchNext(racing, "w1");
   assert.equal(res.claimed, null);
   assert.deepEqual(res.skipped.map((s) => s.reason), ["lost-race"]);
   const t = store.getTask("T1")!;
-  assert.deepEqual([t.status, t.leaseOwner, t.fence], ["BLOCKED", null, 0]);
+  assert.deepEqual([t.status, t.leaseOwner, t.fence, t.attempts], ["QUEUED", null, 0, 1]);
   assert.equal(events("T1", "task.claimed").length, 0);
 });
 
@@ -77,12 +77,11 @@ test("a task whose depends_on is not satisfied is skipped, a later one runs; a m
 });
 
 test("a revert of the prerequisite's merge makes the dependent wait again", () => {
-  store.createTask({ id: "dep#1", project: "p", maxRuns: 5 });
+  store.createTask({ id: "dep#1", project: "p", maxRuns: 5, status: "REVERTED" });
   store.createTask({ id: "T", project: "p", maxRuns: 5 });
   store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "engine" } });
   store.appendEvent({ taskId: "dep#1", type: "task.reverted", payload: { sha: "a1" } });
   const d = makeDeps(store, clock.now, { dependsOn: (t) => (t.id === "T" ? ["dep#1"] : []) });
-  store.setTaskStatus("dep#1", "REVERTED");
   assert.deepEqual(dispatchNext(d, "w1").skipped, [{ taskId: "T", reason: "deps" }]);
 });
 
