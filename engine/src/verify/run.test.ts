@@ -37,8 +37,12 @@ test("bad arguments are refused before docker is called", async () => {
     ["install command", { commands: { setupInstall: "", verify: "scripts/verify" } }],
     ["writable path", { writablePaths: ["../x"] }],
     ["overlap", { writablePaths: ["a", "a/b"] }],
+    ["dependency overlap", { dependencyPaths: ["a", "a/b"] }],
+    ["dependency path inside a writable path", { writablePaths: ["build"], dependencyPaths: ["build/node_modules"] }],
+    ["dependency path that is a writable path", { writablePaths: ["x"], dependencyPaths: ["x"] }],
     ["id", { verifyId: "A B" }],
     ["timeout", { verifyTimeoutMs: 5 }],
+    ["timeout above a day", { installTimeoutMs: 24 * 60 * 60_000 + 1 }],
     ["limits", { limits: { memory: "0" } }],
   ];
   for (const [what, over] of cases) await assert.rejects(verifyHead(opts(over)), (e: unknown) => e instanceof Error && !(e instanceof VerifyInfraError), what);
@@ -55,6 +59,47 @@ test("a hostile tree is a failed verdict at stage export, with a result the brie
   assert.equal(r.evidence.state, "not_collected");
   assert.equal(loadVerifyResult(JSON.stringify(r.briefResult)).passed, false);
   assert.deepEqual(await calls(), []);
+});
+
+test("a guardrail link bound through a path that the engine empties (a middle link, a parent) is refused at export, for writable_paths and for dependency_paths", async () => {
+  const sha = await fx.commit({ ".eslintrc.json": ["120000", "w/cfg/.eslintrc.json"], "w/cfg": ["120000", "../real"], "real/.eslintrc.json": "{}\n" });
+  const w = await verifyHead(opts({ sha, writablePaths: ["w"] }));
+  assert.equal(w.outcome, "failed");
+  assert.equal(w.stage, "export");
+  assert.match(w.reason, /the guardrail symlink ".eslintrc.json" is bound through a path that is, or is above, writable path "w"/);
+  const d = await verifyHead(opts({ sha, dependencyPaths: ["w"] }));
+  assert.equal(d.stage, "export");
+  assert.match(d.reason, /bound through a path that is, or is above, dependency path "w"/);
+  const above = await fx.commit({ ".eslintrc.json": ["120000", "ws/.eslintrc.json"], ws: ["120000", "real"], "real/.eslintrc.json": "{}\n" });
+  const a = await verifyHead(opts({ sha: above, writablePaths: ["ws/out"] }));
+  assert.equal(a.stage, "export");
+  assert.match(a.reason, /bound through a path that is, or is above, writable path "ws\/out"/);
+  assert.deepEqual(await calls(), [], "no container before the refusal");
+  const fine = await fx.commit({ ".eslintrc.json": ["120000", "cfg/.eslintrc.json"], cfg: ["120000", "real"], "real/.eslintrc.json": "{}\n" });
+  await assert.rejects(verifyHead(opts({ sha: fine, writablePaths: ["w"] })), VerifyInfraError, "positive control: the same chain outside those paths passes the export and reaches docker (the fake one fails)");
+});
+
+test("B3/GL18: what the engine did on its own authority stands first in the reason and is in `notes`, also when the run fails at export; the free text is what gets cut at 300", async () => {
+  const names = Array.from({ length: 25 }, (_, i) => `.claude/out${String(i).padStart(2, "0")}.md`);
+  const sha = await fx.commit({ ...Object.fromEntries(names.map((n) => [n, ["120000", "/opt/shared/x"] as [string, string]])), "w/cfg": ["120000", "../real"], ".eslintrc.json": ["120000", "w/cfg/.eslintrc.json"], "real/.eslintrc.json": "{}\n" });
+  const r = await verifyHead(opts({ sha, writablePaths: ["w"] }));
+  assert.equal(r.stage, "export");
+  assert.equal(r.notes?.length, 21, "20 lines and one that counts the rest");
+  assert.equal(r.notes?.[20], "and 5 more");
+  assert.match(r.notes![0]!, /^graded as absent: "\.claude\/out00\.md" -> "\/opt\/shared\/x"$/);
+  assert.ok(r.reason.startsWith(`${r.notes![0]}; ${r.notes![1]} and 23 more | `), r.reason);
+  assert.ok(r.reason.slice(0, 300).includes("and 23 more"), "the first 300 characters (what the run record keeps) hold the whole note section");
+  assert.match(r.reason.slice(0, 300), /\| the guardrail symlink|\| /);
+  assert.match(r.briefResult!.tiers[0]!.summary!, /^graded as absent: .* and 23 more \| /);
+});
+
+test("a symlink target that is not UTF-8 or is over 4096 bytes is a failed verdict at export (policy), never an infrastructure error", async () => {
+  for (const bytes of [Buffer.from([0x66, 0xff]), Buffer.alloc(4097, "a")]) {
+    const r = await verifyHead(opts({ sha: fx.commitLinks({ "zz-link": bytes }) }));
+    assert.equal(r.outcome, "failed");
+    assert.equal(r.stage, "export");
+    assert.match(r.reason, /symlink target/);
+  }
 });
 
 test("a commit missing from engine.git is an input error, not a fail", async () => {

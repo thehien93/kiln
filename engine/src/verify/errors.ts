@@ -1,3 +1,7 @@
+import { ContractError } from "../contract/errors.ts";
+import { GRADER_ERROR_CLASS, GraderError } from "../grader/errors.ts";
+import { WorkspaceError, classifyWorkspaceError } from "../workspace/index.ts";
+
 /** Every error of the verify module has a stable `code`. */
 export class VerifyError extends Error {
   readonly code: string;
@@ -43,4 +47,29 @@ export class VerifyInfraError extends VerifyError {
     this.verifyId = verifyId;
     this.cause = cause;
   }
+}
+
+/**
+ * How a caller reads each code (L11, L38), never by message text. `policy`: a verdict on the head (the run is
+ * reported as failed, or this error is thrown only for a head that cannot be graded at all). `config`: the caller
+ * passed something unusable. `infra`: the machine failed; it says nothing about the head and is never a failed grade.
+ */
+export const VERIFY_ERROR_CLASS: Readonly<Record<string, "policy" | "config" | "infra">> = Object.freeze({
+  INVALID_INPUT: "config",
+  EXPORT_REJECTED: "policy",
+  VERIFY_INFRA: "infra",
+});
+
+/**
+ * One class for any error this module can see: its own codes, the workspace codes (classifyWorkspaceError, so a
+ * slot without a database is `config` and a dead DB container is `infra`) and the grader codes. An error that no
+ * list knows is a defect of ours, not a verdict on the head, so it is `infra`.
+ */
+export function classifyVerifyError(e: unknown): "policy" | "config" | "infra" {
+  if (e instanceof VerifyError) return VERIFY_ERROR_CLASS[e.code] ?? "infra";
+  if (e instanceof WorkspaceError) return classifyWorkspaceError(e.code);
+  if (e instanceof GraderError) return GRADER_ERROR_CLASS[e.code];
+  // The kit or a caller-given glob list cannot be loaded. A head path the matcher refuses is turned into ExportRejectedError before it gets here.
+  if (e instanceof ContractError) return "config";
+  return "infra";
 }

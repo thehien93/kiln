@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createClaudeRunner, createCodexRunner } from "./runner.ts";
 import { derive, fakeExec, fixture, makeInput, readRecord, scratch } from "./test-kit.ts";
-import type { AgentRunner, RunInput, RunResult } from "./types.ts";
+import type { AgentRunner, ExecFn, RunInput, RunResult } from "./types.ts";
 
 // The fake CLI is a real child process that replays captures of the real CLIs (Claude Code 2.1.336 and
 // codex-cli 0.173.0 against a local mock API, see fixtures/capture/README.md) and misbehaves on request.
@@ -26,6 +26,9 @@ const FAST = { killGraceMs: 60 };
 // Tests that wait for a real SIGTERM -> SIGKILL escalation need the grace to outlast a loaded machine: after
 // SIGKILL the supervisor waits one more grace for the exit, and gives up (no signal, exit unconfirmed) if it is late.
 const ESCALATION = { killGraceMs: 1500 };
+// A run that must end by the CLI's own exit: the grace is never reached unless the CLI lingers, so a slow machine
+// cannot turn a normal exit into a kill (exitCode null). Only the lingering test below needs the kill to happen.
+const NATURAL_EXIT = { killGraceMs: 25_000 };
 const claude = () => createClaudeRunner({ exec: fakeExec(), ...FAST });
 const codex = (budget: "none" | "priced" = "none") =>
   createCodexRunner({
@@ -94,7 +97,7 @@ function killLeftover(record: string): void {
 }
 
 test("Claude: a valid stream finishes with the handoff, cost, tokens and session", async () => {
-  const r = await go(claude(), C("success"));
+  const r = await go(createClaudeRunner({ exec: fakeExec(), ...NATURAL_EXIT }), C("success"));
   assert.equal(r.exitReason, "finished");
   assert.equal(r.handoff?.summary, "ok");
   assert.ok(Math.abs((r.costUsd ?? 0) - 0.00105) < 1e-9);
@@ -270,6 +273,39 @@ test("a process that lingers after its final event is killed but the run still f
   assert.equal(r.exitReason, "finished");
   assert.equal(r.killed, true);
   assert.equal(r.signal, "SIGKILL");
+});
+
+// The fake CLI exits only when the test writes the latch file, and the test writes it only after the supervisor has
+// taken the final event (the tee resumes after the supervisor asked for the next chunk). So a supervisor that kills
+// at the final event always kills before the exit, and one that leaves a CLI alone while it is within the grace does not.
+test("a CLI that exits by itself within the grace after its final event is not signalled", async () => {
+  const s = scratch();
+  try {
+    const latch = join(s.dir, "latch");
+    const signals: string[] = [];
+    const base = fakeExec();
+    const exec: ExecFn = async (req) => {
+      const h = await base(req);
+      async function* tee(src: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+        let seen = "";
+        for await (const chunk of src) {
+          yield chunk;
+          seen += Buffer.from(chunk).toString("utf8");
+          if (seen.includes('"type":"result"')) writeFileSync(latch, "");
+        }
+      }
+      return { ...h, stdout: tee(h.stdout), kill: (sig) => { signals.push(sig); h.kill(sig); } };
+    };
+    const env = { FAKE_EVENTS: fixture(C("success")), FAKE_AFTER: "latch", FAKE_LATCH: latch };
+    const r = await createClaudeRunner({ exec, ...NATURAL_EXIT }).run(makeInput(s.dir, env));
+    assert.equal(r.exitReason, "finished");
+    assert.deepEqual(signals, []);
+    assert.equal(r.killed, false);
+    assert.equal(r.signal, null);
+    assert.equal(r.exitCode, 0);
+  } finally {
+    s.cleanup();
+  }
 });
 
 test("a process that exits without reading its huge prompt (EPIPE on stdin) is a result, not an uncaught error", async () => {

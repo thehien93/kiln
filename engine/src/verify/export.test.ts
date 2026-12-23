@@ -62,9 +62,14 @@ test("a tampered info/attributes is rewritten before the export", async () => {
   assert.equal(await readFile(join(fx.project.engineGit, "info", "attributes"), "utf8"), ATTRIBUTES);
 });
 
+// Two one-file commits on one branch, so the older one is not the branch head. A full kit tree (fx.commit) would
+// cost about 40 git processes per commit for nothing this test looks at; on a machine with a full process table
+// every extra spawn is another chance for one to fail or stall.
 test("exactly the commit asked for is exported, not the branch head", async () => {
-  const older = await fx.commit({ "marker.txt": "older\n" });
-  const newer = await fx.commit({ "marker.txt": "newer\n" });
+  const gitDir = fx.project.engineGit;
+  const older = await commitFiles(gitDir, { "marker.txt": "older\n" }, { branch: "pick", date: "2026-04-01T00:00:00Z" });
+  const newer = await commitFiles(gitDir, { "marker.txt": "newer\n" }, { branch: "pick", parent: older, date: "2026-04-01T00:00:01Z" });
+  assert.equal((await runGit(["rev-parse", "refs/heads/pick"], { gitDir })).stdout.toString().trim(), newer, "the branch head is the newer commit");
   assert.equal((await tarText((await exportTree(fx.project, older)).tar, "marker.txt")).trim(), "older");
   assert.equal((await tarText((await exportTree(fx.project, newer)).tar, "marker.txt")).trim(), "newer");
 });

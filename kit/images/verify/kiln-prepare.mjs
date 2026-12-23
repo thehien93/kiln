@@ -7,8 +7,9 @@
 // Exit codes: 0 done, 2 bad usage, 3 the tree made it impossible to empty or create a path (a fail of the
 // head: only the errors listed in HEAD_FAULT), 4 a host I/O error (EIO, EROFS, ENOSPC, ... anything not
 // listed: infrastructure, not a verdict), 1 anything else.
-import { chmodSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { firstNames } from "./kiln-walk.mjs";
 
 const HEAD_FAULT = new Set(["EACCES", "EPERM", "ENAMETOOLONG", "ENOTEMPTY", "ELOOP", "ENOTDIR", "EISDIR", "EEXIST", "EBUSY", "EMLINK"]);
 
@@ -36,10 +37,18 @@ function openDir(path) {
   chmodSync(path, lstatSync(path).mode | 0o700);
 }
 
+const BATCH = 1000;
+const SLASH = Buffer.from("/");
+
+// A directory is emptied BATCH names at a time (never read whole: a hostile directory may hold millions), each pass
+// removes at least one entry or throws, so it ends. Names are Buffers, so a name that is not UTF-8 is removed by its bytes.
 function removeTree(path) {
   if (kind(path) === "dir") {
     openDir(path);
-    for (const name of readdirSync(path)) removeTree(join(path, name));
+    const base = Buffer.isBuffer(path) ? path : Buffer.from(path);
+    for (let names = firstNames(path, BATCH); names.length > 0; names = firstNames(path, BATCH)) {
+      for (const name of names) removeTree(Buffer.concat([base, SLASH, name]));
+    }
     rmdirSync(path);
   } else {
     unlinkSync(path);
