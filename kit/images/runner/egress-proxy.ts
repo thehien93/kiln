@@ -19,6 +19,7 @@ export interface ProxyOptions {
   connectTimeoutMs?: number;
   idleTimeoutMs?: number;
   drainTimeoutMs?: number;
+  halfCloseTimeoutMs?: number;
   maxConnections?: number;
 }
 
@@ -91,11 +92,14 @@ export function createProxy(options: ProxyOptions): net.Server {
   const idleMs = options.idleTimeoutMs ?? 600_000;
   const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
   const drainMs = options.drainTimeoutMs ?? 30_000;
+  const halfCloseMs = options.halfCloseTimeoutMs ?? 30_000;
   // allowHalfOpen (#128): a client may send its request, end() and wait for the reply. Without the flag Node ends the accepted
   // socket's write side the moment the client's FIN arrives, and the reply has nowhere to go. It is safe with the rest of this file:
   //  - the client's FIN reaches the upstream through pipe() (up.end()); the upstream decides when the tunnel ends. A client FIN no
-  //    longer destroys the upstream: a client that really left is found by the next write to it (RST, "close" handler), an upstream
-  //    that stays silent is closed by the idle timeout below.
+  //    longer destroys the upstream at once. Instead it arms a half-close deadline (halfCloseTimeoutMs, 30 s, absolute): when the
+  //    upstream has not closed by then, both sockets are destroyed. So a client that sent FIN to a silent upstream holds a slot
+  //    for 30 s at most, not for the idle timeout. A reply that is still running when the deadline passes is cut: a client that
+  //    half-closes is expected to get its reply within that bound.
   //  - a half-closed client that never reads is closed by the idle timeout, and once the upstream is done by the drain deadline;
   //  - the upstream closing still ends the client (#123), an upstream error or a client error or reset still destroys both;
   //  - a FIN before the request head is complete is handled here ("end" below), not by Node, so it does not hold a slot.
@@ -150,7 +154,9 @@ export function createProxy(options: ProxyOptions): net.Server {
     // The idle timeout is reset by every byte a trickling client takes, so after the upstream is done the client also gets an
     // absolute deadline (#128): when it passes, both sockets are destroyed. The timer is cleared when the client closes.
     let drainTimer: NodeJS.Timeout | undefined;
+    let halfCloseTimer: NodeJS.Timeout | undefined;
     const upstreamDone = (): void => {
+      clearTimeout(halfCloseTimer);
       up.destroy();
       client.end();
       if (!drainTimer && !client.destroyed) drainTimer = setTimeout(close, drainMs).unref();
@@ -158,7 +164,8 @@ export function createProxy(options: ProxyOptions): net.Server {
     up.on("error", close);
     client.removeAllListeners("error");
     client.on("error", close);
-    client.on("close", () => { clearTimeout(drainTimer); close(); });
+    client.on("close", () => { clearTimeout(drainTimer); clearTimeout(halfCloseTimer); close(); });
+    client.once("end", () => { if (!up.destroyed) halfCloseTimer = setTimeout(close, halfCloseMs).unref(); });
     up.on("close", upstreamDone);
     client.setTimeout(idleMs, close);
     up.setTimeout(idleMs, close);

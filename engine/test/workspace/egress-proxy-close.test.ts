@@ -126,7 +126,7 @@ async function clientLeaves(how: "fin" | "rst"): Promise<void> {
     allow: new Set(["api.test:443"]),
     lookup: async () => [{ address: "93.184.216.34", family: 4 }],
     connect: () => { proxyUp = net.connect({ host: "127.0.0.1", port: upPort }); proxyUp.on("close", upClosed); return proxyUp; },
-    headerTimeoutMs: 20_000, idleTimeoutMs: how === "fin" ? 300 : 20_000,
+    headerTimeoutMs: 20_000, idleTimeoutMs: 20_000, halfCloseTimeoutMs: 300,
   });
   const port = await listen(proxy);
   try {
@@ -140,6 +140,6 @@ async function clientLeaves(how: "fin" | "rst"): Promise<void> {
   } finally { proxy.close(); upstream.close(); }
 }
 
-test("a client that half-closes (FIN) gets its upstream closed by the idle timeout when the upstream ignores the FIN", async () => { await clientLeaves("fin"); });
+test("a client that half-closes to a silent upstream gets its upstream closed by the half-close deadline", async () => { await clientLeaves("fin"); });
 
 test("a client that resets (RST) closes the proxy's upstream connection although the upstream ignores FIN", async () => { await clientLeaves("rst"); });

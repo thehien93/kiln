@@ -100,10 +100,10 @@ test("a half-closed client that never reads is closed by the idle timeout", asyn
   } finally { r.stop(); }
 });
 
-test("a client FIN reaches the upstream, and an upstream that ignores it is closed by the idle timeout", async () => {
+test("a client FIN reaches the upstream, and an upstream that ignores it is closed by the idle timeout when the half-close deadline is far", async () => {
   let sawEnd!: () => void;
   const ended = new Promise<void>((r) => { sawEnd = r; });
-  const r = await rig((s) => { s.on("data", () => {}); s.on("end", sawEnd); }, { idleTimeoutMs: 300 });
+  const r = await rig((s) => { s.on("data", () => {}); s.on("end", sawEnd); }, { idleTimeoutMs: 300, halfCloseTimeoutMs: 600_000 });
   try {
     const out = hang(session(r.port, (c) => c.end()), "the idle timeout did not close the tunnel");
     await hang(ended, "the upstream never saw the client's FIN");
@@ -234,6 +234,57 @@ test("no drain deadline is armed for a client that is already gone when the upst
       await hang(session(r.port, (c) => c.resetAndDestroy()), "no close after a reset");
       await hang(new Promise<void>((res) => { if (r.proxyUp().destroyed) res(); else r.proxyUp().once("close", () => res()); }), "upstream open");
       assert.equal(armed.length, 0, "a deadline was armed for a destroyed client");
+    } finally { r.stop(); }
+  });
+});
+
+test("a half-closing client whose upstream replies in slow pieces, within the deadline, still gets the whole reply", async () => {
+  const pieces = ["one-", "two-", "three"];
+  const r = await rig((s) => {
+    s.resume();
+    s.on("end", () => {
+      let i = 0;
+      const next = (): void => { if (i < pieces.length - 1) { s.write(pieces[i++]!); setTimeout(next, 50).unref(); } else s.end(pieces[i]!); };
+      next();
+    });
+  }, { halfCloseTimeoutMs: 10_000 });
+  try {
+    const out = await hang(session(r.port, (c) => c.end()), "no close");
+    assert.equal(out.body.toString(), "one-two-three");
+  } finally { r.stop(); }
+});
+
+test("the half-close deadline defaults to 30 s, is unref'd, and is cleared when the upstream closes", async () => {
+  await withTimerSpy(async (armed) => {
+    let up!: net.Socket;
+    let saw!: () => void;
+    const sawEnd = new Promise<void>((res) => { saw = res; });
+    const r = await rig((s) => { up = s; s.resume(); s.on("end", saw); });
+    try {
+      const out = hang(session(r.port, (c) => c.end()), "no close");
+      await hang(sawEnd, "the upstream never saw the FIN");
+      const mine = armed.filter((a) => a.delay === 30_000);
+      assert.equal(mine.length, 1);
+      assert.equal(mine[0]!.timer.hasRef(), false);
+      assert.equal(mine[0]!.cleared, false);
+      up.end();
+      await hang(out, "no close after the upstream ended");
+      await hang(new Promise<void>((res) => setImmediate(res)), "tick");
+      assert.equal(mine[0]!.cleared, true);
+    } finally { r.stop(); }
+  });
+});
+
+test("an explicit halfCloseTimeoutMs is the delay of the half-close deadline, and the upstream is not cleared early", async () => {
+  await withTimerSpy(async (armed) => {
+    let saw!: () => void;
+    const sawEnd = new Promise<void>((res) => { saw = res; });
+    const r = await rig((s) => { s.resume(); s.on("end", () => { saw(); }); }, { halfCloseTimeoutMs: 123_457, idleTimeoutMs: 700 });
+    try {
+      const out = hang(session(r.port, (c) => c.end()), "no close");
+      await hang(sawEnd, "the upstream never saw the FIN");
+      assert.equal(armed.filter((a) => a.delay === 123_457).length, 1);
+      await out; // closed by the idle timeout, which ends the test
     } finally { r.stop(); }
   });
 });
