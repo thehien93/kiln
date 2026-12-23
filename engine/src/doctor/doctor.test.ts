@@ -296,3 +296,10 @@ test("a symlink entry is refused even when the source would hand back its bytes"
   assert.ok(codes(r, "error").includes("workflows_unreadable"));
   assert.ok(codes(r, "error").includes("check_no_workflow"), "its bytes were not used");
 });
+
+test("GET /user: only 200 means a user token (204, 299 and 399 do not)", async () => {
+  for (const status of [204, 299, 399]) {
+    const r = await doctor({ routes: { ...cleanRoutes(), "/user": json(status) } });
+    assert.equal(r.findings.some((f) => f.code === "token_is_user"), false, String(status));
+  }
+});

@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { lstat, mkdir, open, readdir, readFile, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { KIT_DIR } from "../guardrails/kit.ts";
 
 export const TEMPLATES_DIR: string = join(KIT_DIR, "templates");
@@ -28,9 +28,18 @@ export type InstallOptions = {
   /** `github.com/<owner>/<name>` */
   remote?: string;
   base?: string;
+  hooks?: InstallHooks;
 };
 
-export type InstallResult = { created: string[]; kept: string[] };
+/**
+ * `changed`: files for which the real path of the parent was not inside the target's real path when checked, before
+ * or after the write (a directory was swapped for a symlink while install ran). Nothing is deleted: a file in
+ * `changed` may exist outside the target and the person must look at it. The CLI exits 1 when it is not empty.
+ */
+export type InstallResult = { created: string[]; kept: string[]; changed: string[] };
+
+/** Test seams: run at the two points of the race window. Production code passes none. */
+export type InstallHooks = { afterEnsureDir?: (rel: string) => Promise<void>; beforeOpen?: (rel: string) => Promise<void> };
 
 type Source = { rel: string; mode: number };
 
@@ -74,33 +83,56 @@ function fill(text: string, o: InstallOptions): string {
   return text.replace(ID_LINE, o.id === undefined ? ID_LINE : `id: ${o.id}`).replace(REPO_LINE, repo);
 }
 
+/** True when the real path of the file's parent is the expected directory inside the target's real path. */
+async function parentInside(realTarget: string, rel: string): Promise<boolean> {
+  const expected = join(realTarget, dirname(rel));
+  try {
+    return (await realpath(join(realTarget, dirname(rel)))) === expected;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Copies `kit/templates` into the product repo. Nothing that exists is overwritten (`wx`: an existing file, or a
- * symlink in its place, is reported as kept and left as it is), no symlink of the target is followed, and the
- * executable bit of the templates (scripts/verify) is kept. `.kiln/project.yaml` gets the id, the repo path and,
- * when given, the remote and base branch.
+ * Copies `kit/templates` into the product repo. Nothing that exists is overwritten (`O_EXCL`: an existing file, or a
+ * symlink in its place, is reported as kept and left as it is) and the executable bit of the templates
+ * (scripts/verify) is kept. `.kiln/project.yaml` gets the id, the repo path and, when given, the remote and base branch.
+ *
+ * Symlinks: one that exists in the target is refused or kept, never followed. A directory swapped for a symlink
+ * WHILE install runs is detected, not prevented: the real path of the parent is checked just before the open
+ * (a swap before that point stops the write) and again after the write (a swap in between cannot be stopped, the
+ * file lands outside, and it is reported in `changed`). Nothing is deleted. `target` itself must be a real directory, not a symlink; its real path is read once
+ * (parents of it may be symlinks, as /tmp is on macOS).
  */
 export async function installKit(o: InstallOptions): Promise<InstallResult> {
   if (!isAbsolute(o.target)) throw new InstallError("target must be an absolute path");
   const st = await lstat(o.target);
   if (!st.isDirectory()) throw new InstallError("target is not a directory");
+  const realTarget = await realpath(o.target);
   const templates = o.templates ?? TEMPLATES_DIR;
   const files: Source[] = [];
   await walk(templates, "", files);
-  const result: InstallResult = { created: [], kept: [] };
+  const result: InstallResult = { created: [], kept: [], changed: [] };
   for (const f of files.sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
     const raw = await readFile(join(templates, f.rel));
     const body = f.rel === PROJECT_FILE ? Buffer.from(fill(raw.toString("utf8"), o)) : raw;
     const slash = f.rel.lastIndexOf("/");
-    if (slash > 0) await ensureDir(o.target, f.rel.slice(0, slash));
+    if (slash > 0) await ensureDir(realTarget, f.rel.slice(0, slash));
+    await o.hooks?.afterEnsureDir?.(f.rel);
+    if (!(await parentInside(realTarget, f.rel))) {
+      result.changed.push(f.rel);
+      continue;
+    }
+    await o.hooks?.beforeOpen?.(f.rel);
     try {
-      const h = await open(join(o.target, f.rel), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, f.mode);
+      // O_NOFOLLOW is defence in depth: O_CREAT|O_EXCL already refuses a symlink in the last component.
+      const h = await open(join(realTarget, f.rel), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, f.mode);
       try {
         await h.writeFile(body);
       } finally {
         await h.close();
       }
-      result.created.push(f.rel);
+      (await parentInside(realTarget, f.rel) ? result.created : result.changed).push(f.rel);
     } catch (e) {
       if ((e as { code?: string }).code !== "EEXIST") throw e;
       result.kept.push(f.rel);

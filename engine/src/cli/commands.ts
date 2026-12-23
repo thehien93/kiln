@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { CodexPricing } from "../adapters/agent/index.ts";
 import { DOCTOR_USAGE, doctorCommand, installCommand } from "../doctor/index.ts";
+import type { InstallHooks } from "../doctor/install.ts";
 import { run as entryRun } from "../entry.ts";
 import type { Io } from "../entry.ts";
 import { runTask } from "../run/loop.ts";
@@ -25,6 +26,8 @@ export type CliContext = {
   open?: (o: RuntimeOptions) => Promise<Runtime>;
   /** Test seam: the fetch that install and doctor use for GitHub. Default: the global fetch. */
   fetch?: typeof fetch;
+  /** Test seam: the race window of `kiln install`. */
+  installHooks?: InstallHooks;
 };
 
 export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked or paused

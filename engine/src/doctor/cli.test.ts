@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -79,4 +79,54 @@ test("doctor with no project.yaml, an unknown option, or two directories fails w
   assert.match(none.err, /^kiln doctor:/);
   assert.equal((await run(["doctor", "--nope"], {}, {}, dir)).code, 2);
   assert.equal((await run(["doctor", "a", "b"], {}, {}, dir)).code, 2);
+});
+
+test("install exits 1 and names the file when a directory changed during the run", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-cli-"));
+  const outside = await mkdtemp(join(tmpdir(), "kiln-cli-out-"));
+  let done = false;
+  let out = "";
+  let err = "";
+  const code = await runCli(["install", dir], { stdout: (s) => (out += s), stderr: (s) => (err += s) }, {
+    env: {}, cwd: dir, clock: () => new Date(), fetch: fakeFetch({}),
+    installHooks: { beforeOpen: async (rel) => {
+      if (rel !== "scripts/verify" || done) return;
+      done = true;
+      await rename(join(dir, "scripts"), join(dir, "scripts.real"));
+      await symlink(outside, join(dir, "scripts"));
+    } },
+  });
+  assert.equal(code, 1);
+  assert.match(err, /error install_target_changed: a directory of scripts\/verify changed/);
+  assert.match(out, /created/);
+});
+
+test("install refuses a symlinked directory that was already there", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-cli-"));
+  await symlink(await mkdtemp(join(tmpdir(), "kiln-cli-out-")), join(dir, "scripts"));
+  const r = await run(["install", dir], {}, {}, dir);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /^kiln install:/);
+});
+
+test("install exits 1 for a changed directory even when the doctor part is clean", async () => {
+  const dir = await installed();
+  const file = join(dir, ".kiln/project.yaml");
+  await writeFile(file, (await readFile(file, "utf8")).replace("REPLACE-WITH-CODEX-MODEL-ID", "codex-a").replace("REPLACE-WITH-CLAUDE-MODEL-ID", "claude-b"));
+  await writeFile(join(dir, ".github/workflows/ci.yml"), wf("  push:\n  pull_request:"));
+  const outside = await mkdtemp(join(tmpdir(), "kiln-cli-out-"));
+  let done = false;
+  let err = "";
+  const code = await runCli(["install", dir, "--token-env", "T"], { stdout: () => {}, stderr: (s) => (err += s) }, {
+    env: { T: TOKEN }, cwd: dir, clock: () => new Date(), fetch: fakeFetch(cleanRoutes({ "ci.yml": wf("  push:\n  pull_request:") })),
+    installHooks: { beforeOpen: async (rel) => {
+      if (rel !== "scripts/verify" || done) return;
+      done = true;
+      await rename(join(dir, "scripts"), join(dir, "scripts.real"));
+      await symlink(outside, join(dir, "scripts"));
+    } },
+  });
+  assert.match(err, /install_target_changed/);
+  assert.doesNotMatch(err, /error (?!install_target_changed)/, "the doctor part had no error of its own");
+  assert.equal(code, 1);
 });

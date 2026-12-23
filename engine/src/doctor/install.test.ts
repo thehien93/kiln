@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -78,4 +78,74 @@ test("install refuses a template tree with a symlink, and one whose project.yaml
 
 test("the real templates are what TEMPLATES_DIR points to", async () => {
   assert.ok((await stat(join(TEMPLATES_DIR, ".kiln/project.yaml"))).isFile());
+});
+
+// A swap of a parent directory for a symlink while install runs (reviewer's race), made deterministic with hooks (L57).
+async function swapTo(dir: string, outside: string, name: string): Promise<void> {
+  await rename(join(dir, name), join(dir, `${name}.real`));
+  await symlink(outside, join(dir, name));
+}
+
+test("a swap after the check and before the open is reported in changed, nothing is deleted", async () => {
+  const dir = await tmp();
+  const outside = await tmp();
+  let done = false;
+  const r = await installKit({ target: dir, hooks: { beforeOpen: async (rel) => {
+    if (rel === "scripts/verify" && !done) { done = true; await swapTo(dir, outside, "scripts"); }
+  } } });
+  assert.deepEqual(r.changed, ["scripts/verify"]);
+  assert.ok(!r.created.includes("scripts/verify"));
+  assert.ok((await stat(join(outside, "verify"))).isFile(), "not prevented, not deleted");
+});
+
+test("a swap before the check stops the write: nothing lands outside", async () => {
+  const dir = await tmp();
+  const outside = await tmp();
+  let done = false;
+  const r = await installKit({ target: dir, hooks: { afterEnsureDir: async (rel) => {
+    if (rel === "scripts/verify" && !done) { done = true; await swapTo(dir, outside, "scripts"); }
+  } } });
+  assert.deepEqual(r.changed, ["scripts/verify"]);
+  await assert.rejects(stat(join(outside, "verify")));
+});
+
+test("a clean install has no changed files, a symlinked parent of the target is fine, a symlinked target is refused", async () => {
+  const real = await tmp();
+  const linkParent = await tmp();
+  await symlink(real, join(linkParent, "p"));
+  await mkdir(join(real, "t"));
+  const r = await installKit({ target: join(linkParent, "p", "t") });
+  assert.deepEqual(r.changed, []);
+  assert.ok(r.created.includes("scripts/verify"));
+  await symlink(real, join(linkParent, "q"));
+  await assert.rejects(installKit({ target: join(linkParent, "q") }), InstallError);
+});
+
+test("a parent directory removed after ensureDir is reported in changed, not thrown", async () => {
+  const dir = await tmp();
+  let done = false;
+  const r = await installKit({ target: dir, hooks: { afterEnsureDir: async (rel) => {
+    if (rel === "scripts/verify" && !done) { done = true; await rename(join(dir, "scripts"), join(dir, "scripts.gone")); }
+  } } });
+  assert.deepEqual(r.changed, ["scripts/verify"]);
+});
+
+test("files go to the real path of the target even when a symlink above the target is repointed", async () => {
+  const real = await tmp();
+  const elsewhere = await tmp();
+  const linkParent = await tmp();
+  await symlink(real, join(linkParent, "p"));
+  await mkdir(join(real, "t"));
+  await mkdir(join(elsewhere, "t"));
+  let done = false;
+  const r = await installKit({ target: join(linkParent, "p", "t"), hooks: { beforeOpen: async () => {
+    if (done) return;
+    done = true;
+    await rename(join(linkParent, "p"), join(linkParent, "p.old"));
+    await symlink(elsewhere, join(linkParent, "p"));
+  } } });
+  assert.deepEqual(r.changed, []);
+  assert.ok(r.created.includes("AGENTS.md"));
+  assert.ok((await stat(join(real, "t", "AGENTS.md"))).isFile());
+  await assert.rejects(stat(join(elsewhere, "t", "AGENTS.md")));
 });

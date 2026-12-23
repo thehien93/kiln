@@ -6,6 +6,7 @@ import { loadGuardrailPaths } from "../guardrails/kit.ts";
 import { runDoctor } from "./doctor.ts";
 import { createGithubClient } from "./github.ts";
 import { installKit } from "./install.ts";
+import type { InstallHooks } from "./install.ts";
 import { NOT_PROVED } from "./not-proved.ts";
 import { localWorkflowSource } from "./sources.ts";
 import type { Report } from "./types.ts";
@@ -14,6 +15,8 @@ export type DoctorContext = {
   env: Readonly<Record<string, string | undefined>>;
   cwd: string;
   fetch?: typeof fetch;
+  /** Test seam for the race window of install. */
+  installHooks?: InstallHooks;
 };
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
@@ -75,11 +78,14 @@ export async function installCommand(args: string[], io: Io, ctx: DoctorContext)
   const dir = resolve(ctx.cwd, positionals[0] ?? ".");
   const r = await installKit({
     target: dir,
+    ...(ctx.installHooks === undefined ? {} : { hooks: ctx.installHooks }),
     ...(values.id === undefined ? {} : { id: values.id }),
     ...(values.remote === undefined ? {} : { remote: values.remote }),
     ...(values.base === undefined ? {} : { base: values.base }),
   });
   io.stdout(`kiln install: ${r.created.length} created, ${r.kept.length} kept (not overwritten)\n`);
   for (const k of r.kept) io.stdout(`kept ${k.replace(/[\u0000-\u001f\u007f]/g, "?")}\n`);
-  return await check(dir, values["token-env"], false, io, ctx);
+  for (const c of r.changed) io.stderr(`error install_target_changed: a directory of ${c.replace(/[\u0000-\u001f\u007f]/g, "?")} changed while install ran; the file may be outside the project\n`);
+  const code = await check(dir, values["token-env"], false, io, ctx);
+  return r.changed.length > 0 ? 1 : code;
 }

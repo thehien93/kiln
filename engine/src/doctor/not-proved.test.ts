@@ -11,7 +11,7 @@ const textOf = (id: NotProvedId): string => NOT_PROVED.find((n) => n.id === id)?
 const withWf = (files: Record<string, string>) => cleanRoutes(files);
 
 test("the list names exactly these statements and no others", () => {
-  assert.deepEqual(NOT_PROVED.map((n) => n.id), ["environment_reviewers", "yaml_anchors", "reusable_not_followed", "workflow_subdirectories", "list_limit", "user_token_prefix"]);
+  assert.deepEqual(NOT_PROVED.map((n) => n.id), ["environment_reviewers", "yaml_anchors", "reusable_not_followed", "workflow_subdirectories", "list_limit", "install_swap", "user_token_prefix"]);
 });
 
 test("not proved: environment reviewers", async () => {
@@ -54,6 +54,26 @@ test("not proved: a list over 1000 entries is refused, 1000 is read", async () =
   const at = `/repos/${REPO}/commits/0123456789abcdef0123456789abcdef01234567/check-runs?per_page=100`;
   assert.deepEqual(codes(await doctor({ routes: { ...cleanRoutes(), [at]: runs(1000) } }), "error"), []);
   assert.deepEqual(codes(await doctor({ routes: { ...cleanRoutes(), [at]: runs(1001) } }), "error"), ["checks_malformed"]);
+});
+
+test("not proved: a directory swapped while install runs is detected, not prevented", async () => {
+  assert.equal(textOf("install_swap"), "A directory of the target swapped for a symlink while install runs is detected after the write and reported as install_target_changed, not prevented.");
+  const { mkdtemp, mkdir, rename, symlink, stat } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { installKit } = await import("./install.ts");
+  const dir = await mkdtemp(join(tmpdir(), "kiln-sw-"));
+  const outside = await mkdtemp(join(tmpdir(), "kiln-out-"));
+  let swapped = false;
+  const r = await installKit({ target: dir, hooks: { beforeOpen: async (rel) => {
+    if (rel !== "scripts/verify" || swapped) return;
+    swapped = true;
+    await rename(join(dir, "scripts"), join(dir, "scripts.real"));
+    await symlink(outside, join(dir, "scripts"));
+  } } });
+  assert.deepEqual(r.changed, ["scripts/verify"]);
+  assert.ok((await stat(join(outside, "verify"))).isFile(), "the write was not prevented: it landed outside");
+  void mkdir;
 });
 
 test("not proved: a non-ghs_ token is refused by prefix alone, even when GitHub accepts it", async () => {

@@ -8,6 +8,7 @@ export const NOT_PROVED = [
   { id: "reusable_not_followed", text: "A reusable workflow called with `uses:` is not followed: its triggers and its secrets are not checked." },
   { id: "workflow_subdirectories", text: "Only files directly in .github/workflows are read; files in subdirectories are ignored, as GitHub ignores them." },
   { id: "list_limit", text: "An answer that lists more than 1000 entries is refused, not paged." },
+  { id: "install_swap", text: "A directory of the target swapped for a symlink while install runs is detected after the write and reported as install_target_changed, not prevented." },
   { id: "user_token_prefix", text: "A token that does not start with ghs_ is refused by its prefix alone, even when GitHub would accept it." },
 ] as const;
 
