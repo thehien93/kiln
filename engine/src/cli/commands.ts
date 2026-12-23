@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { CodexPricing } from "../adapters/agent/index.ts";
+import { DOCTOR_USAGE, doctorCommand, installCommand } from "../doctor/index.ts";
 import { run as entryRun } from "../entry.ts";
 import type { Io } from "../entry.ts";
 import { runTask } from "../run/loop.ts";
@@ -22,6 +23,8 @@ export type CliContext = {
   clock: () => Date;
   /** Test seam: builds the runtime from the options. Default: openRuntime. */
   open?: (o: RuntimeOptions) => Promise<Runtime>;
+  /** Test seam: the fetch that install and doctor use for GitHub. Default: the global fetch. */
+  fetch?: typeof fetch;
 };
 
 export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked or paused
@@ -33,7 +36,7 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
       --home <dir>           KILN_HOME (default: $KILN_HOME or ~/.kiln)
   pause [--project <id>]    Stop the next agent spawn (a flag file)
   resume [--project <id>]   Remove the flags that "kiln pause" wrote, and only those
-`;
+${DOCTOR_USAGE}`;
 
 function homeOf(flag: string | undefined, ctx: CliContext): string {
   return flag ?? ctx.env["KILN_HOME"] ?? join(homedir(), ".kiln");
@@ -92,6 +95,8 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
   const [cmd, ...rest] = args;
   try {
     if (cmd === "run") return await runCommand(rest, io, ctx);
+    if (cmd === "install") return await installCommand(rest, io, ctx);
+    if (cmd === "doctor") return await doctorCommand(rest, io, ctx);
     if (cmd === "pause" || cmd === "resume") return switchCommand(cmd, rest, io, ctx);
   } catch (e) {
     io.stderr(`kiln ${cmd}: ${e instanceof Error ? e.message : String(e)}\n`);
