@@ -22,6 +22,9 @@ export type { AgentIdentity } from "./models.ts";
 export { makeEvalDiff } from "./diff.ts";
 export { FILE_LIST_PATH, briefRefused, makeFileList } from "./filelist.ts";
 export { loadEvaluatorKit } from "./config.ts";
+export { evaluateHead } from "./head.ts";
+export type { EvaluateHeadBrief, EvaluateHeadInput, EvaluateHeadResult } from "./head.ts";
+export type { AppFailure, AppHandle, AppPlan, AppResult, AppStage, AppStartOptions } from "./app.ts";
 
 export type EvaluatorRunInput = {
   project: ProjectGit;
