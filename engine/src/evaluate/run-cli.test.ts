@@ -169,5 +169,6 @@ test("a failed paid run carries the cost its result event reported; a stall or a
   };
   assert.equal(await costOf({ lines: [resultLine(undefined, { subtype: "error_max_structured_output_retries", is_error: true, total_cost_usd: 0.37 })] }), 0.37, "no structured output");
   assert.equal(await costOf({ lines: [resultLine(undefined, { is_error: true, api_error_status: 429, result: "slow down", total_cost_usd: 0.12 })] }), 0.12, "an error result");
+  assert.equal(await costOf({ lines: [resultLine(undefined, { total_cost_usd: 0.21 })] }), 0.21, "a successful run that gave no structured output");
   assert.equal(await costOf({ lines: [], hang: true }, { stallMs: 20, timeoutMs: 5000 }), undefined, "a stall reports no cost");
 });
