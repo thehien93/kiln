@@ -68,9 +68,9 @@ const best = (fn: () => void, runs = 3): number => Math.min(...Array.from({ leng
 
 const SMALL = 64 * 1024;
 const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, quadratic work 256x
-// Linear work may show up to 4x noise on top of the 16x (cache, GC, JIT); quadratic work is at 256x. A rule that is
-// worse than linear on this input is caught by the growth, whatever the machine's speed.
-const MAX_GROWTH = GROWTH * 4;
+// Linear work grows 16x; n^1.5 work grows 64x and quadratic work 256x. The bound is 2x the linear growth (32x), so
+// even n^1.5 is caught, whatever the machine's speed. It is a security bound: do not raise it to quiet a flake.
+const MAX_GROWTH = GROWTH * 2;
 // A fixed cost that does not grow with the input (regex setup, JIT) must not make a small input look "too fast".
 const NOISE_FLOOR_MS = 1;
 
@@ -79,8 +79,8 @@ function growthRatios(scan: (text: string) => void, inputs: (bytes: number) => [
   const bad: string[] = [];
   for (const [name, large] of inputs(MIB)) {
     const small1 = small.get(name)!;
-    const cpuSmall = Math.max(best(() => scan(small1)), NOISE_FLOOR_MS);
-    const cpuLarge = best(() => scan(large), 1);
+    const cpuSmall = Math.max(best(() => scan(small1), 5), NOISE_FLOOR_MS);
+    const cpuLarge = best(() => scan(large), 3);
     if (cpuLarge > cpuSmall * MAX_GROWTH) bad.push(`${name}: ${cpuSmall.toFixed(1)} ms at ${SMALL} bytes, ${cpuLarge.toFixed(1)} ms at ${MIB} bytes`);
   }
   return bad;

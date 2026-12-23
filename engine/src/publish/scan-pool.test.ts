@@ -16,6 +16,21 @@ async function rejection(p: Promise<unknown>): Promise<PublishError> {
   assert.fail("expected a rejection");
 }
 
+/**
+ * A rejection that must arrive within `ms` of real time. AbortSignal.timeout is not one of the timers that
+ * mock.timers fakes, so it still fires in the push-timeout test. Without it, a broken session would leave the test
+ * waiting forever with a live worker, and the whole test process would hang instead of failing.
+ */
+function promptly<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  const guard = AbortSignal.timeout(ms);
+  return new Promise<T>((resolve, reject) => {
+    guard.addEventListener("abort", () => reject(new Error(`${what}: no answer within ${ms} ms of real time`)), { once: true });
+    p.then(resolve, reject);
+  });
+}
+
+const FAIL_FAST_MS = 8_000;
+
 describe("ScanSession", () => {
   test("a signal that is already aborted refuses to open", async () => {
     const ctl = new AbortController();
@@ -30,7 +45,7 @@ describe("ScanSession", () => {
     try {
       const pending = rejection(session.scan("x", "p"));
       ctl.abort();
-      const e = await pending;
+      const e = await promptly(pending, FAIL_FAST_MS, "abort");
       assert.equal(e.code, "ABORTED", "ended by the abort: the per-file timeout (600 s) and the per-push one would give UNSCANNABLE");
     } finally {
       await session.close();
@@ -47,7 +62,7 @@ describe("ScanSession", () => {
       session = await ScanSession.open(scanner("hangScan"), limits({ fileTimeoutMs: 600_000, totalTimeoutMs: 300 }));
       const pending = rejection(session.scan("x", "p"));
       mock.timers.tick(300);
-      const e = await pending;
+      const e = await promptly(pending, FAIL_FAST_MS, "push timeout");
       assert.equal(e.code, "UNSCANNABLE");
       assert.match(e.message, /for this push/);
     } finally {
