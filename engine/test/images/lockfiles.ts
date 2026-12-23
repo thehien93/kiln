@@ -83,11 +83,26 @@ export function dockerfiles(root: string): string[] {
   return out.sort();
 }
 
+/** A COPY source that a `.dockerignore` of the image (an allow-list: `*` then `!path`) leaves out of the build context: the build fails with "not found". */
+export function ignoredCopies(dockerfile: string, dockerignore: string | undefined): string[] {
+  if (dockerignore === undefined) return [];
+  const allowed = new Set(dockerignore.split("\n").filter((l) => l.startsWith("!")).map((l) => l.slice(1).trim()));
+  const out: string[] = [];
+  for (const l of instructions(dockerfile)) {
+    const m = /^COPY\s+(.*)$/is.exec(l);
+    if (m === null || /^--/.test(m[1] as string)) continue;
+    const words = (m[1] as string).split(/\s+/);
+    for (const src of words.slice(0, -1)) if (!allowed.has(src)) out.push(`COPY source ${src} is not allowed by .dockerignore`);
+  }
+  return out;
+}
+
 /** All problems of one Dockerfile: its commands, and, when it runs `npm ci`, the lockfile it copies. */
 export function imageProblems(dockerfilePath: string): string[] {
   const text = readFileSync(dockerfilePath, "utf8");
   const dir = join(dockerfilePath, "..");
-  const problems = commandProblems(text);
+  const ignore = join(dir, ".dockerignore");
+  const problems = [...commandProblems(text), ...ignoredCopies(text, existsSync(ignore) ? readFileSync(ignore, "utf8") : undefined)];
   const uses = instructions(text).some((l) => /^RUN\s.*\bnpm ci\b/is.test(l));
   if (!uses) return problems;
   const copy = instructions(text).find((l) => /^COPY\s+npm\/package\.json\s+npm\/package-lock\.json\s+(\S+)\/$/.test(l));

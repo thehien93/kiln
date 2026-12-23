@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hashDir } from "../../src/workspace/image.ts";
-import { commandProblems, dockerfiles, imageProblems, lockProblems } from "./lockfiles.ts";
+import { commandProblems, ignoredCopies, dockerfiles, imageProblems, lockProblems } from "./lockfiles.ts";
 
 const IMAGES = new URL("../../../kit/images/", import.meta.url).pathname;
 const read = (p: string): string => readFileSync(join(IMAGES, p), "utf8");
@@ -120,6 +120,14 @@ test("what stays unpinned (apt packages) is listed next to each Dockerfile that 
     for (const pkg of apt.map((p) => p.split("=")[0] as string)) assert.ok(note.includes(`\`${pkg}\``), `${image}: ${pkg} is listed`);
     assert.match(note, /not pinned/);
   }
+});
+
+test("a COPY source that the image's .dockerignore leaves out of the build context fails (the runner build failed with `/npm/package.json: not found`)", () => {
+  const df = "FROM node:24\nCOPY npm/package.json npm/package-lock.json /opt/kiln-npm/\nCOPY egress-proxy.ts /opt/kiln/egress-proxy.ts\n";
+  assert.deepEqual(ignoredCopies(df, "*\n!npm/package.json\n!npm/package-lock.json\n!egress-proxy.ts\n"), []);
+  assert.deepEqual(ignoredCopies(df, "*\n!npm/package-lock.json\n!egress-proxy.ts\n"), ["COPY source npm/package.json is not allowed by .dockerignore"]);
+  assert.deepEqual(ignoredCopies(df, "*\n!npm/package.json\n!npm/package-lock.json\n"), ["COPY source egress-proxy.ts is not allowed by .dockerignore"]);
+  assert.deepEqual(ignoredCopies(df, undefined), [], "no .dockerignore: everything is in the context");
 });
 
 test("commandProblems: comments and the `ln -s` of a tool into the lockfile install do not count", () => {
