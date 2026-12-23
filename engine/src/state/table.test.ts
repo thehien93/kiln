@@ -158,20 +158,45 @@ test("a state can only be left through the table: terminal states have no way ou
   }
 });
 
-test("every transition into BLOCKED carries a failure class of spec 4.4; one that does not end in BLOCKED carries none", () => {
+test("every transition into BLOCKED carries a reason and a failure class of spec 4.4; any other carries neither", () => {
   const classes = ["infra", "env", "verify", "evaluate", "spec", "conflict", "policy", "security"];
   let blocked = 0;
   for (const c of CASES) {
     const out = decide(c.from, { name: c.event }, ctxWith(c.ctx));
     assert.ok(out.kind === "transition");
-    if (out.to === "BLOCKED" && c.from.state !== "BLOCKED") {
+    if (out.to === "BLOCKED") {
       blocked++;
       assert.ok(out.failureClass && classes.includes(out.failureClass), `${c.row}: ${String(out.failureClass)}`);
       assert.equal(typeof out.reason, "string", c.row);
-    } else if (out.to !== "BLOCKED") assert.equal(out.failureClass, undefined, c.row);
+    } else assert.deepEqual([out.failureClass, out.reason], [undefined, undefined], c.row);
   }
-  assert.ok(blocked >= 14);
+  assert.ok(blocked >= 16);
   const blockedRows = TABLE.filter((r) => r.to === "BLOCKED" && !r.ceilingOnly);
-  assert.ok(blockedRows.length >= 7);
-  for (const r of blockedRows) assert.ok(r.failureClass, `row ${r.id} has no failure class`);
+  assert.ok(blockedRows.length >= 8);
+  for (const r of blockedRows) assert.ok(r.failureClass && r.reason, `row ${r.id} has no failure class or reason`);
+});
+
+test("spec gap, pinned: a task blocked in PR_OPEN or AWAIT_HUMAN resumes to PR_OPEN (the spec names a blocked stage only for the merge queue; these two have none)", () => {
+  for (const from of ["PR_OPEN", "AWAIT_HUMAN", "MERGE_QUEUED"] as const) {
+    const out = decide(task("BLOCKED"), { name: "resume" }, ctxWith({ blockedFrom: from }));
+    assert.ok(out.kind === "transition" && out.to === "PR_OPEN" && out.rowId === "resume-post-pr", from);
+  }
+});
+
+test("detail: sanitized, then redacted, then cut to 500 bytes at a character boundary", () => {
+  const ev = (detail: string) => {
+    const o = decide(task("RUNNING", { stage: "plan" }), { name: "blocked", detail }, ctxWith());
+    assert.ok(o.kind === "transition");
+    return o.detail;
+  };
+  assert.equal(ev("a\u001b[31mred\u001b[0m\u0007b\u202ec\u200bd"), "aredbcd");
+  assert.equal(ev("token hunter2 end"), "token [redacted] end");
+  assert.equal(ev("x".repeat(500)), "x".repeat(500));
+  assert.equal(ev("x".repeat(501)), "x".repeat(500));
+  // 166 three-byte characters are 498 bytes; one more would be 501, so it is cut whole
+  assert.equal(ev("\u20ac".repeat(167)), "\u20ac".repeat(166));
+  assert.equal(Buffer.byteLength(ev("\u{1F600}".repeat(200)) ?? ""), 500);
+  // the secret is removed before the cut, so a cut cannot leave half of it
+  assert.equal(ev("x".repeat(496) + "hunter2"), "x".repeat(496) + "[red");
+  assert.equal(ev(" \u0000\u007f "), "  ");
 });

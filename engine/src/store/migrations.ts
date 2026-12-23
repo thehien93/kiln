@@ -106,6 +106,14 @@ ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK (version >
 ALTER TABLE tasks ADD COLUMN ticket_hash TEXT;
 ALTER TABLE tasks ADD COLUMN pr_number INTEGER CHECK (pr_number IS NULL OR pr_number >= 1);
 UPDATE tasks SET stage = 'implement' WHERE status = 'RUNNING';
+-- SQLite cannot add a CHECK to an existing column; these triggers refuse a status that is not a state of spec 4.2.
+-- They look only at new writes, so a week 1 database keeps working (its rows are RUNNING, BLOCKED or AWAIT_HUMAN).
+CREATE TRIGGER tasks_status_insert BEFORE INSERT ON tasks
+  WHEN NEW.status NOT IN ('INTAKE', 'NEEDS_CLARIFICATION', 'QUEUED', 'PREPARING', 'RUNNING', 'VERIFYING', 'EVALUATING', 'PR_OPEN', 'AWAIT_HUMAN', 'MERGE_QUEUED', 'MERGED', 'LEARNING', 'DONE', 'BLOCKED', 'CANCELLED', 'REVERTED')
+  BEGIN SELECT RAISE(ABORT, 'unknown task state'); END;
+CREATE TRIGGER tasks_status_update BEFORE UPDATE OF status ON tasks
+  WHEN NEW.status NOT IN ('INTAKE', 'NEEDS_CLARIFICATION', 'QUEUED', 'PREPARING', 'RUNNING', 'VERIFYING', 'EVALUATING', 'PR_OPEN', 'AWAIT_HUMAN', 'MERGE_QUEUED', 'MERGED', 'LEARNING', 'DONE', 'BLOCKED', 'CANCELLED', 'REVERTED')
+  BEGIN SELECT RAISE(ABORT, 'unknown task state'); END;
 `,
   },
 ];

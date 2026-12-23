@@ -69,14 +69,29 @@ test("when several ceilings are hit the reason is the first of attempts, runs, i
   assert.equal(reason({ ...t, attempts: 2, runs: 1, infra: 3, mergeLaps: 4 }, { budgetExhausted: true }), "budget");
 });
 
-test("precedence: setup failures are classified first, ceilings do not pre-empt them (spec 'trừ lúc đang phân loại setup fail')", () => {
-  const all: Partial<DecideContext> = { budgetExhausted: true };
-  const agent = run(task("PREPARING", { attempts: 9, infra: 9, runs: 10, maxRuns: 10 }), "setup-fail-agent", all);
-  assert.ok(agent.kind === "transition" && agent.to === "RUNNING" && agent.attempts === 10);
-  const infra = run(task("EVALUATING", { infra: 9 }), "setup-fail-infra", all);
-  assert.ok(infra.kind === "transition" && infra.to === "EVALUATING" && infra.infra === 10);
-  const env = run(implementing({ attempts: 9 }), "setup-fail-env", all);
-  assert.ok(env.kind === "transition" && env.to === "RUNNING" && env.actions.includes("run-oops"));
+test("setup failures arrive after the classification, so every ceiling applies to them, each at its limit", () => {
+  const blockedBy = (t: TaskView, ev: string, c: Partial<DecideContext> = {}) => {
+    const o = run(t, ev, c);
+    return o.kind === "transition" ? [o.to, o.reason, o.failureClass] : [o.code];
+  };
+  // setup-fail-agent: attempts + 1, spawns a run
+  assert.deepEqual(blockedBy(task("PREPARING", { attempts: 8 }), "setup-fail-agent"), ["BLOCKED", "max-attempts", "verify"]);
+  assert.deepEqual(blockedBy(task("PREPARING", { attempts: 7 }), "setup-fail-agent"), ["RUNNING", undefined, undefined]);
+  assert.deepEqual(blockedBy(task("EVALUATING", { runs: 10, maxRuns: 10 }), "setup-fail-agent"), ["BLOCKED", "max-runs", "policy"]);
+  assert.deepEqual(blockedBy(task("EVALUATING", { runs: 9, maxRuns: 10 }), "setup-fail-agent"), ["RUNNING", undefined, undefined]);
+  assert.deepEqual(blockedBy(implementing(), "setup-fail-agent", { budgetExhausted: true }), ["BLOCKED", "budget", "policy"]);
+  // setup-fail-infra: infra + 1, no spawn
+  assert.deepEqual(blockedBy(task("PREPARING", { infra: 8 }), "setup-fail-infra"), ["BLOCKED", "max-infra", "infra"]);
+  assert.deepEqual(blockedBy(task("PREPARING", { infra: 7 }), "setup-fail-infra"), ["PREPARING", undefined, undefined]);
+  assert.deepEqual(blockedBy(task("EVALUATING", { runs: 10, maxRuns: 10 }), "setup-fail-infra"), ["EVALUATING", undefined, undefined]);
+  assert.deepEqual(blockedBy(implementing(), "setup-fail-infra", { budgetExhausted: true }), ["BLOCKED", "budget", "policy"]);
+  // setup-fail-env: the oops run is a spawn, so max_runs applies to it
+  assert.deepEqual(blockedBy(task("PREPARING", { runs: 10, maxRuns: 10 }), "setup-fail-env"), ["BLOCKED", "max-runs", "policy"]);
+  assert.deepEqual(blockedBy(task("PREPARING", { runs: 9, maxRuns: 10 }), "setup-fail-env"), ["PREPARING", undefined, undefined]);
+  assert.deepEqual(blockedBy(task("EVALUATING", { attempts: 9 }), "setup-fail-env"), ["BLOCKED", "max-attempts", "verify"]);
+  assert.deepEqual(blockedBy(task("PREPARING"), "setup-fail-env", { budgetExhausted: true }), ["BLOCKED", "budget", "policy"]);
+  // the second env failure keeps its own reason, also under a ceiling
+  assert.deepEqual(blockedBy(task("PREPARING", { runs: 10, maxRuns: 10 }), "setup-fail-env", { oopsUsed: true, budgetExhausted: true }), ["BLOCKED", "setup-env", "env"]);
 });
 
 test("precedence: a row that already ends in BLOCKED, CANCELLED or MERGED keeps its own result under any ceiling", () => {
@@ -130,6 +145,10 @@ test("a ceiling carries the failure class of its cause: reject -> evaluate, reba
   assert.equal(cls(task("VERIFYING", { attempts: 8 }), "verify-fail"), "verify");
   assert.equal(cls(task("RUNNING", { stage: "rebase", attempts: 8 }), "rebase-redo"), "conflict");
   assert.equal(cls(task("MERGE_QUEUED", { attempts: 8 }), "rebase-conflict"), "conflict");
+  assert.equal(cls(task("VERIFYING", { attempts: 8 }), "verify-timeout"), "verify");
+  assert.equal(cls(implementing({ attempts: 8 }), "replan"), "spec");
+  assert.equal(cls(implementing({ attempts: 8 }), "partial"), "spec");
+  assert.equal(cls(task("PREPARING", { attempts: 8 }), "setup-fail-agent"), "verify");
   assert.equal(cls(task("MERGE_QUEUED", { mergeLaps: 9 }), "merge-lap"), "conflict");
   assert.equal(cls(implementing({ infra: 8 }), "crash"), "infra");
   assert.equal(cls(task("VERIFYING"), "verify-pass", { budgetExhausted: true }), "policy");
