@@ -31,6 +31,7 @@ export function findHighRisk(ticket: TrackerTicket, policy: RiskPolicy): string 
 export function runGate(ticket: TrackerTicket, parsed: ParsedTicket, policy: RiskPolicy): Reason[] {
   const reasons: Reason[] = [];
   if (bytes(ticket.title) + bytes(ticket.body) > MAX_TICKET_BYTES) reasons.push({ code: "ticket-too-large" });
+  if (parsed.title === "") reasons.push({ code: "missing-title" });
   const ac = parsed.acceptanceCriteria;
   if (ac.length === 0) reasons.push({ code: "missing-ac" });
   else if (ac.length > MAX_AC_ITEMS || ac.some((i) => Array.from(i).length > MAX_AC_ITEM_CHARS)) reasons.push({ code: "ac-too-large" });

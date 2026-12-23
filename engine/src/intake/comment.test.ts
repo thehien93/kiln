@@ -5,7 +5,7 @@ import { MAX_QUESTIONS, MAX_QUESTION_CHARS } from "./llm.ts";
 import type { Reason, ReasonCode } from "./types.ts";
 
 const SECRET = "ghs_secrettokenvalue1234567890";
-const ALL: ReasonCode[] = ["ticket-too-large", "missing-ac", "ac-too-large", "instruction-path", "high-risk", "invalid-depends-on", "invalid-type", "unclear"];
+const ALL: ReasonCode[] = ["ticket-too-large", "missing-title", "missing-ac", "ac-too-large", "instruction-path", "high-risk", "invalid-depends-on", "invalid-type", "unclear"];
 
 test("the engine's text comes first and every reason has its own sentence", () => {
   const seen = new Set<string>();
@@ -43,6 +43,8 @@ test("each part has a size cap and so does the whole comment", () => {
   const q = "q".repeat(MAX_QUESTION_CHARS * 3);
   const text = clarificationComment(ALL.map((code) => ({ code, detail: "d".repeat(1_000) })), Array.from({ length: MAX_QUESTIONS * 4 }, () => q), []);
   assert.ok(Array.from(text).length <= MAX_INTAKE_COMMENT_CHARS + 3);
+  const found = text.split("\n").filter((l) => l.startsWith("  - Found:"));
+  assert.ok(found.length > 0 && found.every((l) => Array.from(l).length <= 200 + 40), "the detail of a reason is cut at 200 characters");
   const one = clarificationComment([{ code: "unclear" }], [q], []);
   assert.ok(one.split("\n").every((l) => Array.from(l).length <= MAX_QUESTION_CHARS + 10));
 });

@@ -145,7 +145,11 @@ test("done closes the ticket as completed and returns the engine's record with G
   assert.deepEqual(r, { phase: "done", engineClosure: { ticket: "https://github.com/acme/site/issues/42", at: "2026-12-05T08:30:01Z" } });
   const patch = log.filter((c) => c.method === "PATCH");
   assert.deepEqual(patch, [{ method: "PATCH", path: "/repos/acme/site/issues/42", body: { state: "closed", state_reason: "completed" } }]);
-  assert.equal(log.at(-1)?.method, "PATCH", "the close is last: a label failure before it never loses the record");
+  assert.deepEqual(log.map((c) => `${c.method} ${c.path}`), [
+    "GET /repos/acme/site/issues/42",
+    "DELETE /repos/acme/site/issues/42/labels/kiln%3Areview",
+    "PATCH /repos/acme/site/issues/42",
+  ], "the labels are cleaned first and the close is last: a label failure never loses the record of the close");
 });
 
 test("done on a ticket that is already closed makes no record: that close is not ours", async () => {
@@ -206,6 +210,8 @@ test("closure reports the close time and reason, and whether the latest close ca
   assert.equal((await run([closedEv("2026-12-01T00:00:00Z", "abc"), { event: "reopened", created_at: "2026-12-02T00:00:00Z" }, closedEv(at, null)]) as { viaCommit: boolean }).viaCommit, false);
   // Unclear reads as a person's close: no close event, a time that does not match, an empty commit id.
   assert.equal((await run([]) as { viaCommit: boolean }).viaCommit, false);
+  // Two closes in the same second: the LATEST event decides, even when an earlier one carried a commit.
+  assert.equal((await run([closedEv(at, "abc"), { event: "reopened", created_at: at }, closedEv(at, null)]) as { viaCommit: boolean }).viaCommit, false);
   assert.equal((await run([closedEv("2026-12-05T08:30:02Z", "abc")]) as { viaCommit: boolean }).viaCommit, false);
   assert.equal((await run([closedEv(at, "")]) as { viaCommit: boolean }).viaCommit, false);
   assert.equal((await run([closedEv(at, null)], closedIssue({ state_reason: "not_planned" })) as { stateReason: string }).stateReason, "not_planned");
@@ -222,7 +228,9 @@ test("closure reads every events page up to the bound; a full last page at the b
   await rejects(createGithubIssuesAdapter(options(b.api, { maxEventPages: 2 })).closure("42"), "TRUNCATED");
   assert.equal(b.log.filter((c) => c.path.includes("/events")).length, 2);
   await rejects(createGithubIssuesAdapter(options(fakeApi((c) => (c.path.includes("/events") ? { status: 500, body: {} } : OK(closedIssue()))).api)).closure("42"), "UNEXPECTED_STATUS");
-  await rejects(createGithubIssuesAdapter(options(fakeApi(() => OK(closedIssue({ closed_at: null }))).api)).closure("42"), "BAD_ANSWER");
+  const noTime = fakeApi((c) => (c.path.includes("/events") ? OK([]) : OK(closedIssue({ closed_at: null }))));
+  await rejects(createGithubIssuesAdapter(options(noTime.api)).closure("42"), "BAD_ANSWER");
+  assert.deepEqual(noTime.log.map((c) => c.path), ["/repos/acme/site/issues/42"], "no events are read for an answer that is already wrong");
 });
 
 test("the settings are validated: a bad owner, repo, label or bound is INVALID_CONFIG", () => {

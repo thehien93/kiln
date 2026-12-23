@@ -61,6 +61,12 @@ test("NFC and NFD spellings of a name are both found", () => {
   assert.notDeepEqual(findInstructionPaths(`AGENTS-caf\u00e9.md`.normalize("NFD")), []);
 });
 
+test("NFC alone finds a name that NFKC would split: U+2100 becomes a/c under NFKC and would hide the file from that form", () => {
+  const text = "AGENTS\u2100.md";
+  assert.equal(text.normalize("NFKC"), "AGENTSa/c.md");
+  assert.deepEqual(findInstructionPaths(text), [text]);
+});
+
 test("a bare directory name and a deep file are found", () => {
   assert.notDeepEqual(findInstructionPaths("clean up .agents"), []);
   assert.notDeepEqual(findInstructionPaths("clean up .claude/"), []);

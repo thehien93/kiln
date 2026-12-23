@@ -18,6 +18,10 @@ test("a ticket with checkable acceptance criteria and nothing risky passes the g
   assert.deepEqual(gate({}), []);
 });
 
+test("a title with nothing readable in it is refused", () => {
+  for (const title of ["", "   ", "\u200b\u200b", "\u0007"]) assert.deepEqual(codes({ title }), ["missing-title"], JSON.stringify(title));
+});
+
 test("a ticket without acceptance criteria is not ready, whatever else it has", () => {
   for (const body of ["", "Just fix it.", "## Acceptance criteria\n", "## Acceptance criteria\n- [ ]\n- TBD\n", "## Description\n- a bullet that is not a criterion\n"]) {
     assert.deepEqual(codes({ body }), ["missing-ac"], JSON.stringify(body));
@@ -73,11 +77,17 @@ test("every default high-risk keyword and label stops the ticket; the allow labe
 });
 
 test("a risk keyword is a whole word: author, authority, authentic and the like pass; snake_case and punctuation do not hide it", () => {
-  for (const ok of ["The author of the post", "authority", "authentic look", "unauthorized"]) assert.deepEqual(codes({ body: `${GOOD_BODY}\n${ok}` }), [], ok);
+  for (const ok of ["The author of the post", "authority", "authentic look", "unauthorized", "preauth", "xoauth", "5auth"]) assert.deepEqual(codes({ body: `${GOOD_BODY}\n${ok}` }), [], ok);
   for (const bad of ["auth_token is stale", "(auth)", "re-auth flow", "AUTH.", "ＡＵＴＨ", "pay\u200bment"]) {
     assert.deepEqual(codes({ body: `${GOOD_BODY}\n${bad}` }), ["high-risk"], bad);
   }
   assert.deepEqual(codes({ body: `${GOOD_BODY}\n<!-- login -->` }), ["high-risk"], "hidden text is read too");
+});
+
+test("a keyword of a project policy is matched as written: a dot or a plus in it is not a pattern", () => {
+  const policy: RiskPolicy = { labels: [], keywords: ["pay.ment", "c++", "a|b"], allowLabel: "ok" };
+  assert.deepEqual(codes({ body: `${GOOD_BODY}\npayXment cc a` }, policy), []);
+  for (const w of ["pay.ment", "c++", "a|b"]) assert.deepEqual(codes({ body: `${GOOD_BODY}\nuse ${w} now` }, policy), ["high-risk"], w);
 });
 
 test("findHighRisk says which label or word matched, and an empty policy never matches", () => {

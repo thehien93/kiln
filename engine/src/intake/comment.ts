@@ -29,6 +29,7 @@ export function neutralize(text: string, secrets: readonly string[], max: number
 
 const TEXT: Record<Reason["code"], string> = {
   "ticket-too-large": "The ticket is too long for Kiln to read. Please shorten it or split it into smaller tickets.",
+  "missing-title": "The ticket has no readable title. Please give it one.",
   "missing-ac": "The ticket has no acceptance criteria that can be checked. Please add a section titled \"Acceptance criteria\" with one checkable statement per bullet (for example Given/When/Then).",
   "ac-too-large": `There are too many acceptance criteria, or one is too long (at most ${MAX_AC_ITEMS} criteria of ${MAX_AC_ITEM_CHARS} characters). Please split the ticket.`,
   "instruction-path": "This work has to be done by a person. The ticket names a file that agent tools load on their own (such as `.mcp.json`, `AGENTS.md`, `CLAUDE.md` or files under `.agents`, `.claude` or `.codex`), and Kiln may not change those files.",

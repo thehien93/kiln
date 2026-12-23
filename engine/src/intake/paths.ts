@@ -5,8 +5,9 @@ const SET = compileGlobSet(AGENT_INSTRUCTION_GLOBS);
 
 // Characters that end a path in prose or markup. `.`, `/`, `-`, `_`, `*` and `~` stay: they are part of paths.
 const DELIMITERS = /[\s`'"()[\]{}<>,;|=:@!?#^$&+]+/u;
-const ENTITY = /&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|(period|sol|bsol));/gi;
-const NAMED: Record<string, string> = { period: ".", sol: "/", bsol: "\\" };
+// Only `&period;` needs a name: `&` splits tokens, so a separator spelled as an entity leaves the file name as a token of its own.
+const ENTITY = /&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|(period));/gi;
+const NAMED: Record<string, string> = { period: "." };
 
 /** Percent escapes, up to three layers deep (`%252e`). A broken escape leaves the token as it was. */
 function decoded(token: string): string {
@@ -52,20 +53,11 @@ function forms(token: string): string[] {
   return [...new Set(raw.flatMap((t) => [t.normalize("NFC"), t.normalize("NFKC")]))];
 }
 
-function isGuarded(path: string): boolean {
-  try {
-    return matchGuardrail(SET, path) !== undefined;
-  } catch {
-    // Defensive: resolveLexically leaves nothing matchGuardrail refuses today. If that changes, fail closed.
-    return true;
-  }
-}
-
 /**
  * Every place in the text that names a file of AGENT_INSTRUCTION_GLOBS. A regular expression cannot tell "edit X" from
  * "do not touch X", so ANY mention stops the ticket: the engine fails closed and a person decides (spec 3, H8a). The
  * whole raw text is read, hidden `<!-- -->` comments included. Case-insensitive; `./`, `..`, `\`, `%2e`, a leading `/`
- * or `~`, `%2e` and `&#46;` spellings, fullwidth forms and a trailing full stop are resolved first. A path that cannot be resolved counts as stopped.
+ * or `~`, `%2e` and `&#46;` spellings, fullwidth forms and a trailing full stop are resolved first. resolveLexically leaves nothing for matchGuardrail to refuse; if it ever throws, the ContractError reaches the caller and the ticket is not ready either.
  */
 export function findInstructionPaths(rawText: string, max = 5): string[] {
   const found: string[] = [];
@@ -74,7 +66,7 @@ export function findInstructionPaths(rawText: string, max = 5): string[] {
     if (token === "") continue;
     for (const form of forms(token)) {
       const resolved = resolveLexically(form);
-      if (resolved !== "" && isGuarded(resolved)) {
+      if (resolved !== "" && matchGuardrail(SET, resolved) !== undefined) {
         found.push(resolved.slice(0, 80));
         break;
       }

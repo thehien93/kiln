@@ -7,6 +7,9 @@ import { MAX_ANSWER_BYTES, MAX_PROMPT_TICKET_CHARS, MAX_QUESTIONS, MAX_QUESTION_
 import { GOOD_BODY, READY_ANSWER, fakeLlm, inputOf, ticketOf } from "./test-fixtures.ts";
 import { DEFAULT_RISK_POLICY } from "./types.ts";
 import { validateAgainst } from "../contract/validate.ts";
+import { ContractError } from "../contract/errors.ts";
+import { buildTask } from "./contract.ts";
+import { parseTicket } from "./parse.ts";
 
 const ask = (q: string[]) => JSON.stringify({ verdict: "needs-clarification", questions: q });
 const llmFailed = (e: unknown) => e instanceof IntakeError && e.code === "READINESS_LLM_FAILED";
@@ -183,4 +186,17 @@ test("every IntakeErrorCode is classified, and nothing else is", () => {
   assert.deepEqual(Object.keys(INTAKE_ERROR_CLASS).sort(), codes);
   assert.equal(INTAKE_ERROR_CLASS.READINESS_LLM_FAILED, "infra");
   assert.equal(DEFAULT_RISK_POLICY.allowLabel, "kiln:allow-high-risk");
+});
+
+test("a ticket without a description uses its title as the objective", async () => {
+  const r = await intakeTicket(inputOf({ ticket: ticketOf({ body: "## Acceptance criteria\n- Given a, When b, Then c" }) }));
+  assert.ok(r.readiness === "ready");
+  assert.equal(r.task.objective, "RSVP form loses emoji");
+});
+
+test("buildTask checks its own result against the schema: a task that does not fit never leaves it", () => {
+  const ticket = ticketOf({ title: "\u200b" });
+  assert.throws(() => buildTask({ ticket, parsed: parseTicket(ticket), projectId: "site", version: 1, fetchedAt: "2026-12-05T08:30:01.000Z" }), (e: unknown) => e instanceof ContractError && e.code === "schema_invalid");
+  const ok = ticketOf();
+  assert.throws(() => buildTask({ ticket: ok, parsed: parseTicket(ok), projectId: "Bad Id", version: 1, fetchedAt: "x" }), ContractError);
 });

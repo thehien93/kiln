@@ -17,6 +17,7 @@ export type TaskContract = {
 
 export type ReasonCode =
   | "ticket-too-large"
+  | "missing-title"
   | "missing-ac"
   | "ac-too-large"
   | "instruction-path"

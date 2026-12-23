@@ -66,7 +66,7 @@ export async function askReadiness(llm: ReadinessLlm, parsed: ParsedTicket): Pro
   if (bytes(raw) > MAX_ANSWER_BYTES) throw fail("the answer is too long");
   let data: unknown;
   try {
-    data = parseUntrusted(raw, "json", MAX_ANSWER_BYTES);
+    data = parseUntrusted(raw, "json");
   } catch {
     throw fail("the answer is not valid JSON");
   }
