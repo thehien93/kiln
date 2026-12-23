@@ -36,10 +36,16 @@ jobs:
       # Explicit path: still runs if a broken glob makes `pnpm test` match nothing.
       - run: node --test engine/test/test-split.test.ts
 
-  docker:
-    name: docker
+  # Node's --test-shard must come before the glob: a flag after it is read as a
+  # file pattern and silently ignored, so every shard would run everything.
+  docker-shard:
+    name: docker shard ${{ matrix.shard }}/3
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -54,4 +60,17 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:docker
+      - run: node --test --test-shard=${{ matrix.shard }}/3 "engine/**/*.docker.test.ts"
+
+  # The merge gate names this job. It runs even when a shard fails or is
+  # cancelled, and succeeds only when every shard succeeded.
+  docker:
+    name: docker
+    needs: [docker-shard]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          SHARDS_RESULT: ${{ needs.docker-shard.result }}
+        run: test "$SHARDS_RESULT" = success

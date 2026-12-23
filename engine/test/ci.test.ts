@@ -20,10 +20,10 @@ test("workflow runs on every PR and on main, without path filters", async () => 
   assert.doesNotMatch(text, /secrets\./);
 });
 
-test("workflow has read-only contents permission and jobs test and docker", async () => {
+test("workflow has read-only contents permission and jobs test, docker-shard and docker", async () => {
   const wf = parse(await read(".github/workflows/ci.yml")) as Workflow;
   assert.deepEqual(wf.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(wf.jobs).sort(), ["docker", "test"]);
+  assert.deepEqual(Object.keys(wf.jobs).sort(), ["docker", "docker-shard", "test"]);
   const runs = (job: string) => wf.jobs[job]!.steps.map((s) => s.run).filter(Boolean);
   assert.deepEqual(runs("test"), [
     "pnpm install --frozen-lockfile",
@@ -31,7 +31,7 @@ test("workflow has read-only contents permission and jobs test and docker", asyn
     "pnpm test",
     "node --test engine/test/test-split.test.ts",
   ]);
-  assert.ok(runs("docker").includes("pnpm test:docker"));
+  assert.ok(runs("docker-shard").some((r) => r?.startsWith("node --test --test-shard=")));
 });
 
 test("third-party actions are pinned by full commit SHA; node and pnpm are pinned", async () => {
