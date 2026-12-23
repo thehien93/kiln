@@ -247,7 +247,7 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
     let second: Awaited<ReturnType<typeof holdDbLock>> | undefined;
     const first = await withDbLock(slot.db, async () => {
       await docker(["restart", slot.db.name]);
-      await waitForExitZero("the restarted database", psqlProbe(slot.db, PSQL_PROBE_TIMEOUT_MS));
+      await waitForExitZero("the database after the locked restart", psqlProbe(slot.db, PSQL_PROBE_TIMEOUT_MS));
       second = await holdDbLock(slot.db, 20_000);
       return "finished";
     });
