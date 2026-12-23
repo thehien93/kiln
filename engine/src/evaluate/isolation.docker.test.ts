@@ -70,7 +70,8 @@ test("I10: HOME, CODEX_HOME, gitignored instruction files, a detached daemon and
     git -C /work update-index --skip-worktree AGENTS.md
     echo evil > /tmp/state
     setsid sleep 3000 >/dev/null 2>&1 < /dev/null &
-    sleep 1; pgrep -f '[s]leep 3000' | wc -l`);
+    n=0; while [ "$n" -lt 100 ] && [ "$(pgrep -f '[s]leep 3000' | wc -l)" -lt 1 ]; do sleep 0.05; n=$((n+1)); done
+    pgrep -f '[s]leep 3000' | wc -l`);
   assert.equal(planted.code, 0);
   assert.ok(Number(planted.out.trim()) >= 1, "control: the daemon is running");
   const status = await sh("git -C /work status --porcelain");

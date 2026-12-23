@@ -60,7 +60,12 @@ test("defang counts a link as the file it becomes (its target text); a failure t
   const e = await tree({ a: 3 });
   await symlink("xyz", join(e, "l"));
   assert.equal((await run(DEFANG, e, { KILN_WALK_MAX_BYTES: "5" })).code, 3, "3 + 3 bytes: over by one");
-  assert.equal((await run(WALKER, d, { KILN_WALK_MAX_BYTES: "5" })).code, 0, "the walk does not count a link as a file");
+  // 10 file bytes, limit 12: two bytes under. 20 links of 3 bytes would be 70 if the walk counted them. The walk reads the
+  // directory in the order of the file system and checks the limit at each file, so many links make it certain that a
+  // counted link is seen before the last file.
+  const u = await tree(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`f${i}`, 1])));
+  for (let i = 0; i < 20; i++) await symlink("xyz", join(u, `a${i}`));
+  assert.equal((await run(WALKER, u, { KILN_WALK_MAX_BYTES: "12" })).code, 0, "the walk does not count a link as a file");
   const noArg = await exec("node", [WALKER], { env: { PATH: process.env["PATH"] ?? "" } }).then(() => 0, (x: { code: number }) => x.code);
   assert.equal(noArg, 5, "the walker's other failures exit 5");
 });
@@ -72,4 +77,13 @@ test("one shared value: neither script holds its own copy of a limit", async () 
     assert.ok(!/KILN_WALK_MAX|200000|1024 \*\* 3/.test(text), `${f} has its own copy`);
   }
   assert.match(await readFile(join(DIR, "kiln-limits.mjs"), "utf8"), /KILN_WALK_MAX_ENTRIES/);
+});
+
+test("L111: the production limits, with no environment: 200000 entries, 2 GiB, and exit code 3", async () => {
+  delete process.env["KILN_WALK_MAX_ENTRIES"];
+  delete process.env["KILN_WALK_MAX_BYTES"];
+  const m = await import(`${join(DIR, "kiln-limits.mjs")}?defaults`) as { MAX_ENTRIES: number; MAX_BYTES: number; EXIT_OVER_LIMIT: number };
+  assert.equal(m.MAX_ENTRIES, 200_000);
+  assert.equal(m.MAX_BYTES, 2_147_483_648);
+  assert.equal(m.EXIT_OVER_LIMIT, 3);
 });
