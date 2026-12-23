@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { classifyWorkspaceError, createRunDatabase, dropRunDatabase, openSlot } from "../../src/workspace/index.ts";
 import type { Slot } from "../../src/workspace/index.ts";
-import { DB_LOCK_NOT_PROVED } from "../../src/workspace/db-lock.ts";
+import { DB_LOCK_NOT_PROVED, holdDbLock } from "../../src/workspace/db-lock.ts";
 
 // A fake docker that answers `ps` from files and records every psql script it receives on `exec`.
 interface Fake { dir: string; slot: Slot; log: () => Promise<string[]>; set: (file: string, text: string) => Promise<void> }
@@ -13,14 +13,17 @@ interface Fake { dir: string; slot: Slot; log: () => Promise<string[]>; set: (fi
 async function fake(): Promise<Fake> {
   const dir = await mkdtemp(join(tmpdir(), "kiln-dbfake-"));
   const bin = join(dir, "docker");
-  await writeFile(bin, `#!/bin/sh
+  await writeFile(bin, `#!/bin/bash
 D=${dir}
 case "$1" in
   ps) echo "$@" >> "$D/ps.args"; [ -f "$D/ps.exit" ] && exit "$(cat "$D/ps.exit")"; cat "$D/ps.out"; exit 0;;
   exec)
     IFS= read -r first
     case "$first" in *pg_advisory_lock*)
-      echo LOCK >> "$D/log"; echo KILN_DB_LOCKED; if [ -f "$D/lock.die" ]; then echo LOCK_LOST >> "$D/log"; exit 0; fi; cat >/dev/null; echo UNLOCK >> "$D/log"; exit 0;;
+      echo LOCK >> "$D/log"; echo "$first" > "$D/lock.first"; echo KILN_DB_LOCKED; if [ -f "$D/lock.die" ]; then echo LOCK_LOST >> "$D/log"; exit 0; fi
+      # Ends at stdin EOF, or within a second of the test removing its directory, so a lock that was never released cannot hang the run.
+      while IFS= read -r -t 1 _ || [ $? -gt 128 ]; do [ -d "$D" ] || exit 0; done
+      echo UNLOCK >> "$D/log"; exit 0;;
     esac
     mkdir "$D/busy" 2>/dev/null || echo OVERLAP >> "$D/log"
     rest=$(cat); in="$first"; [ -n "$rest" ] && in="$first
@@ -151,7 +154,7 @@ test("creates and drops of one slot never overlap (per-slot serialization), prov
   } finally { await rm(f.dir, { recursive: true, force: true }); }
 });
 
-test("every create and drop holds the database lock (one psql session) around its statements and releases it after success and after failure", async () => {
+test("every create and drop holds the database lock (one psql session) around its statements and releases it after success and after failure", { timeout: 30_000 }, async () => {
   const f = await fake();
   try {
     await createRunDatabase(f.slot, { name: "run_a" });
@@ -201,7 +204,18 @@ test("a lock session that dies after the lock was taken is not detected (what th
     assert.equal(db.name, "run_a", "the create succeeded without the lock, silently");
     const log = await f.log();
     assert.ok(log.includes("LOCK_LOST") && log.some((l) => l.includes("CREATE DATABASE")), "statements ran after the lock was lost");
-    assert.match(DB_LOCK_NOT_PROVED, /loss is not detected/);
+    assert.match(DB_LOCK_NOT_PROVED, /loss is not detected: a second holder takes the lock while the first create or drop is still running, and the first finishes without an error/);
+  } finally { await rm(f.dir, { recursive: true, force: true }); }
+});
+
+// Killing the docker client does not stop psql in the container, so a waiter that timed out would still take the lock later.
+// The server has to give up at the same time as the client: the script sets lock_timeout to the same value.
+test("the lock session asks the server to give up after the same time as the client (lock_timeout)", { timeout: 30_000 }, async () => {
+  const f = await fake();
+  try {
+    const lock = await holdDbLock(f.slot.db, 4321);
+    await lock.release();
+    assert.match(await readFile(join(f.dir, "lock.first"), "utf8"), /^SET lock_timeout = 4321; SELECT pg_advisory_lock\(\d+\);$/m);
   } finally { await rm(f.dir, { recursive: true, force: true }); }
 });
 

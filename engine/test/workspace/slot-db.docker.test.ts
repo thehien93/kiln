@@ -4,10 +4,11 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { createContainer, createRunDatabase, createSlot, destroySlot, dropRunDatabase, execInContainer, gradingEnv, startContainer, DB_IMAGE } from "../../src/workspace/index.ts";
 import type { ContainerHandle, RunDatabase, Slot } from "../../src/workspace/index.ts";
-import { holdDbLock } from "../../src/workspace/db-lock.ts";
+import { holdDbLock, withDbLock } from "../../src/workspace/db-lock.ts";
 import { docker, dockerEnv } from "../../src/workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "./docker-helpers.ts";
 import type { TestEnv } from "./docker-helpers.ts";
+import { psqlRead } from "./psql-read.ts";
 import { PSQL_PROBE_TIMEOUT_MS, psqlProbe, waitForExitZero } from "./wait-ready.ts";
 
 const APP = await readFile(new URL("./pg-app.cjs", import.meta.url), "utf8");
@@ -38,6 +39,17 @@ async function withGrader<T>(name: string, fn: (grader: ContainerHandle, db: Run
   } finally {
     await docker(["rm", "-f", grader.name]).catch(() => {});
     await db.drop();
+  }
+}
+const WAITING = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+const GRANTED = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted";
+/** Wait until a read-only count reaches `want`; a condition, bounded, never a bare delay. */
+async function countReaches(sql: string, want: number, what: string): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    if (Number(await psqlRead(slot.db, sql, 10_000)) === want) return;
+    assert.ok(Date.now() < deadline, `${what}: the count never reached ${want}`);
+    await new Promise((r) => setTimeout(r, 100));
   }
 }
 const withDb = (url: string, name: string): string => url.replace(/\/[^/]+$/, `/${name}`);
@@ -213,7 +225,8 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
     });
     try {
       const deadline = Date.now() + 90_000;
-      while (Number(await psql("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")) < 3) {
+      // psqlRead, not `psql`: a timeout of `psql` (execInContainer) restarts the container, which would drop the lock held here (L126).
+      while (Number(await psqlRead(slot.db, WAITING, 10_000)) < 3) {
         assert.ok(Date.now() < deadline, "three sessions never waited on the advisory lock");
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -227,6 +240,32 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
       await dropRunDatabase(slot, "run_race");
     }
     assert.equal(await psql("SELECT (SELECT count(*) FROM pg_roles WHERE rolname = 'u_run_race') + (SELECT count(*) FROM pg_database WHERE datname = 'run_race')"), "0");
+  });
+
+  // Issue #99, L113: measured limit of the lock. A docker restart ends the lock session without a word.
+  test("a restart of the DB container during a locked call loses the lock unseen: a second holder gets in and the first call finishes without an error", async () => {
+    let second: Awaited<ReturnType<typeof holdDbLock>> | undefined;
+    const first = await withDbLock(slot.db, async () => {
+      await docker(["restart", slot.db.name]);
+      await waitForExitZero("the restarted database", psqlProbe(slot.db, PSQL_PROBE_TIMEOUT_MS));
+      second = await holdDbLock(slot.db, 20_000);
+      return "finished";
+    });
+    assert.equal(first, "finished");
+    assert.ok(second, "the second holder was let in while the first call was still running");
+    await second.release();
+  });
+
+  // Issue #99, review point 5: a waiter that timed out must not take the lock later, although only its docker client was killed.
+  test("a waiter that timed out leaves no session behind: no waiting session, and no lock held after the holder releases", async () => {
+    const holder = await holdDbLock(slot.db);
+    try {
+      await assert.rejects(holdDbLock(slot.db, 3_000), /within 3 s/);
+      await countReaches(WAITING, 0, "the timed-out waiter's psql session is still waiting for the lock");
+    } finally {
+      await holder.release();
+    }
+    await countReaches(GRANTED, 0, "a session still holds the lock after the holder released");
   });
 
   test("destroySlot removes the DB container and its volume with the rest, by label", async () => {

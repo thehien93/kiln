@@ -6,12 +6,13 @@ import type { ContainerHandle } from "./container.ts";
 /** Advisory lock id (the bytes of "kiln") shared by every process that creates or drops databases of one slot's cluster. */
 export const DB_LOCK_KEY = 0x6b696c6e;
 /**
- * What this lock does not prove (L113). It excludes other holders only while its psql session lives. If the
- * session ends after the lock was taken (the DB container restarts, docker or psql is killed), the loss is
- * not detected: the create or drop in progress goes on without the lock. Another process can then enter, and
- * the worst result is DB_FAILED ("role already exists") for one of them, as before this lock existed.
+ * What this lock does not prove (L113), measured with a `docker restart` of the DB container (docker test in
+ * slot-db.docker.test.ts). The lock lives only as long as its psql session. If the session ends after the lock
+ * was taken (the container restarts, docker or psql is killed), nothing notices: a second holder takes the lock
+ * while the first create or drop is still running, and the first one finishes without any error. Two creates can
+ * then overlap; the worst result is DB_FAILED ("role already exists") for one of them, as before this lock existed.
  */
-export const DB_LOCK_NOT_PROVED = "the lock is not watched after it was taken: if its session ends during a create or drop, the loss is not detected and the call goes on without the lock";
+export const DB_LOCK_NOT_PROVED = "if the lock session ends after the lock was taken (for example a docker restart of the DB container), the loss is not detected: a second holder takes the lock while the first create or drop is still running, and the first finishes without an error";
 const LOCKED = "KILN_DB_LOCKED";
 const ACQUIRE_TIMEOUT_MS = 120_000;
 const RELEASE_TIMEOUT_MS = 15_000;
@@ -65,7 +66,9 @@ export function holdDbLock(db: ContainerHandle, timeoutMs: number = ACQUIRE_TIME
     child.stderr.on("data", (chunk: Buffer) => { err = (err + chunk.toString("utf8")).slice(0, 1024); });
     child.once("error", (e: NodeJS.ErrnoException) => fail(`cannot run docker: ${e.code ?? e.message}`));
     child.once("close", (code) => fail(`database lock session of ${db.name} ended before the lock was taken (exit ${code}): ${err.trim()}`));
-    child.stdin.write(`SELECT pg_advisory_lock(${DB_LOCK_KEY});\n\\echo ${LOCKED}\n`);
+    // lock_timeout makes the server give up at the same time as the client: killing the docker client does not stop psql in the
+    // container, and without it a waiter that timed out here would still take the lock later.
+    child.stdin.write(`SET lock_timeout = ${Math.max(1, Math.floor(timeoutMs))}; SELECT pg_advisory_lock(${DB_LOCK_KEY});\n\\echo ${LOCKED}\n`);
   });
 }
 
