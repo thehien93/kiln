@@ -1,7 +1,7 @@
 // Stand-in for `claude` and `codex` in tests. It replays a recorded-shape event stream and misbehaves on request.
 // Configured only through env (the runner passes the env it was given): FAKE_EVENTS, FAKE_MODE, FAKE_AFTER,
-// FAKE_EXIT, FAKE_STDERR, FAKE_RECORD, FAKE_SECRET_VAR (name of the env var whose value echo-input also prints as base64).
-import { readFileSync, writeFileSync } from "node:fs";
+// FAKE_EXIT, FAKE_LATCH (with FAKE_AFTER=latch: exit only once that file exists), FAKE_STDERR, FAKE_RECORD, FAKE_SECRET_VAR (name of the env var whose value echo-input also prints as base64).
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const env = process.env;
 const events = env.FAKE_EVENTS === undefined ? Buffer.alloc(0) : readFileSync(env.FAKE_EVENTS);
@@ -74,6 +74,16 @@ async function main(): Promise<void> {
       break;
     default:
       process.stderr.write(`unknown FAKE_MODE ${mode}\n`);
+  }
+  if (after === "latch") {
+    const latch = env.FAKE_LATCH;
+    if (latch === undefined) throw new Error("FAKE_AFTER=latch needs FAKE_LATCH");
+    const poll = setInterval(() => {
+      if (!existsSync(latch)) return;
+      clearInterval(poll);
+      process.stdout.write("", () => process.exit(Number(env.FAKE_EXIT ?? "0")));
+    }, 5);
+    return;
   }
   if (after === "hang" || after === "ignoreterm") return hang();
   // Let the pipe drain before exiting.
