@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createRunDatabase, dropRunDatabase, openSlot } from "../../src/workspace/index.ts";
+import { classifyWorkspaceError, createRunDatabase, dropRunDatabase, openSlot } from "../../src/workspace/index.ts";
 import type { Slot } from "../../src/workspace/index.ts";
 
 // A fake docker that answers `ps` from files and records every psql script it receives on `exec`.
@@ -22,7 +22,7 @@ case "$1" in
     echo "$in" | tr '\\n' ' ' >> "$D/log"; echo >> "$D/log"
     sleep 0.1
     rmdir "$D/busy" 2>/dev/null
-    if [ -s "$D/fail.on" ]; then case "$in" in *"$(cat "$D/fail.on")"*) echo "boom" >&2; exit 1;; esac; fi
+    if [ -s "$D/fail.on" ]; then case "$in" in *"$(cat "$D/fail.on")"*) if [ -s "$D/fail.err" ]; then cat "$D/fail.err" >&2; else echo "boom" >&2; fi; exit 1;; esac; fi
     case "$in" in *"SELECT (SELECT count"*) cat "$D/state.out";; esac
     exit 0;;
 esac
@@ -123,5 +123,23 @@ test("creates and drops of one slot never overlap (per-slot serialization)", asy
     const lastA = log.findLastIndex((l) => l.includes('"run_a"'));
     const firstB = log.findIndex((l) => l.includes("u_run_b") && l.includes("SELECT"));
     assert.ok(first >= 0 && lastA < firstB, "the second create starts after the first one ended");
+  } finally { await rm(f.dir, { recursive: true, force: true }); }
+});
+
+// Issue #122, criterion 3. The engine never restarts the DB container; a database that is starting, whether after an operator's
+// docker start or after postgres restarted itself, answers psql with an error before any statement runs, which is DB_FAILED
+// (infra), and the caller's retry covers it. Docker reports such a container as "running" while postgres says "the database
+// system is starting up". Nothing is created or dropped half-way.
+test("a database that is still starting up is DB_FAILED, an infra error, and leaves nothing half made", async () => {
+  const f = await fake();
+  try {
+    await f.set("fail.err", "psql: error: connection to server on socket \"/run/postgresql/.s.PGSQL.5432\" failed: FATAL:  the database system is starting up\n");
+    for (const [what, fn] of [["create", () => createRunDatabase(f.slot, { name: "run_s" })], ["drop", () => dropRunDatabase(f.slot, "run_s")]] as const) {
+      await f.set("fail.on", what === "create" ? "SELECT (SELECT count" : "DROP DATABASE");
+      await assert.rejects(fn(), (e: Error) => (e as { code?: string }).code === "DB_FAILED" && /starting up/.test(e.message), what);
+    }
+    assert.equal(classifyWorkspaceError("DB_FAILED"), "infra");
+    const log = (await f.log()).join("\n");
+    assert.ok(!/CREATE ROLE|CREATE DATABASE/.test(log), "no create statement ran against a database that is starting");
   } finally { await rm(f.dir, { recursive: true, force: true }); }
 });
