@@ -96,3 +96,10 @@ export class DbError extends WorkspaceError {
     super("DB_FAILED", message);
   }
 }
+
+/** Every slot of the project is held or quarantined. The scheduler waits; nothing was touched. */
+export class SlotPoolFullError extends WorkspaceError {
+  constructor(projectId: string, size: number, quarantined: number) {
+    super("SLOT_POOL_FULL", `all ${size} slots of project ${projectId} are in use or quarantined (${quarantined} quarantined)`);
+  }
+}
