@@ -225,6 +225,23 @@ export class Store {
     );
   }
 
+  /** Events of one project, oldest first, of the given types only (the circuit breaker reads these). */
+  listProjectEvents(project: string, types: readonly string[], afterSeq = 0): StoreEvent[] {
+    requireText("project", project);
+    if (types.length === 0) return [];
+    const marks = types.map(() => "?").join(",");
+    return this.#call(() =>
+      (this.#db.prepare(`SELECT e.* FROM events e JOIN tasks t ON t.id = e.task_id WHERE t.project = ? AND e.seq > ? AND e.type IN (${marks}) ORDER BY e.seq`).all(project, afterSeq, ...types) as Row[]).map((r) => ({
+        seq: r.seq as number,
+        taskId: r.task_id as string,
+        runId: (r.run_id as number | null) ?? null,
+        type: r.type as string,
+        payload: JSON.parse(r.payload as string),
+        at: r.at as string,
+      })),
+    );
+  }
+
   // handoff index (content lives in the dossier)
 
   recordHandoff(input: { taskId: string; number: number; runId: number; path: string; checksum: string }): HandoffRecord {
