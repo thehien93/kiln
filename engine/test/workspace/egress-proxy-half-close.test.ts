@@ -139,12 +139,22 @@ test("a half-closed client whose upstream is then reset is closed at once", asyn
   } finally { r.stop(); }
 });
 
-test("a client reset closes the upstream although the client had half-closed first", async () => {
-  const r = await rig((s) => { s.resume(); });
+// Limit of the half-close deadline (#137). After the proxy has read the client's FIN, the socket is not read any more, so a later
+// RST is not seen on the read side: on Linux (probe in a node:24 container) and on macOS alike, the next event is EPIPE on the next
+// write, and without a write nothing happens. The proxy therefore does not notice such a reset itself; the half-close deadline
+// closes the upstream. The test waits until the upstream has seen the FIN (so the proxy has read it), resets the client, and waits
+// for the upstream's close, which can only come from the injected 300 ms deadline (idle is 20 s). Red without the deadline.
+test("a client RST after its FIN was read is noticed only through the half-close deadline, which closes the upstream", async () => {
+  let saw!: () => void;
+  const sawEnd = new Promise<void>((res) => { saw = res; });
+  const r = await rig((s) => { s.resume(); s.on("end", saw); }, { halfCloseTimeoutMs: 300, idleTimeoutMs: 20_000 });
   try {
-    const out = session(r.port, (c) => { c.end(); setImmediate(() => c.resetAndDestroy()); });
-    await hang(out, "no close after a reset");
-    await hang(new Promise<void>((res) => { if (r.proxyUp().destroyed) res(); else r.proxyUp().once("close", () => res()); }), "the proxy's upstream stayed open after a client reset");
+    let client!: net.Socket;
+    const out = session(r.port, (c) => { client = c; c.end(); });
+    await hang(sawEnd, "the upstream never saw the client's FIN");
+    client.resetAndDestroy();
+    await hang(out, "no close after the reset");
+    await hang(new Promise<void>((res) => { if (r.proxyUp().destroyed) res(); else r.proxyUp().once("close", () => res()); }), "the proxy's upstream stayed open after the reset");
   } finally { r.stop(); }
 });
 

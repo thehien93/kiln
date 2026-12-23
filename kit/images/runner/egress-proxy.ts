@@ -99,7 +99,8 @@ export function createProxy(options: ProxyOptions): net.Server {
   //    longer destroys the upstream at once. Instead it arms a half-close deadline (halfCloseTimeoutMs, 30 s, absolute): when the
   //    upstream has not closed by then, both sockets are destroyed. So a client that sent FIN to a silent upstream holds a slot
   //    for 30 s at most, not for the idle timeout. A reply that is still running when the deadline passes is cut: a client that
-  //    half-closes is expected to get its reply within that bound.
+  //    half-closes is expected to get its reply within that bound. Limit: once the FIN was read, Node no longer reads the socket, so a
+  //    later client RST is not seen by the proxy (only a write would show it, as EPIPE); this deadline is what closes the upstream.
   //  - a half-closed client that never reads is closed by the idle timeout, and once the upstream is done by the drain deadline;
   //  - the upstream closing still ends the client (#123), an upstream error or a client error or reset still destroys both;
   //  - a FIN before the request head is complete is handled here ("end" below), not by Node, so it does not hold a slot.
