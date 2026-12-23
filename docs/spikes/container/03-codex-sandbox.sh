@@ -9,7 +9,7 @@ IMAGE="${IMAGE:?}"
 
 # What the sandboxed command tries. Each line reports ALLOWED or DENIED.
 PROBE='
-cd /work
+cd /work || exit 1
 try() { if sh -c "$2" >/dev/null 2>&1; then echo "ALLOWED $1"; else echo "DENIED  $1"; fi; }
 try "write in cwd (/work/f)"            "echo x > /work/f"
 try "create .git/x in cwd repo"         "echo x > /work/.git/x"

@@ -65,7 +65,7 @@ docker run --rm --label "$LABEL" "$IMAGE" sh -c 'curl -sS -o /dev/null -w "plain
 echo; echo "== 6. do the real CLIs honour the proxy? (fake keys, proxy refuses everything not allowlisted, so nothing leaves)"
 for cli in 'claude -p hi' 'codex exec --skip-git-repo-check hi'; do
   echo "-- $cli"; n0=$(docker logs "$N-proxy" 2>&1 | wc -l)
-  docker exec -e HOME=/tmp/cli-home -e ANTHROPIC_API_KEY=sk-ant-fake -e CODEX_API_KEY=fake -e CODEX_HOME=/tmp/cli-home/.codex "$N-runner" sh -c "mkdir -p /tmp/cli-home/.codex; cd /tmp; timeout 40 $cli 2>&1 | tail -3 | cut -c1-200"
+  docker exec -e HOME=/tmp/cli-home -e ANTHROPIC_API_KEY=sk-ant-fake -e CODEX_API_KEY=fake -e CODEX_HOME=/tmp/cli-home/.codex "$N-runner" sh -c "mkdir -p /tmp/cli-home/.codex; cd /tmp || exit 1; timeout 40 $cli 2>&1 | tail -3 | cut -c1-200"
   echo "   proxy decisions caused by this CLI alone:"; docker logs "$N-proxy" 2>&1 | tail -n +$((n0+1)) | sort | uniq -c | sort -rn | sed 's/^/     /'
 done
 echo "-- proxy log (decisions, counted)"; docker logs "$N-proxy" 2>&1 | sort | uniq -c | sort -rn | sed 's/^/   /'
