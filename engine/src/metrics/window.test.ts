@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { assertTimeZone, dateOf, dayWindow, inWindow, parseDate } from "./window.ts";
+
+const iso = (w: { from: Date; to: Date }): [string, string] => [w.from.toISOString(), w.to.toISOString()];
+
+test("a UTC day runs from 00:00Z to 00:00Z", () => {
+  assert.deepEqual(iso(dayWindow("2026-12-06", "UTC")), ["2026-12-06T00:00:00.000Z", "2026-12-07T00:00:00.000Z"]);
+});
+
+test("a day in Ho Chi Minh (UTC+7) starts at 17:00Z the evening before", () => {
+  assert.deepEqual(iso(dayWindow("2026-12-06", "Asia/Ho_Chi_Minh")), ["2026-12-05T17:00:00.000Z", "2026-12-06T17:00:00.000Z"]);
+});
+
+test("a day with a daylight saving change is 23 or 25 hours long", () => {
+  const spring = dayWindow("2026-03-08", "America/New_York");
+  assert.deepEqual(iso(spring), ["2026-03-08T05:00:00.000Z", "2026-03-09T04:00:00.000Z"]);
+  const autumn = dayWindow("2026-11-01", "America/New_York");
+  assert.deepEqual(iso(autumn), ["2026-11-01T04:00:00.000Z", "2026-11-02T05:00:00.000Z"]);
+  assert.equal((autumn.to.getTime() - autumn.from.getTime()) / 3_600_000, 25);
+});
+
+test("the window is half open: the start is in, the end is out", () => {
+  const w = dayWindow("2026-12-06", "UTC");
+  assert.ok(inWindow(w.from, w));
+  assert.ok(!inWindow(w.to, w));
+  assert.ok(inWindow(new Date(w.to.getTime() - 1), w));
+});
+
+test("dateOf gives the calendar date in the zone", () => {
+  const at = new Date("2026-12-06T20:00:00Z");
+  assert.equal(dateOf(at, "UTC"), "2026-12-06");
+  assert.equal(dateOf(at, "Asia/Ho_Chi_Minh"), "2026-12-07");
+  assert.equal(dateOf(at, "America/Los_Angeles"), "2026-12-06");
+});
+
+test("bad dates and unknown zones are RangeErrors", () => {
+  for (const d of ["2026-02-30", "2026-1-1", "26-01-01", "2026-13-01", "", "2026-12-06T00:00", "yesterday"]) assert.throws(() => parseDate(d), RangeError, d);
+  assert.throws(() => assertTimeZone("Not/AZone"), RangeError);
+  assert.throws(() => dayWindow("2026-12-06", "Not/AZone"), RangeError);
+  assert.doesNotThrow(() => parseDate("2024-02-29"));
+});

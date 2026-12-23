@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, test } from "node:test";
+import { loadMetricInput, openReadOnly } from "../metrics/index.ts";
+import { pause } from "../run/switches.ts";
+import { Store } from "../store/index.ts";
+import { runCli } from "./commands.ts";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const c of cleanup.splice(0)) c(); });
+
+const NOW = new Date("2026-12-06T12:00:00Z");
+
+type Fixture = { home: string; store: Store; at: (iso: string) => void; run: (...a: string[]) => Promise<{ code: number; out: string; err: string }> };
+
+/** A sample database built through the real Store, with a clock the test moves. */
+function fixture(): Fixture {
+  const home = mkdtempSync(join(tmpdir(), "kiln-status-"));
+  let now = NOW;
+  const store = Store.open(join(home, "kiln.sqlite"), { clock: () => now });
+  cleanup.push(() => { store.close(); rmSync(home, { recursive: true, force: true }); });
+  return {
+    home, store, at: (iso) => { now = new Date(iso); },
+    run: async (...a) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(a, { stdout: (s) => void out.push(s), stderr: (s) => void err.push(s) }, { env: {}, cwd: "/nowhere", clock: () => NOW });
+      return { code, out: out.join(""), err: err.join("") };
+    },
+  };
+}
+
+function populate(f: Fixture): void {
+  const s = f.store;
+  f.at("2026-12-05T10:00:00Z");
+  s.createTask({ id: "T-1", project: "alpha", maxRuns: 5, status: "RUNNING" });
+  s.createTask({ id: "T-2", project: "alpha", maxRuns: 5, status: "BLOCKED" });
+  s.createTask({ id: "T-3", project: "beta", maxRuns: 5, status: "MERGED" });
+  s.createTask({ id: "T-4", project: "beta", maxRuns: 5, status: "QUEUED" });
+  f.at("2026-12-06T01:00:00Z");
+  s.reserveRun("T-1", "implementer");
+  const done = s.reserveRun("T-3", "implementer");
+  s.appendEvent({ taskId: "T-3", runId: done.id, type: "run.cost", payload: { usd: 1.5 } });
+  s.appendEvent({ taskId: "T-3", type: "run.verified", payload: { sha: "a", passed: true, stage: "test", reason: "", result: null } });
+  s.finishRun(done.id, "done");
+  f.at("2026-12-06T02:00:00Z");
+  s.appendEvent({ taskId: "T-3", type: "task.merged", payload: { mergeSha: "m", prHeadSha: "h", builtOn: [], by: "engine" } });
+  s.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 0.25 } });
+  f.at("2026-12-05T20:00:00Z");
+  s.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 9 } });
+  f.at("2026-12-06T03:00:00Z");
+  s.appendEvent({ taskId: "T-2", type: "task.blocked", payload: { reason: "budget", detail: "spent 5 of 5 USD" } });
+}
+
+test("kiln status shows tasks per state, runs in progress, blocked tasks with reason, kill switches and cost today", async () => {
+  const f = fixture();
+  populate(f);
+  pause(f.home, "alpha", new Date("2026-12-06T04:00:00Z"));
+  const r = await f.run("status", "--home", f.home);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, [
+    "kiln status at 2026-12-06T12:00:00.000Z", "",
+    "Tasks per state:", "  BLOCKED: 1", "  MERGED: 1", "  QUEUED: 1", "  RUNNING: 1", "",
+    "Runs in progress: 1", "  T-1 implementer since 2026-12-06T01:00:00.000Z", "",
+    "Blocked tasks: 1", "  T-2 [alpha]: budget (spent 5 of 5 USD)", "",
+    "Active kill switches: 1", "  pause.alpha set by kiln pause at 2026-12-06T04:00:00.000Z", "",
+    "Cost today (2026-12-06, UTC): $1.7500", "",
+  ].join("\n"));
+});
+
+test("cost today follows the time zone: the same events are another day in Ho Chi Minh", async () => {
+  const f = fixture();
+  populate(f);
+  // 2026-12-06T12:00Z is 19:00 on 12-06 in Ho Chi Minh: the day starts at 12-05T17:00Z, so the 12-05T20:00Z cost (9 USD) counts too
+  const r = await f.run("status", "--home", f.home, "--tz", "Asia/Ho_Chi_Minh");
+  assert.match(r.out, /Cost today \(2026-12-06, Asia\/Ho_Chi_Minh\): \$10\.7500/);
+});
+
+test("kiln status works while another connection holds an open write transaction, and writes nothing", async () => {
+  const f = fixture();
+  populate(f);
+  const file = join(f.home, "kiln.sqlite");
+  const writer = new DatabaseSync(file);
+  cleanup.push(() => { try { writer.close(); } catch { /* already closed */ } });
+  writer.exec("BEGIN IMMEDIATE");
+  writer.prepare("INSERT INTO events (task_id, type, payload, at) VALUES ('T-1', 'run.cost', '{\"usd\":100}', '2026-12-06T05:00:00Z')").run();
+  const before = createHash("sha256").update(readFileSync(file)).digest("hex");
+  const r = await f.run("status", "--home", f.home);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Cost today \(2026-12-06, UTC\): \$1\.7500/);
+  assert.equal(createHash("sha256").update(readFileSync(file)).digest("hex"), before);
+  writer.exec("ROLLBACK");
+});
+
+test("the read-only handle cannot write, and does not create a missing database", () => {
+  const f = fixture();
+  populate(f);
+  const db = openReadOnly(join(f.home, "kiln.sqlite"));
+  assert.throws(() => db.exec("INSERT INTO events (task_id, type, payload, at) VALUES ('T-1', 'x', '{}', 'now')"), /readonly|read-only|query_only/i);
+  assert.throws(() => db.exec("UPDATE tasks SET status = 'DONE'"), /readonly|read-only|query_only/i);
+  assert.equal(loadMetricInput(db).tasks.length, 4);
+  db.close();
+  assert.throws(() => openReadOnly(join(f.home, "missing.sqlite")), { code: "NO_DATABASE" });
+});
+
+test("a missing database, a foreign file and a newer schema are errors with exit 1", async () => {
+  const f = fixture();
+  const empty = mkdtempSync(join(tmpdir(), "kiln-status-empty-"));
+  cleanup.push(() => rmSync(empty, { recursive: true, force: true }));
+  const none = await f.run("status", "--home", empty);
+  assert.equal(none.code, 1);
+  assert.match(none.err, /no database/);
+  assert.ok(!readdirSync(empty).includes("kiln.sqlite"));
+
+  const foreign = mkdtempSync(join(tmpdir(), "kiln-status-foreign-"));
+  cleanup.push(() => rmSync(foreign, { recursive: true, force: true }));
+  const other = new DatabaseSync(join(foreign, "kiln.sqlite"));
+  other.exec("CREATE TABLE x (a)");
+  other.close();
+  const bad = await f.run("status", "--home", foreign);
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /not a kiln database/);
+
+  const newer = mkdtempSync(join(tmpdir(), "kiln-status-newer-"));
+  cleanup.push(() => rmSync(newer, { recursive: true, force: true }));
+  const n = new DatabaseSync(join(newer, "kiln.sqlite"));
+  n.exec("PRAGMA user_version = 999");
+  n.close();
+  const tooNew = await f.run("status", "--home", newer);
+  assert.equal(tooNew.code, 1);
+  assert.match(tooNew.err, /newer than this build supports/);
+});
+
+
+test("text from tickets and agents is stripped of terminal control sequences", async () => {
+  const f = fixture();
+  f.at("2026-12-06T01:00:00Z");
+  const evil = "\u001b]0;pwned\u0007\u001b[2J\u001b[31mX\u001b[0m\u009b2J";
+  f.store.createTask({ id: `T${evil}`, project: `proj${evil}`, maxRuns: 1, status: "BLOCKED" });
+  f.store.reserveRun(`T${evil}`, `role${evil}`);
+  f.store.appendEvent({ taskId: `T${evil}`, type: "task.blocked", payload: { reason: `why${evil}\nFORGED LINE`, detail: `detail${evil}` } });
+  mkdirSync(join(f.home, "kill-switch"), { recursive: true });
+  writeFileSync(join(f.home, "kill-switch", "breaker"), JSON.stringify({ source: `src${evil}`, at: `t${evil}` }));
+  const r = await f.run("status", "--home", f.home);
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.out, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+  assert.match(r.out, /TX \[projX\]: whyX FORGED LINE \(detailX\)/);
+  assert.match(r.out, /breaker set by srcX at tX/);
+});
+
+test("malformed events are counted and shown, not skipped silently", async () => {
+  const f = fixture();
+  populate(f);
+  f.store.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: "lots" } });
+  f.store.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 1, pad: "x".repeat(70_000) } });
+  const r = await f.run("status", "--home", f.home);
+  assert.match(r.out, /Malformed records: 2 \(not used in any number above\)/);
+  assert.match(r.out, /event \d+ \(run\.cost\): usd must be a finite number >= 0/);
+  assert.match(r.out, /payload is larger than 65536 characters/);
+  assert.match(r.out, /Cost today \(2026-12-06, UTC\): \$1\.7500/);
+});
+
+test("bad options are usage errors", async () => {
+  const f = fixture();
+  assert.equal((await f.run("status", "--tz", "Nope/Zone")).code, 2);
+  assert.equal((await f.run("status", "extra")).code, 2);
+  assert.equal((await f.run("status", "--bogus")).code, 2);
+  assert.equal((await f.run("report")).code, 2);
+  assert.equal((await f.run("report", "--date", "2026-02-30")).code, 2);
+  assert.equal((await f.run("report", "--date", "2026-12-06", "--tz", "Nope/Zone")).code, 2);
+});

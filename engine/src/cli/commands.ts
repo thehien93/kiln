@@ -11,6 +11,8 @@ import { runTask } from "../run/loop.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import { pause, resume } from "../run/switches.ts";
+import { reportCommand } from "./report.ts";
+import { statusCommand } from "./status.ts";
 import type { EndStatus } from "../run/types.ts";
 
 export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4 };
@@ -39,6 +41,8 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
       --home <dir>           KILN_HOME (default: $KILN_HOME or ~/.kiln)
   pause [--project <id>]    Stop the next agent spawn (a flag file)
   resume [--project <id>]   Remove the flags that "kiln pause" wrote, and only those
+  status [--home <dir>] [--tz <zone>]   Tasks per state, runs, blocked tasks, kill switches, cost today (read only)
+  report --date YYYY-MM-DD [--tz <zone>] [--home <dir>]   Daily metrics report in markdown (zone default: UTC)
 ${DOCTOR_USAGE}`;
 
 function homeOf(flag: string | undefined, ctx: CliContext): string {
@@ -101,6 +105,8 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
     if (cmd === "install") return await installCommand(rest, io, ctx);
     if (cmd === "doctor") return await doctorCommand(rest, io, ctx);
     if (cmd === "pause" || cmd === "resume") return switchCommand(cmd, rest, io, ctx);
+    if (cmd === "status") return statusCommand(rest, io, ctx, join(homedir(), ".kiln"));
+    if (cmd === "report") return reportCommand(rest, io, ctx, join(homedir(), ".kiln"));
   } catch (e) {
     io.stderr(`kiln ${cmd}: ${e instanceof Error ? e.message : String(e)}\n`);
     return (e as { code?: string }).code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? USAGE_ERROR : FAILED;
