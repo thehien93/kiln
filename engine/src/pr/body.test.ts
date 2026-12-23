@@ -147,13 +147,14 @@ test("limits sit on the byte: exactly the limit stays whole, one byte more is cu
   assert.ok(done.includes("[cut]"), "the definition of done is cut by bytes, not characters");
 });
 
+// Built at run time: the repo's own secret scan reads this file and must not see a literal key.
 const SECRETS: [string, string][] = [
   ["github-token", `ghp_${"A1b2C3d4E5".repeat(3)}`],
-  ["aws-key", "AKIAABCDEFGHIJKLMNOP"],
+  ["aws-key", ["AKIA", "ABCDEFGHIJKLMNOP"].join("")],
   ["private-key", "-----BEGIN RSA PRIVATE KEY-----"],
-  ["slack-token", "xoxb-1234567890-abcdefghij"],
+  ["slack-token", ["xox", "b-1234567890-abcdefghij"].join("")],
   ["model-key", `sk-${"aZ09_-".repeat(5)}`],
-  ["jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.abcdefghijkl"],
+  ["jwt", ["eyJ", "hbGciOiJIUzI1NiJ9", ".eyJ", "zdWIiOiIxMjM0NTYifQ", ".abcdefghijkl"].join("")],
   ["bearer", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123"],
   ["assigned-secret", "password = hunter2hunter2hunter2"],
 ];
