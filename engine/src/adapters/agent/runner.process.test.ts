@@ -26,6 +26,9 @@ const FAST = { killGraceMs: 60 };
 // Tests that wait for a real SIGTERM -> SIGKILL escalation need the grace to outlast a loaded machine: after
 // SIGKILL the supervisor waits one more grace for the exit, and gives up (no signal, exit unconfirmed) if it is late.
 const ESCALATION = { killGraceMs: 1500 };
+// A run that must end by the CLI's own exit: the grace is never reached unless the CLI lingers, so a slow machine
+// cannot turn a normal exit into a kill (exitCode null). Only the lingering test below needs the kill to happen.
+const NATURAL_EXIT = { killGraceMs: 25_000 };
 const claude = () => createClaudeRunner({ exec: fakeExec(), ...FAST });
 const codex = (budget: "none" | "priced" = "none") =>
   createCodexRunner({
@@ -94,7 +97,7 @@ function killLeftover(record: string): void {
 }
 
 test("Claude: a valid stream finishes with the handoff, cost, tokens and session", async () => {
-  const r = await go(claude(), C("success"));
+  const r = await go(createClaudeRunner({ exec: fakeExec(), ...NATURAL_EXIT }), C("success"));
   assert.equal(r.exitReason, "finished");
   assert.equal(r.handoff?.summary, "ok");
   assert.ok(Math.abs((r.costUsd ?? 0) - 0.00105) < 1e-9);

@@ -1,4 +1,4 @@
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { PublishError } from "./errors.ts";
 import { MARKER, scanner } from "./fixtures/refs.ts";
@@ -24,25 +24,36 @@ describe("ScanSession", () => {
     assert.equal(e.code, "ABORTED");
   });
 
-  test("aborting the signal during a scan terminates the worker at once", async () => {
+  test("aborting the signal during a scan terminates the worker at once", { timeout: 60_000 }, async () => {
     const ctl = new AbortController();
-    const session = await ScanSession.open(scanner("hangScan"), limits({ fileTimeoutMs: 6_000 }), ctl.signal);
-    setTimeout(() => ctl.abort(), 200);
-    const t0 = Date.now();
-    const e = await rejection(session.scan("x", "p"));
-    await session.close();
-    assert.equal(e.code, "ABORTED");
-    assert.ok(Date.now() - t0 < 3_000, "ended by the abort, not by the per-file timeout");
+    const session = await ScanSession.open(scanner("hangScan"), limits({ fileTimeoutMs: 600_000 }), ctl.signal);
+    try {
+      const pending = rejection(session.scan("x", "p"));
+      ctl.abort();
+      const e = await pending;
+      assert.equal(e.code, "ABORTED", "ended by the abort: the per-file timeout (600 s) and the per-push one would give UNSCANNABLE");
+    } finally {
+      await session.close();
+    }
   });
 
-  test("the per-push timeout terminates a worker that is stuck inside a call", async () => {
-    const session = await ScanSession.open(scanner("hangScan"), limits({ fileTimeoutMs: 6_000, totalTimeoutMs: 300 }));
-    const t0 = Date.now();
-    const e = await rejection(session.scan("x", "p"));
-    await session.close();
-    assert.equal(e.code, "UNSCANNABLE");
-    assert.match(e.message, /for this push/);
-    assert.ok(Date.now() - t0 < 3_000, "ended by the push timeout, not by the per-file timeout");
+  // The push clock starts when the session is created, so it also counts the worker's start-up, which takes seconds
+  // on a loaded machine. The test therefore fakes only setTimeout: the worker boots on real events, and the push
+  // timer fires when the test says so, while the worker is stuck inside the call.
+  test("the per-push timeout terminates a worker that is stuck inside a call", { timeout: 60_000 }, async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let session: ScanSession | undefined;
+    try {
+      session = await ScanSession.open(scanner("hangScan"), limits({ fileTimeoutMs: 600_000, totalTimeoutMs: 300 }));
+      const pending = rejection(session.scan("x", "p"));
+      mock.timers.tick(300);
+      const e = await pending;
+      assert.equal(e.code, "UNSCANNABLE");
+      assert.match(e.message, /for this push/);
+    } finally {
+      mock.timers.reset();
+      await session?.close(); // a worker that was not stopped would keep the test process alive
+    }
   });
 
   test("the per-file timeout names itself", async () => {

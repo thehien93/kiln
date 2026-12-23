@@ -32,49 +32,76 @@ function withV2(p: Project, commands: string[][]): void {
 const MIB = 1024 * 1024;
 const repeatTo = (unit: string, bytes = MIB): string => unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);
 
-function adversarialInputs(): [string, string][] {
+/** Every input is built to `bytes`; the counted variants (x40) grow with it, so each input has a small and a large form. */
+function adversarialInputs(bytes: number): [string, string][] {
   const inputs: [string, string][] = [];
+  const count = Math.max(1, Math.round((40 * bytes) / MIB));
   for (const [rule, secret] of Object.entries(fakeSecrets())) {
-    inputs.push([`${rule}: repeated`, repeatTo(`${secret}\n`)]);
-    inputs.push([`${rule}: near miss`, repeatTo(`${secret.slice(0, -1)}!\n`)]);
-    for (const filler of ["A", "-", "_", "a", "0", ".", "/"]) inputs.push([`${rule}: prefix + ${filler}`, secret.slice(0, 12) + repeatTo(filler)]);
-    inputs.push([`${rule}: halves`, repeatTo(`${secret.slice(0, secret.length >> 1)}${secret.slice(0, secret.length >> 1)}`)]);
+    inputs.push([`${rule}: repeated`, repeatTo(`${secret}\n`, bytes)]);
+    inputs.push([`${rule}: near miss`, repeatTo(`${secret.slice(0, -1)}!\n`, bytes)]);
+    for (const filler of ["A", "-", "_", "a", "0", ".", "/"]) inputs.push([`${rule}: prefix + ${filler}`, secret.slice(0, 12) + repeatTo(filler, bytes)]);
+    inputs.push([`${rule}: halves`, repeatTo(`${secret.slice(0, secret.length >> 1)}${secret.slice(0, secret.length >> 1)}`, bytes)]);
   }
   const head = "-----BEGIN RSA PRIVATE KEY-----";
   for (const unit of ["a: ", "Proc-Type: ", "a:\t", "\\n", "# ", "// ", " ", "\n", "A: b\n"]) {
-    inputs.push([`pem: header + ${JSON.stringify(unit)} + !`, `${head}${repeatTo(unit)}!`]);
-    inputs.push([`pem: header + ${JSON.stringify(unit)} x40 + !`, `${head}${unit.repeat(40)}!`]);
+    inputs.push([`pem: header + ${JSON.stringify(unit)} + !`, `${head}${repeatTo(unit, bytes)}!`]);
+    inputs.push([`pem: header + ${JSON.stringify(unit)} counted + !`, `${head}${unit.repeat(count)}!`]);
   }
-  inputs.push(["pem: headers", repeatTo(`${head} `)], ["pem: BEGIN", repeatTo("-----BEGIN ")], ["pem: BEGIN words", `-----BEGIN ${repeatTo("A ")}`]);
-  inputs.push(["url: scheme", repeatTo("a://x:")], ["url: long parts", repeatTo(`a://${"x".repeat(64)}:${"y".repeat(128)} `)]);
-  inputs.push(["jwt: parts", repeatTo(`eyJ${"a".repeat(10)}.`)], ["jwt: long", `eyJ${repeatTo("a")}`]);
+  inputs.push(["pem: headers", repeatTo(`${head} `, bytes)], ["pem: BEGIN", repeatTo("-----BEGIN ", bytes)], ["pem: BEGIN words", `-----BEGIN ${repeatTo("A ", bytes)}`]);
+  inputs.push(["url: scheme", repeatTo("a://x:", bytes)], ["url: long parts", repeatTo(`a://${"x".repeat(64)}:${"y".repeat(128)} `, bytes)]);
+  inputs.push(["jwt: parts", repeatTo(`eyJ${"a".repeat(10)}.`, bytes)], ["jwt: long", `eyJ${repeatTo("a", bytes)}`]);
   return inputs;
 }
 
-test("no rule can be made to backtrack: every adversarial input of up to 1 MiB is scanned within a limit", { timeout: 300000 }, () => {
-  const slow: string[] = [];
-  for (const [name, text] of adversarialInputs()) {
-    const started = Date.now();
-    scanText(text, { path: "adversarial.txt" });
-    const ms = Date.now() - started;
-    if (ms > 3000) slow.push(`${name}: ${ms} ms`);
+/**
+ * CPU time of `fn` (user + system of this process), in ms. The scan is synchronous, so while it runs the process
+ * does nothing else; a loaded machine stretches the wall clock but not the CPU time the scan itself needs.
+ */
+function cpuMs(fn: () => void): number {
+  const t0 = process.cpuUsage();
+  fn();
+  const d = process.cpuUsage(t0);
+  return (d.user + d.system) / 1000;
+}
+
+const best = (fn: () => void, runs = 3): number => Math.min(...Array.from({ length: runs }, () => cpuMs(fn)));
+
+const SMALL = 64 * 1024;
+const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, quadratic work 256x
+// Linear work may show up to 4x noise on top of the 16x (cache, GC, JIT); quadratic work is at 256x. A rule that is
+// worse than linear on this input is caught by the growth, whatever the machine's speed.
+const MAX_GROWTH = GROWTH * 4;
+// A fixed cost that does not grow with the input (regex setup, JIT) must not make a small input look "too fast".
+const NOISE_FLOOR_MS = 1;
+
+function growthRatios(scan: (text: string) => void, inputs: (bytes: number) => [string, string][]): string[] {
+  const small = new Map(inputs(SMALL));
+  const bad: string[] = [];
+  for (const [name, large] of inputs(MIB)) {
+    const small1 = small.get(name)!;
+    const cpuSmall = Math.max(best(() => scan(small1)), NOISE_FLOOR_MS);
+    const cpuLarge = best(() => scan(large), 1);
+    if (cpuLarge > cpuSmall * MAX_GROWTH) bad.push(`${name}: ${cpuSmall.toFixed(1)} ms at ${SMALL} bytes, ${cpuLarge.toFixed(1)} ms at ${MIB} bytes`);
   }
-  assert.deepEqual(slow, []);
+  return bad;
+}
+
+test("no rule can be made to backtrack: the CPU time of every adversarial input grows no faster than linearly from 64 KiB to 1 MiB", { timeout: 600000 }, () => {
+  assert.deepEqual(growthRatios((text) => scanText(text, { path: "adversarial.txt" }), adversarialInputs), []);
 });
 
 test("the scanner's private key rule is linear on the input that hung the regex", () => {
-  const started = Date.now();
-  scanText(`-----BEGIN PRIVATE KEY-----${"a: ".repeat(40)}!`);
-  assert.ok(Date.now() - started < 1000);
-  scanText(`${"-----BEGIN PRIVATE KEY-----"}${"a: ".repeat(300000)}!`);
-  assert.ok(Date.now() - started < 5000);
+  const pem = (n: number): [string, string][] => [["pem", `-----BEGIN PRIVATE KEY-----${"a: ".repeat(n)}!`]];
+  const inputs = (bytes: number): [string, string][] => pem(Math.round(bytes / 3));
+  assert.deepEqual(growthRatios((text) => scanText(text), inputs), []);
 });
 
 test("redactPath is linear on adversarial paths too", () => {
-  const started = Date.now();
-  redactPath(`-----BEGIN PRIVATE KEY-----${"a: ".repeat(300000)}!`);
-  redactPath(repeatTo("ghp_"));
-  assert.ok(Date.now() - started < 5000);
+  const inputs = (bytes: number): [string, string][] => [
+    ["pem path", `-----BEGIN PRIVATE KEY-----${"a: ".repeat(Math.round(bytes / 3))}!`],
+    ["token prefix", repeatTo("ghp_", bytes)],
+  ];
+  assert.deepEqual(growthRatios((text) => redactPath(text), inputs), []);
 });
 
 test("every rule still finds a key that follows its own near-miss text", () => {
