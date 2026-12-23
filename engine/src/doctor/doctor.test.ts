@@ -265,3 +265,34 @@ test("a message is one line without control characters and is bounded", async ()
     assert.ok(f.message.length <= 400);
   }
 });
+
+// Cases that killed surviving mutants of the first mutation run (L45, L111).
+test("/installation/repositories with a good body but a non-200 status is still unproven", async () => {
+  const at = "/installation/repositories?per_page=100";
+  for (const status of [403, 404, 500]) {
+    const r = await doctor({ routes: { ...cleanRoutes(), [at]: json(status, { repositories: [{ full_name: REPO }] }) } });
+    assert.deepEqual(errs(r), ["token_unproven"], String(status));
+  }
+});
+
+test("secrets: every event that can run on a kiln/* branch reaches it, a schedule does not, an unknown event does", async () => {
+  const use = secretJob("${{ secrets.NPM_TOKEN }}");
+  for (const on of ["  pull_request:", "  pull_request_target:", "  workflow_run:\n    workflows: [x]", "  some_future_event:", "  create:"]) {
+    const r = await doctor({ routes: withWf(wf(on + "\n  workflow_dispatch:", use)) });
+    assert.ok(codes(r, "error").includes("ci_secret_on_kiln"), on);
+  }
+});
+
+test("the token is masked even when it has no known GitHub shape (the redactor, not the shape list)", async () => {
+  const odd = "zz-Secret1234567890abcdefXY";
+  const r = await doctor({ token: odd, projectYaml: projectYaml({ checks: [odd] }) });
+  assert.ok(r.findings.length > 0);
+  assert.equal(JSON.stringify(r).includes(odd), false);
+});
+
+test("a symlink entry is refused even when the source would hand back its bytes", async () => {
+  const src = { async list() { return [{ path: "ci.yml", kind: "symlink" as const }]; }, async read() { return Buffer.from(wf("  push:")); } };
+  const r = await doctor({ token: undefined, client: undefined, localWorkflows: src, requireToken: false });
+  assert.ok(codes(r, "error").includes("workflows_unreadable"));
+  assert.ok(codes(r, "error").includes("check_no_workflow"), "its bytes were not used");
+});

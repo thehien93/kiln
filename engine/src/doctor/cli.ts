@@ -6,6 +6,7 @@ import { loadGuardrailPaths } from "../guardrails/kit.ts";
 import { runDoctor } from "./doctor.ts";
 import { createGithubClient } from "./github.ts";
 import { installKit } from "./install.ts";
+import { NOT_PROVED } from "./not-proved.ts";
 import { localWorkflowSource } from "./sources.ts";
 import type { Report } from "./types.ts";
 
@@ -43,6 +44,7 @@ function tokenOf(name: string | undefined, ctx: DoctorContext): string | undefin
 function print(report: Report, io: Io): void {
   for (const f of report.findings) (f.level === "error" ? io.stderr : io.stdout)(`${f.level} ${f.code}: ${f.message}\n`);
   io.stdout(report.ok ? "kiln doctor: ok\n" : "kiln doctor: errors found\n");
+  for (const n of NOT_PROVED) io.stdout(`not proved: ${n.text}\n`);
 }
 
 async function check(dir: string, tokenEnv: string | undefined, requireToken: boolean, io: Io, ctx: DoctorContext): Promise<number> {
