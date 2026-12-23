@@ -47,6 +47,8 @@ export const EVALUATE_CODES = {
   docker_failed: "infra",
   checkout_failed: "infra",
   cleanup_failed: "infra",
+  // The project config lacks what the app needs (the app port, `start`, `healthcheck`), or an argument is not valid: a person fixes it. Not a verdict.
+  app_not_configured: "config",
 } as const satisfies Record<string, EvaluateClass>;
 
 export type EvaluateCode = keyof typeof EVALUATE_CODES;
