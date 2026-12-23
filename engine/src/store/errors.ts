@@ -11,6 +11,8 @@ export type StoreErrorCode =
   | "NO_PENDING_PUSH"
   | "LOCK_HELD"
   | "LOCK_LOST"
+  | "LEASE_HELD"
+  | "LEASE_LOST"
   | "BUSY"
   | "INVALID_ARGUMENT"
   | "SQLITE";

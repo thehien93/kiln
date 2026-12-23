@@ -108,6 +108,15 @@ ALTER TABLE tasks ADD COLUMN pr_number INTEGER CHECK (pr_number IS NULL OR pr_nu
 UPDATE tasks SET stage = 'implement' WHERE status = 'RUNNING';
 `,
   },
+  {
+    version: 3,
+    // Scheduler (spec 4.3). `fence` is the fencing token of the lease: it rises each time the lease changes hands or
+    // is reaped, and every write of a worker is checked against it in the same transaction.
+    sql: `
+ALTER TABLE tasks ADD COLUMN fence INTEGER NOT NULL DEFAULT 0 CHECK (fence >= 0);
+ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {
