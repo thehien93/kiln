@@ -17,17 +17,18 @@ export async function waitForExitZero(what: string, probe: () => Promise<number>
   throw new Error(`${what} did not answer with exit 0 in ${tries} tries of ${delayMs} ms`);
 }
 
+/** A probe that takes longer than this counts as not ready. The caller passes it to `psqlProbe`; it has no default. */
+export const PSQL_PROBE_TIMEOUT_MS = 10_000;
+
 /**
  * Exit code of `psql -c "SELECT 1"` in the DB container, over the unix socket like every other psql of the engine (db.ts `sql`).
  * It goes through `runDocker`, never `execInContainer`: on a timeout `execInContainer` kills every process of the container and
- * starts it again (exec.ts), which would kill postgres in the middle of the wait. A slow probe here only counts as not ready.
+ * starts it again (exec.ts), which would kill postgres in the middle of the wait. A slow probe here only counts as not ready:
+ * `runDocker` kills the client on a timeout, so its exit code is null and `?? 1` is what makes it 1.
  */
-/** A probe that takes longer than this counts as not ready. */
-export const PSQL_PROBE_TIMEOUT_MS = 10_000;
-
-export function psqlProbe(db: ContainerHandle, timeoutMs = PSQL_PROBE_TIMEOUT_MS): () => Promise<number> {
+export function psqlProbe(db: ContainerHandle, timeoutMs: number): () => Promise<number> {
   return async () => {
     const r = await runDocker(["exec", db.name, "psql", "-X", "-At", "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"], { bin: db.bin, timeoutMs });
-    return r.timedOut ? 1 : (r.exitCode ?? 1);
+    return r.exitCode ?? 1;
   };
 }

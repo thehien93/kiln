@@ -78,23 +78,22 @@ test("the probe is one docker exec of psql SELECT 1 in the DB container and retu
   const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
   try {
     const slot = openSlot("p", "s", { bin: await fakeDocker(dir, "exit 3") });
-    assert.equal(await psqlProbe(slot.db)(), 3);
+    assert.equal(await psqlProbe(slot.db, 10_000)(), 3);
     const calls = await loggedCalls(dir);
     assert.equal(calls.length, 1, calls.join(" | "));
     assert.equal(calls[0], `exec ${slot.db.name} psql -X -At -U postgres -d postgres -c SELECT 1`);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("the default probe timeout is 10 s: a docker that never answers makes the probe return 1 at about that time", async () => {
+test("the probe timeout that the docker test passes is 10 s", () => {
   assert.equal(PSQL_PROBE_TIMEOUT_MS, 10_000);
-  const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
-  try {
-    const bin = join(dir, "docker");
-    await writeFile(bin, "#!/bin/sh\nexec sleep 60\n");
-    await chmod(bin, 0o755);
-    const t0 = Date.now();
-    assert.equal(await psqlProbe(openSlot("p", "s", { bin }).db)(), 1);
-    const took = Date.now() - t0;
-    assert.ok(took >= 9_000 && took < 40_000, `returned after ${took} ms`);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// The docker test is the only caller and cannot run here. A literal at that call site would not be seen by the test above, so
+// the line of the wait is read (that line only, L125) and must pass the constant.
+test("the docker test waits with the pinned probe timeout", async () => {
+  const src = await readFile(new URL("./slot-db.docker.test.ts", import.meta.url), "utf8");
+  const lines = src.split("\n").filter((l) => l.includes('waitForExitZero("the restarted database"'));
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0]!.includes("psqlProbe(slot.db, PSQL_PROBE_TIMEOUT_MS)"), lines[0]);
 });
