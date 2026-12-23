@@ -17,11 +17,20 @@ export interface EnsureImageOptions {
   dir?: string;
 }
 
+/**
+ * A short hash of every file below `dir`, by relative path and content. Subdirectories count (the lockfile of an image is in `npm/`):
+ * a file there that changes gives a new tag. A flat directory hashes as before.
+ */
 export async function hashDir(dir: string): Promise<string> {
   const h = createHash("sha256");
-  for (const name of (await readdir(dir)).sort()) {
-    h.update(name).update("\0").update(await readFile(join(dir, name))).update("\0");
-  }
+  const walk = async (rel: string): Promise<void> => {
+    for (const e of (await readdir(join(dir, rel), { withFileTypes: true })).sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))) {
+      const path = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) await walk(path);
+      else h.update(path).update("\0").update(await readFile(join(dir, path))).update("\0");
+    }
+  };
+  await walk("");
   return h.digest("hex").slice(0, 12);
 }
 
