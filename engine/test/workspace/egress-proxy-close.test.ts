@@ -85,13 +85,13 @@ test("an upstream that is destroyed after its writes (not ended) still gets its 
   assert.equal(r.body, 20_384, `the client got ${r.body} of 20384 bytes`);
 });
 
-test("a client that never takes the bytes is still closed by the idle timeout, so ending the client does not keep a slot open", async () => {
+test("guard: a client that never takes the bytes is still closed by the idle timeout, so ending the client does not keep a slot open", async () => {
   const r = await run({ chunks: [8192, 8192], ending: "end", writeDelayMs: 60_000, idleTimeoutMs: 300 });
   assert.ok(r.body < 16_384, "the bytes never reached the client");
   assert.ok(r.closedAfterMs < 3_000, `closed after ${r.closedAfterMs} ms`);
 });
 
-test("an upstream that fails with an error closes the client at once, without waiting for its slow writes", async () => {
+test("guard: an upstream that fails with an error closes the client at once, without waiting for its slow writes", async () => {
   // The bytes reach the proxy and sit in the slow client write before the reset arrives.
   const upstream = net.createServer((s) => { s.on("error", () => {}); s.write(Buffer.alloc(8192, 0x61), () => setTimeout(() => s.resetAndDestroy(), 100)); });
   const upPort = await listen(upstream);
@@ -112,7 +112,7 @@ test("an upstream that fails with an error closes the client at once, without wa
   } finally { proxy.close(); upstream.close(); }
 });
 
-test("when the client resets first the upstream connection is closed", async () => {
+test("guard: when the client resets first the upstream connection is closed", async () => {
   let upstreamClosed!: () => void;
   const closed = new Promise<void>((r) => { upstreamClosed = r; });
   const upstream = net.createServer((s) => { s.on("error", () => {}); s.on("close", upstreamClosed); });
