@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, beforeEach, test } from "node:test";
+import { Store, StoreError } from "../store/index.ts";
+import { applyTransition } from "./apply.ts";
+import { baseContext, lastBlock, taskView } from "./context.ts";
+import { decide } from "./decide.ts";
+import { LIMITS } from "./test-kit.ts";
+import type { DecideContext, Transition } from "./types.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "kiln-state-"));
+after(() => rmSync(dir, { recursive: true, force: true }));
+let n = 0;
+let tick = 0;
+let path = "";
+let store: Store;
+beforeEach(() => {
+  tick = 0;
+  path = join(dir, `db-${n++}.sqlite`);
+  store = Store.open(path, { clock: () => new Date(Date.UTC(2026, 0, 1) + tick++ * 1000) });
+  store.createTask({ id: "T1", project: "p", maxRuns: 10, status: "VERIFYING" });
+});
+
+const ctx = (o: Partial<DecideContext> = {}): DecideContext => ({ ...baseContext(LIMITS), ...o });
+function step(event: string, c: Partial<DecideContext> = {}): Transition {
+  const t = store.getTask("T1");
+  assert.ok(t);
+  const d = decide(taskView(t), { name: event }, ctx(c));
+  assert.ok(d.kind === "transition", JSON.stringify(d));
+  applyTransition(store, "T1", taskView(t), d);
+  return d;
+}
+const transitionEvents = () => store.listEvents("T1").filter((e) => e.type === "task.transition");
+
+test("state, stage, counters and the event are written together, with the frozen payload", () => {
+  const d = step("verify-fail");
+  const t = store.getTask("T1");
+  assert.deepEqual([t?.status, t?.stage, t?.resumeStage, t?.attempts, t?.infra, t?.mergeLaps], ["RUNNING", "implement", null, 1, 0, 0]);
+  const evs = store.listEvents("T1");
+  assert.equal(evs.length, 1);
+  assert.equal(evs[0]?.type, "task.transition");
+  assert.deepEqual(evs[0]?.payload, { from: "VERIFYING", to: "RUNNING", event: "verify-fail", stage: "implement", attempts: 1, infra: 0 });
+  assert.equal(d.to, "RUNNING");
+});
+
+test("a block writes reason and resumeStage; absent values are left out of the payload", () => {
+  step("verify-fail");
+  step("blocked");
+  assert.deepEqual(transitionEvents().at(-1)?.payload, { from: "RUNNING", to: "BLOCKED", event: "blocked", resumeStage: "implement", attempts: 1, infra: 0, reason: "agent-blocked", failure_class: "spec" });
+  assert.deepEqual(lastBlock(store.listEvents("T1")), { blockedFrom: "RUNNING", blockedReason: "agent-blocked" });
+  assert.equal(store.getTask("T1")?.stage, null);
+});
+
+test("every transition writes exactly one event, and a refused decision writes none", () => {
+  const steps: [string, Partial<DecideContext>][] = [["verify-fail", {}], ["done", {}], ["verify-pass", {}], ["accept", {}], ["needs-human", {}], ["review-allows", {}], ["merge-done", {}], ["learning-start", {}], ["reflect-finished", {}]];
+  steps.forEach(([ev, c], i) => {
+    step(ev, c);
+    assert.equal(transitionEvents().length, i + 1, ev);
+    assert.equal(store.listEvents("T1").length, i + 1, ev);
+  });
+  assert.equal(store.getTask("T1")?.status, "DONE");
+  const t = store.getTask("T1");
+  assert.ok(t);
+  const before = store.listEvents("T1").length;
+  const refused = decide(taskView(t), { name: "claim" }, ctx());
+  assert.equal(refused.kind, "refused");
+  assert.equal(store.listEvents("T1").length, before);
+});
+
+test("expected-from check: a change made after the decision makes the write fail and nothing is overwritten", () => {
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const d = decide(taskView(seen), { name: "verify-fail" }, ctx());
+  assert.ok(d.kind === "transition");
+  store.incrementCounter("T1", "attempts"); // another writer moved the counter
+  assert.throws(() => applyTransition(store, "T1", taskView(seen), d), (e) => e instanceof StoreError && e.code === "STALE_TRANSITION");
+  const t = store.getTask("T1");
+  assert.deepEqual([t?.status, t?.attempts], ["VERIFYING", 1]);
+  assert.equal(store.listEvents("T1").length, 0);
+});
+
+test("two decisions from the same snapshot: only the first is applied (same state, a self loop included)", () => {
+  step("verify-fail"); // RUNNING[implement]
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const a = decide(taskView(seen), { name: "crash" }, ctx());
+  const b = decide(taskView(seen), { name: "crash" }, ctx());
+  assert.ok(a.kind === "transition" && b.kind === "transition");
+  applyTransition(store, "T1", taskView(seen), a);
+  assert.throws(() => applyTransition(store, "T1", taskView(seen), b), (e) => e instanceof StoreError && e.code === "STALE_TRANSITION");
+  assert.equal(store.getTask("T1")?.infra, 1);
+  assert.equal(transitionEvents().length, 2);
+});
+
+test("a run reserved after the decision also makes the write stale (the ceiling used the old count)", () => {
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const d = decide(taskView(seen), { name: "verify-pass" }, ctx());
+  assert.ok(d.kind === "transition");
+  store.reserveRun("T1", "implementer");
+  assert.throws(() => applyTransition(store, "T1", taskView(seen), d), (e) => e instanceof StoreError && e.code === "STALE_TRANSITION");
+});
+
+test("a missing task is TASK_NOT_FOUND, and a transition that does not fit the seen state is refused before any write", () => {
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const d = decide(taskView(seen), { name: "verify-pass" }, ctx());
+  assert.ok(d.kind === "transition");
+  assert.throws(() => applyTransition(store, "nope", taskView(seen), d), (e) => e instanceof StoreError && e.code === "TASK_NOT_FOUND");
+  assert.throws(() => applyTransition(store, "T1", { ...taskView(seen), state: "QUEUED" }, d), TypeError);
+  assert.equal(store.listEvents("T1").length, 0);
+});
+
+function sabotage(sql: string): void {
+  const raw = new DatabaseSync(path);
+  raw.exec(sql);
+  raw.close();
+}
+
+test("crash between the steps is impossible: when the event cannot be written the state does not change", () => {
+  sabotage("CREATE TRIGGER no_transition_events BEFORE INSERT ON events WHEN NEW.type = 'task.transition' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const d = decide(taskView(seen), { name: "verify-fail" }, ctx());
+  assert.ok(d.kind === "transition");
+  assert.throws(() => applyTransition(store, "T1", taskView(seen), d), (e) => e instanceof StoreError && e.code === "SQLITE");
+  const t = store.getTask("T1");
+  assert.deepEqual([t?.status, t?.stage, t?.attempts], ["VERIFYING", null, 0]);
+  assert.equal(store.listEvents("T1").length, 0);
+});
+
+test("crash between the steps is impossible: when the state cannot be written no event appears", () => {
+  sabotage("CREATE TRIGGER no_state_change BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const d = decide(taskView(seen), { name: "verify-fail" }, ctx());
+  assert.ok(d.kind === "transition");
+  assert.throws(() => applyTransition(store, "T1", taskView(seen), d), StoreError);
+  assert.equal(store.listEvents("T1").length, 0);
+  assert.equal(store.getTask("T1")?.status, "VERIFYING");
+});
+
+test("lastBlock: the last entry into BLOCKED gives the origin; a BLOCKED -> BLOCKED row replaces only the reason", () => {
+  const ev = (p: object) => ({ type: "task.transition", payload: p });
+  const events = [
+    ev({ from: "RUNNING", to: "BLOCKED", reason: "agent-blocked" }),
+    { type: "task.blocked", payload: { reason: "other" } },
+    ev({ from: "BLOCKED", to: "BLOCKED", reason: "head-diverged" }),
+  ];
+  assert.deepEqual(lastBlock(events), { blockedFrom: "RUNNING", blockedReason: "head-diverged" });
+  assert.deepEqual(lastBlock([...events, ev({ from: "BLOCKED", to: "BLOCKED" })]), { blockedFrom: "RUNNING", blockedReason: "head-diverged" });
+  assert.deepEqual(lastBlock([...events, ev({ from: "BLOCKED", to: "QUEUED" }), ev({ from: "MERGE_QUEUED", to: "BLOCKED", reason: "max-merge-laps" })]), { blockedFrom: "MERGE_QUEUED", blockedReason: "max-merge-laps" });
+  assert.deepEqual(lastBlock([]), { blockedFrom: null, blockedReason: null });
+  assert.deepEqual(lastBlock([{ type: "task.blocked", payload: { reason: "x" } }, ev({ from: "ZOMBIE", to: "BLOCKED" })]), { blockedFrom: null, blockedReason: null });
+});
+
+test("a blocked task resumes through the stored block record", () => {
+  step("verify-fail");
+  step("crash");
+  step("head-diverged");
+  const t = store.getTask("T1");
+  assert.ok(t);
+  const { blockedFrom, blockedReason } = lastBlock(store.listEvents("T1"));
+  const d = decide(taskView(t), { name: "resume" }, ctx({ blockedFrom, blockedReason }));
+  assert.ok(d.kind === "transition" && d.rowId === "resume-adopt-head" && d.resumeStage === "verify");
+});
