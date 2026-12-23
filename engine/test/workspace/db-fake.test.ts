@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { classifyWorkspaceError, createRunDatabase, dropRunDatabase, openSlot } from "../../src/workspace/index.ts";
 import type { Slot } from "../../src/workspace/index.ts";
+import { DB_LOCK_NOT_PROVED } from "../../src/workspace/db-lock.ts";
 
 // A fake docker that answers `ps` from files and records every psql script it receives on `exec`.
 interface Fake { dir: string; slot: Slot; log: () => Promise<string[]>; set: (file: string, text: string) => Promise<void> }
@@ -19,7 +20,7 @@ case "$1" in
   exec)
     IFS= read -r first
     case "$first" in *pg_advisory_lock*)
-      echo LOCK >> "$D/log"; echo KILN_DB_LOCKED; cat >/dev/null; echo UNLOCK >> "$D/log"; exit 0;;
+      echo LOCK >> "$D/log"; echo KILN_DB_LOCKED; if [ -f "$D/lock.die" ]; then echo LOCK_LOST >> "$D/log"; exit 0; fi; cat >/dev/null; echo UNLOCK >> "$D/log"; exit 0;;
     esac
     mkdir "$D/busy" 2>/dev/null || echo OVERLAP >> "$D/log"
     rest=$(cat); in="$first"; [ -n "$rest" ] && in="$first
@@ -188,6 +189,19 @@ test("the docker name filter has its dots escaped, and only a container with exa
     await assert.rejects(createRunDatabase(f.slot, { name: "run_b" }), code("DB_FAILED"));
     await f.set("ps.out", "kiln-p-s-db|exited\nkiln.p.s.db|running\n");
     assert.equal((await createRunDatabase(f.slot, { name: "run_b" })).name, "run_b");
+  } finally { await rm(f.dir, { recursive: true, force: true }); }
+});
+
+// L113: the limit of the lock, pinned. A lock session that ends after it was taken is not noticed, and the create goes on.
+test("a lock session that dies after the lock was taken is not detected (what the lock does not prove)", async () => {
+  const f = await fake();
+  try {
+    await f.set("lock.die", "");
+    const db = await createRunDatabase(f.slot, { name: "run_a" });
+    assert.equal(db.name, "run_a", "the create succeeded without the lock, silently");
+    const log = await f.log();
+    assert.ok(log.includes("LOCK_LOST") && log.some((l) => l.includes("CREATE DATABASE")), "statements ran after the lock was lost");
+    assert.match(DB_LOCK_NOT_PROVED, /loss is not detected/);
   } finally { await rm(f.dir, { recursive: true, force: true }); }
 });
 

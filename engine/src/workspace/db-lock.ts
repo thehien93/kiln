@@ -5,6 +5,13 @@ import type { ContainerHandle } from "./container.ts";
 
 /** Advisory lock id (the bytes of "kiln") shared by every process that creates or drops databases of one slot's cluster. */
 export const DB_LOCK_KEY = 0x6b696c6e;
+/**
+ * What this lock does not prove (L113). It excludes other holders only while its psql session lives. If the
+ * session ends after the lock was taken (the DB container restarts, docker or psql is killed), the loss is
+ * not detected: the create or drop in progress goes on without the lock. Another process can then enter, and
+ * the worst result is DB_FAILED ("role already exists") for one of them, as before this lock existed.
+ */
+export const DB_LOCK_NOT_PROVED = "the lock is not watched after it was taken: if its session ends during a create or drop, the loss is not detected and the call goes on without the lock";
 const LOCKED = "KILN_DB_LOCKED";
 const ACQUIRE_TIMEOUT_MS = 120_000;
 const RELEASE_TIMEOUT_MS = 15_000;
