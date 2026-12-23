@@ -90,6 +90,11 @@ test("the path is reported as resolved, at most five, and only once", () => {
   assert.equal(findInstructionPaths(many, 2).length, 2);
 });
 
+test("a path named many times does not use up the five places of the report", () => {
+  const text = `${".mcp.json ".repeat(8)}and AGENTS.md`;
+  assert.deepEqual(findInstructionPaths(text), [".mcp.json", "AGENTS.md"]);
+});
+
 test("resolveLexically follows the file system for . and .., drops what leaves the root, and never throws", () => {
   assert.equal(resolveLexically("./a//b/./c"), "a/b/c");
   assert.equal(resolveLexically("a/b/../../c"), "c");
