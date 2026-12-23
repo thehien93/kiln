@@ -153,8 +153,22 @@ test("secrets are redacted: raw, base64, cut at the start, cut at the end, and i
   assert.ok(e.class === "env" && !e.detail.includes(secret) && !e.detail.includes(b64));
 });
 
-test("control characters of the log are not shown", async () => {
+test("what a terminal or a reader would hide is removed: ANSI, C0, C1, bidi, zero-width, separators", async () => {
   const r = await classifySetupFailure(headFails("a\u001b[2Jb\u0000c\u2028d\ne\tf\u0008g\u000bh\u001fi\u007fj\u2029k l~m").input());
   assert.ok(r.class === "agent");
-  assert.equal(r.findings, "a?[2Jb?c?d\ne\tf?g?h?i?j?k l~m");
+  assert.equal(r.findings, "ab" + "cd\ne\tfghijk l~m");
+  const rev = await classifySetupFailure(headFails("a\u009b31mb\u202eevil\u200b\u0085x").input());
+  assert.ok(rev.class === "agent");
+  assert.equal(rev.findings, "a31mbevilx");
+});
+
+test("a secret split by a zero-width character, a bidi mark or a C1 control is still redacted (sanitize runs before redact)", async () => {
+  const secret = "ghp_AbCdEf0123456789SecretTokenValueXYZ";
+  const redact = makeRedactor({ GITHUB_TOKEN: secret });
+  for (const hidden of ["\u200b", "\u202e", "\u0085", "\u009b", "\u001b[0m"]) {
+    const log = `leak ${secret.slice(0, 15)}${hidden}${secret.slice(15)} end`;
+    const r = await classifySetupFailure(headFails(log).input({ redact }));
+    assert.ok(r.class === "agent");
+    assert.ok(!r.findings.includes(secret.slice(0, 15)) && !r.findings.includes(secret.slice(15)), JSON.stringify(hidden));
+  }
 });

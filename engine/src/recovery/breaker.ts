@@ -16,9 +16,19 @@ export const REASON_CLASS: Readonly<Record<string, FailureClass>> = Object.freez
   max_infra_retries: "infra", env_error: "env", policy: "policy", security: "security", spec: "spec",
 });
 
+/** Consecutive failed tasks of one class that stop a project's dispatch (owner decision). */
+export const BREAKER_THRESHOLD = 3;
+/** Newest events read per decision. A streak is decided within a few events; reaching this limit undecided is reported as such. */
+export const BREAKER_EVENT_LIMIT = 200;
+
+/**
+ * `closed`: decided, dispatch may go on. `open`: dispatch stopped, tell a person. `undecided`: the limit was reached before
+ * the streak was decided; the caller must treat it as NOT closed (stop dispatch and tell a person, or read more).
+ */
 export type BreakerDecision =
-  | { open: false; streak: { failureClass: FailureClass; tasks: number } | null }
-  | { open: true; failureClass: FailureClass; tasks: string[]; notice: string };
+  | { status: "closed"; streak: { failureClass: FailureClass; tasks: number } | null }
+  | { status: "open"; failureClass: FailureClass; tasks: string[]; notice: string }
+  | { status: "undecided"; read: number; notice: string };
 
 type Outcome = { kind: "fail"; task: string; cls: FailureClass | undefined } | { kind: "ok" } | { kind: "reset" };
 
@@ -44,39 +54,60 @@ function outcomeOf(e: StoreEvent): Outcome | undefined {
   }
 }
 
-/**
- * Pure: the breaker of one project from its events, oldest first. Open when the last `threshold` tasks that ended all failed
- * with the same class. Resets (what closes it again): a task that succeeded after the streak, a failure of another class or
- * without a class (it starts a streak of its own), or a person's `human.intervention` with kind `breaker_reset`.
- * One task counts once: its `task.blocked` and its transition to BLOCKED are one failure.
- */
-export function evaluateBreaker(events: readonly StoreEvent[], threshold: number): BreakerDecision {
-  if (!Number.isInteger(threshold) || threshold < 1) throw new RangeError("threshold must be an integer >= 1");
-  let cls: FailureClass | undefined;
-  let tasks: string[] = [];
-  let lastFail: string | undefined;
-  for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
+type Group = { kind: "ok" | "reset" } | { kind: "fail"; cls: FailureClass | undefined; tasks: string[] };
+
+/** Newest first. Adjacent failure events of one task are one failure; the newest class among them wins. */
+function groupOutcomes(newestFirst: readonly StoreEvent[]): Group[] {
+  const groups: Group[] = [];
+  for (const e of newestFirst) {
     const o = outcomeOf(e);
     if (o === undefined) continue;
-    if (o.kind !== "fail") { cls = undefined; tasks = []; lastFail = undefined; continue; }
-    // The second event of one failure (blocked, then the transition) may carry less than the first: it is the same failure.
-    if (o.cls === undefined && o.task === lastFail && cls !== undefined) continue;
-    lastFail = o.task;
-    if (o.cls === undefined) { cls = undefined; tasks = [o.task]; continue; }
-    if (o.cls !== cls) { cls = o.cls; tasks = [o.task]; continue; }
-    if (!tasks.includes(o.task)) tasks = [...tasks, o.task];
+    if (o.kind !== "fail") { groups.push({ kind: o.kind }); continue; }
+    const last = groups.at(-1);
+    if (last?.kind === "fail" && last.tasks[0] === o.task) { if (last.cls === undefined) last.cls = o.cls; continue; }
+    groups.push({ kind: "fail", cls: o.cls, tasks: [o.task] });
   }
-  if (cls === undefined) return { open: false, streak: null };
-  if (tasks.length < threshold) return { open: false, streak: { failureClass: cls, tasks: tasks.length } };
+  return groups;
+}
+
+function openDecision(cls: FailureClass, tasksNewestFirst: string[]): BreakerDecision {
+  const tasks = [...tasksNewestFirst].reverse();
   const shown = tasks.slice(-NOTICE_TASKS).join(", ");
   const notice = `Dispatch stopped: the last ${tasks.length} tasks of this project failed with class "${cls}" (${shown}). `
     + `It resumes when a task succeeds or a person records ${BREAKER_RESET_KIND}.`;
-  return { open: true, failureClass: cls, tasks, notice };
+  return { status: "open", failureClass: cls, tasks, notice };
 }
 
-/** Reads the project's events from the store (so a restart changes nothing) and evaluates them. */
-export function projectBreaker(store: Pick<Store, "listProjectEvents">, project: string, threshold: number): BreakerDecision {
-  return evaluateBreaker(store.listProjectEvents(project, BREAKER_EVENT_TYPES), threshold);
+/**
+ * Pure: the breaker of one project from its events, NEWEST first. `complete` says that `events` is the whole history; false means
+ * older events may exist. Open when the last `threshold` tasks that ended all failed with the same class. What closes it: a task
+ * that succeeded after the streak, a failure of another or no class (it starts a streak of its own), or a person's
+ * `human.intervention` with kind `breaker_reset`. One task counts once. It stops reading as soon as the streak is decided; when
+ * the events run out before that and `complete` is false, the answer is `undecided`, never `closed`.
+ */
+export function evaluateBreaker(newestFirst: readonly StoreEvent[], threshold: number, complete: boolean): BreakerDecision {
+  if (!Number.isInteger(threshold) || threshold < 1) throw new RangeError("threshold must be an integer >= 1");
+  const undecided: BreakerDecision = { status: "undecided", read: newestFirst.length, notice: `Dispatch not decided: ${newestFirst.length} events read without ending the failure streak. A person must look at the project.` };
+  const groups = groupOutcomes(newestFirst);
+  const head = groups[0];
+  if (head === undefined) return complete ? { status: "closed", streak: null } : undecided;
+  if (head.kind !== "fail") return { status: "closed", streak: null };
+  const cls = head.cls;
+  if (cls === undefined) return groups.length === 1 && !complete ? undecided : { status: "closed", streak: null };
+  const tasks = new Set<string>(head.tasks);
+  if (tasks.size >= threshold) return openDecision(cls, [...tasks]);
+  for (const g of groups.slice(1)) {
+    if (g.kind !== "fail" || g.cls !== cls) return { status: "closed", streak: { failureClass: cls, tasks: tasks.size } };
+    for (const t of g.tasks) tasks.add(t);
+    if (tasks.size >= threshold) return openDecision(cls, [...tasks]);
+  }
+  return complete ? { status: "closed", streak: { failureClass: cls, tasks: tasks.size } } : undecided;
+}
+
+/** Reads the newest events of the project (so a restart changes nothing) and evaluates them. */
+export function projectBreaker(store: Pick<Store, "listProjectEvents">, project: string, threshold = BREAKER_THRESHOLD, limit = BREAKER_EVENT_LIMIT): BreakerDecision {
+  const events = store.listProjectEvents(project, BREAKER_EVENT_TYPES, limit);
+  return evaluateBreaker(events, threshold, events.length < limit);
 }
 
 /** The event a person's reset appends (the caller writes it on any task of the project). */

@@ -5,6 +5,9 @@ import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } fr
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
+export const MAX_PROJECT_EVENTS = 10_000;
+export const MAX_EVENT_TYPES = 32;
+
 export class Store {
   readonly #db: DatabaseSync;
   readonly #clock: Clock;
@@ -225,13 +228,18 @@ export class Store {
     );
   }
 
-  /** Events of one project, oldest first, of the given types only (the circuit breaker reads these). */
-  listProjectEvents(project: string, types: readonly string[], afterSeq = 0): StoreEvent[] {
+  /**
+   * Events of one project of the given types, NEWEST first, at most `limit` (required, 1..MAX_PROJECT_EVENTS) and at most MAX_EVENT_TYPES
+   * types. A caller that gets exactly `limit` rows may have missed older ones and must say so (the circuit breaker does).
+   */
+  listProjectEvents(project: string, types: readonly string[], limit: number): StoreEvent[] {
     requireText("project", project);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PROJECT_EVENTS) throw new StoreError("INVALID_ARGUMENT", `limit must be an integer between 1 and ${MAX_PROJECT_EVENTS}`);
+    if (types.length > MAX_EVENT_TYPES) throw new StoreError("INVALID_ARGUMENT", `at most ${MAX_EVENT_TYPES} event types`);
     if (types.length === 0) return [];
     const marks = types.map(() => "?").join(",");
     return this.#call(() =>
-      (this.#db.prepare(`SELECT e.* FROM events e JOIN tasks t ON t.id = e.task_id WHERE t.project = ? AND e.seq > ? AND e.type IN (${marks}) ORDER BY e.seq`).all(project, afterSeq, ...types) as Row[]).map((r) => ({
+      (this.#db.prepare(`SELECT e.* FROM events e JOIN tasks t ON t.id = e.task_id WHERE t.project = ? AND e.type IN (${marks}) ORDER BY e.seq DESC LIMIT ?`).all(project, ...types, limit) as Row[]).map((r) => ({
         seq: r.seq as number,
         taskId: r.task_id as string,
         runId: (r.run_id as number | null) ?? null,

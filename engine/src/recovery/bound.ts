@@ -1,3 +1,5 @@
+import { sanitize } from "../context/fence.ts";
+
 /** A setup log is untrusted (a head prints it): bound it in bytes, redact it, show it on safe characters. */
 export const RAW_LOG_MAX_BYTES = 1024 * 1024;
 export const FINDINGS_MAX_BYTES = 16 * 1024;
@@ -11,14 +13,12 @@ export function tailBytes(text: string, max: number): string {
   return buf.subarray(start).toString("utf8");
 }
 
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g;
-
 /**
- * Cap the raw input, redact (the caller's redactor, required), strip control characters, then cap the result, so that
- * a log of any size gives at most FINDINGS_MAX_BYTES and never a secret the redactor knows.
+ * Cap the raw input (memory only), sanitize (context/fence.ts: ANSI, C0 and C1 controls, bidi, zero-width), THEN redact (the
+ * caller's redactor, required: a hidden character inside a secret cannot hide it), and cut to FINDINGS_MAX_BYTES last.
  */
 export function boundLog(raw: string, redact: (t: string) => string): string {
   const capped = tailBytes(raw, RAW_LOG_MAX_BYTES);
-  const clean = redact(capped).replace(CONTROL, "?");
+  const clean = redact(sanitize(capped));
   return tailBytes(clean, FINDINGS_MAX_BYTES);
 }
