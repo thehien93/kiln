@@ -9,6 +9,8 @@ Commands:
   run <task.yaml>           Run one task to done, blocked or paused
   pause [--project <id>]    Stop the next agent spawn
   resume [--project <id>]   Remove the flags that "kiln pause" wrote
+  install [dir]             Copy the kit into a project, then run the doctor
+  doctor [dir]              Check contract, token, required checks and CI secrets
 
 Options for run: --repo <path|url> --base <branch> --plan <plan.json> --allow <host:port> --codex-pricing <file> --home <dir>
 
