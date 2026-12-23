@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,6 +19,8 @@ export interface Fixture {
   sha: string;
   /** Commit another tree on top, with the same kit, and return its sha. */
   commit: (files?: FixtureFiles, checks?: Record<string, unknown>) => Promise<string>;
+  /** Commit symlinks at the top of the fixture's tree whose target is raw bytes (not UTF-8, NUL, very long, or empty): git plumbing, so git is not asked to check them. */
+  commitLinks: (links: Record<string, Buffer | string>) => string;
   cleanup: () => Promise<void>;
 }
 /** path -> text, or [mode, text] (mode "100755" for an executable). null removes a template file. */
@@ -69,5 +72,13 @@ export async function buildFixture(extra: FixtureFiles = {}, checks?: Record<str
   const commit = async (files: FixtureFiles = {}, c?: Record<string, unknown>): Promise<string> =>
     await commitFiles(project.engineGit, kitTree({ ...extra, ...files }, c ?? checks), { branch: "main", date: `2026-01-01T00:00:${String(n++).padStart(2, "0")}Z` });
   const sha = await commit();
-  return { dir, project, sha, commit, cleanup: async () => { await rm(dir, { recursive: true, force: true }); } };
+  const commitLinks = (links: Record<string, Buffer | string>): string => {
+    const git = (args: string[], input?: Buffer | string): string => execFileSync("git", ["--git-dir", project.engineGit, ...args], { encoding: "utf8", input }).trim();
+    const names = new Set(Object.keys(links));
+    const kept = git(["ls-tree", sha]).split("\n").filter((l) => !names.has(l.slice(l.indexOf("\t") + 1)));
+    const added = Object.entries(links).map(([name, target]) => `120000 blob ${git(["hash-object", "-w", "--stdin"], target)}\t${name}`);
+    const root = git(["mktree"], `${[...kept, ...added].join("\n")}\n`);
+    return git(["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", root, "-p", sha, "-m", "raw links"]);
+  };
+  return { dir, project, sha, commit, commitLinks, cleanup: async () => { await rm(dir, { recursive: true, force: true }); } };
 }

@@ -1,9 +1,9 @@
-import { RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
+import { DB_ALIAS, RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Mount } from "../workspace/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
-import { ExportRejectedError } from "./errors.ts";
+import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { tarFailureIsContent } from "./tar-check.ts";
-import { makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
+import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 
 /** One step of spec 7.4 each, so a later issue can add the grader tree, the guardrail mounts and the DB between them. */
@@ -22,8 +22,17 @@ const execArgv = (argv: readonly string[]): string[] => ["sh", "-c", 'exec "$0" 
 export interface Volumes {
   checkout: string;
   evidence: string;
+  /** The guardrail files and manifests of the graded version (`/grader`, spec 7.4). Only the helpers and the per-file mounts read it. */
+  grader: string;
   /** Directories of the checkout volume that stay writable in the verify container. */
   writable: readonly string[];
+  /** Repo-relative guardrail files, each bind-mounted read-only from `grader` over its place in the checkout. */
+  guarded: readonly string[];
+}
+
+/** One read-only mount per guardrail file, from the grader volume. The bytes are the engine's, whatever the checkout holds. */
+export function guardMounts(vols: Volumes): Mount[] {
+  return vols.guarded.map((p): Mount => ({ type: "volume", source: vols.grader, target: `/checkout/${p}`, subpath: p, readonly: true }));
 }
 
 /** Spec 7.4: before the grading container, stop every process of the runner (the runner is left stopped). */
@@ -36,15 +45,16 @@ export async function quiesceRunner(ctx: RunCtx): Promise<void> {
  * fills it gets ENOSPC at 16 MiB and cannot fill the host's disk. A tmpfs volume lives only while a
  * container uses it, so `keeper` holds it until the evidence has been read.
  */
-export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[]): Promise<{ volumes: Volumes; keeper: ContainerHandle }> {
+export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[], guarded: readonly string[]): Promise<{ volumes: Volumes; keeper: ContainerHandle }> {
   const checkout = await makeVolume(ctx, "checkout");
+  const grader = await makeVolume(ctx, "grader");
   const evidence = await makeVolume(ctx, "evidence", ["type=tmpfs", "device=tmpfs", `o=size=${EVIDENCE_SIZE_MB}m,uid=${RUNNER_UID},gid=${RUNNER_UID},mode=0700`]);
   const keeper = await makeContainer(ctx, "keeper", {
     network: "none", user: USER, command: ["sleep", "infinity"],
     mounts: [{ type: "volume", source: evidence, target: EVIDENCE_DIR, readonly: true }],
   });
   await startContainer(keeper);
-  return { volumes: { checkout, evidence, writable: writablePaths }, keeper };
+  return { volumes: { checkout, evidence, grader, writable: writablePaths, guarded }, keeper };
 }
 
 /**
@@ -52,10 +62,10 @@ export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[
  * volume, no network, a read-only root and no capabilities. The tar was already checked on the host
  * (checkTar); GNU tar adds its own refusals (absolute names, `..`) and `--no-same-owner`.
  */
-export async function extractTree(ctx: RunCtx, vols: Volumes, tar: Buffer): Promise<void> {
-  const box = await makeContainer(ctx, "extract", {
+export async function extractTree(ctx: RunCtx, volume: string, tar: Buffer, role = "extract"): Promise<void> {
+  const box = await makeContainer(ctx, role, {
     network: "none", user: USER, workdir: "/checkout", command: ["sleep", "infinity"],
-    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }], tmpfs: [{ target: "/tmp", sizeMb: 64, uid: RUNNER_UID }],
+    mounts: [{ type: "volume", source: volume, target: "/checkout" }], tmpfs: [{ target: "/tmp", sizeMb: 64, uid: RUNNER_UID }],
   });
   await startContainer(box);
   const r = await execInContainer(box, { args: ["tar", "-x", "-f", "-", "-C", "/checkout", "--no-same-owner", "--no-same-permissions"], stdin: tar, timeoutMs: 10 * 60_000, maxOutputBytes: 64 * 1024 });
@@ -67,35 +77,97 @@ export async function extractTree(ctx: RunCtx, vols: Volumes, tar: Buffer): Prom
   }
 }
 
-/** Spec 7.4 step (1): `setup_install` with the egress allowlist (the slot network and its proxy) and a writable checkout. */
+/**
+ * Spec 7.4 step (1): `setup_install` with the egress allowlist (the slot network and its proxy) and a writable
+ * checkout whose guardrail files are the read-only ones of `/grader`. The engine forces "no lifecycle scripts, no
+ * pnpmfile" through the environment too, so a Makefile that forgets the flag still cannot run a dependency's
+ * script or the head's `.pnpmfile.cjs`; the build of the allowlisted packages is the separate step runRebuild.
+ */
 export async function runInstall(ctx: RunCtx, vols: Volumes, argv: readonly string[], timeoutMs: number): Promise<MainResult> {
-  const c = await makeContainer(ctx, "install", {
-    network: ctx.slot.network, user: USER, workdir: "/checkout", env: { ...BASE_ENV, ...proxyEnv() }, tmpfs: TMPFS,
-    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }], command: execArgv(argv),
+  return await runInstallLike(ctx, vols, "install", argv, timeoutMs, { npm_config_ignore_scripts: "true", npm_config_ignore_pnpmfile: "true" });
+}
+
+/** Names of an npm package: the allowlist is a list of these and nothing else (it becomes arguments of `<pm> rebuild`). */
+const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+export const PACKAGE_MANAGERS: readonly string[] = ["pnpm", "npm"];
+
+export function rebuildArgv(manager: string, packages: readonly string[]): string[] {
+  if (!PACKAGE_MANAGERS.includes(manager)) throw new VerifyInputError(`rebuild manager must be one of ${PACKAGE_MANAGERS.join(", ")}`);
+  for (const p of packages) if (!PACKAGE_NAME.test(p) || p.length > 214) throw new VerifyInputError(`rebuild allowlist entry is not a package name: ${JSON.stringify(p.slice(0, 60))}`);
+  return [manager, "rebuild", ...packages];
+}
+
+/**
+ * Spec 7.4 step (1), second part: build only the allowlisted packages (their install scripts run here, with the
+ * egress allowlist and no secret). The pnpmfile stays off. The allowlist comes from the project config at base.
+ */
+export async function runRebuild(ctx: RunCtx, vols: Volumes, argv: readonly string[], timeoutMs: number): Promise<MainResult> {
+  // pnpm 10 builds a dependency only if the head's own `onlyBuiltDependencies` says so, a field the head controls. The
+  // allowlist is the argument list of `pnpm rebuild <names>` (it builds exactly those and no other), so pnpm is told to allow any build.
+  return await runInstallLike(ctx, vols, "rebuild", argv, timeoutMs, { npm_config_ignore_pnpmfile: "true", npm_config_dangerously_allow_all_builds: "true" });
+}
+
+async function runInstallLike(ctx: RunCtx, vols: Volumes, role: string, argv: readonly string[], timeoutMs: number, extra: Record<string, string>): Promise<MainResult> {
+  const c = await makeContainer(ctx, role, {
+    network: ctx.slot.network, user: USER, workdir: "/checkout", env: { ...BASE_ENV, ...proxyEnv(), ...extra }, tmpfs: TMPFS,
+    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }, ...guardMounts(vols)], command: execArgv(argv),
   });
   const r = await runMain(ctx, c, timeoutMs);
-  await removeContainer(ctx, c); // step (2): kill every process the install left
+  // Step (2). When the top-level process has ended the container has stopped and the kernel has ended its whole pid namespace, so
+  // no process of the install is left whether or not the container is removed here (mutation D5/D12: equivalent, no test can tell). The
+  // removal frees the name, the layers and the anonymous volumes now instead of at cleanupCtx.
+  await removeContainer(ctx, c);
   return r;
 }
 
 /**
- * Spec 7.4 step (4): empty `writable_paths` and make each a real directory (a mount point). Returns a reason
- * when the install left something that cannot be emptied (a fail of the head); undefined when done. Any
- * other failure of the helper is an infrastructure error (thrown).
+ * What a run of kiln-prepare.mjs means. The helper walks the head's tree, so what the tree can do to it is the head's
+ * doing: a timeout, an out-of-memory kill (the walk is bounded, so only a tree of absurd shape reaches it) and exit 3
+ * (a tree that cannot be emptied) are a fail of the head, never infrastructure, or an attacker would get free retries
+ * (setup_infra_retries). Exit 4 (a host I/O error) and anything else (a crash, docker) are infrastructure: thrown.
+ * Returns the reason of the fail, or undefined when the paths are ready.
  */
-export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<string | undefined> {
-  if (vols.writable.length === 0) return undefined;
-  const c = await makeContainer(ctx, "prepare", {
-    network: "none", user: USER, workdir: "/checkout",
-    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }],
-    command: ["node", "/opt/kiln/kiln-prepare.mjs", "/checkout", ...vols.writable],
-  });
-  const r = await runMain(ctx, c, 120_000);
-  await removeContainer(ctx, c);
-  if (!r.timedOut && r.exitCode === 3) return `the install left a tree in writable_paths that cannot be emptied: ${r.logTail.trim().slice(-300)}`;
-  if (!r.timedOut && r.exitCode === 4) throw new Error(`preparing writable paths hit a host I/O error (infrastructure, not the head): ${r.logTail.trim().slice(-300)}`);
-  if (r.timedOut || r.exitCode !== 0) throw new Error(`preparing writable paths failed (exit ${r.exitCode}): ${r.logTail.slice(-300)}`);
+export function interpretPrepare(r: MainResult, what: string): string | undefined {
+  const tail = r.logTail.trim().slice(-300);
+  if (r.timedOut) return `${what} could not be emptied within the time limit: the tree is too large`;
+  if (r.oomKilled) return `${what} could not be emptied within the memory limit: the tree is too large`;
+  if (r.exitCode === 3) return `${what} holds a tree that cannot be emptied: ${tail}`;
+  if (r.exitCode === 4) throw new Error(`preparing ${what} hit a host I/O error (infrastructure, not the head): ${tail}`);
+  if (r.exitCode !== 0) throw new Error(`preparing ${what} failed (exit ${r.exitCode}): ${tail}`);
   return undefined;
+}
+
+/** Empty each path and make it a real directory, with the engine's own helper in a container that holds only the checkout. */
+async function prepareDirs(ctx: RunCtx, vols: Volumes, paths: readonly string[], role: string, what: string): Promise<string | undefined> {
+  if (paths.length === 0) return undefined;
+  const c = await makeContainer(ctx, role, {
+    network: "none", user: USER, workdir: "/checkout", ...(ctx.helperLimits ? { limits: ctx.helperLimits } : {}),
+    mounts: [{ type: "volume", source: vols.checkout, target: "/checkout" }],
+    command: ["node", "/opt/kiln/kiln-prepare.mjs", "/checkout", ...paths],
+  });
+  let r: MainResult;
+  for (let attempt = 1; ; attempt++) {
+    const startedSec = Math.floor(Date.now() / 1000);
+    r = await runMain(ctx, c, 120_000);
+    // Exit 137 that docker did not send (runMain throws for those) is a kernel kill for memory; the emptying is idempotent, so try again.
+    if (r.oomKilled || attempt >= KERNEL_KILL_ATTEMPTS || !(await killedByKernel(ctx, c, r.exitCode, startedSec))) break;
+  }
+  await removeContainer(ctx, c);
+  return interpretPrepare(r.exitCode === 137 && !r.oomKilled ? { ...r, oomKilled: true } : r, what);
+}
+
+/**
+ * Spec 7.4 step (1), before the install: the engine empties every `dependency_path` itself (a symlink or file in the
+ * way, a swapped parent, a nested path: all replaced by an empty directory), so what the integrity check later skips
+ * is only what the install wrote. A project command never does this: it is the head's. The list has no path inside another (normalizeWritablePaths).
+ */
+export async function prepareDependencies(ctx: RunCtx, vols: Volumes, paths: readonly string[]): Promise<string | undefined> {
+  return await prepareDirs(ctx, vols, paths, "prepare-deps", "a dependency path");
+}
+
+/** Spec 7.4 step (4), after the integrity check of step (3): empty `writable_paths` and make each a mount point. */
+export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<string | undefined> {
+  return await prepareDirs(ctx, vols, vols.writable, "prepare", "a writable path");
 }
 
 /** The keeper holds the evidence tmpfs. If it is gone, so is the evidence: infrastructure, not a verdict. */
@@ -109,6 +181,8 @@ export interface VerifyRun {
   timeoutMs: number;
   /** Default false: no network at all. true joins the slot network with the egress proxy. */
   network: boolean;
+  /** DATABASE_URL of the fresh run database: the container joins the slot network (the DB is on it), without proxy variables unless `network`. */
+  databaseUrl?: string;
 }
 
 /**
@@ -119,13 +193,14 @@ export async function runVerify(ctx: RunCtx, vols: Volumes, run: VerifyRun): Pro
   const mounts: Mount[] = [
     { type: "volume", source: vols.checkout, target: "/checkout", readonly: true },
     ...vols.writable.map((p): Mount => ({ type: "volume", source: vols.checkout, target: `/checkout/${p}`, subpath: p })),
+    ...guardMounts(vols),
     { type: "volume", source: vols.evidence, target: EVIDENCE_DIR },
   ];
   const c = await makeContainer(ctx, "verify", {
-    network: run.network ? ctx.slot.network : "none", user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts,
-    env: { ...BASE_ENV, KILN_EVIDENCE_DIR: EVIDENCE_DIR, ...(run.network ? proxyEnv() : {}) }, command: execArgv(run.argv),
+    network: run.network || run.databaseUrl !== undefined ? ctx.slot.network : "none", user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts,
+    env: { ...BASE_ENV, KILN_EVIDENCE_DIR: EVIDENCE_DIR, ...(run.network ? proxyEnv([DB_ALIAS]) : {}), ...(run.databaseUrl === undefined ? {} : { DATABASE_URL: run.databaseUrl }) }, command: execArgv(run.argv),
   });
   const r = await runMain(ctx, c, run.timeoutMs);
-  await removeContainer(ctx, c); // every process is dead before the evidence is read
+  await removeContainer(ctx, c); // see runInstallLike: the processes ended with the container; this frees its resources before the evidence is read
   return r;
 }

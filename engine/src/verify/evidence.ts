@@ -1,7 +1,7 @@
 import { ContractError, loadVerifyResult } from "../contract/index.ts";
 import type { VerifyResult } from "../contract/index.ts";
-import { runDocker } from "../workspace/docker-cli.ts";
-import { makeContainer, removeContainer } from "./docker-run.ts";
+import { docker, runDocker } from "../workspace/docker-cli.ts";
+import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 
 export type Evidence =
@@ -26,14 +26,24 @@ const REASONS: Readonly<Record<number, string>> = {
  */
 export async function readEvidence(ctx: RunCtx, evidenceVolume: string, maxBytes = MAX_EVIDENCE_BYTES): Promise<Evidence> {
   const helper = await makeContainer(ctx, "reader", {
-    network: "none", user: "10001:10001", workdir: "/",
+    network: "none", user: "10001:10001", workdir: "/", ...(ctx.helperLimits ? { limits: ctx.helperLimits } : {}),
     mounts: [{ type: "volume", source: evidenceVolume, target: "/evidence", readonly: true }],
     command: ["node", "/opt/kiln/kiln-read-evidence.mjs", "/evidence", "verify.json", String(maxBytes)],
   });
   try {
-    const r = await runDocker(["start", "-a", helper.name], { bin: ctx.bin, timeoutMs: READ_TIMEOUT_MS, maxOutputBytes: maxBytes + 1024 });
+    let r: Awaited<ReturnType<typeof runDocker>>;
+    for (let attempt = 1; ; attempt++) {
+      const startedSec = Math.floor(Date.now() / 1000);
+      r = await runDocker(["start", "-a", helper.name], { bin: ctx.bin, timeoutMs: READ_TIMEOUT_MS, maxOutputBytes: maxBytes + 1024 });
+      if (r.timedOut || r.exitCode === 0 || attempt >= KERNEL_KILL_ATTEMPTS || !(await killedByKernel(ctx, helper, r.exitCode, startedSec))) break;
+    }
     if (r.timedOut) return { state: "unusable", reason: "reading verify.json timed out" };
     if (r.truncated) return { state: "unusable", reason: REASONS[12]! };
+    // The file is the head's: a reader that is killed for memory on it is a fail (unusable evidence), not an infrastructure error (L88).
+    // The reader holds at most maxBytes and counts while it reads; it walks no directory. The OOMKilled flag is not given on every
+    // host, so exit 137 that nobody sent through docker counts the same (after KERNEL_KILL_ATTEMPTS tries, in the loop above).
+    const flagged = r.exitCode !== 0 && (await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin })) === "true";
+    if (flagged || (await killedByKernel(ctx, helper, r.exitCode, 0))) return { state: "unusable", reason: "reading verify.json ran out of memory" };
     if (r.exitCode !== 0) {
       const reason = REASONS[r.exitCode ?? -1];
       if (reason === undefined) throw new Error(`evidence reader failed with exit ${r.exitCode}: ${r.stderr.toString().slice(0, 300)}`);
