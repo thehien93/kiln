@@ -16,8 +16,8 @@
  */
 export const MAX_GUARD_MOUNT_BYTES = 768 * 1024;
 
-/** The longest volume name that the engine can make: `kiln.<project 41>.<slot 41>.v-<id 41>.grader` is 139 bytes; the 255 of docker is not needed. */
-export const MAX_VOLUME_NAME_BYTES = 141;
+/** The longest volume name that the engine can make: `kiln.<project 41>.<slot 41>.v-<id 41>.grader` is exactly this many bytes (pinned by a test that builds the name with `nameFor` from the longest ids the validators accept). */
+export const MAX_VOLUME_NAME_BYTES = 139;
 
 /**
  * What one guarded file adds to the argument list: two pointers (`--mount` and its value), `--mount\0`, and the value

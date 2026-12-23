@@ -4,7 +4,10 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createArgs, openSlot } from "../workspace/index.ts";
+import { nameFor } from "./docker-run.ts";
+import type { RunCtx } from "./docker-run.ts";
 import { ExportRejectedError, VerifyInfraError } from "./errors.ts";
+import { assertVerifyId } from "./input.ts";
 import { MAX_GUARDED_FILES, planGraderFiles } from "./grader-files.ts";
 import { MAX_GUARD_MOUNT_BYTES, MAX_VOLUME_NAME_BYTES, guardMountArgBytes, guardMountsBytes } from "./mount-budget.ts";
 import { verifyHead } from "./run.ts";
@@ -41,6 +44,19 @@ test("the estimate is exactly what createArgs puts on the command line for the g
   const p = "日".repeat(100);
   assert.equal(guardMountArgBytes(p), guardMountArgBytes("a".repeat(300)), "bytes, not characters");
   assert.ok(argvBytes(createArgs(spec([]), false)) + MAX_GUARD_MOUNT_BYTES < MACOS_ARG_MAX - 128 * 1024, "the whole line at the limit leaves room for the environment under 1 MiB (macOS)");
+});
+
+test("MAX_VOLUME_NAME_BYTES is the byte length of the longest grader volume name that the real validators allow (L111)", () => {
+  // The longest project id, slot id and verify id that openSlot and assertVerifyId accept: 41 characters each (the patterns allow one
+  // more character than that and refuse it, checked here), so the name comes from the validators and not from the constant.
+  const id41 = `a${"b".repeat(40)}`;
+  const slot = openSlot(id41, id41);
+  assert.throws(() => openSlot(`${id41}b`, id41), /projectId must match/);
+  assert.throws(() => openSlot(id41, `${id41}b`), /slotId must match/);
+  assert.equal(assertVerifyId(id41), id41);
+  assert.throws(() => assertVerifyId(`${id41}b`), /verifyId must match/);
+  const name = nameFor({ id: id41, slot } as RunCtx, "grader");
+  assert.equal(Buffer.byteLength(name), MAX_VOLUME_NAME_BYTES);
 });
 
 test("2048 paths of 1000 bytes, which the review showed to give E2BIG, are over the limit; 2048 average-sized names are not", () => {
