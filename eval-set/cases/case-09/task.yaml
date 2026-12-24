@@ -1,0 +1,9 @@
+task_id: taskboard#9
+type: feature
+title: "Show task titles as text"
+objective: "A title containing HTML characters is displayed as written, never interpreted as markup."
+acceptance_criteria:
+  - "In the page, `<`, `>`, `&` and quotes in a title are shown literally"
+verification:
+  required: [V1, V2]
+readiness: ready

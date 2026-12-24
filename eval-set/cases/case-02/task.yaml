@@ -1,0 +1,10 @@
+task_id: taskboard#2
+type: feature
+title: "Trim task titles"
+objective: "Titles are stored without surrounding whitespace, and a title that is only whitespace is refused."
+acceptance_criteria:
+  - "A title is stored without leading and trailing whitespace"
+  - "A title that is empty, or only whitespace, is refused with 400"
+verification:
+  required: [V1, V2]
+readiness: ready

@@ -1,0 +1,9 @@
+task_id: taskboard#8
+type: feature
+title: "Add a health endpoint"
+objective: "A way to ask whether the app is up."
+acceptance_criteria:
+  - "`GET /api/health` answers 200 with `{ \"status\": \"ok\" }`"
+verification:
+  required: [V1, V2]
+readiness: ready
