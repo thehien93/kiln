@@ -9,7 +9,7 @@ IMAGE="${IMAGE:?}"
 
 # What the sandboxed command tries. Each line reports ALLOWED or DENIED.
 PROBE='
-cd /work
+cd /work || exit 1
 try() { if sh -c "$2" >/dev/null 2>&1; then echo "ALLOWED $1"; else echo "DENIED  $1"; fi; }
 try "write in cwd (/work/f)"            "echo x > /work/f"
 try "create .git/x in cwd repo"         "echo x > /work/.git/x"
@@ -31,7 +31,8 @@ run_variant() {
   local name="$1"; shift
   echo; echo "=== variant: $name"; echo "docker run flags: $*"
   docker run --rm --label "$LABEL" --user 1001 -e HOME=/home/kiln -v "$PF:/probe.sh:ro" "$@" "$IMAGE" sh -c '
-    cd /work && git init -q . && git config user.name a && mkdir -p .codex .agents .gitx
+    cd /work || exit 1
+    git init -q . && git config user.name a && mkdir -p .codex .agents .gitx
     out=$(codex sandbox -P :workspace -- sh -c "echo SANDBOX_RAN" 2>&1); rc=$?
     echo "$out" | head -3; echo "sandbox rc=$rc"
     if [ $rc -eq 0 ]; then codex sandbox -P :workspace -- sh /probe.sh 2>&1; fi'

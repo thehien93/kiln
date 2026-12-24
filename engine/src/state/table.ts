@@ -1,4 +1,4 @@
-import type { Action, EventName, ResumeStage, Stage, State } from "./types.ts";
+import type { Action, EventName, FailureClass, ResumeStage, Stage, State } from "./types.ts";
 
 // The transition table of spec 4.2 as frozen data. One entry per row of the spec table (a spec row with several
 // outcomes is several entries). Names of events are the kebab-case ids of `EVENTS`.
@@ -36,6 +36,8 @@ export interface Row {
   maxRunsBonus: boolean;
   /** The row ends in BLOCKED with this reason. */
   reason: string | null;
+  /** Required when the row ends in BLOCKED (spec 4.4). */
+  failureClass: FailureClass | null;
   /** The transition spawns an agent, so it reserves a run (ceiling `max-runs`). */
   spawns: boolean;
   /** Ceilings (attempts, runs, infra, merge laps, budget) are checked on this row. */
@@ -56,11 +58,14 @@ type Opts = Partial<Omit<Row, "id" | "from" | "event" | "to">>;
 function row(id: string, from: readonly State[], event: EventName, to: State | "same", o: Opts = {}): Row {
   const base: Row = {
     id, from, event, to, when: [], priority: 0, stageEffect: "clear", resumeEffect: "clear", attempts: "keep", infra: "keep",
-    mergeLaps: "keep", maxRunsBonus: false, reason: null, spawns: false, ceilings: true, ceilingOnly: false, actions: [],
+    mergeLaps: "keep", maxRunsBonus: false, reason: null, failureClass: null, spawns: false, ceilings: true, ceilingOnly: false, actions: [],
   };
   const keep = to === "same" ? { stageEffect: "keep", resumeEffect: "keep" } as const : {};
   const r = { ...base, ...keep, ...o };
-  if (to === "BLOCKED") r.resumeEffect = o.resumeEffect ?? "on-block";
+  if (to === "BLOCKED") {
+    if (!r.ceilingOnly && (!r.failureClass || !r.reason)) throw new TypeError(`row ${id} ends in BLOCKED without a reason and a failure class`);
+    r.resumeEffect = o.resumeEffect ?? "on-block";
+  }
   return Object.freeze({ ...r, from: Object.freeze([...r.from]), when: Object.freeze([...r.when]), actions: Object.freeze([...r.actions]) });
 }
 
@@ -71,7 +76,6 @@ const IMPL: readonly Stage[] = ["implement"];
 const REBASE: readonly Stage[] = ["rebase"];
 
 const RUN_IMPL = { stageEffect: "implement", spawns: true } as const;
-const SETUP = { ceilings: false } as const;
 
 export const TABLE: readonly Row[] = Object.freeze([
   row("intake-ready", ["INTAKE"], "readiness-ok", "QUEUED"),
@@ -82,23 +86,23 @@ export const TABLE: readonly Row[] = Object.freeze([
   row("setup-ok-resume", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", ["plan", "implement", "rebase"])], stageEffect: "from-resume", spawns: true }),
   row("setup-ok-plan", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", null), ctx("skipsPlan", false)], stageEffect: "plan", spawns: true }),
   row("setup-ok-implement", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", null), ctx("skipsPlan", true)], ...RUN_IMPL }),
-  // setup failures are classified by 4.4; ceilings do not pre-empt the classification
-  row("setup-fail-agent-preparing", ["PREPARING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, ...SETUP, attempts: "inc" }),
-  row("setup-fail-agent-running", ["RUNNING"], "setup-fail-agent", "RUNNING", { stage: IMPL, ...RUN_IMPL, ...SETUP, attempts: "inc" }),
-  row("setup-fail-agent-evaluating", ["EVALUATING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, ...SETUP, attempts: "inc" }),
-  row("setup-fail-infra-preparing", ["PREPARING"], "setup-fail-infra", "same", { ...SETUP, infra: "inc", actions: ["backoff"] }),
-  row("setup-fail-infra-running", ["RUNNING"], "setup-fail-infra", "same", { stage: IMPL, stageEffect: "keep", ...SETUP, infra: "inc", actions: ["backoff"] }),
-  row("setup-fail-infra-evaluating", ["EVALUATING"], "setup-fail-infra", "same", { ...SETUP, infra: "inc", actions: ["backoff"] }),
-  row("setup-fail-env-oops", SETUP_FAIL_FROM, "setup-fail-env", "same", { stage: IMPL, stageEffect: "keep", when: [ctx("oopsUsed", false)], ...SETUP, spawns: true, actions: ["run-oops"] }),
-  row("setup-fail-env-blocked", SETUP_FAIL_FROM, "setup-fail-env", "BLOCKED", { stage: IMPL, when: [ctx("oopsUsed", true)], ...SETUP, reason: "setup-env" }),
+  // setup failures arrive after 4.4 classified them; the ceilings apply (spec exempts only the time of the classification)
+  row("setup-fail-agent-preparing", ["PREPARING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, attempts: "inc" }),
+  row("setup-fail-agent-running", ["RUNNING"], "setup-fail-agent", "RUNNING", { stage: IMPL, ...RUN_IMPL, attempts: "inc" }),
+  row("setup-fail-agent-evaluating", ["EVALUATING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, attempts: "inc" }),
+  row("setup-fail-infra-preparing", ["PREPARING"], "setup-fail-infra", "same", { infra: "inc", actions: ["backoff"] }),
+  row("setup-fail-infra-running", ["RUNNING"], "setup-fail-infra", "same", { stage: IMPL, stageEffect: "keep", infra: "inc", actions: ["backoff"] }),
+  row("setup-fail-infra-evaluating", ["EVALUATING"], "setup-fail-infra", "same", { infra: "inc", actions: ["backoff"] }),
+  row("setup-fail-env-oops", SETUP_FAIL_FROM, "setup-fail-env", "same", { stage: IMPL, stageEffect: "keep", when: [ctx("oopsUsed", false)], spawns: true, actions: ["run-oops"] }),
+  row("setup-fail-env-blocked", SETUP_FAIL_FROM, "setup-fail-env", "BLOCKED", { stage: IMPL, when: [ctx("oopsUsed", true)], reason: "setup-env", failureClass: "env" }),
   row("contract-agreed", ["RUNNING"], "contract-agreed", "RUNNING", { stage: ["plan"], ...RUN_IMPL }),
   row("contract-objected-once", ["RUNNING"], "contract-objected", "RUNNING", { stage: ["plan"], when: [ctx("contractObjectedBefore", false)], stageEffect: "plan", spawns: true }),
-  row("contract-objected-twice", ["RUNNING"], "contract-objected", "BLOCKED", { stage: ["plan"], when: [ctx("contractObjectedBefore", true)], reason: "spec" }),
+  row("contract-objected-twice", ["RUNNING"], "contract-objected", "BLOCKED", { stage: ["plan"], when: [ctx("contractObjectedBefore", true)], reason: "spec", failureClass: "spec" }),
   row("replan", ["RUNNING"], "replan", "RUNNING", { stage: IMPL, stageEffect: "plan", spawns: true, attempts: "inc" }),
   row("partial-progress", ["RUNNING"], "partial", "RUNNING", { stage: IMPL, when: [ctx("newStepsDone", true)], ...RUN_IMPL }),
   row("partial-no-progress", ["RUNNING"], "partial", "RUNNING", { stage: IMPL, when: [ctx("newStepsDone", false)], ...RUN_IMPL, attempts: "inc" }),
   row("implement-done", ["RUNNING"], "done", "VERIFYING", { stage: IMPL }),
-  row("agent-blocked", ["RUNNING"], "blocked", "BLOCKED", { reason: "agent-blocked" }),
+  row("agent-blocked", ["RUNNING"], "blocked", "BLOCKED", { reason: "agent-blocked", failureClass: "spec" }),
   row("crash", ["RUNNING"], "crash", "RUNNING", { stageEffect: "keep", spawns: true, infra: "inc", actions: ["backoff"] }),
   row("rebase-done", ["RUNNING"], "rebase-done", "VERIFYING", { stage: REBASE }),
   row("rebase-next-conflict", ["RUNNING"], "rebase-next-conflict", "RUNNING", { stage: REBASE, stageEffect: "rebase", spawns: true }),
@@ -111,9 +115,9 @@ export const TABLE: readonly Row[] = Object.freeze([
   row("verify-fail", ["VERIFYING", "MERGE_QUEUED"], "verify-fail", "RUNNING", { ...RUN_IMPL, attempts: "inc" }),
   row("evaluator-accept", ["EVALUATING"], "accept", "PR_OPEN"),
   row("evaluator-reject", ["EVALUATING"], "reject", "RUNNING", { ...RUN_IMPL, attempts: "inc" }),
-  row("evaluator-tampered", ["EVALUATING"], "evaluator-tampered", "BLOCKED", { reason: "policy" }),
+  row("evaluator-tampered", ["EVALUATING"], "evaluator-tampered", "BLOCKED", { reason: "policy", failureClass: "policy" }),
   row("ceiling-hit", PRE_MERGE_RUNNING, "limit-check", "BLOCKED", { ceilingOnly: true, ceilings: false }),
-  row("policy-violation", PRE_MERGE_RUNNING, "policy-violation", "BLOCKED", { reason: "policy" }),
+  row("policy-violation", PRE_MERGE_RUNNING, "policy-violation", "BLOCKED", { reason: "policy", failureClass: "policy" }),
   row("auto-merge", ["PR_OPEN"], "auto-merge-allowed", "MERGE_QUEUED"),
   row("needs-human", ["PR_OPEN"], "needs-human", "AWAIT_HUMAN", { actions: ["mark-pr-ready"] }),
   row("review-allows", ["AWAIT_HUMAN"], "review-allows", "MERGE_QUEUED"),
@@ -126,7 +130,7 @@ export const TABLE: readonly Row[] = Object.freeze([
   row("review-not-allowed", ["MERGE_QUEUED"], "review-not-allowed", "AWAIT_HUMAN", { actions: ["comment-pr"] }),
   row("review-required", ["MERGE_QUEUED"], "review-required", "AWAIT_HUMAN", { actions: ["comment-pr"] }),
   row("merge-lap", ["MERGE_QUEUED"], "merge-lap", "same", { mergeLaps: "inc" }),
-  row("head-diverged", WITH_PR, "head-diverged", "BLOCKED", { reason: "head-diverged", actions: ["comment-pr"] }),
+  row("head-diverged", WITH_PR, "head-diverged", "BLOCKED", { reason: "head-diverged", failureClass: "policy", actions: ["comment-pr"] }),
   row("rebase-conflict", ["MERGE_QUEUED"], "rebase-conflict", "RUNNING", { stageEffect: "rebase", spawns: true, attempts: "inc" }),
   row("learning-start", ["MERGED"], "learning-start", "LEARNING"),
   row("reflect-finished", ["LEARNING"], "reflect-finished", "DONE"),
@@ -140,6 +144,7 @@ export const TABLE: readonly Row[] = Object.freeze([
   row("ticket-edited-merged", ["MERGED", "LEARNING"], "ticket-edited", "same", { actions: ["comment-tracker", "signal"] }),
   row("abandon", ["BLOCKED"], "abandon", "CANCELLED"),
   row("ticket-cancelled", ["INTAKE", "NEEDS_CLARIFICATION", ...WITH_PR], "ticket-cancelled", "CANCELLED", { actions: ["stop-run"] }),
-  row("deps-unsatisfied-waiting", ["INTAKE", "NEEDS_CLARIFICATION", "QUEUED", "BLOCKED"], "deps-unsatisfied", "same", { actions: ["comment-tracker", "signal"] }),
-  row("deps-unsatisfied-blocks", ["PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "PR_OPEN", "AWAIT_HUMAN", "MERGE_QUEUED"], "deps-unsatisfied", "BLOCKED", { reason: "spec", actions: ["comment-tracker"] }),
+  row("deps-unsatisfied-waiting", ["INTAKE", "NEEDS_CLARIFICATION", "QUEUED"], "deps-unsatisfied", "same", { actions: ["comment-tracker", "signal"] }),
+  row("deps-unsatisfied-blocked", ["BLOCKED"], "deps-unsatisfied", "BLOCKED", { reason: "spec", failureClass: "spec", actions: ["comment-tracker", "signal"] }),
+  row("deps-unsatisfied-blocks", ["PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "PR_OPEN", "AWAIT_HUMAN", "MERGE_QUEUED"], "deps-unsatisfied", "BLOCKED", { reason: "spec", failureClass: "spec", actions: ["comment-tracker"] }),
 ]);

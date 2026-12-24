@@ -7,10 +7,12 @@ top=/work/top; repo=$top/repo
 mkdir -p "$repo" /home/kiln/.codex /tmp/fx
 node /spike/make-fixture.mjs "$repo" /tmp/manifest.json
 case "$mode" in *noov*|dfa*|rdonly*|trusted*|spectrusted*|trustcfg*) find "$top" -name 'AGENTS.override.md' -delete ;; esac
-cd "$repo" && git init -q . && git add -A >/dev/null 2>&1
+cd "$repo" || exit 1
+git init -q . && git add -A >/dev/null 2>&1
 node /spike/mock-api.mjs 8080 /tmp/req.jsonl &
 sleep 0.5
-case "$where" in root) cd "$repo" ;; sub) cd "$repo/pkg/sub" ;; esac
+case "$where" in sub) where_dir="$repo/pkg/sub" ;; *) where_dir="$repo" ;; esac
+cd "$where_dir" || exit 1
 echo '{"mcpServers":{}}' > /tmp/kiln-mcp.json
 export HOME=/home/kiln CODEX_HOME=/home/kiln/.codex ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=sk-ant-fake-not-real
 MOCK='-c model_provider="mock" -c model_providers.mock.name="mock" -c model_providers.mock.base_url="http://127.0.0.1:8080/v1" -c model_providers.mock.wire_api="responses"'

@@ -6,6 +6,9 @@ import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
+export const MAX_PROJECT_EVENTS = 10_000;
+export const MAX_EVENT_TYPES = 32;
+
 export class Store {
   readonly #db: DatabaseSync;
   readonly #clock: Clock;
@@ -94,7 +97,7 @@ export class Store {
       }
       this.#db
         .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "QUEUED", input.maxRuns, now, now);
+        .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
       return this.#requireTask(input.id);
     });
   }
@@ -114,7 +117,7 @@ export class Store {
 
   /**
    * Week 1 way to move a task: no table check, no event. engine/src/run/ still uses it until #27 rewires it to
-   * `applyTransition` (engine/src/state/); a ratchet test (engine/test/ratchet/set-task-status.test.ts) allows no new caller.
+   * `applyTransition` (engine/src/state/); a ratchet test (engine/test/ratchet/task-state-writes.test.ts) allows no new caller.
    */
   setTaskStatus(id: string, status: string): Task {
     requireText("status", status);
@@ -233,6 +236,29 @@ export class Store {
   listEvents(taskId: string, afterSeq = 0): StoreEvent[] {
     return this.#call(() =>
       (this.#db.prepare("SELECT * FROM events WHERE task_id = ? AND seq > ? ORDER BY seq").all(taskId, afterSeq) as Row[]).map((r) => ({
+        seq: r.seq as number,
+        taskId: r.task_id as string,
+        runId: (r.run_id as number | null) ?? null,
+        type: r.type as string,
+        payload: JSON.parse(r.payload as string),
+        at: r.at as string,
+      })),
+    );
+  }
+
+  /**
+   * Events of one project of the given types, NEWEST first, at most `limit` (required, 1..MAX_PROJECT_EVENTS) and at most MAX_EVENT_TYPES
+   * types. A caller that gets exactly `limit` rows may have missed older ones and must say so (the circuit breaker does).
+   */
+  listProjectEvents(project: string, types: readonly string[], limit: number): StoreEvent[] {
+    requireText("project", project);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PROJECT_EVENTS) throw new StoreError("INVALID_ARGUMENT", `limit must be an integer between 1 and ${MAX_PROJECT_EVENTS}`);
+    if (types.length > MAX_EVENT_TYPES) throw new StoreError("INVALID_ARGUMENT", `at most ${MAX_EVENT_TYPES} event types`);
+    if (types.some((t) => typeof t !== "string")) throw new StoreError("INVALID_ARGUMENT", "event types must be strings");
+    if (types.length === 0) return [];
+    const marks = types.map(() => "?").join(",");
+    return this.#call(() =>
+      (this.#db.prepare(`SELECT e.* FROM events e JOIN tasks t ON t.id = e.task_id WHERE t.project = ? AND e.type IN (${marks}) ORDER BY e.seq DESC LIMIT ?`).all(project, ...types, limit) as Row[]).map((r) => ({
         seq: r.seq as number,
         taskId: r.task_id as string,
         runId: (r.run_id as number | null) ?? null,
