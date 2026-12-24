@@ -100,7 +100,7 @@ test("the contract review runs at base with the planner's identity, and its clea
   });
   e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
   const r = await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: {} as never });
-  assert.deepEqual(r, { decision: "object", objections: ["too vague"], costUsd: 0.2 });
+  assert.deepEqual(r, { decision: "object", objections: ["too vague"], cleanupFailed: true, costUsd: 0.2 });
   assert.equal(seen[0]!.baseSha, e.base);
   assert.deepEqual(seen[0]!.planner, { runtime: "claude", model: "claude-sonnet-4-5" });
   assert.equal(seen[0]!.apiKey, KEY);

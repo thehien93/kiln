@@ -125,7 +125,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
         throw e;
       }
       if (r.cleanupFailed) quarantine("the contract review left its container, volume or files behind");
-      return { decision: r.decision, objections: r.objections, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) };
+      return { decision: r.decision, objections: r.objections, cleanupFailed: r.cleanupFailed, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) };
     },
   };
 }
