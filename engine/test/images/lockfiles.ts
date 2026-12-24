@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const REBUILD = /^npm rebuild (@[a-z0-9-]+\/[a-z0-9-]+) --no-fund --no-audit$/;
+const ALLOWED = new Set(["FROM", "ARG", "WORKDIR", "USER", "COPY", "RUN", "ENV", "CMD", "ENTRYPOINT"]);
 const PINNED = /@sha256:[0-9a-f]{64}$/;
 
 /**
@@ -56,11 +58,17 @@ export function structureProblems(text: string, known: KnownImage): string[] {
   const problems: string[] = [];
   const ins = instructions(text);
   for (const d of directives(text)) if (!(known.directives ?? []).includes(d)) problems.push(`parser directive not listed: ${d}`);
+  const lines = text.split("\n");
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (/^\s*#/.test(lines[i] as string)) continue;
+    if ((lines[i] as string).replace(/\s+$/, "").endsWith("\\") && /^\s*(#.*)?$/.test(lines[i + 1] as string)) problems.push(`a blank or comment line inside a continued instruction (line ${i + 2})`);
+  }
   const args = new Map<string, string>();
   const stages = new Set<string>();
   let seenFrom = false;
   for (const l of ins) {
     const word = (l.split(" ")[0] as string).toUpperCase();
+    if (!ALLOWED.has(word)) problems.push(`instruction not allowed: ${l.slice(0, 100)}`);
     if (word === "ARG" && !seenFrom) {
       const m = /^ARG (\w+)=(\S+)$/i.exec(l);
       if (m !== null) args.set(m[1] as string, m[2] as string);
@@ -145,6 +153,19 @@ export function findImageFiles(root: string, tracked: readonly string[]): string
   }).sort();
 }
 
+export interface FileEntry { path: string; mode: string }
+
+/** The tracked files with their git mode (`git ls-files -s`), or, for a planted directory, every file with the mode of the file system. */
+export function trackedEntries(root: string, planted = false): FileEntry[] {
+  if (!planted) {
+    return execFileSync("git", ["ls-files", "-s", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter((r) => r !== "").map((r) => ({ mode: r.slice(0, 6), path: r.slice(r.indexOf("\t") + 1) }));
+  }
+  return trackedFiles(root, true).map((path) => {
+    const st = lstatSync(join(root, path));
+    return { path, mode: st.isSymbolicLink() ? "120000" : st.mode & 0o111 ? "100755" : "100644" };
+  });
+}
+
 /** The tracked files of the repo (git ls-files), or every file of a planted directory. */
 export function trackedFiles(root: string, planted = false): string[] {
   if (!planted) return execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter((p) => p !== "");
@@ -152,7 +173,7 @@ export function trackedFiles(root: string, planted = false): string[] {
   const walk = (rel: string): void => {
     for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
       const p = rel === "" ? e.name : `${rel}/${e.name}`;
-      if (e.isDirectory()) walk(p);
+      if (e.isDirectory() && !e.isSymbolicLink()) walk(p);
       else out.push(p);
     }
   };
@@ -193,4 +214,25 @@ function npmProblems(root: string, f: string, text: string, scripts: string[]): 
   if (JSON.stringify(found) !== JSON.stringify([...scripts].sort())) problems.push(`lockfile packages with an install script: ${JSON.stringify(found)}, pinned: ${JSON.stringify(scripts)}`);
   if (rebuilt.includes("@anthropic-ai/claude-code") && !text.includes("claude --version")) problems.push("claude-code is rebuilt but the build does not check `claude --version`");
   return [...problems, ...lockProblems(lockText, readFileSync(pkg, "utf8"))];
+}
+
+export type HashTable = Record<string, { sha256: string; mode: string }>;
+export const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+/**
+ * The first check, and the one that does not depend on a parser: every tracked file under kit/images/ and every listed file is in the table with the
+ * sha256 of its exact bytes and its git mode. A changed, new or missing file, a symlink or a changed mode is a problem.
+ */
+export function hashProblems(root: string, entries: readonly FileEntry[], table: HashTable): string[] {
+  const how = "read the diff, check it against the rules of engine/test/images/lockfiles.test.ts, then update the hash in image-hashes.ts in the same PR";
+  const problems: string[] = [];
+  const watched = entries.filter((e) => e.path.startsWith("kit/images/") || e.path in table);
+  for (const e of watched) {
+    const want = table[e.path];
+    if (want === undefined) problems.push(`${e.path}: new file under kit/images/ (${how})`);
+    else if (e.mode !== want.mode) problems.push(`${e.path}: mode ${e.mode}, listed ${want.mode} (${how})`);
+    else if (sha256(join(root, e.path)) !== want.sha256) problems.push(`${e.path}: bytes changed (${how})`);
+  }
+  for (const f of Object.keys(table)) if (!watched.some((e) => e.path === f)) problems.push(`${f}: listed file is missing`);
+  return problems;
 }

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, rmSync, unlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ImageBuildError } from "../../src/workspace/errors.ts";
 import { hashDir } from "../../src/workspace/image.ts";
+import { IMAGE_HASHES } from "./image-hashes.ts";
 import { KNOWN_IMAGES } from "./known-images.ts";
-import { findImageFiles, ignoredCopies, installScripts, instructions, lockProblems, rebuilds, repoProblems, structureProblems, trackedFiles } from "./lockfiles.ts";
+import { findImageFiles, hashProblems, ignoredCopies, installScripts, instructions, lockProblems, rebuilds, repoProblems, structureProblems, trackedEntries, trackedFiles } from "./lockfiles.ts";
 
 const REPO = new URL("../../../", import.meta.url).pathname;
 const IMAGES = join(REPO, "kit/images/");
@@ -27,13 +28,65 @@ function plant(files: Record<string, string> = {}): { root: string; tracked: str
   }
   return { root, tracked: trackedFiles(root, true) };
 }
-const problemsOf = (files: Record<string, string> = {}): string[] => { const p = plant(files); return repoProblems(p.root, p.tracked, KNOWN_IMAGES); };
+const problemsOf = (files: Record<string, string> = {}): string[] => { const p = plant(files); return [...hashProblems(p.root, trackedEntries(p.root, true), IMAGE_HASHES), ...repoProblems(p.root, p.tracked, KNOWN_IMAGES)]; };
+const rulesOf = (files: Record<string, string> = {}): string[] => problemsOf(files).filter((p) => !/\((read the diff|bytes changed)/.test(p) && !/bytes changed|new file under|mode \d|listed file is missing/.test(p));
 const edit = (path: string, f: (t: string) => string): Record<string, string> => ({ [path]: f(readFileSync(join(REPO, path), "utf8")) });
 
 test("the repo: every image file (any name with dockerfile or containerfile in any case, any file under kit/ that starts with FROM) is known; each has exactly its listed RUN lines, pinned FROMs and a locked npm tree", () => {
   const tracked = trackedFiles(REPO);
   assert.deepEqual(findImageFiles(REPO, tracked), Object.keys(KNOWN_IMAGES).sort());
   assert.deepEqual(repoProblems(REPO, tracked, KNOWN_IMAGES), []);
+  assert.deepEqual(hashProblems(REPO, trackedEntries(REPO), IMAGE_HASHES), []);
+});
+
+test("the hash table: one changed byte in each kind of file (Dockerfile, lockfile, package.json, script, .dockerignore, notes, the spike file), a new file, a missing file, a symlink and a changed mode are red", () => {
+  const kinds = ["kit/images/runner/Dockerfile", "kit/images/runner/npm/package-lock.json", "kit/images/runner/npm/package.json", "kit/images/verify/kiln-walk.mjs", "kit/images/runner/.dockerignore", "kit/images/runner/PINNING.md", "kit/images/runner/egress-proxy.ts", "docs/spikes/container/Dockerfile"];
+  assert.deepEqual(problemsOf(), [], "the planted copy starts clean");
+  for (const f of kinds) assert.ok(problemsOf(edit(f, (t) => `${t} `)).some((p) => p.startsWith(`${f}: bytes changed (read the diff`)), f);
+  assert.ok(problemsOf({ "kit/images/runner/extra.txt": "x" }).some((p) => /new file under kit\/images/.test(p)));
+  const gone = plant();
+  unlinkSync(join(gone.root, "kit/images/runner/PINNING.md"));
+  assert.ok(hashProblems(gone.root, trackedEntries(gone.root, true), IMAGE_HASHES).some((p) => /PINNING.md: listed file is missing/.test(p)));
+  const link = plant();
+  rmSync(join(link.root, "kit/images/runner/PINNING.md"));
+  symlinkSync("Dockerfile", join(link.root, "kit/images/runner/PINNING.md"));
+  assert.ok(hashProblems(link.root, trackedEntries(link.root, true), IMAGE_HASHES).some((p) => /PINNING.md: mode 120000/.test(p)));
+  const mode = plant();
+  chmodSync(join(mode.root, "kit/images/runner/PINNING.md"), 0o755);
+  assert.ok(hashProblems(mode.root, trackedEntries(mode.root, true), IMAGE_HASHES).some((p) => /PINNING.md: mode 100755, listed 100644/.test(p)));
+  assert.ok(Object.values(IMAGE_HASHES).every((v) => v.mode === "100644" || v.mode === "100755" ) && Object.keys(IMAGE_HASHES).length >= 20, "every file has a regular git mode");
+});
+
+test("Dockerfile instructions: only FROM, ARG, WORKDIR, USER, COPY, RUN, ENV, CMD and ENTRYPOINT; no blank or comment line inside a continuation", () => {
+  const base = "kit/images/verify/Dockerfile";
+  const plus = (line: string): string[] => rulesOf(edit(base, (t) => `${t}\n${line}\n`)).filter((p) => p.startsWith(base));
+  for (const l of ["SHELL [\"/bin/sh\", \"-c\"]", "HEALTHCHECK CMD true", "LABEL a=b", "VOLUME /x", "EXPOSE 80", "STOPSIGNAL TERM"]) assert.ok(plus(l).some((p) => /instruction not allowed/.test(p)), l);
+  assert.deepEqual(plus("ENV NODE_OPTIONS=--require=/x.js"), [], "ENV is allowed by the rules; the hash table holds its bytes");
+  assert.ok(rulesOf(edit(base, (t) => t.replace("RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \\\n", "RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \\\n\n"))).some((p) => /blank or comment line inside a continued/.test(p)));
+  assert.ok(rulesOf(edit(base, (t) => t.replace("RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \\\n", "RUN useradd --create-home --uid 10001 --shell /bin/bash kiln \\\n # x\n"))).some((p) => /blank or comment line inside a continued/.test(p)));
+});
+
+test("the engine builds only directories under kit/images/: the image directory constants, and every call of ensureRunnerImage, name them", async () => {
+  const { RUNNER_IMAGE_DIR } = await import("../../src/workspace/image.ts");
+  const { VERIFY_IMAGE_DIR } = await import("../../src/verify/image.ts");
+  const { EVAL_IMAGE_DIR } = await import("../../src/evaluate/image.ts");
+  assert.deepEqual([RUNNER_IMAGE_DIR, VERIFY_IMAGE_DIR, EVAL_IMAGE_DIR], [join(REPO, "kit/images/runner/"), join(REPO, "kit/images/verify/"), join(REPO, "kit/images/eval/")]);
+  const calls: string[] = [];
+  const walk = (d: string): void => {
+    for (const e of readdirSync(join(REPO, d), { withFileTypes: true })) {
+      const p = `${d}/${e.name}`;
+      if (e.isDirectory()) walk(p);
+      else if (/\.ts$/.test(e.name) && !/\.test\.ts$|test-|fixture/.test(e.name)) {
+        const text = readFileSync(join(REPO, p), "utf8");
+        for (const m of text.matchAll(/ensureRunnerImage\(\{([^}]*)\}\)/g)) calls.push(`${p}: ${/dir: (\w+)/.exec(m[1] as string)?.[1] ?? "default"}`);
+        for (const m of text.matchAll(/args\.push\(([^)]*)\)/g)) if (p === "engine/src/workspace/image.ts" && /dir\b/.test(m[1] as string)) calls.push(`${p}: build ${m[1]}`);
+        if (p !== "engine/src/workspace/image.ts" && /["']build["']/.test(text) && /docker/i.test(text)) calls.push(`${p}: another docker build`);
+      }
+    }
+  };
+  walk("engine/src");
+  assert.deepEqual(calls.sort(), ["engine/src/evaluate/image.ts: EVAL_IMAGE_DIR", "engine/src/verify/image.ts: VERIFY_IMAGE_DIR", "engine/src/workspace/image.ts: build dir", "engine/src/workspace/slot.ts: default"]);
+  assert.match(readFileSync(join(REPO, "engine/src/workspace/image.ts"), "utf8"), /const dir = opts\.dir \?\? RUNNER_IMAGE_DIR;/);
 });
 
 test("an image file that is not on the list is red, whatever its name: Containerfile, x.Dockerfile, dockerfile, a file under kit/ that starts with FROM", () => {
