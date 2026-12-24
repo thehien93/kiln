@@ -8,7 +8,7 @@ import type { PushResult } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
 import { verifyHead } from "../verify/index.ts";
-import type { VerifyReport } from "../verify/index.ts";
+import type { VerifyOptions, VerifyReport } from "../verify/index.ts";
 import { createSlot, destroySlot, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { containerExec } from "./agent-exec.ts";
@@ -59,8 +59,23 @@ function port(slot: Slot): PrespawnPort {
   };
 }
 
+/** What every grading container of the task shares, from the project config at BASE (never from the graded head). */
+export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "verifyImage" | "labels">): Pick<VerifyOptions, "writablePaths" | "dependencyPaths" | "rebuild" | "image" | "labels"> {
+  const w = cfg.project.workspace;
+  return {
+    writablePaths: w?.writable_paths ?? [],
+    ...(w?.dependency_paths === undefined ? {} : { dependencyPaths: w.dependency_paths }),
+    ...(w?.rebuild === undefined ? {} : { rebuild: w.rebuild }),
+    ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
+    ...(o.labels === undefined ? {} : { labels: o.labels }),
+  };
+}
+
+/** The workspace, and the slot behind it for the evaluator (it grades in the same slot, spec 7.4). */
+export type DockerWorkspace = Workspace & { slotHandle(): Promise<Slot> };
+
 /** One slot for the whole task, made on first use and removed by `destroy` (spec 7.4 rule 1). */
-export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
+export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
   const { cfg, git } = o;
   const projectId = cfg.project.id;
   const api = { createSlot, destroySlot, verifyHead, ...o.api };
@@ -77,6 +92,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
   };
   const agentExec: ExecFn = async (req) => containerExec(await ensure().then((s) => s.runner))(req);
   return {
+    slotHandle: ensure,
     slot: { projectId, slotId: o.slotId },
     agentExec,
     paths: { cwd: WORK, settings: `${HOME}/.claude/settings.json`, schema: `${HOME}/${SCHEMA_FILE}`, planSchema: `${HOME}/${PLAN_SCHEMA_FILE}`, home: HOME, codexHome: CODEX_HOME },
