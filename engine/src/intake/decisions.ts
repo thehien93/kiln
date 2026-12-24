@@ -49,12 +49,15 @@ export function decideTicketClosed(input: DecideClosedInput): ClosedDecision {
 
 export type EditDecision =
   | { action: "none" }
-  /** Spec 3: before the first claim there is no branch. Same version, `task.yaml` is rewritten, the gate runs again. */
-  | { action: "reintake"; event: "ticket-updated"; to: "INTAKE"; version: number }
+  /** Spec 3: before the first claim there is no branch. Same version, `task.yaml` is rewritten, the gate runs again. Event of #29's table: `ticket-edited` with `everClaimed: false`. */
+  | { action: "reintake"; event: "ticket-edited"; everClaimed: false; to: "INTAKE"; version: number }
   /** Spec 3: after a claim `task.yaml` stays. The run is cancelled and the ticket is read again as the next version. */
-  | { action: "cancel-and-reintake"; event: "ticket-edited"; to: "CANCELLED"; nextVersion: number }
-  /** Code is merged: no transition, only a comment and a signal. */
-  | { action: "signal"; reason: "edited-after-merge" };
+  | { action: "cancel-and-reintake"; event: "ticket-edited"; everClaimed: true; to: "CANCELLED"; nextVersion: number }
+  /**
+   * No transition: a comment and a signal. After the merge the code is in. After a claim, a change by an account without
+   * write access neither cancels the run nor makes a version: the run goes on with the approved `task.yaml` (addition to the spec).
+   */
+  | { action: "signal"; reason: "edited-after-merge" | "untrusted-edit" };
 
 export type DecideEditInput = {
   state: TaskStateName;
@@ -65,11 +68,13 @@ export type DecideEditInput = {
   currentHash: string;
   storedGate: string;
   currentGate: string;
+  /** `assessTrust` of the CURRENT ticket (trust.ts). Not used before the claim: intake itself refuses an untrusted ticket. */
+  trusted: boolean;
 };
 
 const UNCLAIMED_STATES: readonly TaskStateName[] = ["INTAKE", "NEEDS_CLARIFICATION", "QUEUED"];
 
-/** Spec 3 and 4.2 rows "ticket updated" and "ticket edited". */
+/** Spec 3 and 4.2 rows "ticket updated" and "ticket edited"; both are the event `ticket-edited` of the state table, told apart by `everClaimed`. */
 export function decideTicketEdit(i: DecideEditInput): EditDecision {
   if (!Number.isInteger(i.version) || i.version < 1) throw new IntakeError("INVALID_INPUT", "the task version is not a positive integer");
   if (TERMINAL_STATES.includes(i.state)) return { action: "none" };
@@ -78,9 +83,10 @@ export function decideTicketEdit(i: DecideEditInput): EditDecision {
     if (!UNCLAIMED_STATES.includes(i.state)) throw new IntakeError("INVALID_INPUT", "a task that was never claimed cannot be in this state");
     // A change of the gate's labels also re-runs the gate: labels are not in the hash, so without this the allow label would never be seen.
     if (!textChanged && i.storedGate === i.currentGate) return { action: "none" };
-    return { action: "reintake", event: "ticket-updated", to: "INTAKE", version: i.version };
+    return { action: "reintake", event: "ticket-edited", everClaimed: false, to: "INTAKE", version: i.version };
   }
   if (!textChanged) return { action: "none" };
   if (i.state === "MERGED" || i.state === "LEARNING") return { action: "signal", reason: "edited-after-merge" };
-  return { action: "cancel-and-reintake", event: "ticket-edited", to: "CANCELLED", nextVersion: i.version + 1 };
+  if (!i.trusted) return { action: "signal", reason: "untrusted-edit" };
+  return { action: "cancel-and-reintake", event: "ticket-edited", everClaimed: true, to: "CANCELLED", nextVersion: i.version + 1 };
 }

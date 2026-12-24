@@ -16,13 +16,14 @@ export function contentHash(p: Pick<ParsedTicket, "title" | "description" | "acc
 }
 
 /**
- * The labels that the readiness gate reads: the high-risk labels and the allow label, lower-cased and sorted.
+ * What the readiness gate reads besides the text: the high-risk labels and the allow label (lower-cased, sorted), and
+ * whether the ticket is trusted (trust.ts). A maintainer who approves a waiting ticket changes the second part only.
  * Labels are not in the content hash, so adding the allow label to a ticket that waits for clarification would
  * never run the gate again. Before the first claim the caller compares this too and re-runs intake in the same
  * version. After a claim it is ignored: a label never cancels a run.
  */
-export function gateFingerprint(ticket: Pick<TrackerTicket, "labels">, policy: RiskPolicy): string {
+export function gateFingerprint(ticket: Pick<TrackerTicket, "labels">, policy: RiskPolicy, trusted: boolean): string {
   const watched = new Set([...policy.labels, policy.allowLabel].map((l) => l.toLowerCase()));
   const present = [...new Set(ticket.labels.map((l) => l.toLowerCase()).filter((l) => watched.has(l)))].sort();
-  return sha256({ gate_labels: present });
+  return sha256({ gate_labels: present, trusted });
 }

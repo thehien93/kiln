@@ -91,11 +91,12 @@ test("the order of dependencies does not matter, and a bad dependency token coun
 });
 
 test("the gate fingerprint follows the high-risk labels and the allow label, in any case, and nothing else", () => {
-  const f = (labels: string[]) => gateFingerprint({ labels }, DEFAULT_RISK_POLICY);
+  const f = (labels: string[], trusted = true) => gateFingerprint({ labels }, DEFAULT_RISK_POLICY, trusted);
   const none = f([]);
   assert.equal(f(["bug", "kiln:ready", "kiln:running"]), none);
   assert.notEqual(f(["kiln:allow-high-risk"]), none);
   assert.equal(f(["KILN:ALLOW-HIGH-RISK"]), f(["kiln:allow-high-risk"]));
   for (const l of DEFAULT_RISK_POLICY.labels) assert.notEqual(f([l]), none, l);
   assert.equal(f(["auth", "payment"]), f(["payment", "auth", "auth"]));
+  assert.notEqual(f([], false), f([], true), "a maintainer who approves a waiting ticket changes the fingerprint");
 });

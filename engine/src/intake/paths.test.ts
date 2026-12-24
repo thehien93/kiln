@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AGENT_INSTRUCTION_GLOBS } from "../guardrails/index.ts";
-import { findInstructionPaths, resolveLexically } from "./paths.ts";
+import { findInstructionPaths, renderedView, resolveLexically, textViews } from "./paths.ts";
 
 /** A concrete file for each glob, read from the constant itself (L43): a new glob without a case fails here. */
 const concrete = (glob: string): string => glob.replace(/^\*\*\//, "").replace("/**", "/sub/dir/file.md").replace("*", "x");
@@ -49,6 +49,54 @@ test("each file is found in every spelling that names it", () => {
       const text = `Title\n\n${f(sample)}\n`;
       assert.notDeepEqual(findInstructionPaths(text), [], `${name}: ${sample} -> ${f(sample)}`);
     }
+  }
+});
+
+const WRAPPERS: [string, (p: string) => string][] = [
+  ["bold", (p) => `**${p}**`],
+  ["italic star", (p) => `*${p}*`],
+  ["italic underscore", (p) => `_${p}_`],
+  ["bold underscore", (p) => `__${p}__`],
+  ["strike", (p) => `~~${p}~~`],
+  ["tag", (p) => `<b>${p}</b>`],
+  ["tag em", (p) => `<em>${p}</em>`],
+  ["link text", (p) => `[${p}](https://example.com/x)`],
+  ["link target", (p) => `[the file](${p})`],
+  ["image", (p) => `![${p}](x.png)`],
+  ["escape in the middle", (p) => `${p.slice(0, 4)}\\${p.slice(4)}`],
+  ["bold in the middle", (p) => `${p.slice(0, 4)}**${p.slice(4)}**`],
+  ["underscore in the middle", (p) => `${p.slice(0, 4)}_${p.slice(4)}`],
+  ["strike in the middle", (p) => `${p.slice(0, 4)}~~${p.slice(4)}~~`],
+  ["tag in the middle", (p) => `${p.slice(0, 4)}<b>${p.slice(4)}</b>`],
+  ["tag with attributes", (p) => `<span class="x y">${p}</span>`],
+  ["entity and emphasis", (p) => `**${p.replace(/\./g, "&#46;")}**`],
+];
+
+test("every guarded path in every wrapper that a renderer would hide is found (all paths x all wrappers)", () => {
+  assert.ok(WRAPPERS.length >= 15);
+  for (const [name, wrap] of WRAPPERS) {
+    for (const sample of [...SAMPLES, ...NESTED]) {
+      assert.notDeepEqual(findInstructionPaths(`Title\n\n${wrap(sample)}\n`), [], `${name}: ${wrap(sample)}`);
+    }
+  }
+});
+
+test("the named hiding forms of the review are found", () => {
+  for (const text of ["**AGENTS.md**", "_AGENTS.md_", "~~AGENTS.md~~", "*.agents/x.md*", ".mcp.\\json", ".mcp.**json**"]) {
+    assert.notDeepEqual(findInstructionPaths(text), [], text);
+  }
+});
+
+test("renderedView removes tags, emphasis marks, code marks and backslashes, and nothing else; textViews lists each reading once", () => {
+  assert.equal(renderedView("<b>a</b>*b*_c_~d~`e`\\f<!-- g -->h-i.j/k"), "abcdef<!-- g -->h-i.j/k");
+  assert.equal(renderedView("a < b > c <3 and <a<b>"), "a < b > c <3 and <a");
+  assert.deepEqual(textViews("plain"), ["plain"]);
+  assert.equal(textViews("**a** &#46;").length, 4);
+});
+
+test("a name that only looks like a hidden form is still left alone", () => {
+  for (const text of ["**bold** words and _italic_ ones", "snake_case_name and my_agents_file", "see <b>this</b> and [docs](https://example.com/guide)", "~~old~~ new"]) {
+    assert.deepEqual(findInstructionPaths(text), [], text);
   }
 });
 

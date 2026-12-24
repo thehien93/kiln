@@ -16,6 +16,7 @@ export type TaskContract = {
 };
 
 export type ReasonCode =
+  | "untrusted"
   | "ticket-too-large"
   | "missing-title"
   | "missing-ac"

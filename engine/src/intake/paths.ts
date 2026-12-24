@@ -33,6 +33,23 @@ function unescapeEntities(text: string): string {
   });
 }
 
+const TAG = /<\/?[A-Za-z][^<>]*>/g;
+
+/**
+ * The text as a renderer shows it, near enough: HTML tags gone, emphasis marks (`*`, `_`, `~`), code marks and every
+ * backslash gone. It is only ever searched, never shown: `**AGENTS.md**`, `.mcp.\json` and `.mcp.<b>json</b>` all read `AGENTS.md` or `.mcp.json`.
+ */
+export function renderedView(text: string): string {
+  return text.replace(TAG, "").replace(/[\\*_~`]/g, "");
+}
+
+/** Every reading of a ticket text that a guard must search: as written, with character references resolved, and each of those as rendered. */
+export function textViews(rawText: string): string[] {
+  const text = sanitize(rawText);
+  const plain = unescapeEntities(text);
+  return [...new Set([text, plain, renderedView(text), renderedView(plain)])];
+}
+
 /**
  * A path as the file system would resolve it, lexically: `\` is `/`, `.` and empty segments go, `a/../b` is `b`, a
  * `..` that leaves the root is dropped (the ticket still names that file), a leading `/` or `~` is dropped.
@@ -57,12 +74,11 @@ function forms(token: string): string[] {
  * Every place in the text that names a file of AGENT_INSTRUCTION_GLOBS. A regular expression cannot tell "edit X" from
  * "do not touch X", so ANY mention stops the ticket: the engine fails closed and a person decides (spec 3, H8a). The
  * whole raw text is read, hidden `<!-- -->` comments included. Case-insensitive; `./`, `..`, `\`, `%2e`, a leading `/`
- * or `~`, `%2e` and `&#46;` spellings, fullwidth forms and a trailing full stop are resolved first. resolveLexically leaves nothing for matchGuardrail to refuse; if it ever throws, the ContractError reaches the caller and the ticket is not ready either.
+ * or `~`, `%2e` and `&#46;` spellings, emphasis, escapes and tags (renderedView), fullwidth forms and a trailing full stop are resolved first. resolveLexically leaves nothing for matchGuardrail to refuse; if it ever throws, the ContractError reaches the caller and the ticket is not ready either.
  */
 export function findInstructionPaths(rawText: string, max = 5): string[] {
   const found: string[] = [];
-  const text = sanitize(rawText);
-  for (const token of new Set([...text.split(DELIMITERS), ...unescapeEntities(text).split(DELIMITERS)])) {
+  for (const token of new Set(textViews(rawText).flatMap((v) => v.split(DELIMITERS)))) {
     if (token === "") continue;
     for (const form of forms(token)) {
       const resolved = resolveLexically(form);

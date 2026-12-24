@@ -47,6 +47,7 @@ export function inputOf(over: Partial<IntakeInput> = {}): IntakeInput {
     projectId: "site",
     version: 1,
     policy: DEFAULT_RISK_POLICY,
+    trust: { trusted: true, basis: "written-by-writer" },
     llm: fakeLlm().llm,
     now: () => new Date("2026-12-05T08:30:01.000Z"),
     secrets: ["ghs_secrettokenvalue1234567890"],

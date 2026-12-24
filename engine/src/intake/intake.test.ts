@@ -200,3 +200,24 @@ test("buildTask checks its own result against the schema: a task that does not f
   const ok = ticketOf();
   assert.throws(() => buildTask({ ticket: ok, parsed: parseTicket(ok), projectId: "Bad Id", version: 1, fetchedAt: "x" }), ContractError);
 });
+
+test("an untrusted ticket waits with one comment: it is not gated, not shown to the model, and has no task", async () => {
+  const { llm, log } = fakeLlm();
+  for (const reason of ["history-unreadable", "not-written-by-writer", "not-approved-by-writer"] as const) {
+    const r = await intakeTicket(inputOf({ llm, trust: { trusted: false, reason }, ticket: ticketOf({ title: "Edit .mcp.json" }) }));
+    assert.ok(r.readiness === "needs-clarification");
+    assert.deepEqual(r.reasons, [{ code: "untrusted" }], "only the one reason: the text of a stranger is not analysed further");
+    assert.match(r.comment, /write access/);
+    assert.equal("task" in r, false);
+  }
+  assert.deepEqual(log, []);
+});
+
+test("the same ticket turns ready when it becomes trusted, and the fingerprint tells the caller to run intake again", async () => {
+  const waiting = await intakeTicket(inputOf({ trust: { trusted: false, reason: "not-written-by-writer" } }));
+  const approved = await intakeTicket(inputOf({ trust: { trusted: true, basis: "labelled-by-writer" } }));
+  assert.equal(waiting.readiness, "needs-clarification");
+  assert.equal(approved.readiness, "ready");
+  assert.equal(waiting.contentHash, approved.contentHash);
+  assert.notEqual(waiting.gateFingerprint, approved.gateFingerprint);
+});
