@@ -142,6 +142,11 @@ test("parseReview: the bounds are the literal 10 objections and 400 characters, 
   assert.equal(parseReview(object(Array.from({ length: 10 }, (_, n) => `o${n}`))).objections.length, 10);
   assert.throws(() => parseReview(object(Array.from({ length: 11 }, (_, n) => `o${n}`))), refused);
   assert.equal(parseReview(object(["x".repeat(400)])).objections[0]!.length, 400);
+  const emoji = "\u{1F600}";
+  assert.equal(parseReview(object([emoji.repeat(100)])).objections[0], emoji.repeat(100), "400 bytes at 4 bytes a character: kept whole");
+  const cut = parseReview(object([emoji.repeat(101)])).objections[0]!;
+  assert.ok(Buffer.byteLength(cut) <= 400 && cut.endsWith(" [cut]") && !cut.includes("\n"), `404 bytes are cut to at most 400, on one line: ${Buffer.byteLength(cut)}`);
+  assert.ok(Array.from(cut.slice(0, -6)).every((c) => c === emoji), "the cut is on a character boundary");
   assert.throws(() => parseReview(object(["x".repeat(401)])), refused);
   assert.deepEqual(parseReview(object(["two\n\nlines \u001b[31mwith\u202e escapes"])).objections, ["two lines with escapes"]);
   assert.throws(() => parseReview(JSON.stringify({ decision: "agree", objections: [] }) + " ".repeat(70_000)), refused);

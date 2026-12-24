@@ -68,16 +68,20 @@ export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOu
   }, {
     argv,
     files: { settings: renderSettings(i.kit), mcp: renderMcpConfig(i.kit, i.appOrigin), playwright: renderPlaywrightConfig(i.kit, i.appOrigin) },
-    // The `agent` field of the verdict was written by the model; the engine's own record replaces it.
-    parse: (text, redact) => ({ ...readVerdict(text, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }), // runtime is "claude" or "codex" here
+    parse: (text, redact) => verdictOf(i, text, redact),
   });
   return { verdict: out.value, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box: out.box };
 }
 
-/** `settle` for a verdict: kept for the tests that prove the cost reaches a failure after the paid run. */
+/** The verdict of the model's text: validated, and its `agent` field (written by the model) replaced by the engine's own record. Production and the tests use this one function. */
+export function verdictOf(i: Pick<EvaluatorRunInput, "task" | "headSha" | "evaluator">, text: string, redact: (t: string) => string): Verdict {
+  return { ...readVerdict(text, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex" here
+}
+
+/** `settle` for a verdict: the tests prove through it that the cost reaches a failure after the paid run. */
 export async function settleRun(
   i: Pick<EvaluatorRunInput, "task" | "headSha" | "evaluator">, out: CliOutput, check: () => Promise<{ box: EvalBox }>, redact: (t: string) => string,
 ): Promise<EvaluatorRunOutput> {
-  const r = await settle(out, check, () => ({ ...readVerdict(out.verdictText, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }));
+  const r = await settle(out, check, () => verdictOf(i, out.verdictText, redact));
   return { verdict: r.value, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }), box: r.box };
 }

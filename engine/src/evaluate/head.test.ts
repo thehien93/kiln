@@ -197,6 +197,9 @@ test("a failure after the paid run keeps the cost the CLI reported: a refused ch
   assert.deepEqual([invalid.code, invalid.costUsd], ["verdict_invalid", 0.9]);
   const free = await settleRun(i, { verdictText: JSON.stringify(acceptVerdict()) }, async () => ({ box }), (t) => t);
   assert.equal(free.costUsd, undefined);
+  const lying = JSON.stringify({ ...acceptVerdict(), agent: { runtime: "claude", model: "claude-written-by-the-model" } });
+  const settled = await settleRun(i, { verdictText: lying }, async () => ({ box }), (t) => t);
+  assert.deepEqual(settled.verdict.agent, { runtime: "claude", model: "claude-opus-4-1" }, "the agent of the verdict is the engine's record, not what the model wrote");
 });
 
 test("when docker fails while the app starts, the failure is infra (never a verdict, never config), and no eval container is made", async () => {
