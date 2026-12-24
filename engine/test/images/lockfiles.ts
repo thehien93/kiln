@@ -129,6 +129,8 @@ export function imageProblems(dockerfilePath: string): string[] {
   const scripts = installScripts(lockText);
   const ignoring = instructions(text).some((l) => l.includes("npm ci --ignore-scripts"));
   const rebuilt = rebuilds(text);
+  if (!ignoring) problems.push("npm ci without --ignore-scripts: every install script of the lockfile would run at build time");
+  if (rebuilt.includes("@anthropic-ai/claude-code") && !text.includes("claude --version")) problems.push("claude-code is rebuilt but the build does not check `claude --version`");
   if (ignoring && JSON.stringify(rebuilt) !== JSON.stringify(scripts)) problems.push(`packages with an install script: ${JSON.stringify(scripts)}, rebuilt by name: ${JSON.stringify(rebuilt)}`);
   if (!ignoring && rebuilt.length > 0) problems.push("npm rebuild without --ignore-scripts");
   return [...problems, ...lockProblems(lockText, readFileSync(pkg, "utf8"))];

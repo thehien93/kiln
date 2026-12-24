@@ -71,7 +71,7 @@ test("a Dockerfile that installs an npm package without a lockfile fails the che
 });
 
 test("`npm ci` without the lockfile copied next to it, or run in another directory, or with the lockfile missing, fails", () => {
-  const ci = "RUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --no-fund --no-audit\n";
+  const ci = "RUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --ignore-scripts --no-fund --no-audit\n";
   const copy = "COPY npm/package.json npm/package-lock.json /opt/kiln-npm/\n";
   assert.match(all(plant({ "a/Dockerfile": `FROM node:24\n${ci}` })).join("\n"), /npm ci without `COPY/);
   assert.match(all(plant({ "a/Dockerfile": `FROM node:24\n${copy}${ci.replace("/opt/kiln-npm;", "/tmp;")}` })).join("\n"), /does not run in \/opt\/kiln-npm/);
@@ -106,7 +106,7 @@ test("a planted image whose lockfile has an entry without a hash is found throug
   const tampered = JSON.parse(lock(good)) as { packages: Record<string, Record<string, unknown>> };
   delete tampered.packages["node_modules/x"]!["integrity"];
   const root = plant({
-    "a/Dockerfile": "FROM node:24\nCOPY npm/package.json npm/package-lock.json /opt/kiln-npm/\nRUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --no-fund --no-audit\n",
+    "a/Dockerfile": "FROM node:24\nCOPY npm/package.json npm/package-lock.json /opt/kiln-npm/\nRUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --ignore-scripts --no-fund --no-audit\n",
     "a/npm/package.json": pkgJson,
     "a/npm/package-lock.json": JSON.stringify(tampered),
   });
@@ -136,14 +136,15 @@ test("commandProblems: comments and the `ln -s` of a tool into the lockfile inst
   assert.equal(commandProblems("RUN ln -s /opt/kiln-npm/node_modules/.bin/pnpm /usr/local/bin/pnpm && npm install x\n").length, 1);
 });
 
-test("the packages that run an install script are pinned: runner and eval have exactly claude-code, verify has none; the runner rebuilds exactly those by name", () => {
-  const lockOf = (i: string): string => read(`${i}/npm/package-lock.json`);
-  assert.deepEqual(installScripts(lockOf("runner")), ["@anthropic-ai/claude-code"]);
-  assert.deepEqual(installScripts(lockOf("eval")), ["@anthropic-ai/claude-code"]);
-  assert.deepEqual(installScripts(lockOf("verify")), []);
-  assert.deepEqual(rebuilds(read("runner/Dockerfile")), ["@anthropic-ai/claude-code"]);
-  assert.deepEqual(rebuilds(read("verify/Dockerfile")), []);
-  for (const i of ["runner", "verify"]) assert.match(read(`${i}/Dockerfile`), /npm ci --ignore-scripts --no-fund --no-audit/, i);
+test("the packages that run an install script are pinned for every image found by listing: claude-code in runner and eval, none in verify; each Dockerfile rebuilds exactly those by name", () => {
+  const pinned: Record<string, string[]> = { eval: ["@anthropic-ai/claude-code"], runner: ["@anthropic-ai/claude-code"], verify: [] };
+  const found = dockerfiles(IMAGES).map((d) => d.slice(IMAGES.length).replace(/\/Dockerfile$/, ""));
+  assert.deepEqual(found, Object.keys(pinned).sort(), "an image that is not pinned here fails: add it on purpose");
+  for (const i of found) {
+    assert.deepEqual(installScripts(read(`${i}/npm/package-lock.json`)), pinned[i], i);
+    assert.deepEqual(rebuilds(read(`${i}/Dockerfile`)), pinned[i], i);
+    assert.match(read(`${i}/Dockerfile`), /npm ci --ignore-scripts --no-fund --no-audit/, i);
+  }
   assert.match(read("runner/PINNING.md"), /@anthropic-ai\/claude-code[\s\S]*postinstall/);
   assert.match(read("verify/PINNING.md"), /no install script/);
 });
@@ -155,6 +156,7 @@ test("a new package with an install script, or one that is not rebuilt, fails th
   const head = "FROM node:24\nCOPY npm/package.json npm/package-lock.json /opt/kiln-npm/\nRUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --ignore-scripts --no-fund --no-audit";
   assert.match(all(plant(files(`${head}\n`))).join("\n"), /install script: \["x"\], rebuilt by name: \[\]/);
   assert.match(all(plant(files(`${head}; \\\n    npm rebuild @s/x --no-fund --no-audit\n`))).join("\n"), /\["x"\], rebuilt by name: \["@s\/x"\]/);
+  assert.match(all(plant(files(`${head.replace(" --ignore-scripts", "")}\n`))).join("\n"), /npm ci without --ignore-scripts/);
   assert.match(all(plant(files(`${head.replace(" --ignore-scripts", "")}; \\\n    npm rebuild x2 --no-fund --no-audit\n`))).join("\n"), /not allowed|without --ignore-scripts/);
   assert.match(all(plant(files(`${head}; \\\n    npm rebuild --no-fund --no-audit\n`))).join("\n"), /not allowed/);
 });
