@@ -191,3 +191,17 @@ test("only a PR that passed the ownership check can be closed, commented on or m
   assert.throws(() => c.own(plain, "main"), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
   assert.throws(() => createPrClient({ github: fake.client() as never, repo: REPO, engineLogins: [], baseBranch: "main" }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
 });
+
+test("commentOnce posts once: a marker in a comment of the engine's login stops it, a stranger's marker does not, and a failed read posts nothing", async () => {
+  const fake = new FakeGithub();
+  const pr = fake.addPr({ headRef: "kiln/p-1" });
+  const client = fake.client();
+  const owned = client.own(await client.read(pr.number), "kiln/p-1");
+  const M = "<!-- kiln:pr-close 7 -->";
+  fake.comments.push({ number: pr.number, body: `${M} look`, author: "mallory" });
+  assert.deepEqual(await client.commentOnce(owned, M, "hello"), { posted: true });
+  assert.equal(fake.comments.filter((c) => c.body.includes(M) && c.author === undefined).length, 1);
+  assert.deepEqual(await client.commentOnce(owned, M, "hello"), { posted: false });
+  assert.equal(fake.comments.length, 2);
+  await assert.rejects(client.commentOnce(owned, "no marker", "x"), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
+});

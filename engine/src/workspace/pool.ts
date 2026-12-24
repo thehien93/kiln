@@ -52,6 +52,16 @@ export interface SlotPool {
   readonly size: number;
   /** Task ids that hold a slot (or are creating one). */
   holders: () => string[];
+  /** slot id to the task that holds it or is creating it. A slot being removed or quarantined is not listed. */
+  held: () => ReadonlyMap<string, string>;
+  /**
+   * Remove a slot whose holder is no longer live (the reconciler's duty). ONE synchronous step decides: the slot must be held
+   * by a task for which `isLive` says false (read the store inside it), must not be in the middle of a create, and then it is
+   * marked as being removed, so `acquire` cannot hand it out and `release` finds nothing. Only then is it destroyed; a failed
+   * destroy quarantines and reports it like any other. Another outcome: `busy` (live holder, create in flight) or `unknown`
+   * (not a slot of this pool: leftovers of an earlier run go through `startupSlots`).
+   */
+  removeIfIdle: (slotId: string, isLive: (taskId: string) => boolean) => Promise<"removed" | "quarantined" | "busy" | "unknown">;
 }
 
 const MAX_SIZE = 64;
@@ -151,5 +161,24 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     return true;
   }
 
-  return { acquire, release, retryQuarantined, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()], size: opts.size };
+  async function removeIfIdle(id: string, isLive: (taskId: string) => boolean): Promise<"removed" | "quarantined" | "busy" | "unknown"> {
+    const entry = [...tasks].find(([, index]) => slotId(index) === id);
+    if (entry === undefined) return "unknown";
+    const [taskId, index] = entry;
+    if (creating.has(taskId) || isLive(taskId)) return "busy";
+    tasks.delete(taskId);
+    try {
+      await destroy(opts.projectId, id, { bin });
+    } catch (e) {
+      const reportError = await quarantine(index, taskId, e);
+      if (reportError !== undefined) throw reportError;
+      return "quarantined";
+    }
+    taken.delete(index);
+    return "removed";
+  }
+
+  const held = (): ReadonlyMap<string, string> => new Map([...tasks].map(([taskId, index]) => [slotId(index), taskId]));
+
+  return { acquire, release, retryQuarantined, held, removeIfIdle, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()], size: opts.size };
 }

@@ -37,10 +37,10 @@ test("task folder names are safe, injective and collision-free on a case-insensi
   assert.equal(taskDirName("p#.."), "p+0..");
 });
 
-test("two task ids that differ only by case or version get separate dossiers", () => {
+test("two task ids that differ only by version or punctuation get separate dossiers (case is refused at the schema; taskDirName keeps it injective)", () => {
   const home = makeHome();
   const y = (id: string) => TASK_YAML.replace("wedding-invite#142", id);
-  const a = initDossier(home, "wedding-invite", y("wedding-invite#A")).dossier;
+  const a = initDossier(home, "wedding-invite", y("wedding-invite#a.b")).dossier;
   const b = initDossier(home, "wedding-invite", y("wedding-invite#a")).dossier;
   const c = initDossier(home, "wedding-invite", y("wedding-invite#a@v2")).dossier;
   assert.equal(new Set([a.root, b.root, c.root].map((p) => p.toLowerCase())).size, 3);

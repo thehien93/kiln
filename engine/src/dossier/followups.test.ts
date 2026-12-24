@@ -84,10 +84,13 @@ test("a foreign file, directory or symlink in handoffs/ is an error, not skipped
 
 test("a task id is limited by its encoded folder name, so every accepted id can be initialised", () => {
   const home = mkdtempSync(join(tmpdir(), "kiln-dossier-"));
-  const ok = `p#${"A".repeat(98)}`; // 100 characters, folder name 199: uppercase letters count twice
-  assert.equal(taskDirName(ok).length, 199);
-  assert.equal(initDossier(home, "p", TASK_YAML.replace("wedding-invite#142", ok)).dossier.taskId, ok);
+  // The schema refuses upper-case keys (it agrees with taskBranch), so the doubling of upper-case letters is checked on taskDirName alone.
+  assert.equal(taskDirName(`p#${"A".repeat(98)}`).length, 199);
   assert.equal(code(() => taskDirName(`p#${"A".repeat(99)}`)), "bad_name");
+  const ok = `p#${"a".repeat(98)}`;
+  assert.equal(taskDirName(ok).length, 101);
+  assert.equal(initDossier(home, "p", TASK_YAML.replace("wedding-invite#142", ok)).dossier.taskId, ok);
+  assert.equal(code(() => taskDirName(`p#${"a".repeat(119)}`)), "bad_name");
 });
 
 const NOISE = [".DS_Store", ".localized", "Icon\r", "._001-plan.json", "._anything"];
