@@ -1,4 +1,4 @@
-export { Store } from "./store.ts";
+export { MAX_EVENT_TYPES, MAX_PROJECT_EVENTS, Store } from "./store.ts";
 export type {
   Clock,
   OpenStoreOptions,
@@ -14,3 +14,6 @@ export type { StoreErrorCode } from "./errors.ts";
 export { MIGRATIONS } from "./migrations.ts";
 export type { Migration } from "./migrations.ts";
 export type { TaskLock } from "./lock.ts";
+export type { TransitionCommit, TransitionExpected, TransitionNext } from "./transition.ts";
+export { TASK_STATES, FAILURE_CLASSES, TRANSITION_EVENT_TYPE, TRANSITION_TEXT_MAX_BYTES, assertCleanText } from "./transition.ts";
+export type { TaskState, FailureClass } from "./transition.ts";
