@@ -2,10 +2,11 @@ import { buildTask, taskIdOf } from "./contract.ts";
 import { clarificationComment } from "./comment.ts";
 import { IntakeError } from "./errors.ts";
 import { runGate } from "./gate.ts";
-import { contentHash, gateFingerprint } from "./hash.ts";
+import { contentHash, gateFingerprint, textFingerprint } from "./hash.ts";
 import { askReadiness } from "./llm.ts";
 import type { ReadinessLlm } from "./llm.ts";
 import { parseTicket } from "./parse.ts";
+import type { TrustVerdict } from "./trust.ts";
 import type { Reason, RiskPolicy, TaskContract } from "./types.ts";
 import type { TrackerTicket } from "../tracker/types.ts";
 
@@ -15,6 +16,10 @@ export type IntakeInput = {
   /** 1 for a new task; N for `@vN` after an edit that cancelled the previous version. */
   version: number;
   policy: RiskPolicy;
+  /** Required: `assessTrust` of the ticket as it is now. An untrusted ticket is refused before the gate and never reaches the model. */
+  trust: TrustVerdict;
+  /** Required: `textFingerprint` of the ticket that `trust` was assessed on (the snapshot's). Any other text is refused: what is used is what was trusted. */
+  verifiedText: string;
   llm: ReadinessLlm;
   now: () => Date;
   /** Required (L118): every secret the engine holds, so that a comment never carries one. */
@@ -43,11 +48,12 @@ export async function intakeTicket(input: IntakeInput): Promise<IntakeResult> {
     throw new IntakeError("INVALID_INPUT", "the project id or the version is not valid");
   }
   const { ticket, policy } = input;
+  if (textFingerprint(ticket) !== input.verifiedText) throw new IntakeError("INVALID_INPUT", "the ticket text is not the text that was verified");
   const parsed = parseTicket(ticket);
   const common: Common = {
     taskId: taskIdOf(input.projectId, ticket.ref, input.version),
     contentHash: contentHash(parsed),
-    gateFingerprint: gateFingerprint(ticket, policy),
+    gateFingerprint: gateFingerprint(ticket, policy, input.trust.trusted),
   };
   const notReady = (reasons: Reason[], questions: string[]): IntakeResult => ({
     ...common,
@@ -57,6 +63,7 @@ export async function intakeTicket(input: IntakeInput): Promise<IntakeResult> {
     reasons,
     comment: clarificationComment(reasons, questions, input.secrets),
   });
+  if (!input.trust.trusted) return notReady([{ code: "untrusted" }], []);
   const reasons = runGate(ticket, parsed, policy);
   if (reasons.length > 0) return notReady(reasons, []);
   const answer = await askReadiness(input.llm, parsed);

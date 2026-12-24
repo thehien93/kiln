@@ -9,9 +9,9 @@ import type { TaskStateName } from "./types.ts";
 const URL_ = "https://github.com/acme/site/issues/42";
 const AT = "2026-12-05T08:30:01Z";
 const closed = (over: Partial<{ closedAt: string; stateReason: string | null; viaCommit: boolean }> = {}) =>
-  ({ open: false as const, closedAt: AT, stateReason: "completed", viaCommit: false, ...over });
+  ({ open: false as const, closedAt: AT, stateReason: "completed", viaCommit: false, closedBy: { login: "maintainer", person: true }, ...over });
 const closedIn = (over: Partial<DecideClosedInput> = {}): DecideClosedInput => ({
-  state: "RUNNING", ticketUrl: URL_, closure: closed(), engineClosures: [], taskPrMerged: false, ...over,
+  state: "RUNNING", ticketUrl: URL_, closure: closed(), engineClosures: [], taskPrMerged: false, closeTrusted: true, ...over,
 });
 const cancelled = (reason: string) => ({ action: "cancel", event: "ticket-cancelled", to: "CANCELLED", reason });
 
@@ -69,25 +69,25 @@ test("an open ticket, a merged task and a finished task are never cancelled by t
 });
 
 const edit = (over: Partial<DecideEditInput> = {}): DecideEditInput => ({
-  state: "QUEUED", claimed: false, version: 1, storedHash: "h1", currentHash: "h1", storedGate: "g1", currentGate: "g1", ...over,
+  state: "QUEUED", claimed: false, version: 1, storedHash: "h1", currentHash: "h1", storedGate: "g1", currentGate: "g1", trusted: true, ...over,
 });
 
 test("before the first claim an edit re-runs intake in the SAME version, in INTAKE, NEEDS_CLARIFICATION and QUEUED", () => {
   for (const state of ["INTAKE", "NEEDS_CLARIFICATION", "QUEUED"] as TaskStateName[]) {
     for (const version of [1, 3]) {
-      assert.deepEqual(decideTicketEdit(edit({ state, version, currentHash: "h2" })), { action: "reintake", event: "ticket-updated", to: "INTAKE", version }, `${state} v${version}`);
+      assert.deepEqual(decideTicketEdit(edit({ state, version, currentHash: "h2" })), { action: "reintake", event: "ticket-edited", everClaimed: false, to: "INTAKE", version }, `${state} v${version}`);
     }
   }
 });
 
 test("before the first claim a change of the gate labels re-runs the gate too: the allow label on a ticket that waits is seen", () => {
-  assert.deepEqual(decideTicketEdit(edit({ state: "NEEDS_CLARIFICATION", currentGate: "g2" })), { action: "reintake", event: "ticket-updated", to: "INTAKE", version: 1 });
+  assert.deepEqual(decideTicketEdit(edit({ state: "NEEDS_CLARIFICATION", currentGate: "g2" })), { action: "reintake", event: "ticket-edited", everClaimed: false, to: "INTAKE", version: 1 });
   assert.deepEqual(decideTicketEdit(edit({ state: "NEEDS_CLARIFICATION" })), { action: "none" });
 });
 
 test("after a claim only a change of the text cancels and starts the next version; the gate labels never do", () => {
   for (const state of NON_TERMINAL) {
-    assert.deepEqual(decideTicketEdit(edit({ state, claimed: true, currentHash: "h2" })), { action: "cancel-and-reintake", event: "ticket-edited", to: "CANCELLED", nextVersion: 2 }, state);
+    assert.deepEqual(decideTicketEdit(edit({ state, claimed: true, currentHash: "h2" })), { action: "cancel-and-reintake", event: "ticket-edited", everClaimed: true, to: "CANCELLED", nextVersion: 2 }, state);
     assert.deepEqual(decideTicketEdit(edit({ state, claimed: true, currentGate: "g2" })), { action: "none" }, state);
   }
   assert.equal((decideTicketEdit(edit({ state: "BLOCKED", claimed: true, version: 4, currentHash: "h2" })) as { nextVersion: number }).nextVersion, 5);
@@ -106,4 +106,27 @@ test("nothing changed means nothing to do; impossible input is refused, not gues
   assert.deepEqual(decideTicketEdit(edit({ claimed: true })), { action: "none" });
   assert.throws(() => decideTicketEdit(edit({ state: "RUNNING", claimed: false, currentHash: "h2" })), (e: unknown) => e instanceof IntakeError && e.code === "INVALID_INPUT");
   for (const version of [0, -1, 1.5, Number.NaN]) assert.throws(() => decideTicketEdit(edit({ version, currentHash: "h2" })), (e: unknown) => e instanceof IntakeError);
+});
+
+test("after a claim an edit by an account without write access neither cancels nor makes a version: a signal only, in every state", () => {
+  for (const state of NON_TERMINAL) {
+    assert.deepEqual(decideTicketEdit(edit({ state, claimed: true, currentHash: "h2", trusted: false })), { action: "signal", reason: "untrusted-edit" }, state);
+  }
+  assert.deepEqual(decideTicketEdit(edit({ state: "MERGED", claimed: true, currentHash: "h2", trusted: false })), { action: "signal", reason: "edited-after-merge" });
+  assert.deepEqual(decideTicketEdit(edit({ state: "RUNNING", claimed: true, trusted: false })), { action: "none" });
+});
+
+test("before a claim trust does not change the decision: intake itself refuses an untrusted ticket", () => {
+  assert.equal(decideTicketEdit(edit({ currentHash: "h2", trusted: false })).action, "reintake");
+  assert.equal(decideTicketEdit(edit({ currentGate: "g2", trusted: false })).action, "reintake");
+});
+
+test("a close by a stranger (the author of their own ticket) never cancels work, whatever the reason; a trusted closer still does", () => {
+  for (const stateReason of ["completed", "not_planned", "duplicate", null]) {
+    assert.deepEqual(decideTicketClosed(closedIn({ closure: closed({ stateReason }), closeTrusted: false })), { action: "ignore", reason: "untrusted-closer" }, String(stateReason));
+    assert.equal(decideTicketClosed(closedIn({ closure: closed({ stateReason }), closeTrusted: true })).action, "cancel", String(stateReason));
+  }
+  // an explained close stays explained, trusted or not
+  assert.deepEqual(decideTicketClosed(closedIn({ engineClosures: [{ ticket: URL_, at: AT }], closeTrusted: false })), { action: "ignore", reason: "closed-by-engine" });
+  assert.deepEqual(decideTicketClosed(closedIn({ closure: closed({ viaCommit: true }), taskPrMerged: true, closeTrusted: false })), { action: "ignore", reason: "closed-by-merge" });
 });

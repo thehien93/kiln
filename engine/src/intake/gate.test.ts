@@ -82,6 +82,9 @@ test("a risk keyword is a whole word: author, authority, authentic and the like 
     assert.deepEqual(codes({ body: `${GOOD_BODY}\n${bad}` }), ["high-risk"], bad);
   }
   assert.deepEqual(codes({ body: `${GOOD_BODY}\n<!-- login -->` }), ["high-risk"], "hidden text is read too");
+  for (const hidden of ["pay**ment**", "_auth_", "~~login~~", "pass<b>word</b>", "auth\\entication", "<em>billing</em>"]) {
+    assert.deepEqual(codes({ body: `${GOOD_BODY}\n${hidden}` }), ["high-risk"], hidden);
+  }
 });
 
 test("a keyword of a project policy is matched as written: a dot or a plus in it is not a pattern", () => {
@@ -112,4 +115,9 @@ test("conflicting or unknown type labels are refused", () => {
 test("every reason is listed, in a fixed order, so one comment can name them all", () => {
   const r = codes({ title: "login .mcp.json", body: "x\nDepends on: soon", labels: ["type:a", "type:b"] });
   assert.deepEqual(r, ["missing-ac", "instruction-path", "high-risk", "invalid-depends-on", "invalid-type"]);
+});
+
+test("over the stated size only that one reason is given, and nothing else of the ticket is read", () => {
+  const big = ticketOf({ title: "Edit .mcp.json for payment", body: "x".repeat(MAX_TICKET_BYTES + 1) });
+  assert.deepEqual(runGate(big, parseTicket(big), DEFAULT_RISK_POLICY), [{ code: "ticket-too-large" }]);
 });

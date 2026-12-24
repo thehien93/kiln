@@ -138,18 +138,34 @@ test("needs-clarification keeps the ready label; an already-set label is not add
   assert.deepEqual(a.log.map((c) => `${c.method} ${c.path}`), ["GET /repos/acme/site/issues/42", "DELETE /repos/acme/site/issues/42/labels/kiln%3Arunning"]);
 });
 
-test("done closes the ticket as completed and returns the engine's record with GitHub's own closed_at", async () => {
-  const closed = issueJson({ state: "closed", state_reason: "completed", closed_at: "2026-12-05T08:30:01Z" });
-  const { api, log } = fakeApi((c) => (c.method === "PATCH" ? OK(closed) : c.method === "GET" ? OK(issueJson({ labels: [{ name: "kiln:review" }] })) : OK([])));
+const ENGINE_CLOSED = issueJson({ state: "closed", state_reason: "completed", closed_at: "2026-12-05T08:30:01Z", closed_by: { login: "Kiln-App[bot]" }, labels: [] });
+
+test("done closes the ticket as completed and reads the close back: the record is GitHub's closed_at when the engine's own login closed it", async () => {
+  let closed = false;
+  const { api, log } = fakeApi((c) => {
+    if (c.method === "PATCH") { closed = true; return OK({}); }
+    if (c.method === "GET") return OK(closed ? ENGINE_CLOSED : issueJson({ labels: [{ name: "kiln:review" }] }));
+    return OK([]);
+  });
   const r = await createGithubIssuesAdapter(options(api)).transition("42", "done");
   assert.deepEqual(r, { phase: "done", engineClosure: { ticket: "https://github.com/acme/site/issues/42", at: "2026-12-05T08:30:01Z" } });
-  const patch = log.filter((c) => c.method === "PATCH");
-  assert.deepEqual(patch, [{ method: "PATCH", path: "/repos/acme/site/issues/42", body: { state: "closed", state_reason: "completed" } }]);
   assert.deepEqual(log.map((c) => `${c.method} ${c.path}`), [
     "GET /repos/acme/site/issues/42",
     "DELETE /repos/acme/site/issues/42/labels/kiln%3Areview",
     "PATCH /repos/acme/site/issues/42",
-  ], "the labels are cleaned first and the close is last: a label failure never loses the record of the close");
+    "GET /repos/acme/site/issues/42",
+  ], "the labels are cleaned first and the close comes after: a label failure never loses the record of the close");
+  assert.deepEqual(log[2]?.body, { state: "closed", state_reason: "completed" });
+});
+
+test("a person who closed the ticket between our read and our write is not recorded as the engine", async () => {
+  let closed = false;
+  const byPerson = issueJson({ state: "closed", state_reason: "completed", closed_at: "2026-12-05T08:30:00Z", closed_by: { login: "maintainer" }, labels: [] });
+  const { api } = fakeApi((c) => (c.method === "PATCH" ? ((closed = true), OK({})) : c.method === "GET" ? OK(closed ? byPerson : issueJson({ labels: [] })) : OK([])));
+  assert.deepEqual(await createGithubIssuesAdapter(options(api)).transition("42", "done"), { phase: "done", alreadyClosed: true });
+  const none = fakeApi((c) => (c.method === "PATCH" ? ((closed = true), OK({})) : c.method === "GET" ? OK(closed ? { ...byPerson, closed_by: null } : issueJson({ labels: [] })) : OK([])));
+  closed = false;
+  assert.deepEqual(await createGithubIssuesAdapter(options(none.api)).transition("42", "done"), { phase: "done", alreadyClosed: true });
 });
 
 test("done on a ticket that is already closed makes no record: that close is not ours", async () => {
@@ -161,7 +177,8 @@ test("done on a ticket that is already closed makes no record: that close is not
 
 test("done does not trust a close that GitHub did not confirm", async () => {
   for (const answer of [issueJson({ state: "open" }), issueJson({ state: "closed", closed_at: null })]) {
-    const { api } = fakeApi((c) => (c.method === "PATCH" ? OK(answer) : OK(issueJson({ labels: [] }))));
+    let closed = false;
+    const { api } = fakeApi((c) => (c.method === "PATCH" ? ((closed = true), OK({})) : closed ? OK(answer) : OK(issueJson({ labels: [] }))));
     await rejects(createGithubIssuesAdapter(options(api)).transition("42", "done"), "BAD_ANSWER");
   }
 });
@@ -177,16 +194,16 @@ test("comment posts the text as given and returns GitHub's id and time; an empty
   assert.equal(log.length, 2);
 });
 
-test("linkPr posts a comment and never edits the ticket body (an edit would change the content hash)", async () => {
-  const { api, log } = fakeApi(() => OK({ id: 9, created_at: "2026-12-05T08:30:01Z" }, 201));
+test("linkPr posts one comment with the engine's marker and never edits the ticket body (an edit would change the content hash)", async () => {
+  const { api, log } = fakeApi((c) => (c.method === "GET" ? OK([]) : OK({ id: 9, created_at: "2026-12-05T08:30:01Z" }, 201)));
   const a = createGithubIssuesAdapter(options(api));
   await a.linkPr("42", "https://github.com/acme/site/pull/50");
-  assert.deepEqual(log.map((c) => `${c.method} ${c.path}`), ["POST /repos/acme/site/issues/42/comments"]);
-  assert.match(String((log[0]?.body as { body: string }).body), /pull\/50/);
+  assert.deepEqual(log.map((c) => `${c.method} ${c.path}`), ["GET /repos/acme/site/issues/42/comments?per_page=30&page=1", "POST /repos/acme/site/issues/42/comments"]);
+  assert.match(String((log[1]?.body as { body: string }).body), /^<!-- kiln:pr-link [0-9a-f]{16} -->\n.*pull\/50/s);
   for (const url of ["http://github.com/a/b/pull/1", "https://github.com/a/b/pull/1 ![x](y)", "javascript:alert(1)", "https://x/\n"]) {
     await rejects(a.linkPr("42", url), "INVALID_REQUEST");
   }
-  assert.equal(log.length, 1);
+  assert.equal(log.length, 2);
 });
 
 const closedIssue = (over: Record<string, unknown> = {}) => issueJson({ state: "closed", state_reason: "completed", closed_at: "2026-12-05T08:30:01Z", ...over });
@@ -204,7 +221,11 @@ test("closure reports the close time and reason, and whether the latest close ca
     return createGithubIssuesAdapter(options(api)).closure("42");
   };
   const at = "2026-12-05T08:30:01Z";
-  assert.deepEqual(await run([closedEv(at, null)]), { open: false, closedAt: at, stateReason: "completed", viaCommit: false });
+  assert.deepEqual(await run([closedEv(at, null)]), { open: false, closedAt: at, stateReason: "completed", viaCommit: false, closedBy: null });
+  const by = (await run([closedEv(at, null)], closedIssue({ closed_by: { login: "dave", type: "User" } }))) as { closedBy: unknown };
+  assert.deepEqual(by.closedBy, { login: "dave", person: true });
+  const bot = (await run([closedEv(at, null)], closedIssue({ closed_by: { login: "x[bot]", type: "Bot" } }))) as { closedBy: unknown };
+  assert.deepEqual(bot.closedBy, { login: "x[bot]", person: false });
   assert.equal((await run([closedEv(at, "abc123")]) as { viaCommit: boolean }).viaCommit, true);
   // An earlier close with a commit does not count: only the latest close made this `closed_at`.
   assert.equal((await run([closedEv("2026-12-01T00:00:00Z", "abc"), { event: "reopened", created_at: "2026-12-02T00:00:00Z" }, closedEv(at, null)]) as { viaCommit: boolean }).viaCommit, false);

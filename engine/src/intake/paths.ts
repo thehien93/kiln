@@ -1,13 +1,12 @@
-import { sanitize } from "../context/fence.ts";
+import { textViews } from "./render.ts";
+import type { Views } from "./render.ts";
 import { AGENT_INSTRUCTION_GLOBS, compileGlobSet, matchGuardrail } from "../guardrails/index.ts";
 
 const SET = compileGlobSet(AGENT_INSTRUCTION_GLOBS);
 
+export const UNRESOLVABLE = "(text that cannot be resolved)";
 // Characters that end a path in prose or markup. `.`, `/`, `-`, `_`, `*` and `~` stay: they are part of paths.
 const DELIMITERS = /[\s`'"()[\]{}<>,;|=:@!?#^$&+]+/u;
-// Only `&period;` needs a name: `&` splits tokens, so a separator spelled as an entity leaves the file name as a token of its own.
-const ENTITY = /&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|(period));/gi;
-const NAMED: Record<string, string> = { period: "." };
 
 /** Percent escapes, up to three layers deep (`%252e`). A broken escape leaves the token as it was. */
 function decoded(token: string): string {
@@ -24,15 +23,6 @@ function decoded(token: string): string {
   return t;
 }
 
-/** HTML character references that spell a path character, which a renderer shows as that character. */
-function unescapeEntities(text: string): string {
-  return text.replace(ENTITY, (_m, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
-    if (name !== undefined) return NAMED[name.toLowerCase()] ?? "";
-    const code = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec ?? "", 10);
-    return code >= 0x20 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
-  });
-}
-
 /**
  * A path as the file system would resolve it, lexically: `\` is `/`, `.` and empty segments go, `a/../b` is `b`, a
  * `..` that leaves the root is dropped (the ticket still names that file), a leading `/` or `~` is dropped.
@@ -44,7 +34,8 @@ export function resolveLexically(path: string): string {
     if (seg === "..") out.pop();
     else out.push(seg);
   }
-  return out.join("/");
+  // Resolution can bring a `~` to the front (`.\~x` is `./~x`): drop it again, matchGuardrail refuses such a path.
+  return out.join("/").replace(/^[/~]+/, "");
 }
 
 function forms(token: string): string[] {
@@ -57,12 +48,14 @@ function forms(token: string): string[] {
  * Every place in the text that names a file of AGENT_INSTRUCTION_GLOBS. A regular expression cannot tell "edit X" from
  * "do not touch X", so ANY mention stops the ticket: the engine fails closed and a person decides (spec 3, H8a). The
  * whole raw text is read, hidden `<!-- -->` comments included. Case-insensitive; `./`, `..`, `\`, `%2e`, a leading `/`
- * or `~`, `%2e` and `&#46;` spellings, fullwidth forms and a trailing full stop are resolved first. resolveLexically leaves nothing for matchGuardrail to refuse; if it ever throws, the ContractError reaches the caller and the ticket is not ready either.
+ * or `~`, `%2e` and `&#46;` spellings, emphasis, escapes and tags (renderedView), fullwidth forms and a trailing full stop are resolved first. resolveLexically leaves nothing for matchGuardrail to refuse; if it ever throws, the ContractError reaches the caller and the ticket is not ready either.
  */
-export function findInstructionPaths(rawText: string, max = 5): string[] {
+export function findInstructionPaths(rawText: string, max = 5, computed?: Views): string[] {
   const found: string[] = [];
-  const text = sanitize(rawText);
-  for (const token of new Set([...text.split(DELIMITERS), ...unescapeEntities(text).split(DELIMITERS)])) {
+  const { views, settled } = computed ?? textViews(rawText);
+  // A text that still changes after the last round cannot be judged: the gate refuses it.
+  if (!settled) return [UNRESOLVABLE];
+  for (const token of new Set(views.flatMap((v) => v.split(DELIMITERS)))) {
     if (token === "") continue;
     for (const form of forms(token)) {
       const resolved = resolveLexically(form);

@@ -1,3 +1,4 @@
+import { textFingerprint } from "./hash.ts";
 import { DEFAULT_RISK_POLICY } from "./types.ts";
 import type { IntakeInput } from "./intake.ts";
 import type { ReadinessLlm } from "./llm.ts";
@@ -42,11 +43,14 @@ export function fakeLlm(answer: string | Error = READY_ANSWER): { llm: Readiness
 }
 
 export function inputOf(over: Partial<IntakeInput> = {}): IntakeInput {
+  const ticket = over.ticket ?? ticketOf();
   return {
-    ticket: ticketOf(),
+    ticket,
+    verifiedText: textFingerprint(ticket),
     projectId: "site",
     version: 1,
     policy: DEFAULT_RISK_POLICY,
+    trust: { trusted: true, basis: "written-by-writer" },
     llm: fakeLlm().llm,
     now: () => new Date("2026-12-05T08:30:01.000Z"),
     secrets: ["ghs_secrettokenvalue1234567890"],

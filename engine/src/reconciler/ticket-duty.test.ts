@@ -71,7 +71,7 @@ test("an untrusted edit of a claimed ticket cancels nothing: one comment and one
 
 test("a ticket closed while BLOCKED: CANCELLED and the PR closed, with no v2; the engine's own record and an untrusted closer do not cancel", async () => {
   const r = await claimed("BLOCKED");
-  r.state.reads.set("1", openRead({ ticket: ticket({ open: false, stateReason: "not_planned", closedAt: "2026-02-01T00:00:00Z" }), closure: { open: false, closedAt: "2026-02-01T00:00:00Z", stateReason: "not_planned", viaCommit: false } }));
+  r.state.reads.set("1", openRead({ ticket: ticket({ open: false, stateReason: "not_planned", closedAt: "2026-02-01T00:00:00Z" }), closure: { open: false, closedAt: "2026-02-01T00:00:00Z", stateReason: "not_planned", viaCommit: false, closedBy: null } }));
   await reconcileTick(r.deps);
   assert.equal(status(r, "proj#1"), "CANCELLED");
   assert.equal(lastEvent(r, "proj#1"), "ticket-cancelled");
@@ -81,7 +81,7 @@ test("a ticket closed while BLOCKED: CANCELLED and the PR closed, with no v2; th
   r.cleanup();
 
   const mine = await claimed("BLOCKED");
-  const closure = { open: false as const, closedAt: "2026-02-01T00:00:00Z", stateReason: "completed", viaCommit: false };
+  const closure = { open: false as const, closedAt: "2026-02-01T00:00:00Z", stateReason: "completed", viaCommit: false, closedBy: null };
   mine.store.appendEvent({ taskId: "proj#1", type: "ticket.closed_by_engine", payload: { ticket: ticket().url, at: closure.closedAt } });
   mine.state.reads.set("1", openRead({ closure }));
   await reconcileTick(mine.deps);
@@ -149,7 +149,7 @@ test("the PR of a cancelled task is closed at every tick whatever happens to v2:
   const faults: [string, (r: Awaited<ReturnType<typeof claimed>>) => void][] = [
     ["unreadable", (r) => { r.state.readFails = new Error("timeout"); }],
     ["edit not trusted", (r) => { r.state.reads.set("1", { ...edited(), editTrusted: false }); }],
-    ["closed by a stranger", (r) => { r.state.reads.set("1", { ...edited(), editTrusted: false, closeTrusted: false, closure: { open: false, closedAt: "2026-12-02T00:00:00Z", closedBy: "mallory", reason: "completed" } as never }); }],
+    ["closed by a stranger", (r) => { r.state.reads.set("1", { ...edited(), editTrusted: false, closeTrusted: false, closure: { open: false, closedAt: "2026-12-02T00:00:00Z", stateReason: "completed", viaCommit: false, closedBy: { login: "mallory", person: true } } }); }],
   ];
   for (const [name, fault] of faults) {
     const r = await claimed();

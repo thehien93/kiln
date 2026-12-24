@@ -37,7 +37,7 @@ export type TransitionReceipt = {
 
 export type CommentReceipt = { id: number; at: string };
 
-/** What a closed ticket tells us about its close. Who closed it is not here on purpose: the actor is never evidence (spec 7.2). */
+/** What a closed ticket tells us about its close. The actor is not evidence of the ENGINE's close (spec 7.2); `closedBy` only serves `closeTrusted`. */
 export type TicketClosure =
   | { open: true }
   | {
@@ -46,7 +46,27 @@ export type TicketClosure =
       stateReason: string | null;
       /** The latest `closed` event of the ticket carries a commit: the close came from a "Closes #N" in a merged PR or a commit. */
       viaCommit: boolean;
+      /** Who closed it, as GitHub says. Never used to tell the engine's close (that is the engine's record); used to ask whether the closer may cancel work. */
+      closedBy: Actor | null;
     };
+
+/** Who did something. `person` is true only for a user account: a bot, an app, a template or a missing account is not a person. */
+export type Actor = { login: string; person: boolean };
+
+/** A change of the title or the body (the creation counts as one). */
+export type Change = { at: string; by: Actor | null };
+
+/** The latest time and actor that set a ready label, and still stands: null when the label is not set, or the history is silent. */
+export type Approval = { label: string; at: string; by: Actor | null } | null;
+
+export type TicketProvenance = {
+  /** Never empty: the creation, the last edit of the body, every rename of the title. */
+  changes: readonly Change[];
+  /** One entry for each ready label, in the order of the settings. */
+  approvals: readonly Approval[];
+};
+
+export type CommentOnceReceipt = CommentReceipt & { posted: boolean };
 
 export interface TrackerAdapter {
   readonly kind: string;
@@ -57,6 +77,15 @@ export interface TrackerAdapter {
   /** Tells the ticket about the PR in a comment. Never edits the body: that would change the content hash (spec 3). */
   linkPr(ref: string, prUrl: string): Promise<CommentReceipt>;
   closure(ref: string): Promise<TicketClosure>;
+  /** Who wrote the current text and who set the ready label (spec 7.1 G4 and the owner's rule for public repositories). */
+  provenance(ref: string): Promise<TicketProvenance>;
+  /** True only when the account has write access or more on the repository now. An unknown account is false; an API failure throws. */
+  canWrite(login: string): Promise<boolean>;
+  /**
+   * Posts `text` unless a comment of the engine's own login that carries `marker` exists already, so a crash between
+   * the post and the record never posts twice. Comments of other accounts never count: a stranger cannot plant the marker.
+   */
+  commentOnce(ref: string, marker: string, text: string): Promise<CommentOnceReceipt>;
 }
 
 export type TrackerErrorCode =

@@ -23,14 +23,13 @@ const AFTER_MERGE = "This ticket was edited after its code was merged. Kiln chan
 
 async function closed(d: ReconcilerDeps, task: Task, facts: TaskFacts, read: TicketRead, prMerged: boolean, report: TickReport): Promise<boolean> {
   const decision = decideTicketClosed({
-    state: task.status as TaskStateName, ticketUrl: read.ticket.url, closure: read.closure, engineClosures: facts.engineClosures, taskPrMerged: prMerged,
+    state: task.status as TaskStateName, ticketUrl: read.ticket.url, closure: read.closure, engineClosures: facts.engineClosures, taskPrMerged: prMerged, closeTrusted: read.closeTrusted,
   });
-  if (decision.action !== "cancel") return false;
-  if (!read.closeTrusted) {
-    if (read.closure.open) return false;
+  if (decision.action === "ignore" && decision.reason === "untrusted-closer" && !read.closure.open) {
     await noteOnce(d, task, facts, `close-untrusted:${read.closure.closedAt}`, UNTRUSTED_CLOSE, { kind: "ticket-closed-untrusted", taskId: task.id });
     return false;
   }
+  if (decision.action !== "cancel") return false;
   const r = step(d.store, task, decision.event, { limits: d.limits, redact: d.redact, facts }, decision.reason);
   if (r.kind === "applied") report.applied.push({ taskId: task.id, event: decision.event, to: r.task.status });
   else emit(d, report, { taskId: task.id, phase: "ticket", code: r.kind === "stale" ? "stale" : r.code, detail: decision.event });
@@ -40,7 +39,7 @@ async function closed(d: ReconcilerDeps, task: Task, facts: TaskFacts, read: Tic
 async function edited(d: ReconcilerDeps, task: Task, facts: TaskFacts, read: TicketRead, report: TickReport): Promise<boolean> {
   const parsed = parseTicket(read.ticket);
   const hash = contentHash(parsed);
-  const gate = gateFingerprint(read.ticket, d.risk);
+  const gate = gateFingerprint(read.ticket, d.risk, read.editTrusted);
   if (facts.seen === undefined) {
     // First sight: the baseline. An edit made before this tick is not seen (the window is named in the PR).
     d.store.appendEvent({ taskId: task.id, type: T_TICKET_SEEN, payload: { hash, gate } });
@@ -48,15 +47,12 @@ async function edited(d: ReconcilerDeps, task: Task, facts: TaskFacts, read: Tic
   }
   const decision = decideTicketEdit({
     state: task.status as TaskStateName, claimed: facts.everClaimed, version: task.version,
-    storedHash: facts.seen.hash, currentHash: hash, storedGate: facts.seen.gate, currentGate: gate,
+    storedHash: facts.seen.hash, currentHash: hash, storedGate: facts.seen.gate, currentGate: gate, trusted: read.editTrusted,
   });
   if (decision.action === "none") return false;
   if (decision.action === "signal") {
-    await noteOnce(d, task, facts, `edit-after-merge:${hash}`, AFTER_MERGE, { kind: "ticket-edited-after-merge", taskId: task.id });
-    return false;
-  }
-  if (decision.action === "cancel-and-reintake" && !read.editTrusted) {
-    await noteOnce(d, task, facts, `edit-untrusted:${hash}`, UNTRUSTED_EDIT, { kind: "ticket-edited-untrusted", taskId: task.id });
+    if (decision.reason === "untrusted-edit") await noteOnce(d, task, facts, `edit-untrusted:${hash}`, UNTRUSTED_EDIT, { kind: "ticket-edited-untrusted", taskId: task.id });
+    else await noteOnce(d, task, facts, `edit-after-merge:${hash}`, AFTER_MERGE, { kind: "ticket-edited-after-merge", taskId: task.id });
     return false;
   }
   const r = step(d.store, task, decision.event, { limits: d.limits, redact: d.redact, facts });

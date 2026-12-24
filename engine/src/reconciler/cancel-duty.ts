@@ -27,7 +27,7 @@ export async function versionDuty(d: ReconcilerDeps, task: Task, facts: TaskFact
       return false;
     }
     const hash = contentHash(parseTicket(read.ticket));
-    const gate = gateFingerprint(read.ticket, d.risk);
+    const gate = gateFingerprint(read.ticket, d.risk, read.editTrusted);
     const id = intakeTaskId(task.id, task.version + 1);
     const created = { supersedes: task.id, fromBranch: taskBranch(task.id), branch: taskBranch(id), hash, gate };
     d.store.createVersion({
