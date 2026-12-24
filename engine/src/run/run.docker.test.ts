@@ -47,6 +47,8 @@ commands:
   setup: sh tools/plant.sh
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
   writable_paths: [.cache, coverage, test-results]

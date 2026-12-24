@@ -5,7 +5,7 @@ import { assertEvaluatorDiffers, EvaluateFailure } from "../evaluate/index.ts";
 export const EVALUATOR_RUNTIME = "claude";
 export const EVALUATOR_KEY_NAME = "ANTHROPIC_API_KEY";
 
-export type EvaluatorProblem = { code: "evaluator_missing" | "evaluator_runtime" | "evaluator_same_model" | "evaluator_key_missing"; message: string };
+export type EvaluatorProblem = { code: "evaluator_missing" | "evaluator_runtime" | "evaluator_same_model" | "evaluator_key_missing" | "evaluator_app_missing"; message: string };
 
 /**
  * What a task needs before any paid call (spec 6.3): `agents.evaluate`, on the runtime the evaluator supports, a model that
@@ -21,6 +21,10 @@ export function evaluatorProblems(project: Project, env: Readonly<Record<string,
     }];
   }
   const out: EvaluatorProblem[] = [];
+  const { start, healthcheck } = project.commands;
+  if (start === undefined || start === "" || healthcheck === undefined || healthcheck === "") {
+    out.push({ code: "evaluator_app_missing", message: "commands.start and commands.healthcheck are missing in .kiln/project.yaml: the evaluator grades a running app, so both are needed" });
+  }
   if (evaluate.runtime !== EVALUATOR_RUNTIME) out.push({ code: "evaluator_runtime", message: `agents.evaluate runtime ${evaluate.runtime} is not supported: the evaluator runs on ${EVALUATOR_RUNTIME}` });
   const others = [implement, ...(plan === undefined ? [] : [plan])].map((a) => ({ runtime: a.runtime, model: a.model }));
   try {

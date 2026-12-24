@@ -125,7 +125,7 @@ test("kiln doctor prints every not-proved statement", async () => {
 // FINDING_CLASS (L11, L38): the table is pinned, and it must match the codes the source emits.
 const EXPECTED: Record<string, string> = {
   contract_invalid: "config", placeholder_left: "config", remote_invalid: "config", required_checks_empty: "config",
-  token_missing: "config", evaluator_missing: "config", evaluator_runtime: "config", evaluator_same_model: "policy", evaluator_key_missing: "config", token_shape: "config", token_not_installation: "policy", token_is_user: "policy",
+  token_missing: "config", evaluator_missing: "config", evaluator_runtime: "config", evaluator_same_model: "policy", evaluator_key_missing: "config", evaluator_app_missing: "config", token_shape: "config", token_not_installation: "policy", token_is_user: "policy",
   token_unproven: "policy", token_repo_scope: "policy", token_rejected: "infra", base_unreadable: "infra",
   checks_unreadable: "infra", checks_malformed: "infra", github_unreachable: "infra", workflows_unreadable: "infra",
   workflow_unparsable: "policy", check_no_workflow: "policy", check_not_provable: "policy", check_no_trigger: "policy",

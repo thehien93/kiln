@@ -11,6 +11,7 @@ export const FINDING_CLASS = {
   evaluator_runtime: "config",
   evaluator_same_model: "policy",
   evaluator_key_missing: "config",
+  evaluator_app_missing: "config",
   token_shape: "config",
   token_not_installation: "policy",
   token_is_user: "policy",

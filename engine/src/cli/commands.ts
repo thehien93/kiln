@@ -66,7 +66,7 @@ async function runCommand(args: string[], io: Io, ctx: CliContext): Promise<numb
     return USAGE_ERROR;
   }
   const options: RuntimeOptions = {
-    taskFile, repo: values.repo ?? ctx.cwd, baseBranch: values.base ?? "main", home: homeOf(values.home, ctx), env: ctx.env, clock: ctx.clock,
+    taskFile, repo: values.repo ?? ctx.cwd, baseBranch: values.base ?? "main", home: homeOf(values.home, ctx), env: ctx.env, clock: ctx.clock, notify: io.stderr,
     ...(values.plan === undefined ? {} : { planFile: values.plan }), ...(values.allow === undefined ? {} : { allow: values.allow }),
     ...(values["codex-pricing"] === undefined ? {} : { codexPricing: pricingFrom(values["codex-pricing"]) }),
   };

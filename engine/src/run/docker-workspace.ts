@@ -37,6 +37,8 @@ export type DockerWorkspaceOptions = {
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
+  /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
+  beforeCreate?: () => void;
   /** Test seam: the docker-backed functions. Default: the real ones. */
   api?: Partial<{ createSlot: typeof createSlot; destroySlot: typeof destroySlot; verifyHead: typeof verifyHead }>;
 };
@@ -83,6 +85,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
   let guard: GlobSet | undefined;
   const ensure = async (): Promise<Slot> => {
     if (slot !== undefined) return slot;
+    o.beforeCreate?.();
     await api.destroySlot(projectId, o.slotId);
     slot = await api.createSlot({
       projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,

@@ -16,7 +16,12 @@ import type { TokenProvider } from "../publish/index.ts";
 import { Store } from "../store/index.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
-import { evaluatorProblems } from "./evaluator-config.ts";
+import { evaluatorProblems, EVALUATOR_KEY_NAME } from "./evaluator-config.ts";
+import { createEvaluatorPort } from "./evaluator-port.ts";
+import type { EvaluatorPortOptions } from "./evaluator-port.ts";
+import { assertNotQuarantined } from "./slot-quarantine.ts";
+import { verifyHeadSetupRunner } from "../recovery/index.ts";
+import { gradingBase } from "./docker-workspace.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
 import type { RunConfig, RunDeps } from "./types.ts";
@@ -38,6 +43,12 @@ export type RuntimeOptions = {
   verifyImage?: string;
   kitDir?: string;
   clock?: () => Date;
+  /** Where a person is told something that needs them (a slot in quarantine). Default: stderr. */
+  notify?: (line: string) => void;
+  /** The contract reviewer over `reviewContract()`; absent, the contract review fails closed. */
+  reviewContract?: EvaluatorPortOptions["reviewContract"];
+  /** Test seam: the docker-backed functions of the evaluator. */
+  evaluatorApi?: EvaluatorPortOptions["api"];
 };
 
 export type Runtime = { deps: RunDeps; close(): void };
@@ -131,11 +142,24 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
     cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    beforeCreate: () => assertNotQuarantined(o.home, cfg.project.id, o.slotId ?? "s1"),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });
   const agentEnv = { [KEY_NAME[runtime]]: key };
+  const evalKey = o.env[EVALUATOR_KEY_NAME] as string; // checked present by evaluatorProblems
+  const evaluator = createEvaluatorPort({
+    cfg, git, store, dossier, home: o.home, clock, workspace, baseReader, kitReader: dirReader(join(kitDir, "skills")), key: evalKey,
+    notify: o.notify ?? ((line) => void process.stderr.write(line)),
+    ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
+    ...(o.reviewContract === undefined ? {} : { reviewContract: o.reviewContract }), ...(o.evaluatorApi === undefined ? {} : { api: o.evaluatorApi }),
+  });
+  // Spec 4.4: the failing `setup` is run again on a clean container at base. The slot is made on first use by the workspace.
+  const setupRunner = (): ReturnType<typeof verifyHeadSetupRunner> => async (req) => {
+    const slot = await workspace.slotHandle();
+    return await verifyHeadSetupRunner({ slot, project: git, ...gradingBase(cfg, o) }, cfg.project.commands.verify)(req);
+  };
   const deps: RunDeps = {
-    cfg, store, git, home: o.home, dossier, workspace, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")), hostPlanSchemaPath: fileURLToPath(schemaPath("plan")),
+    cfg, store, git, home: o.home, dossier, workspace, evaluator, setupRunner: setupRunner(), makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")), hostPlanSchemaPath: fileURLToPath(schemaPath("plan")),
     agentEnv, baseReader, kitReader: dirReader(join(kitDir, "skills")), scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }),
     activeSwitch: () => activeSwitch(o.home, cfg.project.id), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
     startup: async () => {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Project } from "../contract/index.ts";
 import { evaluatorProblems } from "./evaluator-config.ts";
 
-const project = (agents: Record<string, { runtime: string; model: string }>): Project => ({ agents }) as unknown as Project;
+const project = (agents: Record<string, { runtime: string; model: string }>, commands: object = { start: "make start", healthcheck: "make health" }): Project => ({ agents, commands }) as unknown as Project;
 const codex = { runtime: "codex", model: "gpt-5.1-codex" };
 const sonnet = { runtime: "claude", model: "claude-sonnet-4-5" };
 const KEY = { ANTHROPIC_API_KEY: "sk-ant-test-0123456789" };
@@ -34,4 +34,9 @@ test("an evaluator on another runtime is refused", () => {
 
 test("a codex implementer with a claude evaluator and a key has no problem", () => {
   assert.deepEqual(evaluatorProblems(project({ implement: codex, evaluate: sonnet }), KEY), []);
+});
+
+test("a project without commands.start or commands.healthcheck is refused: the evaluator grades a running app", () => {
+  assert.deepEqual(evaluatorProblems(project({ implement: codex, evaluate: sonnet }, { start: "make start" }), KEY).map((x) => x.code), ["evaluator_app_missing"]);
+  assert.deepEqual(evaluatorProblems(project({ implement: codex, evaluate: sonnet }, {}), KEY).map((x) => x.code), ["evaluator_app_missing"]);
 });

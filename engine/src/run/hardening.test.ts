@@ -81,7 +81,7 @@ test("each run that recovery closed as crashed at start counts once as infra; a 
 const CODEX_PROJECT = `kiln: 1
 id: krun
 repo: { path: /x, base_branch: main }
-commands: { setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, verify: scripts/verify }
+commands: { setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, start: make start, healthcheck: make health, verify: scripts/verify }
 agents: { implement: { runtime: codex, model: gpt-5.1-codex }, evaluate: { runtime: claude, model: claude-sonnet-4-5 } }
 `;
 
@@ -94,6 +94,9 @@ test("a codex agent without prices is refused before anything is created; with p
   await assert.rejects(openRuntime(base), /--codex-pricing/);
   const rt = await openRuntime({ ...base, codexPricing: { inputPerMTok: 1, cachedInputPerMTok: 0.1, outputPerMTok: 2 } });
   assert.equal(rt.deps.cfg.project.agents.implement.runtime, "codex");
+  assert.deepEqual(rt.deps.evaluator?.identity, { runtime: "claude", model: "claude-sonnet-4-5" }, "the real evaluator is wired from agents.evaluate");
+  assert.equal(typeof rt.deps.setupRunner, "function");
+  assert.ok(!JSON.stringify(rt.deps.agentEnv).includes("k-9876543210"), "the evaluator's key is not in the agent's env");
   rt.close();
   await fixture.cleanup();
 });
