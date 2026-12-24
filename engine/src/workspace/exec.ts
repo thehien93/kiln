@@ -1,6 +1,6 @@
 import type { ContainerHandle } from "./container.ts";
 import { killContainerProcesses } from "./container.ts";
-import { runDocker, DEFAULT_MAX_OUTPUT } from "./docker-cli.ts";
+import { runDocker, DEFAULT_MAX_OUTPUT, MAX_DOCKER_TIMEOUT_MS } from "./docker-cli.ts";
 import type { RunResult } from "./docker-cli.ts";
 import { closeSync } from "node:fs";
 import { ENV_FILE_FD_PATH, openEnvFd, secretsOf } from "./env.ts";
@@ -22,7 +22,7 @@ export interface ExecOptions {
 }
 
 /** A command that was given no limit still ends: 2 hours. The stall rule of the run loop is shorter; this is the last resort. */
-export const EXEC_CEILING_MS = 2 * 60 * 60 * 1000;
+export const EXEC_CEILING_MS = MAX_DOCKER_TIMEOUT_MS;
 
 export type ExecResult = RunResult;
 

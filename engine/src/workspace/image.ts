@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { docker, dockerQuickMs, runDockerChecked } from "./docker-cli.ts";
+import { docker, quickLimit, runDockerChecked } from "./docker-cli.ts";
 import { ImageBuildError } from "./errors.ts";
 
 /** Directory of the image definition (kit/images/runner), which is a guardrail path (spec 7.4). */
@@ -10,6 +10,8 @@ export const RUNNER_IMAGE_DIR = fileURLToPath(new URL("../../../kit/images/runne
 
 export interface EnsureImageOptions {
   bin?: string;
+  /** Limit of the quick docker calls (default DOCKER_QUICK_MS); tests pass a short one. */
+  quickMs?: number;
   /** Extra labels on the image, for example kiln.test=<id> in tests. */
   labels?: Readonly<Record<string, string>>;
   /** Override the tag, default kiln-runner:<hash of the image directory>. */
@@ -70,7 +72,7 @@ export async function ensureRunnerImage(opts: EnsureImageOptions = {}): Promise<
 }
 
 async function build(tag: string, dir: string, opts: EnsureImageOptions): Promise<string> {
-  const inspect = await runDockerChecked(["image", "inspect", "--format", "{{.Id}}", tag], { bin: opts.bin, timeoutMs: dockerQuickMs() });
+  const inspect = await runDockerChecked(["image", "inspect", "--format", "{{.Id}}", tag], { bin: opts.bin, timeoutMs: quickLimit(opts) });
   if (inspect.exitCode === 0) return tag;
   const args = ["build", "--tag", tag, "--label", "kiln.image=runner"];
   for (const [k, v] of Object.entries(opts.labels ?? {})) args.push("--label", `${k}=${v}`);

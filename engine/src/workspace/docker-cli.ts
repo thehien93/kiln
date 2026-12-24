@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { DockerCommandError, DockerTimeoutError, DockerUnavailableError, ExecCallbackError } from "./errors.ts";
+import { DockerCommandError, DockerTimeoutError, DockerUnavailableError, ExecCallbackError, InvalidSpecError } from "./errors.ts";
 import { redact } from "./env.ts";
 
 export interface RunOptions {
@@ -29,15 +29,10 @@ export interface RunResult {
 
 /** The one limit of every docker call that only creates, starts, inspects, lists or removes (the work itself has its own, longer limit). */
 export const DOCKER_QUICK_MS = 30_000;
-let quickMs = DOCKER_QUICK_MS;
-/** The limit now in force for those calls. */
-export const dockerQuickMs = (): number => quickMs;
-/** Tests only: a shorter limit, so that a fake docker that never answers ends a test in seconds. Returns the function that restores it. */
-export function overrideQuickMs(ms: number): () => void {
-  const before = quickMs;
-  quickMs = ms;
-  return () => { quickMs = before; };
-}
+/** The limit of a quick call: the one given by the caller (tests pass a short one through their options), else DOCKER_QUICK_MS. */
+export const quickLimit = (o?: { quickMs?: number }): number => o?.quickMs ?? DOCKER_QUICK_MS;
+/** The longest limit of any docker call (the command of an exec, a build): anything above is refused at once. */
+export const MAX_DOCKER_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
 export const DEFAULT_MAX_OUTPUT = 8 * 1024 * 1024;
 const PASS = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"];
@@ -54,6 +49,9 @@ export function dockerEnv(): Record<string, string> {
 
 /** Run `docker <args>` with an argument array. Resolves with the result even when exit is non-zero. */
 export function runDocker(args: readonly string[], opts: RunOptions): Promise<RunResult> {
+  if (!Number.isInteger(opts.timeoutMs) || opts.timeoutMs < 1 || opts.timeoutMs > MAX_DOCKER_TIMEOUT_MS) {
+    return Promise.reject(new InvalidSpecError(`timeoutMs must be an integer from 1 to ${MAX_DOCKER_TIMEOUT_MS}: ${String(opts.timeoutMs)}`));
+  }
   const limit = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   return new Promise((resolve, reject) => {
     const child = spawn(opts.bin ?? "docker", [...args], { env: dockerEnv(), stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", ...(opts.fd3 === undefined ? [] : [opts.fd3])] });
