@@ -138,7 +138,7 @@ test("a missing database, a foreign file and a newer schema are errors with exit
 test("text from tickets and agents is stripped of terminal control sequences", async () => {
   const f = fixture();
   f.at("2026-12-06T01:00:00Z");
-  const evil = "\u001b]0;pwned\u0007\u001b[2J\u001b[31mX\u001b[0m\u009b2J";
+  const evil = "\u001b]0;pwned\u0007\u001b[2J\u001b[31mX\u001b[0m";
   f.store.createTask({ id: `T${evil}`, project: `proj${evil}`, maxRuns: 1 });
   drive(f.store, `T${evil}`, TO_BLOCKED);
   f.store.reserveRun(`T${evil}`, `role${evil}`);

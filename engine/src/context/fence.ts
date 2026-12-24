@@ -1,18 +1,8 @@
 import { createHash } from "node:crypto";
 import { ContextError } from "./errors.ts";
 
-// ANSI sequences first, then single control characters, bidi overrides and zero-width characters. A sequence that
-// carries a string (OSC, DCS, SOS, PM, APC) is removed with its content, in its 7-bit form (ESC + letter) and its
-// 8-bit C1 form (U+0090, U+0098, U+009D to U+009F), and so is an 8-bit CSI (U+009B): otherwise removing only the
-// control character would leave the payload ("0;title", "2J") as visible text.
-const ANSI = new RegExp([
-  "\\u001b\\[[0-?]*[ -/]*[@-~]",
-  "\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u001b\\\\)?",
-  "\\u001b[PX^_][^\\u001b\\u009c]*(?:\\u001b\\\\|\\u009c)?",
-  "\\u001b[@-Z\\\\-_]",
-  "\\u009b[0-?]*[ -/]*[@-~]?",
-  "[\\u0090\\u0098\\u009d\\u009e\\u009f][^\\u0007\\u001b\\u009c]*(?:\\u0007|\\u001b\\\\|\\u009c)?",
-].join("|"), "g");
+// ANSI CSI/OSC sequences first, then single control characters, bidi overrides and zero-width characters.
+const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/g;
 // Also line and paragraph separators, soft hyphen, Mongolian vowel separator, Arabic letter mark and the tag
 // characters (invisible text). U+FE0F stays: it selects the emoji form. Built from numbers so that no invisible
 // character sits in this source file.

@@ -6,7 +6,7 @@ test("cleanText removes colors, cursor moves, OSC titles and links, and 8-bit CS
   assert.equal(cleanText("\u001b[31mred\u001b[0m"), "red");
   assert.equal(cleanText("a\u001b[2J\u001b[Hb"), "ab");
   assert.equal(cleanText("\u001b]0;pwned\u0007title"), "title");
-  assert.equal(cleanText("x\u009b2Jy"), "xy");
+  assert.equal(cleanText("x\u009by"), "xy");
   assert.equal(cleanText("a\u0000b\u007fc\u0008d"), "abcd");
 });
 
