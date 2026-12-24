@@ -1,10 +1,9 @@
+import { FAILURE_CLASSES, TASK_STATES, TRANSITION_EVENT_TYPE, type FailureClass, type TaskState } from "../store/index.ts";
+
 // Types of the task state machine (spec 4.2). Only engine/src/state/ changes a task's state.
 
-export const STATES = [
-  "INTAKE", "NEEDS_CLARIFICATION", "QUEUED", "PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "PR_OPEN",
-  "AWAIT_HUMAN", "MERGE_QUEUED", "MERGED", "LEARNING", "DONE", "BLOCKED", "CANCELLED", "REVERTED",
-] as const;
-export type State = (typeof STATES)[number];
+export const STATES = TASK_STATES;
+export type State = TaskState;
 
 /** The stage a RUNNING task carries. */
 export const STAGES = ["plan", "implement", "rebase"] as const;
@@ -14,9 +13,8 @@ export type Stage = (typeof STAGES)[number];
 export const RESUME_STAGES = ["plan", "implement", "rebase", "verify"] as const;
 export type ResumeStage = (typeof RESUME_STAGES)[number];
 
-/** Why a task is BLOCKED (spec 4.4). The circuit breaker of #35 counts by it, so every entry into BLOCKED has one. */
-export const FAILURE_CLASSES = ["infra", "env", "verify", "evaluate", "spec", "conflict", "policy", "security"] as const;
-export type FailureClass = (typeof FAILURE_CLASSES)[number];
+export { FAILURE_CLASSES };
+export type { FailureClass };
 
 export const TERMINAL_STATES: readonly State[] = ["DONE", "REVERTED", "CANCELLED"];
 
@@ -38,6 +36,7 @@ export interface EngineEvent {
   detail?: string;
 }
 
+/** Longest `detail` stored, in UTF-8 bytes. */
 export const MAX_DETAIL = 500;
 
 /** Counters and position of a task, as decide() needs them. Built from the store with `taskView`. */
@@ -65,6 +64,8 @@ export interface Limits {
  */
 export interface DecideContext {
   limits: Limits;
+  /** Removes secrets from the free text of an event before it is stored (sanitize runs first, the byte cut last). */
+  redact: (text: string) => string;
   budgetExhausted: boolean;
   /** An event `task.claimed` exists for the task. */
   everClaimed: boolean;
@@ -97,12 +98,11 @@ export type Action =
   | "ack-review-comments" | "set-merge-abort-flag" | "adopt-foreign-head" | "invalidate-accepted-verdicts"
   | "refill-budget" | "update-pr-head" | "run-oops" | "backoff" | "comment-pr" | "downgrade-trust";
 
-export interface Transition {
+interface TransitionBase {
   kind: "transition";
-  /** Id of the table row that decided, or `ceiling` when a ceiling replaced it. */
+  /** Id of the table row that decided, or `ceiling:<row>` when a ceiling replaced it. */
   rowId: string;
   from: State;
-  to: State;
   event: string;
   stage: Stage | null;
   resumeStage: ResumeStage | null;
@@ -110,12 +110,24 @@ export interface Transition {
   infra: number;
   mergeLaps: number;
   maxRuns: number;
-  reason?: string;
-  /** Set on every transition into BLOCKED (a BLOCKED -> BLOCKED no-op has none). */
-  failureClass?: FailureClass;
   detail?: string;
   actions: readonly Action[];
 }
+
+/** Into BLOCKED: the reason and the failure class (spec 4.4) are required. */
+export interface BlockedTransition extends TransitionBase {
+  to: "BLOCKED";
+  reason: string;
+  failureClass: FailureClass;
+}
+
+export interface OpenTransition extends TransitionBase {
+  to: Exclude<State, "BLOCKED">;
+  reason?: undefined;
+  failureClass?: undefined;
+}
+
+export type Transition = BlockedTransition | OpenTransition;
 
 export type RefusalCode =
   | "unknown-state" | "unknown-event" | "invalid-task" | "invalid-context" | "no-such-transition"
@@ -129,18 +141,19 @@ export interface Refusal {
 
 export type Decision = Transition | Refusal;
 
-/** The payload of an event `task.transition` (frozen contract). */
-export interface TransitionPayload {
+interface PayloadBase {
   from: State;
-  to: State;
   event: string;
   stage?: Stage;
   resumeStage?: ResumeStage;
   attempts: number;
   infra: number;
-  reason?: string;
-  failure_class?: FailureClass;
   detail?: string;
 }
 
-export const TRANSITION_EVENT = "task.transition";
+/** The payload of an event `task.transition` (frozen contract). */
+export type TransitionPayload =
+  | (PayloadBase & { to: "BLOCKED"; reason: string; failure_class: FailureClass })
+  | (PayloadBase & { to: Exclude<State, "BLOCKED">; reason?: undefined; failure_class?: undefined });
+
+export const TRANSITION_EVENT = TRANSITION_EVENT_TYPE;

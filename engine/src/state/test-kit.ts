@@ -8,8 +8,11 @@ export function task(state: State, o: Partial<TaskView> = {}): TaskView {
   return { state, stage: null, resumeStage: null, attempts: 2, infra: 3, runs: 1, maxRuns: 10, mergeLaps: 4, ...o };
 }
 
+/** A redactor that hides one known token, enough to see that the pipeline calls it. */
+export const REDACT = (text: string): string => text.replaceAll("hunter2", "[redacted]");
+
 export function ctxWith(o: Partial<DecideContext> = {}): DecideContext {
-  return { ...baseContext(LIMITS), ...o };
+  return { ...baseContext(LIMITS, REDACT), ...o };
 }
 
 export interface Case {

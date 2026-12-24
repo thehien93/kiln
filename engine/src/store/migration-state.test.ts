@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { MIGRATIONS, Store } from "./index.ts";
 import { baseContext, decide, taskView } from "../state/index.ts";
+import { REDACT } from "../state/test-kit.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "kiln-migrate-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -13,14 +14,14 @@ const clock = () => new Date(Date.UTC(2026, 0, 1));
 
 function v1Database(path: string): void {
   const v1 = Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 1) });
-  v1.createTask({ id: "A", project: "p", maxRuns: 4, status: "RUNNING" });
-  v1.createTask({ id: "B", project: "p", maxRuns: 4, status: "BLOCKED" });
-  v1.createTask({ id: "C", project: "p", maxRuns: 4, status: "AWAIT_HUMAN" });
-  v1.incrementCounter("A", "attempts");
-  v1.incrementCounter("A", "infra");
+  for (const id of ["A", "B", "C"]) v1.createTask({ id, project: "p", maxRuns: 4 });
   v1.reserveRun("A", "implementer");
   v1.appendEvent({ taskId: "B", type: "task.blocked", payload: { reason: "agent-blocked", detail: "d" } });
   v1.close();
+  // week 1 states and counters, written the way week 1 did (this test is in store/, where raw SQL is allowed)
+  const raw = new DatabaseSync(path);
+  raw.exec("UPDATE tasks SET status = 'RUNNING', attempts = 1, infra = 1 WHERE id = 'A'; UPDATE tasks SET status = 'BLOCKED' WHERE id = 'B'; UPDATE tasks SET status = 'AWAIT_HUMAN' WHERE id = 'C'");
+  raw.close();
 }
 
 test("a version 1 database with week 1 rows migrates in place and the rows keep working", () => {
@@ -43,7 +44,7 @@ test("a version 1 database with week 1 rows migrates in place and the rows keep 
   assert.equal(s.listRuns("A").length, 1);
 
   // the migrated rows are valid input for the machine
-  const ctx = baseContext({ maxAttempts: 9, maxInfra: 9, maxMergeLaps: 9 });
+  const ctx = baseContext({ maxAttempts: 9, maxInfra: 9, maxMergeLaps: 9 }, REDACT);
   const running = s.getTask("A");
   assert.ok(running);
   assert.equal(decide(taskView(running), { name: "done" }, ctx).kind, "transition");
@@ -70,4 +71,17 @@ test("migrating twice changes nothing, and the new columns reject values outside
     assert.throws(() => raw.exec(`UPDATE tasks SET ${bad} WHERE id = 'A'`), /constraint/i, bad);
   }
   raw.close();
+});
+
+test("a week 1 row with a status that is not a state still migrates and is readable; only new writes are checked", () => {
+  const path = join(dir, "odd.sqlite");
+  const v1 = Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 1) });
+  v1.createTask({ id: "X", project: "p", maxRuns: 1 });
+  v1.close();
+  const raw = new DatabaseSync(path);
+  raw.exec("UPDATE tasks SET status = 'SOMETHING_OLD'");
+  raw.close();
+  const s = Store.open(path, { clock });
+  assert.equal(s.getTask("X")?.status, "SOMETHING_OLD");
+  s.close();
 });

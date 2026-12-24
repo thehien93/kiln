@@ -8,7 +8,7 @@ import { Store, StoreError } from "../store/index.ts";
 import { applyTransition } from "./apply.ts";
 import { baseContext, lastBlock, taskView } from "./context.ts";
 import { decide } from "./decide.ts";
-import { LIMITS } from "./test-kit.ts";
+import { LIMITS, REDACT } from "./test-kit.ts";
 import type { DecideContext, Transition } from "./types.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "kiln-state-"));
@@ -24,7 +24,7 @@ beforeEach(() => {
   store.createTask({ id: "T1", project: "p", maxRuns: 10, status: "VERIFYING" });
 });
 
-const ctx = (o: Partial<DecideContext> = {}): DecideContext => ({ ...baseContext(LIMITS), ...o });
+const ctx = (o: Partial<DecideContext> = {}): DecideContext => ({ ...baseContext(LIMITS, REDACT), ...o });
 function step(event: string, c: Partial<DecideContext> = {}): Transition {
   const t = store.getTask("T1");
   assert.ok(t);
@@ -143,15 +143,15 @@ test("crash between the steps is impossible: when the state cannot be written no
   assert.equal(store.getTask("T1")?.status, "VERIFYING");
 });
 
-test("lastBlock: the last entry into BLOCKED gives the origin; a BLOCKED -> BLOCKED row replaces only the reason", () => {
+test("lastBlock: the last entry into BLOCKED gives the origin; only a head-diverged while BLOCKED replaces the reason", () => {
   const ev = (p: object) => ({ type: "task.transition", payload: p });
   const events = [
     ev({ from: "RUNNING", to: "BLOCKED", reason: "agent-blocked" }),
     { type: "task.blocked", payload: { reason: "other" } },
-    ev({ from: "BLOCKED", to: "BLOCKED", reason: "head-diverged" }),
+    ev({ from: "BLOCKED", to: "BLOCKED", event: "head-diverged", reason: "head-diverged" }),
   ];
   assert.deepEqual(lastBlock(events), { blockedFrom: "RUNNING", blockedReason: "head-diverged" });
-  assert.deepEqual(lastBlock([...events, ev({ from: "BLOCKED", to: "BLOCKED" })]), { blockedFrom: "RUNNING", blockedReason: "head-diverged" });
+  assert.deepEqual(lastBlock([...events, ev({ from: "BLOCKED", to: "BLOCKED", event: "deps-unsatisfied", reason: "spec" })]), { blockedFrom: "RUNNING", blockedReason: "head-diverged" });
   assert.deepEqual(lastBlock([...events, ev({ from: "BLOCKED", to: "QUEUED" }), ev({ from: "MERGE_QUEUED", to: "BLOCKED", reason: "max-merge-laps" })]), { blockedFrom: "MERGE_QUEUED", blockedReason: "max-merge-laps" });
   assert.deepEqual(lastBlock([]), { blockedFrom: null, blockedReason: null });
   assert.deepEqual(lastBlock([{ type: "task.blocked", payload: { reason: "x" } }, ev({ from: "ZOMBIE", to: "BLOCKED" })]), { blockedFrom: null, blockedReason: null });
@@ -166,4 +166,57 @@ test("a blocked task resumes through the stored block record", () => {
   const { blockedFrom, blockedReason } = lastBlock(store.listEvents("T1"));
   const d = decide(taskView(t), { name: "resume" }, ctx({ blockedFrom, blockedReason }));
   assert.ok(d.kind === "transition" && d.rowId === "resume-adopt-head" && d.resumeStage === "verify");
+});
+
+test("a transition built by hand is refused before anything is written: unknown state, missing or stray failure class, unknown event", () => {
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const view = taskView(seen);
+  const good = decide(view, { name: "verify-fail" }, ctx());
+  const blocked = decide(view, { name: "policy-violation" }, ctx());
+  assert.ok(good.kind === "transition" && blocked.kind === "transition");
+  const cases: [string, unknown][] = [
+    ["status BANANA", { ...good, to: "BANANA" }],
+    ["from BANANA", { ...good, from: "BANANA" }],
+    ["BLOCKED without a failure class", { ...blocked, failureClass: undefined }],
+    ["BLOCKED with an unknown class", { ...blocked, failureClass: "sad" }],
+    ["BLOCKED without a reason", { ...blocked, reason: undefined }],
+    ["a failure class on a state that is not BLOCKED", { ...good, failureClass: "verify" }],
+    ["a reason on a state that is not BLOCKED", { ...good, reason: "x" }],
+    ["an unknown event", { ...good, event: "teleport" }],
+    ["RUNNING without a stage", { ...good, stage: null }],
+    ["a negative counter", { ...good, attempts: -1 }],
+  ];
+  for (const [name, t] of cases) {
+    assert.throws(() => applyTransition(store, "T1", view, t as Transition), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT", name);
+  }
+  assert.equal(store.listEvents("T1").length, 0);
+  assert.equal(store.getTask("T1")?.status, "VERIFYING");
+});
+
+test("Store.commitTransition checks the same itself, for a caller that skips applyTransition", () => {
+  const base = { taskId: "T1", expected: { status: "VERIFYING", stage: null, resumeStage: null, attempts: 0, infra: 0, mergeLaps: 0, maxRuns: 10, runs: 0 }, eventType: "task.transition" };
+  const next = { status: "BLOCKED", stage: null, resumeStage: null, attempts: 0, infra: 0, mergeLaps: 0, maxRuns: 10 };
+  const payload = { from: "VERIFYING", to: "BLOCKED", event: "policy-violation", attempts: 0, infra: 0, reason: "policy", failure_class: "policy" };
+  const refused = (c: object) => assert.throws(() => store.commitTransition({ ...base, next, payload, ...c } as never), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT");
+  refused({ next: { ...next, status: "BANANA" }, payload: { ...payload, to: "BANANA" } });
+  refused({ payload: { ...payload, failure_class: undefined } });
+  refused({ payload: { ...payload, failure_class: "sad" } });
+  refused({ payload: { ...payload, reason: "" } });
+  refused({ next: { ...next, status: "RUNNING", stage: "plan" }, payload: { ...payload, to: "RUNNING" } });
+  refused({ eventType: "task.something" });
+  refused({ payload: { ...payload, to: "QUEUED" } });
+  assert.equal(store.listEvents("T1").length, 0);
+  assert.equal(store.getTask("T1")?.status, "VERIFYING");
+  store.commitTransition({ ...base, next, payload } as never);
+  assert.equal(store.getTask("T1")?.status, "BLOCKED");
+});
+
+test("the database refuses a status that is not a state, on insert and on update", () => {
+  const raw = new DatabaseSync(path);
+  assert.throws(() => raw.exec("UPDATE tasks SET status = 'BANANA' WHERE id = 'T1'"), /unknown task state/);
+  assert.throws(() => raw.exec("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES ('T2', 'p', 'BANANA', 1, 'x', 'x')"), /unknown task state/);
+  raw.exec("UPDATE tasks SET status = 'BLOCKED' WHERE id = 'T1'");
+  raw.close();
+  assert.equal(store.getTask("T1")?.status, "BLOCKED");
 });

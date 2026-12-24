@@ -39,7 +39,7 @@ async function race(path: string, modes: string[], nowMs: number): Promise<Out[]
 test("six real processes race for one task: exactly one gets it, one task.claimed event, one lease", async () => {
   const path = `${db.dir}/one.sqlite`;
   const s = Store.open(path, { clock: () => new Date(T0) });
-  s.createTask({ id: "T1", project: "p", maxRuns: 5 });
+  s.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
   const outs = await race(path, Array(6).fill("once"), T0);
   const winners = outs.filter((o) => o.claimed.length > 0);
   assert.equal(winners.length, 1, JSON.stringify(outs));
@@ -55,7 +55,7 @@ test("six processes drain 24 tasks: every task is claimed by exactly one process
   const path = `${db.dir}/many.sqlite`;
   const s = Store.open(path, { clock: () => new Date(T0) });
   const ids = Array.from({ length: 24 }, (_, i) => `T${i}`);
-  for (const id of ids) s.createTask({ id, project: "p", maxRuns: 5 });
+  for (const id of ids) s.createTask({ id, project: "p", maxRuns: 5, status: "QUEUED" });
   const outs = await race(path, Array(6).fill("drain"), T0);
   const all = outs.flatMap((o) => o.claimed).sort();
   assert.deepEqual(all, [...ids].sort());
@@ -66,7 +66,7 @@ test("six processes drain 24 tasks: every task is claimed by exactly one process
 test("a worker process that dies holding a task: once its lease ran out the task runs again, with the next token", async () => {
   const path = `${db.dir}/die.sqlite`;
   const s = Store.open(path, { clock: () => new Date(T0) });
-  s.createTask({ id: "T1", project: "p", maxRuns: 5 });
+  s.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
   const [out] = await race(path, ["die"], T0);
   assert.deepEqual(out!.claimed, ["T1"]);
   const clock = manualClock(T0);
