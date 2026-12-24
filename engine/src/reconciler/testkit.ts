@@ -114,7 +114,7 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
   function task(id: string, status: keyof typeof PATHS, o: { claimed?: boolean; pr?: number } = {}): Task {
     store.createTask({ id, project: PROJECT, maxRuns: 10 });
     for (const [name, ctx] of PATHS[status] ?? []) step(store, id, name, ctx);
-    if (o.claimed ?? status !== "INTAKE" && status !== "QUEUED") store.appendEvent({ taskId: id, type: "task.claimed", payload: { worker: "w", leaseUntil: "x" } });
+    if (o.claimed ?? (status !== "INTAKE" && status !== "QUEUED")) store.appendEvent({ taskId: id, type: "task.claimed", payload: { worker: "w", leaseUntil: "x" } });
     if (o.pr !== undefined) store.appendEvent({ taskId: id, type: "pr.opened", payload: { number: o.pr, url: "u", headSha: sha(1) } });
     return store.getTask(id) as Task;
   }
