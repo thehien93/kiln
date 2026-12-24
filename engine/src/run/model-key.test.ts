@@ -1,3 +1,4 @@
+import { reserve } from "./perform.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -56,7 +57,9 @@ async function runOver(o: Out, stage: "implement" | "plan" = "implement", key = 
   const e = await env(key);
   seedRunning(e, 20);
   const deps = { ...e.deps, makeAgent: (exec: ExecFn) => createClaudeRunner({ exec, killGraceMs: 60 }), workspace: { ...e.deps.workspace, agentExec: printing(o) } };
-  const result = await runAgent(deps, { runId: e.store.reserveRun(TASK_ID, stage).id, label: "r-0001", brief: "b", startedAt: e.deps.now(), stage });
+  const reserved = reserve(e.deps, stage);
+  if ("status" in reserved) throw new Error(`the budget gate refused the run: ${reserved.detail}`);
+  const result = await runAgent(deps, { runId: reserved.id, label: "r-0001", brief: "b", startedAt: e.deps.now(), stage });
   const events = e.store.listEvents(TASK_ID).filter((x) => x.type === AGENT_EVENT).map((x) => String(x.payload));
   return { result, events };
 }
