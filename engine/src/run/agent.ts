@@ -43,7 +43,7 @@ export async function runAgent(d: RunDeps, req: AgentRequest): Promise<RunResult
     cwd: ws.cwd, brief: req.brief, stage: plan ? "plan" : "implement", model: spec.model, taskId: task.task_id, runId: req.label,
     schemaPath: spec.runtime === "claude" ? (plan ? d.hostPlanSchemaPath : d.hostSchemaPath) : (plan ? ws.planSchema : ws.schema), settingsPath: ws.settings,
     ...(plan ? { task } : {}),
-    budgetUsd: runBudgetUsd(d.store, d.cfg, task.task_id),
+    budgetUsd: runBudgetUsd(d.store, d.cfg, task.task_id, req.runId),
     timeoutMs: remainingMs(limits.stage_timeout_min, req.startedAt, d.now()),
     env: { ...d.agentEnv, HOME: ws.home, CODEX_HOME: ws.codexHome },
     // A planner only reads (the skill says so): no verify or setup command, and Edit and Write are denied on top of the kit settings that allow them.
