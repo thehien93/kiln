@@ -64,8 +64,6 @@ function cpuMs(fn: () => void): number {
   return (d.user + d.system) / 1000;
 }
 
-const best = (fn: () => void, runs = 3): number => Math.min(...Array.from({ length: runs }, () => cpuMs(fn)));
-
 const SMALL = 64 * 1024;
 const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, quadratic work 256x
 // Linear work grows 16x; n^1.5 work grows 64x and quadratic work 256x. The bound is 2x the linear growth (32x), so
@@ -73,21 +71,82 @@ const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, 
 const MAX_GROWTH = GROWTH * 2;
 // A fixed cost that does not grow with the input (regex setup, JIT) must not make a small input look "too fast".
 const NOISE_FLOOR_MS = 1;
+// Both sizes get the same number of samples, taken in turns (small, large, small, ...). Why: unloaded, these rules
+// grow 18 to 21x (GC time in the large run is 0). On CI the failures (issue #98) were 32.0, 32.1, 32.5, 32.7 and 33.3x,
+// all just over the bound: a 200 ms large sample is hit by contention on a shared host far more often than a 6 ms
+// small one, and the old code took the minimum of 5 small but only 3 large samples. The minimum of equally many
+// samples taken side by side sees the same quiet windows. The cause is not proven beyond that; this makes the measure
+// symmetric and does not touch the bound. There is no retry of the test: more samples only lower a minimum, and
+// a rule with n^1.5 or n^2 work stays far above the bound at every sample (see the synthetic-rule test below).
+// A small sample is a batch of scans that adds up to at least MIN_SAMPLE_MS of CPU, divided by their number: a single
+// 64 KiB scan takes 1 to 6 ms, so its CPU time is decided by timer resolution and noise (CI failed with 1.2 ms for the
+// small size and a ratio of 33).
+const MIN_SAMPLE_MS = 20;
+const MIN_PAIRS = 5;
+const MAX_PAIRS = 15;
+
+/** CPU time of one scan, from a batch of at least MIN_SAMPLE_MS. */
+function batchedCpuMs(fn: () => void): number {
+  let total = 0;
+  let reps = 0;
+  do {
+    total += cpuMs(fn);
+    reps++;
+  } while (total < MIN_SAMPLE_MS);
+  return total / reps;
+}
+
+function growthOf(scan: (text: string) => void, small: string, large: string): { cpuSmall: number; cpuLarge: number; pairs: number } {
+  scan(small); // not measured: compiles the rule's code
+  let cpuSmall = Infinity;
+  let cpuLarge = Infinity;
+  let pairs = 0;
+  while (pairs < MAX_PAIRS) {
+    pairs++;
+    cpuSmall = Math.min(cpuSmall, batchedCpuMs(() => scan(small)));
+    cpuLarge = Math.min(cpuLarge, cpuMs(() => scan(large)));
+    // Stops early only on a pass that holds with the minima so far; a fail always has used all the samples.
+    if (pairs >= MIN_PAIRS && cpuLarge <= Math.max(cpuSmall, NOISE_FLOOR_MS) * MAX_GROWTH) break;
+  }
+  return { cpuSmall: Math.max(cpuSmall, NOISE_FLOOR_MS), cpuLarge, pairs };
+}
 
 function growthRatios(scan: (text: string) => void, inputs: (bytes: number) => [string, string][]): string[] {
   const small = new Map(inputs(SMALL));
   const bad: string[] = [];
   for (const [name, large] of inputs(MIB)) {
-    const small1 = small.get(name)!;
-    const cpuSmall = Math.max(best(() => scan(small1), 5), NOISE_FLOOR_MS);
-    const cpuLarge = best(() => scan(large), 3);
-    if (cpuLarge > cpuSmall * MAX_GROWTH) bad.push(`${name}: ${cpuSmall.toFixed(1)} ms at ${SMALL} bytes, ${cpuLarge.toFixed(1)} ms at ${MIB} bytes`);
+    const { cpuSmall, cpuLarge, pairs } = growthOf(scan, small.get(name)!, large);
+    if (cpuLarge > cpuSmall * MAX_GROWTH) bad.push(`${name}: ${cpuSmall.toFixed(1)} ms at ${SMALL} bytes, ${cpuLarge.toFixed(1)} ms at ${MIB} bytes (${(cpuLarge / cpuSmall).toFixed(1)}x, best of ${pairs} each)`);
   }
   return bad;
 }
 
 test("no rule can be made to backtrack: the CPU time of every adversarial input grows no faster than linearly from 64 KiB to 1 MiB", { timeout: 600000 }, () => {
   assert.deepEqual(growthRatios((text) => scanText(text, { path: "adversarial.txt" }), adversarialInputs), []);
+});
+
+// The measure itself: a scan whose work grows as n^power is red, one that grows linearly is not. `steps` is chosen
+// so that 1 MiB costs about 5e7 additions whatever the power; a power that is mutated into the scan makes it red.
+let sink = 0;
+function syntheticScan(power: number): (text: string) => void {
+  const perUnit = 5e7 / Math.pow(MIB, power);
+  return (text) => {
+    const steps = Math.pow(text.length, power) * perUnit;
+    let x = 0;
+    for (let i = 0; i < steps; i++) x += i;
+    sink += x;
+  };
+}
+const syntheticInput = (bytes: number): [string, string][] => [["synthetic", "x".repeat(bytes)]];
+
+test("the growth measure: linear work passes, n^1.5 work and n^2 work are red", () => {
+  assert.deepEqual(growthRatios(syntheticScan(1), syntheticInput), []);
+  for (const power of [1.5, 2]) {
+    const bad = growthRatios(syntheticScan(power), syntheticInput);
+    assert.equal(bad.length, 1, `a rule with n^${power} work must be red`);
+    assert.match(bad[0]!, /best of 15 each/, "a fail uses every sample");
+  }
+  assert.ok(Number.isFinite(sink));
 });
 
 test("the scanner's private key rule is linear on the input that hung the regex", () => {
