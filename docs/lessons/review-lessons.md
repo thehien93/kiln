@@ -173,3 +173,6 @@ Lessons are never deleted or loosened. A lesson that turns out wrong is marked `
 | L155 | A claim, a reservation or a dispatch checks the state it depends on inside its own transaction. A decision made on an earlier snapshot is only a hint. A test uses a hook that changes the state between the snapshot and the write. | PR #148 and PR #154 reviews |
 | L156 | A function that destroys something takes the proof of its lock as a required argument. A comment that says the caller must hold the lock is not a guard. | PR #148 and PR #154 reviews |
 | L157 | A report names every requested check that was not run. A result that follows from reasoning is written as reasoning ("not run, but the hash changes"), never as a run. | PR #144 review, last round |
+| L158 | On a public repo, text is trusted by who wrote its current version, never because a label or a state is on it. A filter on text checks the raw form and the rendered form. | PR #151 review |
+| L159 | A test that guards files or commands holds the list of what is allowed and fails on everything else. A list of forbidden words always has a gap. The strongest form is the hash of the whole file. | PR #144 review |
+| L160 | Code that reads untrusted text is linear in its size. Its test repeats every separator, alone and mixed, up to the size limit, and counts steps, never time. | PR #151 review |
