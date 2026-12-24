@@ -81,3 +81,22 @@ test("clock stepped forward: a silent run is stalled at once, an event after the
   hb.event();
   assert.deepEqual([renewals, hb.stalled()], [1, false]);
 });
+
+test("clock stepped back an hour and the task is silent: it is found stalled one stall limit after the step, not an hour later", () => {
+  let t = 5_000_000;
+  const hb = createHeartbeat({ now: () => t, heartbeatMs: 60_000, stallMs: 300_000, renew: () => {}, onRenewError: () => {} });
+  t += 10_000; hb.event();
+  t -= 3_600_000;
+  assert.equal(hb.stalled(), false, "the check right after the step restarts the clock");
+  t += 299_999; assert.equal(hb.stalled(), false);
+  t += 10_000; assert.equal(hb.stalled(), true, "within the stall limit plus one 10 s check");
+});
+
+test("clock stepped back and the task beats every 30 s: never stalled, renewed within a heartbeat", () => {
+  let t = 5_000_000;
+  let renewals = 0;
+  const hb = createHeartbeat({ now: () => t, heartbeatMs: 60_000, stallMs: 300_000, renew: () => { renewals++; }, onRenewError: () => {} });
+  t -= 3_600_000;
+  for (let i = 0; i < 40; i++) { t += 30_000; hb.event(); assert.equal(hb.stalled(), false); }
+  assert.ok(renewals >= 19, `renewals ${renewals}`);
+});
