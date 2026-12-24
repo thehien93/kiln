@@ -5,6 +5,8 @@
  *   cd ARG || exit N
  *   NAME=$(cd ARG && pwd) || exit N
  * ARG is a plain word of [A-Za-z0-9_./-] or a double-quoted text that holds only plain characters, $NAME and ${NAME}.
+ * NOT scanned: files that are not `*.sh` (Dockerfile RUN lines, workflow `run:` blocks, Makefile, `package.json` scripts,
+ * `.mjs` that spawn a shell), `.sh` files outside `kit/`, `docs/spikes/` and `scripts/`, and a `cd` on a comment line.
  */
 export const NOT_SEEN = "A cd that a variable or eval builds at run time is not seen, and a line that only mentions the word needs an exception.";
 
