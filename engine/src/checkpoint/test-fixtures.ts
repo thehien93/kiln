@@ -35,10 +35,10 @@ export function localRunner(home: string): { exec: ExecFn; calls: string[][] } {
       let truncated = false;
       child.stdout.on("data", (c: Buffer) => {
         if (truncated) return;
-        size += c.length;
-        if (size > limit) { truncated = true; child.kill("SIGKILL"); return; }
-        out.push(c);
-        o.onStdout?.(c);
+        const kept = c.length > limit - size ? c.subarray(0, Math.max(limit - size, 0)) : c;
+        size += kept.length;
+        if (kept.length > 0) { out.push(kept); o.onStdout?.(kept); }
+        if (kept.length < c.length) { truncated = true; child.kill("SIGKILL"); }
       });
       child.stderr.on("data", (c: Buffer) => { err.push(c); });
       child.stdin.on("error", () => undefined);
