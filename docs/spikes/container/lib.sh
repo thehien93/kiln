@@ -6,7 +6,8 @@ case "$SPIKE_ID" in
   *) echo "refusing: SPIKE_ID must look like spike-<8 hex>, got '$SPIKE_ID'" >&2; exit 1 ;;
 esac
 LABEL="kiln.test=${SPIKE_ID}"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE=$(dirname "${BASH_SOURCE[0]}")
+SCRIPT_DIR=$(cd "$HERE" && pwd) || exit 1
 now_ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
 # timed <name> cmd... : prints "TIME <name> <ms>"
 timed() {
