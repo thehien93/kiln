@@ -8,16 +8,16 @@ import type { MainResult, RunCtx } from "./docker-run.ts";
 
 /** One step of spec 7.4 each, so a later issue can add the grader tree, the guardrail mounts and the DB between them. */
 
-const USER = `${RUNNER_UID}:${RUNNER_UID}`;
+export const USER = `${RUNNER_UID}:${RUNNER_UID}`;
 const EVIDENCE_DIR = "/evidence";
 const EVIDENCE_SIZE_MB = 16;
-const BASE_ENV = {
+export const BASE_ENV = {
   HOME: "/home/kiln", TMPDIR: "/tmp", XDG_CACHE_HOME: "/home/kiln/.cache", npm_config_cache: "/home/kiln/.npm", CI: "true",
 };
-const TMPFS = [{ target: "/home/kiln", sizeMb: 256, uid: RUNNER_UID }, { target: "/tmp", sizeMb: 512, uid: RUNNER_UID }];
+export const TMPFS = [{ target: "/home/kiln", sizeMb: 256, uid: RUNNER_UID }, { target: "/tmp", sizeMb: 512, uid: RUNNER_UID }];
 
 /** `sh -c 'exec "$0" "$@"'`: a missing or non-executable command is exit 126 or 127 of a container that did start. */
-const execArgv = (argv: readonly string[]): string[] => ["sh", "-c", 'exec "$0" "$@"', ...argv];
+export const execArgv = (argv: readonly string[]): string[] => ["sh", "-c", 'exec "$0" "$@"', ...argv];
 
 export interface Volumes {
   checkout: string;
@@ -185,17 +185,21 @@ export interface VerifyRun {
   databaseUrl?: string;
 }
 
+/** The checkout of a graded container: read-only except `writable_paths` (each mounted read-write from the same volume by subpath, so the owner stays the runner user), and each guardrail file read-only from `/grader`. */
+export function gradedMounts(vols: Volumes): Mount[] {
+  return [
+    { type: "volume", source: vols.checkout, target: "/checkout", readonly: true },
+    ...vols.writable.map((p): Mount => ({ type: "volume", source: vols.checkout, target: `/checkout/${p}`, subpath: p })),
+    ...guardMounts(vols),
+  ];
+}
+
 /**
  * Spec 7.4 step (5): the checkout read-only except `writable_paths` (each mounted read-write from the same volume by subpath, so the owner stays the runner user), the evidence
  * volume, no network by default. The result is the exit code of the top-level process, nothing else.
  */
 export async function runVerify(ctx: RunCtx, vols: Volumes, run: VerifyRun): Promise<MainResult> {
-  const mounts: Mount[] = [
-    { type: "volume", source: vols.checkout, target: "/checkout", readonly: true },
-    ...vols.writable.map((p): Mount => ({ type: "volume", source: vols.checkout, target: `/checkout/${p}`, subpath: p })),
-    ...guardMounts(vols),
-    { type: "volume", source: vols.evidence, target: EVIDENCE_DIR },
-  ];
+  const mounts: Mount[] = [...gradedMounts(vols), { type: "volume", source: vols.evidence, target: EVIDENCE_DIR }];
   const c = await makeContainer(ctx, "verify", {
     network: run.network || run.databaseUrl !== undefined ? ctx.slot.network : "none", user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts,
     env: { ...BASE_ENV, KILN_EVIDENCE_DIR: EVIDENCE_DIR, ...(run.network ? proxyEnv([DB_ALIAS]) : {}), ...(run.databaseUrl === undefined ? {} : { DATABASE_URL: run.databaseUrl }) }, command: execArgv(run.argv),

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { assertSha, hasCommit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DEFAULT_LIMITS, checkLimits, createRunDatabase } from "../workspace/index.ts";
-import type { Limits, Slot } from "../workspace/index.ts";
+import type { ContainerHandle, Limits, Slot } from "../workspace/index.ts";
 import { claimId, cleanupCtx, runDatabaseName } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 import { readEvidence } from "./evidence.ts";
@@ -68,6 +68,9 @@ export interface VerifyOptions {
   labels?: Readonly<Record<string, string>>;
 }
 
+/** What preparing a head needs: the options of `verifyHead`, with `commands.verify` optional (the app container has no `verify`). */
+export type PrepareOptions = Omit<VerifyOptions, "commands"> & { commands: { setupInstall: string; verify?: string } };
+
 const MIN = 60_000;
 const MAX_TIMEOUT = 24 * 60 * MIN;
 
@@ -101,7 +104,7 @@ interface Plan {
   notesTotal: number;
 }
 
-function plan(o: VerifyOptions): Plan {
+function plan(o: PrepareOptions): Plan {
   assertSha(o.sha);
   checkLimits({ ...DEFAULT_LIMITS, ...o.limits });
   const rebuildAll = o.rebuild ? rebuildArgv(o.rebuild.manager, o.rebuild.packages) : undefined;
@@ -110,7 +113,7 @@ function plan(o: VerifyOptions): Plan {
   const dependency = normalizeWritablePaths(o.dependencyPaths ?? []);
   assertDependencyOutsideWritable(dependency, writable);
   return {
-    install: commandArgv(o.commands.setupInstall, "setup_install"), verify: commandArgv(o.commands.verify, "verify"), rebuild,
+    install: commandArgv(o.commands.setupInstall, "setup_install"), verify: o.commands.verify === undefined ? [] : commandArgv(o.commands.verify, "verify"), rebuild,
     writable, dependency, notes: [], notesTotal: 0,
     id: assertVerifyId(o.verifyId ?? randomBytes(6).toString("hex")),
     installMs: timeout(o.installTimeoutMs, 15 * MIN, "installTimeoutMs"), rebuildMs: timeout(o.rebuildTimeoutMs, 15 * MIN, "rebuildTimeoutMs"),
@@ -118,7 +121,7 @@ function plan(o: VerifyOptions): Plan {
   };
 }
 
-function report(p: Plan, o: VerifyOptions, started: number, r: Partial<VerifyReport> & Pick<VerifyReport, "outcome" | "stage" | "reason">): VerifyReport {
+function report(p: Plan, o: PrepareOptions, started: number, r: Partial<VerifyReport> & Pick<VerifyReport, "outcome" | "stage" | "reason">): VerifyReport {
   const evidence = r.evidence ?? { state: "not_collected" };
   const passed = r.outcome === "passed";
   const section = noteSection(p.notes, p.notesTotal);
@@ -133,7 +136,7 @@ function report(p: Plan, o: VerifyOptions, started: number, r: Partial<VerifyRep
 /** Everything one run needs after the export: the context, the volumes and what the integrity check compares with. */
 interface Run {
   ctx: RunCtx;
-  o: VerifyOptions;
+  o: PrepareOptions;
   p: Plan;
   started: number;
   vols: Volumes;
@@ -169,8 +172,8 @@ async function prepareCheckout(r: Run): Promise<VerifyReport | undefined> {
   return stuck === undefined ? undefined : report(p, o, r.started, { outcome: "failed", stage: "prepare", reason: stuck });
 }
 
-async function gradeVerify(r: Run, keeper: Parameters<typeof assertKeeperRunning>[1]): Promise<VerifyReport> {
-  const { ctx, p, o } = r;
+async function gradeVerify(r: Run, keeper: Parameters<typeof assertKeeperRunning>[1], o: VerifyOptions): Promise<VerifyReport> {
+  const { ctx, p } = r;
   const db = o.database ? await step(p.id, "database", () => createRunDatabase(o.slot, { name: runDatabaseName(p.id) })) : undefined;
   if (db) (ctx.undo ??= []).push(db.drop);
   const main = await step(p.id, "verify", () => runVerify(ctx, r.vols, { argv: p.verify, timeoutMs: p.verifyMs, network: o.verifyNeedsNetwork ?? false, ...(db ? { databaseUrl: db.url } : {}) }));
@@ -187,14 +190,20 @@ async function gradeVerify(r: Run, keeper: Parameters<typeof assertKeeperRunning
   });
 }
 
-async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, files: GraderFiles, started: number): Promise<VerifyReport> {
+/** The steps of `verifyHead` and of `prepareHead` that come first: stop the runner, make the volumes, extract the head and the grader files. */
+async function openRun(ctx: RunCtx, o: PrepareOptions, p: Plan, tar: Buffer, files: GraderFiles, started: number): Promise<{ r: Run; keeper: ContainerHandle }> {
   if (o.stopRunner ?? true) await step(p.id, "stop-runner", () => quiesceRunner(ctx));
   const { volumes, keeper } = await step(p.id, "create-volumes", () => createVolumes(ctx, p.writable, files.mounts));
   await step(p.id, "extract", () => extractTree(ctx, volumes.checkout, tar));
   if (files.paths.length > 0) await step(p.id, "extract-grader", () => extractTree(ctx, volumes.grader, files.files.tar, "extract-grader"));
   const integrity: IntegrityPlan = { globs: files.globs, expected: new Set(files.paths), linkTargets: files.linkTargets, sealedDirs: files.sealedDirs, guardedLinks: files.guardedLinks, absent: new Set(files.absent.keys()), dependencyPaths: p.dependency, writablePaths: p.writable };
   const r: Run = { ctx, o, p, started, vols: volumes, integrity };
-  return (await prepareCheckout(r)) ?? (await gradeVerify(r, keeper));
+  return { r, keeper };
+}
+
+async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, files: GraderFiles, started: number): Promise<VerifyReport> {
+  const { r, keeper } = await openRun(ctx, o, p, tar, files, started);
+  return (await prepareCheckout(r)) ?? (await gradeVerify(r, keeper, o));
 }
 
 /**
@@ -222,14 +231,26 @@ async function runSteps(ctx: RunCtx, o: VerifyOptions, p: Plan, tar: Buffer, fil
 export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
   const p = plan(o);
   const started = Date.now();
-  let exported: Awaited<ReturnType<typeof exportTree>>;
-  let files: GraderFiles;
+  const ex = await exportHead(o, p, started);
+  if ("outcome" in ex) return ex;
+  const ctx = newCtx(o, p);
+  try {
+    await openCtx(ctx, o, p);
+    const result = await runSteps(ctx, o, p, ex.tar, ex.files, started);
+    return { ...result, cleanupFailed: !(await cleanupCtx(ctx)) };
+  } catch (e) {
+    return await abortRun(ctx, o, p, started, e);
+  }
+}
+
+/** The export of exactly `o.sha` and the guardrail files of that version, checked against the writable and dependency paths. A head the export refuses is a failed report, not an exception. */
+async function exportHead(o: PrepareOptions, p: Plan, started: number): Promise<{ tar: Buffer; files: GraderFiles } | VerifyReport> {
   try {
     if (!(await hasCommit(o.project.engineGit, o.sha))) throw new VerifyInputError(`commit ${o.sha} is not in engine.git`);
-    files = await planGraderFiles({ project: o.project, sha: o.sha, ...(o.projectGuardrails ? { projectGuardrails: o.projectGuardrails } : {}), ...(o.kitDir ? { kitDir: o.kitDir } : {}), ...(o.export ? { export: o.export } : {}) });
+    const files = await planGraderFiles({ project: o.project, sha: o.sha, ...(o.projectGuardrails ? { projectGuardrails: o.projectGuardrails } : {}), ...(o.kitDir ? { kitDir: o.kitDir } : {}), ...(o.export ? { export: o.export } : {}) });
     p.notes.push(...files.notes);
     p.notesTotal = files.absent.size;
-    exported = files.checkoutTree === undefined ? await exportTree(o.project, o.sha, o.export) : await exportTreeObject(o.project, files.checkoutTree, o.export);
+    const exported = files.checkoutTree === undefined ? await exportTree(o.project, o.sha, o.export) : await exportTreeObject(o.project, files.checkoutTree, o.export);
     const named = [...files.paths, ...files.guardedLinks.keys(), ...files.absent.keys()];
     assertGuardedOutside(named, p.writable, "writable path");
     assertGuardedOutside(named, p.dependency, "dependency path");
@@ -237,22 +258,59 @@ export async function verifyHead(o: VerifyOptions): Promise<VerifyReport> {
       assertChainOutside(link, via, p.writable, "writable path");
       assertChainOutside(link, via, p.dependency, "dependency path");
     }
+    return { tar: exported.tar, files };
   } catch (e) {
     const err = toVerifyError("export", p.id, e);
     if (err instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: err.message });
     throw err;
   }
-  const bin = o.slot.runner.bin;
-  const ctx: RunCtx = { id: p.id, slot: o.slot, bin, image: "", limits: o.limits, ...(o.helperLimits ? { helperLimits: o.helperLimits } : {}), made: { containers: [], volumes: [] } };
+}
+
+function newCtx(o: PrepareOptions, p: Plan): RunCtx {
+  return { id: p.id, slot: o.slot, bin: o.slot.runner.bin, image: "", limits: o.limits, ...(o.helperLimits ? { helperLimits: o.helperLimits } : {}), made: { containers: [], volumes: [] } };
+}
+
+async function openCtx(ctx: RunCtx, o: PrepareOptions, p: Plan): Promise<void> {
+  ctx.image = o.image ?? (await step(p.id, "image", () => ensureVerifyImage({ bin: ctx.bin, labels: o.labels })));
+  await step(p.id, "claim-id", () => claimId(ctx));
+}
+
+/** Everything the run created is removed first; then the error becomes a failed report (a head the export or the tar refused) or is thrown. */
+async function abortRun(ctx: RunCtx, o: PrepareOptions, p: Plan, started: number, e: unknown): Promise<VerifyReport> {
+  const cleaned = await cleanupCtx(ctx);
+  if (e instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: e.message, cleanupFailed: !cleaned });
+  if (e instanceof VerifyInfraError) e.cleanupFailed = !cleaned;
+  throw e instanceof VerifyError ? e : toVerifyError("verify", p.id, e);
+}
+
+/** A head that went through spec 7.4 steps (1) to (4): its checkout volume holds the clean install and the emptied writable paths. The caller runs something on it and then calls `cleanup`. */
+export interface PreparedHead {
+  id: string;
+  ctx: RunCtx;
+  vols: Volumes;
+  /** Remove every container, volume and database undo of the run. Returns false when something is left. */
+  cleanup: () => Promise<boolean>;
+}
+
+/**
+ * Spec 7.4 steps (1) to (4) for a head, and nothing after them: the same export, the same clean install, the same integrity check
+ * and the same emptying of the writable paths as `verifyHead`, then the checkout stays for the caller. The app container of the
+ * evaluator (spec 7.4 step 5, "container app") is what runs on it. A head that fails any of these steps comes back as the failed
+ * report `verifyHead` would give for it, with everything already removed. Nothing is left when this throws.
+ */
+export async function prepareHead(o: PrepareOptions): Promise<PreparedHead | VerifyReport> {
+  const p = plan(o);
+  const started = Date.now();
+  const ex = await exportHead(o, p, started);
+  if ("outcome" in ex) return ex;
+  const ctx = newCtx(o, p);
   try {
-    ctx.image = o.image ?? (await step(p.id, "image", () => ensureVerifyImage({ bin, labels: o.labels })));
-    await step(p.id, "claim-id", () => claimId(ctx));
-    const result = await runSteps(ctx, o, p, exported.tar, files, started);
-    return { ...result, cleanupFailed: !(await cleanupCtx(ctx)) };
+    await openCtx(ctx, o, p);
+    const { r } = await openRun(ctx, o, p, ex.tar, ex.files, started);
+    const fail = await prepareCheckout(r);
+    if (fail) return { ...fail, cleanupFailed: !(await cleanupCtx(ctx)) };
+    return { id: p.id, ctx, vols: r.vols, cleanup: () => cleanupCtx(ctx) };
   } catch (e) {
-    const cleaned = await cleanupCtx(ctx);
-    if (e instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: e.message, cleanupFailed: !cleaned });
-    if (e instanceof VerifyInfraError) e.cleanupFailed = !cleaned;
-    throw e instanceof VerifyError ? e : toVerifyError("verify", p.id, e);
+    return await abortRun(ctx, o, p, started, e);
   }
 }

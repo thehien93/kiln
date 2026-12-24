@@ -74,7 +74,8 @@ export async function removeContainer(ctx: RunCtx, c: ContainerHandle): Promise<
   if (r.exitCode !== 0 && !/No such container/i.test(r.stderr.toString())) throw new Error(`docker rm of ${c.name} failed: ${r.stderr.toString().slice(0, 300)}`);
 }
 
-async function logTail(ctx: RunCtx, c: ContainerHandle): Promise<string> {
+/** The last lines of the container output, control characters replaced: untrusted text for a person. */
+export async function logTail(ctx: RunCtx, c: ContainerHandle): Promise<string> {
   const r = await runDocker(["logs", "--tail", "60", c.name], { bin: ctx.bin, maxOutputBytes: 256 * 1024 }).catch(() => undefined);
   if (!r) return "";
   const text = Buffer.concat([r.stdout, r.stderr]).toString("utf8");

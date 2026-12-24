@@ -1,9 +1,17 @@
 import type { Task, Verdict } from "../contract/index.ts";
+import { buildEvalBrief } from "../context/eval-brief.ts";
 import type { EvalBriefInput } from "../context/eval-brief.ts";
 import type { ProjectGit } from "../git/index.ts";
 import type { Slot } from "../workspace/index.ts";
+import { startEvalApp } from "./app.ts";
 import type { AppFailure, AppPlan } from "./app.ts";
 import type { EvaluatorKit } from "./config.ts";
+import { removeBoxFiles } from "./container.ts";
+import { makeEvalDiff } from "./diff.ts";
+import { FILE_LIST_PATH, briefRefused } from "./filelist.ts";
+import { runEvaluator } from "./evaluator.ts";
+import type { EvaluatorRunInput } from "./evaluator.ts";
+import { assertEvaluatorDiffers } from "./models.ts";
 import type { AgentIdentity } from "./models.ts";
 
 /** What the brief builder needs from the loop besides the diff, the file list, the task and the two SHAs, which `evaluateHead` supplies. */
@@ -38,11 +46,13 @@ export type EvaluateHeadInput = {
   budgetUsd: number;
   timeoutMs: number;
   stallMs: number;
+  /** Tests only (a fake CLI, smaller checkout limits). Production passes nothing. */
+  forTests?: Pick<EvaluatorRunInput, "prepareArgv" | "execFor" | "walkLimits">;
 };
 
 export type EvaluateHeadResult =
   /** A validated verdict. The only result that moves the task forward. */
-  | { kind: "verdict"; verdict: Verdict; costUsd?: number; healthchecks: number }
+  | { kind: "verdict"; verdict: Verdict; costUsd?: number; healthchecks: number; cleanupFailed: boolean }
   /** The app did not start. No evaluator ran and nothing was paid. The caller classifies it (spec 4.4 "Setup fail"). */
   | { kind: "app_failed"; failure: AppFailure };
 
@@ -55,6 +65,26 @@ export type EvaluateHeadResult =
  *
  * Not wired into the loop: that is the work of #27.
  */
-export async function evaluateHead(_input: EvaluateHeadInput): Promise<EvaluateHeadResult> {
-  throw new Error("evaluateHead is not implemented yet (types only in this commit)");
+export async function evaluateHead(i: EvaluateHeadInput): Promise<EvaluateHeadResult> {
+  assertEvaluatorDiffers(i.evaluator, i.implementers);
+  const diff = await makeEvalDiff(i.project, i.baseSha, i.headSha);
+  const brief = buildEvalBrief({ ...i.brief, baseSha: i.baseSha, headSha: i.headSha, task: i.task, diff, fileList: FILE_LIST_PATH });
+  if (!brief.ok) throw briefRefused(brief.error);
+  const started = await startEvalApp({ ...i.app, slot: i.slot, project: i.project, sha: i.headSha });
+  if (!started.ok) return { kind: "app_failed", failure: started.failure };
+  const { app } = started;
+  let stopped: Promise<boolean> | undefined;
+  const stop = (): Promise<boolean> => (stopped ??= app.stop());
+  try {
+    const out = await runEvaluator({
+      project: i.project, slot: i.slot, image: i.image, task: i.task, baseBranch: i.baseBranch, headSha: i.headSha, evaluator: i.evaluator,
+      implementers: i.implementers, kit: i.kit, appOrigin: app.origin, brief: brief.text, systemPrompt: i.systemPrompt, apiKey: i.apiKey,
+      budgetUsd: i.budgetUsd, timeoutMs: i.timeoutMs, stallMs: i.stallMs, ...i.forTests,
+    });
+    await removeBoxFiles(out.box);
+    const cleanupFailed = !(await stop());
+    return { kind: "verdict", verdict: out.verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), healthchecks: app.healthchecks, cleanupFailed };
+  } finally {
+    await stop();
+  }
 }
