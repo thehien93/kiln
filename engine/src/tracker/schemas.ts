@@ -21,6 +21,7 @@ const issue = {
     state: { enum: ["open", "closed"] },
     state_reason: { type: ["string", "null"], maxLength: 32 },
     closed_at: { type: ["string", "null"], maxLength: GITHUB_LIMITS.time },
+    closed_by: { type: ["object", "null"], required: ["login"], properties: { login: { type: "string", maxLength: 100 } } },
     updated_at: { type: "string", maxLength: GITHUB_LIMITS.time },
     pull_request: {},
     labels: {
@@ -37,6 +38,12 @@ const issue = {
 
 const issueList = { type: "array", maxItems: 100, items: issue } as const;
 
+const actor = {
+  type: ["object", "null"],
+  required: ["login", "type"],
+  properties: { login: { type: "string", minLength: 1, maxLength: 100 }, type: { type: "string", maxLength: 32 } },
+} as const;
+
 const closedEvents = {
   type: "array",
   maxItems: 100,
@@ -47,6 +54,56 @@ const closedEvents = {
       event: { type: "string", maxLength: 64 },
       created_at: { type: "string", maxLength: GITHUB_LIMITS.time },
       commit_id: { type: ["string", "null"], maxLength: 64 },
+      actor,
+      performed_via_github_app: {},
+      label: { type: "object", required: ["name"], properties: { name: { type: "string", maxLength: GITHUB_LIMITS.labelName } } },
+    },
+  },
+} as const;
+
+const comments = {
+  type: "array",
+  maxItems: 100,
+  items: {
+    type: "object",
+    required: ["body", "user"],
+    properties: { body: { type: ["string", "null"], maxLength: GITHUB_LIMITS.body }, user: { type: ["object", "null"], required: ["login"], properties: { login: { type: "string", maxLength: 100 } } } },
+  },
+} as const;
+
+const permission = { type: "object", required: ["permission"], properties: { permission: { type: "string", maxLength: 32 } } } as const;
+
+const graphActor = {
+  type: ["object", "null"],
+  required: ["login", "__typename"],
+  properties: { login: { type: "string", maxLength: 100 }, __typename: { type: "string", maxLength: 32 } },
+} as const;
+
+/** The answer of the one GraphQL query of `provenance`: creation, author, last body edit and its editor. */
+const graphIssue = {
+  type: "object",
+  required: ["data"],
+  properties: {
+    errors: {},
+    data: {
+      type: ["object", "null"],
+      properties: {
+        repository: {
+          type: ["object", "null"],
+          properties: {
+            issue: {
+              type: ["object", "null"],
+              required: ["createdAt", "lastEditedAt", "author", "editor"],
+              properties: {
+                createdAt: { type: "string", maxLength: GITHUB_LIMITS.time },
+                lastEditedAt: { type: ["string", "null"], maxLength: GITHUB_LIMITS.time },
+                author: graphActor,
+                editor: graphActor,
+              },
+            },
+          },
+        },
+      },
     },
   },
 } as const;
@@ -65,11 +122,25 @@ export type GithubIssue = {
   state: "open" | "closed";
   state_reason?: string | null;
   closed_at?: string | null;
+  closed_by?: { login: string } | null;
   updated_at: string;
   pull_request?: unknown;
   labels: { name: string }[];
 };
-export type GithubEvent = { event: string; created_at?: string; commit_id?: string | null };
+export type GithubActor = { login: string; type: string } | null;
+export type GithubEvent = {
+  event: string;
+  created_at?: string;
+  commit_id?: string | null;
+  actor?: GithubActor;
+  performed_via_github_app?: unknown;
+  label?: { name: string };
+};
+export type GraphActor = { login: string; __typename: string } | null;
+export type GraphIssue = {
+  errors?: unknown;
+  data: { repository?: { issue?: { createdAt: string; lastEditedAt: string | null; author: GraphActor; editor: GraphActor } | null } | null } | null;
+};
 export type GithubCreated = { id: number; created_at: string };
 
 function checker<T>(schema: object, what: string): (data: unknown) => T {
@@ -84,3 +155,6 @@ export const checkIssue = checker<GithubIssue>(issue, "an issue");
 export const checkIssueList = checker<GithubIssue[]>(issueList, "a list of issues");
 export const checkEvents = checker<GithubEvent[]>(closedEvents, "issue events");
 export const checkCreated = checker<GithubCreated>(created, "a created comment");
+export const checkComments = checker<{ body: string | null; user: { login: string } | null }[]>(comments, "comments");
+export const checkPermission = checker<{ permission: string }>(permission, "a permission");
+export const checkGraphIssue = checker<GraphIssue>(graphIssue, "the issue's edit history");

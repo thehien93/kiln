@@ -1,13 +1,19 @@
 export { MAX_COMMENT_CHARS, createGithubIssuesAdapter } from "./github-issues.ts";
-export type { GithubIssuesApi, GithubIssuesOptions } from "./github-issues.ts";
+export type { GithubIssuesOptions } from "./github-issues.ts";
+export type { GithubIssuesApi } from "./http.ts";
 export { GITHUB_LIMITS } from "./schemas.ts";
 export { TRACKER_ERROR_CLASS, TrackerError } from "./types.ts";
 export type {
+  Actor,
+  Approval,
+  Change,
+  CommentOnceReceipt,
   CommentReceipt,
   EngineClosure,
   ListReadyResult,
   TicketClosure,
   TicketPhase,
+  TicketProvenance,
   TrackerAdapter,
   TrackerErrorClass,
   TrackerErrorCode,

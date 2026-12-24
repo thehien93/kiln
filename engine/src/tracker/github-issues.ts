@@ -1,27 +1,22 @@
-import { GithubError } from "../doctor/github.ts";
-import type { GithubResponse } from "../doctor/github.ts";
-import { checkCreated, checkEvents, checkIssue, checkIssueList } from "./schemas.ts";
+import { createHash } from "node:crypto";
+import { call, config, guardRef } from "./http.ts";
+import type { GithubIssuesApi } from "./http.ts";
+import type { Ctx } from "./provenance.ts";
+import { canWriteOf, commentOnceOf, fetchEvents, provenanceOf } from "./provenance.ts";
+import { checkCreated, checkIssue, checkIssueList } from "./schemas.ts";
 import type { GithubIssue } from "./schemas.ts";
 import { TrackerError } from "./types.ts";
 import type {
+  CommentOnceReceipt,
   CommentReceipt,
   ListReadyResult,
   TicketClosure,
   TicketPhase,
   TrackerAdapter,
+  TicketProvenance,
   TrackerTicket,
   TransitionReceipt,
 } from "./types.ts";
-
-/**
- * What the adapter needs from GitHub: reads, and writes. The reads are `GithubClient` of the doctor. The write
- * transport is NOT here: it belongs to the GitHub write client of `engine/src/pr/` (#33), which must give the
- * installation token `Issues: write` (spec 7.2). Until it exists, only tests pass an implementation.
- */
-export interface GithubIssuesApi {
-  get(path: string): Promise<GithubResponse>;
-  send(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<GithubResponse>;
-}
 
 export interface GithubIssuesOptions {
   api: GithubIssuesApi;
@@ -31,6 +26,8 @@ export interface GithubIssuesOptions {
   readyLabels: readonly string[];
   /** `tracker.states` of project.yaml. `done` is always "closed" for GitHub. */
   states: { claimed: string; review: string; blocked: string; done?: string };
+  /** Login of the account the engine's token acts as (for an App: `<name>[bot]`). Its comments and closes are the engine's own. */
+  engineLogin: string;
   needsClarificationLabel?: string;
   /** Issues per page. Small on purpose: 100 bodies of 64 KiB would pass the 1 MiB answer cap of the client. */
   perPage?: number;
@@ -40,15 +37,10 @@ export interface GithubIssuesOptions {
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9 _.:-]{0,49}$/;
-const REF = /^[1-9][0-9]{0,9}$/;
 const PR_URL = /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._~\-/]{1,300}$/;
 export const MAX_COMMENT_CHARS = 10_000;
-const EVENTS_PER_PAGE = 100;
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]|\[bot\]){0,60}$/;
 
-
-function config(ok: boolean, what: string): void {
-  if (!ok) throw new TrackerError("INVALID_CONFIG", `the GitHub Issues setting ${what} is not valid`);
-}
 
 type Settings = {
   perPage: number;
@@ -69,6 +61,7 @@ function validateOptions(opts: GithubIssuesOptions): Settings {
   config(opts.readyLabels.length > 0 && opts.readyLabels.every((l) => LABEL.test(l)), "ready labels");
   config((opts.states.done ?? "closed") === "closed", "states.done (GitHub issues close)");
   for (const l of [opts.states.claimed, opts.states.review, opts.states.blocked, s.ncLabel]) config(LABEL.test(l), "state label");
+  config(LOGIN.test(opts.engineLogin), "engineLogin");
   config(Number.isInteger(s.perPage) && s.perPage >= 1 && s.perPage <= 100, "perPage");
   config(Number.isInteger(s.maxPages) && s.maxPages >= 1 && s.maxPages <= 50, "maxPages");
   config(Number.isInteger(s.maxEventPages) && s.maxEventPages >= 1 && s.maxEventPages <= 50, "maxEventPages");
@@ -87,23 +80,6 @@ const toTicket = (i: GithubIssue): TrackerTicket => ({
   updatedAt: i.updated_at,
 });
 
-async function call(run: () => Promise<GithubResponse>, expected: readonly number[]): Promise<unknown> {
-  let res: GithubResponse;
-  try {
-    res = await run();
-  } catch (e) {
-    if (e instanceof GithubError) throw new TrackerError("UPSTREAM", `GitHub gave no usable answer (${e.code})`);
-    throw new TrackerError("UPSTREAM", "GitHub gave no usable answer");
-  }
-  if (res.status === 404 || res.status === 410) throw new TrackerError("NOT_FOUND", "the ticket or the repository does not exist for this token");
-  if (!expected.includes(res.status)) throw new TrackerError("UNEXPECTED_STATUS", `GitHub answered with status ${res.status}`);
-  return res.body;
-}
-
-function guardRef(ref: string): void {
-  if (!REF.test(ref)) throw new TrackerError("INVALID_REQUEST", "the ticket reference is not an issue number");
-}
-
 class GithubIssuesAdapter implements TrackerAdapter {
   readonly kind = "github";
   private readonly api: GithubIssuesApi;
@@ -111,11 +87,15 @@ class GithubIssuesAdapter implements TrackerAdapter {
   private readonly readyLabels: readonly string[];
   private readonly phaseLabel: Record<Exclude<TicketPhase, "done">, string>;
   private readonly s: Settings;
+  private readonly ctx: Ctx;
+  private readonly engineLogin: string;
 
   constructor(opts: GithubIssuesOptions) {
     this.s = validateOptions(opts);
+    this.engineLogin = opts.engineLogin;
     this.api = opts.api;
     this.base = `/repos/${opts.owner}/${opts.repo}`;
+    this.ctx = { api: opts.api, owner: opts.owner, repo: opts.repo, base: this.base, maxEventPages: this.s.maxEventPages, engineLogin: opts.engineLogin };
     this.readyLabels = opts.readyLabels;
     this.phaseLabel = { claimed: opts.states.claimed, review: opts.states.review, blocked: opts.states.blocked, "needs-clarification": this.s.ncLabel };
   }
@@ -175,13 +155,13 @@ class GithubIssuesAdapter implements TrackerAdapter {
     }
     await this.setLabels(ref, have, undefined, [...phases, ...this.readyLabels]);
     if (issue.state === "closed") return { phase: to, alreadyClosed: true };
-    const body = { state: "closed", state_reason: "completed" };
-    const closed = checkIssue(await call(() => this.api.send("PATCH", `${this.base}/issues/${ref}`, body), [200]));
-    // The time is GitHub's own `closed_at`, never the local clock: the Reconciler compares it with the ticket's `closed_at`.
-    if (closed.state !== "closed" || typeof closed.closed_at !== "string") {
-      throw new TrackerError("BAD_ANSWER", "GitHub did not confirm the close");
-    }
-    return { phase: to, engineClosure: { ticket: closed.html_url, at: closed.closed_at } };
+    await call(() => this.api.send("PATCH", `${this.base}/issues/${ref}`, { state: "closed", state_reason: "completed" }), [200]);
+    // Read the result back instead of trusting the PATCH answer: the close is the engine's only when GitHub says the
+    // engine's own login closed it. A person who closed the ticket between our read and our write is not recorded as us.
+    const after = checkIssue(await call(() => this.api.get(`${this.base}/issues/${ref}`), [200]));
+    if (after.state !== "closed" || typeof after.closed_at !== "string") throw new TrackerError("BAD_ANSWER", "GitHub did not confirm the close");
+    if (after.closed_by?.login.toLowerCase() !== this.engineLogin.toLowerCase()) return { phase: to, alreadyClosed: true };
+    return { phase: to, engineClosure: { ticket: after.html_url, at: after.closed_at } };
   }
 
   async comment(ref: string, text: string): Promise<CommentReceipt> {
@@ -195,7 +175,10 @@ class GithubIssuesAdapter implements TrackerAdapter {
 
   async linkPr(ref: string, prUrl: string): Promise<CommentReceipt> {
     if (!PR_URL.test(prUrl)) throw new TrackerError("INVALID_REQUEST", "the pull request link is not a plain https URL");
-    return this.comment(ref, `Kiln opened a pull request for this ticket: ${prUrl}`);
+    const id = createHash("sha256").update(prUrl).digest("hex").slice(0, 16);
+    const text = `Kiln opened a pull request for this ticket: ${prUrl}`;
+    const r = await this.commentOnce(ref, `<!-- kiln:pr-link ${id} -->`, text);
+    return { id: r.id, at: r.at };
   }
 
   async closure(ref: string): Promise<TicketClosure> {
@@ -203,18 +186,23 @@ class GithubIssuesAdapter implements TrackerAdapter {
     if (issue.state === "open") return { open: true };
     if (typeof issue.closed_at !== "string") throw new TrackerError("BAD_ANSWER", "a closed issue came without a close time");
     const closedAt = issue.closed_at;
-    let lastClosed: { created_at?: string; commit_id?: string | null } | undefined;
-    for (let page = 1; page <= this.s.maxEventPages; page++) {
-      const path = `${this.base}/issues/${ref}/events?per_page=${EVENTS_PER_PAGE}&page=${page}`;
-      const events = checkEvents(await call(() => this.api.get(path), [200]));
-      for (const e of events) if (e.event === "closed") lastClosed = e;
-      if (events.length < EVENTS_PER_PAGE) {
-        // The close is a commit's only when that event is the one that made `closed_at`. Anything unclear reads as a person's close.
-        const viaCommit = lastClosed?.created_at === closedAt && typeof lastClosed.commit_id === "string" && lastClosed.commit_id !== "";
-        return { open: false, closedAt, stateReason: issue.state_reason ?? null, viaCommit };
-      }
-    }
-    throw new TrackerError("TRUNCATED", "the ticket has more events than the page bound: the last close cannot be found");
+    const events = await fetchEvents(this.ctx, ref);
+    const lastClosed = events.filter((e) => e.event === "closed").at(-1);
+    // The close is a commit's only when that event is the one that made `closed_at`. Anything unclear reads as a person's close.
+    const viaCommit = lastClosed?.created_at === closedAt && typeof lastClosed.commit_id === "string" && lastClosed.commit_id !== "";
+    return { open: false, closedAt, stateReason: issue.state_reason ?? null, viaCommit };
+  }
+
+  provenance(ref: string): Promise<TicketProvenance> {
+    return provenanceOf(this.ctx, ref, this.readyLabels);
+  }
+
+  canWrite(login: string): Promise<boolean> {
+    return canWriteOf(this.ctx, login);
+  }
+
+  commentOnce(ref: string, marker: string, text: string): Promise<CommentOnceReceipt> {
+    return commentOnceOf(this.ctx, ref, marker, text, (r, t) => this.comment(r, t));
   }
 }
 

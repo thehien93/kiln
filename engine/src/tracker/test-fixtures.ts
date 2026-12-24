@@ -1,6 +1,7 @@
 import { GithubError } from "../doctor/github.ts";
 import type { GithubResponse } from "../doctor/github.ts";
-import type { GithubIssuesApi, GithubIssuesOptions } from "./github-issues.ts";
+import type { GithubIssuesOptions } from "./github-issues.ts";
+import type { GithubIssuesApi } from "./http.ts";
 
 export type Call = { method: string; path: string; body?: unknown };
 type Handler = (call: Call) => GithubResponse | Error;
@@ -43,6 +44,7 @@ export function issueJson(over: Record<string, unknown> = {}): Record<string, un
 export function options(api: GithubIssuesApi, over: Partial<GithubIssuesOptions> = {}): GithubIssuesOptions {
   return {
     api,
+    engineLogin: "kiln-app[bot]",
     owner: "acme",
     repo: "site",
     readyLabels: ["kiln:ready"],
