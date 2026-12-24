@@ -1,21 +1,16 @@
 import { runGit } from "../git/index.ts";
+import { MAX_LINK_TARGET_BYTES, linkTargetProblem } from "../guardrails/link-rule.ts";
 import { ExportRejectedError } from "./errors.ts";
 
-/** A symlink target longer than this is refused (PATH_MAX on Linux is 4096). */
-export const MAX_LINK_TARGET_BYTES = 4096;
+export { MAX_LINK_TARGET_BYTES };
 /** More symlinks than this in one commit are refused: their targets are read in one go and held. */
 export const MAX_LINKS = 20_000;
-const STRICT = new TextDecoder("utf-8", { fatal: true });
 
 function decode(oid: string, bytes: Buffer): string {
   const what = `a symlink target (blob ${oid.slice(0, 12)})`;
-  if (bytes.length === 0) throw new ExportRejectedError(`${what} is empty`);
-  if (bytes.includes(0)) throw new ExportRejectedError(`${what} holds a NUL byte`);
-  try {
-    return STRICT.decode(bytes);
-  } catch {
-    throw new ExportRejectedError(`${what} is not valid UTF-8`);
-  }
+  const problem = linkTargetProblem(bytes);
+  if (problem !== undefined) throw new ExportRejectedError(`${what} ${problem}`);
+  return bytes.toString("utf8");
 }
 
 /**

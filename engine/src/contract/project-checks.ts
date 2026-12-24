@@ -1,7 +1,7 @@
 import { ContractError } from "./errors.ts";
 import type { ContractIssue } from "./errors.ts";
 import { findWritableGuardrailConflicts } from "./guardrail.ts";
-import { limitsProblem, resolveLimits } from "./limits.ts";
+import { isTimeZone, limitsProblem, resolveLimits } from "./limits.ts";
 import { pathIssues, repoPathProblem } from "./text.ts";
 import type { Project } from "./types.ts";
 
@@ -77,6 +77,10 @@ function checkPaths(project: Project): void {
 function checkLimits(project: Project): void {
   const problem = limitsProblem(resolveLimits(project));
   if (problem !== undefined) throw new ContractError("limits_invalid", [{ path: "/limits/max_runs", message: problem }]);
+  const zone = project.limits?.budget_time_zone;
+  if (zone !== undefined && !isTimeZone(zone)) {
+    throw new ContractError("limits_invalid", [{ path: "/limits/budget_time_zone", message: "must be an IANA time zone name such as UTC or Asia/Ho_Chi_Minh" }]);
+  }
 }
 
 export function checkProject(project: Project, guardrailGlobs: readonly string[] | undefined): void {

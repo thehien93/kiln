@@ -2,18 +2,30 @@ import { DatabaseSync } from "node:sqlite";
 import { StoreError, wrapSqliteError } from "./errors.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } from "./lock.ts";
+import { openRunsBefore, reservedUsdOfRun, spendWithin } from "./spend.ts";
+import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
-import type { Clock, HandoffRecord, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
+import type { Clock, HandoffRecord, SpendScope, SpendTotal, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
+
+export const DEFAULT_LOCK_TTL_MS = 10 * 60_000;
+export const MAX_PROJECT_EVENTS = 10_000;
+export const MAX_EVENT_TYPES = 32;
 
 export class Store {
   readonly #db: DatabaseSync;
   readonly #clock: Clock;
   readonly #lockTtlMs: number;
+  #txDepth = 0;
 
   private constructor(db: DatabaseSync, opts: OpenStoreOptions) {
     this.#db = db;
     this.#clock = opts.clock;
-    this.#lockTtlMs = opts.lockTtlMs ?? 10 * 60_000;
+    this.#lockTtlMs = opts.lockTtlMs ?? DEFAULT_LOCK_TTL_MS;
+  }
+
+  /** How long a task lock lives without a renewal. */
+  get lockTtlMs(): number {
+    return this.#lockTtlMs;
   }
 
   /**
@@ -51,16 +63,21 @@ export class Store {
 
   /** Run fn in one IMMEDIATE transaction (takes the write lock up front). */
   #tx<T>(fn: () => T): T {
+    // Inside withFence the transaction is already open: the inner call joins it (one commit, one rollback).
+    if (this.#txDepth > 0) return fn();
     try {
       this.#db.exec("BEGIN IMMEDIATE");
     } catch (err) {
       throw wrapSqliteError(err);
     }
     try {
+      this.#txDepth = 1;
       const out = fn();
+      this.#txDepth = 0;
       this.#db.exec("COMMIT");
       return out;
     } catch (err) {
+      this.#txDepth = 0;
       try {
         this.#db.exec("ROLLBACK");
       } catch {
@@ -80,7 +97,7 @@ export class Store {
 
   // tasks
 
-  createTask(input: { id: string; project: string; maxRuns: number; status?: string }): Task {
+  createTask(input: { id: string; project: string; maxRuns: number; status?: string; priority?: number }): Task {
     requireText("id", input.id);
     requireText("project", input.project);
     if (!Number.isInteger(input.maxRuns) || input.maxRuns < 0) {
@@ -91,9 +108,16 @@ export class Store {
       if (this.#db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(input.id)) {
         throw new StoreError("TASK_EXISTS", `task ${input.id} already exists`, { taskId: input.id });
       }
-      this.#db
-        .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "QUEUED", input.maxRuns, now, now);
+      // `priority` exists from migration 3 on: a database still at an older version (migration tests) is written without it.
+      if (input.priority === undefined) {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
+      } else {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, input.priority, now, now);
+      }
       return this.#requireTask(input.id);
     });
   }
@@ -111,12 +135,29 @@ export class Store {
     return t;
   }
 
+  /**
+   * Week 1 way to move a task: no table check, no event. engine/src/run/ still uses it until #27 rewires it to
+   * `applyTransition` (engine/src/state/); a ratchet test (engine/test/ratchet/task-state-writes.test.ts) allows no new caller.
+   */
   setTaskStatus(id: string, status: string): Task {
     requireText("status", status);
     return this.#tx(() => {
       const res = this.#db.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?").run(status, this.#now(), id);
       if (res.changes === 0) throw new StoreError("TASK_NOT_FOUND", `task ${id} not found`, { taskId: id });
       return this.#requireTask(id);
+    });
+  }
+
+  /**
+   * Write one state transition: state, stage, counters and its event in ONE transaction, only if the task still
+   * matches `expected` (else STALE_TRANSITION, nothing written). Only engine/src/state/ calls this.
+   * Kept next to `setTaskStatus` below, which stays for engine/src/run/ until #27 moves it to the state machine.
+   */
+  commitTransition(commit: TransitionCommit): Task {
+    const at = this.#now();
+    return this.#tx(() => {
+      writeTransition(this.#db, commit, at);
+      return this.#requireTask(commit.taskId);
     });
   }
 
@@ -162,6 +203,33 @@ export class Store {
       }
       return this.#requireRun(Number(res.lastInsertRowid));
     });
+  }
+
+  /** Reserve a run only if `gate` (read-only, runs under the write lock) returns the reservation event; undefined when it refuses. */
+  reserveRunGated(taskId: string, role: string, gate: () => { type: string; payload: unknown } | undefined): Run | undefined {
+    requireText("role", role);
+    return this.#tx(() => {
+      const event = gate();
+      if (event === undefined) return undefined;
+      const run = this.reserveRun(taskId, role);
+      this.appendEvent({ taskId, runId: run.id, type: event.type, payload: event.payload });
+      return run;
+    });
+  }
+
+  /** Spent or reserved over a span (store/spend.ts). */
+  spendWithin(scope: SpendScope): SpendTotal {
+    return this.#call(() => spendWithin(this.#db, scope));
+  }
+
+  /** Runs of the project reserved before `beforeIso` that never ended (store/spend.ts). */
+  openRunsBefore(project: string, beforeIso: string, limit: number): { ids: number[]; count: number } {
+    return this.#call(() => openRunsBefore(this.#db, project, beforeIso, limit));
+  }
+
+  /** The amount reserved for a run when it was admitted, or undefined. */
+  reservedUsd(runId: number): number | undefined {
+    return this.#call(() => reservedUsdOfRun(this.#db, runId));
   }
 
   #requireRun(id: number): Run {
@@ -215,6 +283,29 @@ export class Store {
   listEvents(taskId: string, afterSeq = 0): StoreEvent[] {
     return this.#call(() =>
       (this.#db.prepare("SELECT * FROM events WHERE task_id = ? AND seq > ? ORDER BY seq").all(taskId, afterSeq) as Row[]).map((r) => ({
+        seq: r.seq as number,
+        taskId: r.task_id as string,
+        runId: (r.run_id as number | null) ?? null,
+        type: r.type as string,
+        payload: JSON.parse(r.payload as string),
+        at: r.at as string,
+      })),
+    );
+  }
+
+  /**
+   * Events of one project of the given types, NEWEST first, at most `limit` (required, 1..MAX_PROJECT_EVENTS) and at most MAX_EVENT_TYPES
+   * types. A caller that gets exactly `limit` rows may have missed older ones and must say so (the circuit breaker does).
+   */
+  listProjectEvents(project: string, types: readonly string[], limit: number): StoreEvent[] {
+    requireText("project", project);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PROJECT_EVENTS) throw new StoreError("INVALID_ARGUMENT", `limit must be an integer between 1 and ${MAX_PROJECT_EVENTS}`);
+    if (types.length > MAX_EVENT_TYPES) throw new StoreError("INVALID_ARGUMENT", `at most ${MAX_EVENT_TYPES} event types`);
+    if (types.some((t) => typeof t !== "string")) throw new StoreError("INVALID_ARGUMENT", "event types must be strings");
+    if (types.length === 0) return [];
+    const marks = types.map(() => "?").join(",");
+    return this.#call(() =>
+      (this.#db.prepare(`SELECT e.* FROM events e JOIN tasks t ON t.id = e.task_id WHERE t.project = ? AND e.type IN (${marks}) ORDER BY e.seq DESC LIMIT ?`).all(project, ...types, limit) as Row[]).map((r) => ({
         seq: r.seq as number,
         taskId: r.task_id as string,
         runId: (r.run_id as number | null) ?? null,
@@ -397,5 +488,13 @@ export class Store {
       clearInterval(timer);
       this.releaseTaskLock(lock);
     }
+  }
+
+  /**
+   * Run `fn` in one IMMEDIATE transaction (joined when one is open) with the raw handle and the store's clock. For the
+   * modules next to the store (lease, quarantine) that keep their SQL in their own files; not for callers outside store/.
+   */
+  transaction<T>(fn: (db: DatabaseSync, now: string) => T): T {
+    return this.#tx(() => fn(this.#db, this.#now()));
   }
 }
