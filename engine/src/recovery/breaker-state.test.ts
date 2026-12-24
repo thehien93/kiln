@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { CASES } from "../state/table.cases.ts";
+import { seedTask } from "../state/test-seed.ts";
 import { ctxWith, task } from "../state/test-kit.ts";
 import { TABLE, applyTransition, decide, taskView } from "../state/index.ts";
 import type { DecideContext, TaskView } from "../state/index.ts";
@@ -21,15 +21,9 @@ const store = Store.open(path, { clock: () => new Date(Date.UTC(2026, 0, 1) + ti
 after(() => store.close());
 let n = 0;
 
-/** A task of `project` in exactly the position `view` describes (state, stage, counters, runs). */
 function seed(project: string, view: TaskView): string {
   const id = `T${n++}`;
-  store.createTask({ id, project, maxRuns: view.maxRuns, status: view.state });
-  for (let i = 0; i < view.runs; i++) store.reserveRun(id, "implementer");
-  const raw = new DatabaseSync(path);
-  raw.prepare("UPDATE tasks SET stage = ?, resume_stage = ?, attempts = ?, infra = ?, merge_laps = ? WHERE id = ?").run(view.stage, view.resumeStage, view.attempts, view.infra, view.mergeLaps, id);
-  raw.close();
-  assert.deepEqual(taskView(store.getTask(id)!), view, "the store holds the task as described");
+  seedTask(store, path, id, project, view);
   return id;
 }
 
