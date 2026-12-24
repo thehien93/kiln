@@ -98,10 +98,12 @@ export type Script = (input: RunInput, n: number) => RunResult | Promise<RunResu
 
 export type Env = {
   dir: string; home: string; git: ProjectGit; store: Store; base: string; deps: RunDeps;
-  calls: { prepare: string[]; prepareRoles: string[]; changedCalls: number; agent: RunInput[]; checkpoints: CheckpointRequest[]; pushes: string[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
+  calls: { prepare: string[]; prepareRoles: string[]; prepareSetups: (string | undefined)[]; changedCalls: number; agent: RunInput[]; checkpoints: CheckpointRequest[]; pushes: string[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
   setSwitch(s: SwitchInfo | undefined): void;
   /** What the fake `prepare` returns next (default ok). */
   prepareResult: PrepareResult | undefined;
+  /** When it returns true for the sha, the fake `prepare` fails the `setup` command (only when setup is asked for). */
+  setupFails: ((sha: string) => boolean) | undefined;
   /** What the fake `changedFiles` reports for the workspace (a planner that wrote files). */
   changed: string[];
   /** When set, the fake `changedFiles` throws it (a planner that broke `.git`). */
@@ -151,7 +153,9 @@ function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, str
     async prepare(i) {
       e.calls.prepare.push(i.sha);
       e.calls.prepareRoles.push(i.role);
+      e.calls.prepareSetups.push(i.setup);
       e.onPrepare?.();
+      if (i.setup !== undefined && e.setupFails?.(i.sha) === true) return { ok: false, kind: "setup_failed", detail: "npm ERR! build failed", steps: ["setup"] };
       return e.prepareResult ?? { ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] };
     },
     async changedFiles() { e.calls.changedCalls++; if (e.changedError !== undefined) throw e.changedError; return e.changed; },
@@ -199,8 +203,8 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
   const e = {
-    dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
-    prepareResult: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
+    dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], prepareSetups: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
+    prepareResult: undefined, setupFails: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
     evalScript: (sha: string) => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1, cleanupFailed: false }), reviewScript: () => ({ decision: "agree", objections: [] }), evalCalls: [], reviewCalls: 0,
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),

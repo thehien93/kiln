@@ -287,3 +287,41 @@ describe("two tasks in one process (a scheduler calls recoverEngine once, then r
     assert.equal(a.calls.agent.length, 1, "A's run was not treated as crashed");
   });
 });
+
+describe("a failing `setup` before a spawn is classified by re-running it on base (spec 4.4)", () => {
+  const partialThenDone: Script = (i, n) => resultOf({ handoff: handoffOf(i, { completed_steps: n === 1 ? ["plan#1"] : ["plan#2", "plan#3"], status: n === 1 ? "partial" : "done" }) });
+
+  test("it passes on base and fails on the head: the agent's fault, attempts+1, and the run starts with the log and without setup", async () => {
+    const e = await env({ steps: 3, setup: "make setup" });
+    e.script = partialThenDone;
+    e.setupFails = (sha) => sha !== e.base;
+    e.deps.setupRunner = async (req) => ({ passed: req.sha === e.base, logTail: "TypeError: the head broke the build" });
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "done", end.detail);
+    assert.deepEqual([task(e).attempts, task(e).infra], [1, 0]);
+    assert.deepEqual(e.calls.prepareSetups, ["make setup", "make setup", undefined], "base run, failed prepare of the head, then the retried prepare asks for no setup");
+    assert.match(e.calls.agent[1]!.brief, /the head broke the build/);
+    assert.match(e.calls.agent[1]!.brief, /KILN-UNTRUSTED/);
+  });
+
+  test("it fails on base too, for ever: BLOCKED setup_failed (class env), never an attempt", async () => {
+    const e = await env({ steps: 3, setup: "make setup" });
+    e.script = finishAll as Script;
+    e.setupFails = () => true;
+    e.deps.setupRunner = async () => ({ passed: false, logTail: "registry down" });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason, task(e).attempts], ["blocked", "setup_failed", 0]);
+    assert.equal(blockedEvent(e).failure_class, "env");
+  });
+
+  test("it passes again at once on base and on the head: transient infra, infra+1, then the run goes on", async () => {
+    const e = await env({ steps: 3, setup: "make setup" });
+    e.script = finishAll as Script;
+    let fails = 1;
+    e.setupFails = () => fails-- > 0;
+    e.deps.setupRunner = async () => ({ passed: true, logTail: "" });
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "done", end.detail);
+    assert.deepEqual([task(e).attempts, task(e).infra], [0, 1]);
+  });
+});

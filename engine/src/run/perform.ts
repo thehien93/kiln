@@ -15,6 +15,7 @@ import { COST_EVENT } from "./limits.ts";
 import { classifyError, closeRun, recordEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, pushOptions, verifyCommit } from "./steps.ts";
 import { move } from "./transition.ts";
+import { classifyPrepareFailure, setupFindingsBrief, setupFindingsFor } from "./setup-classify.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 const RESULT_EVENT = "run.result";
@@ -26,12 +27,19 @@ function previousHandoffInvalid(d: RunDeps): boolean {
   return last !== undefined && (last.payload as { handoffValid: boolean }).handoffValid === false;
 }
 
+/** Returned by `prepareRun` when the setup failure was classified and counted: go round the loop again, nothing was spawned. Compared by identity. */
+export const PREPARE_RETRY: TaskEnd = Object.freeze({ status: "paused", reason: "setup_retry", detail: "" }) as TaskEnd;
+
 /** Steps a to e of spec 7.4 rule 2 (the workspace port), then the second look at the kill switch just before the spawn. */
 export async function prepareRun(d: RunDeps, head: string, role: "implement" | "plan" = "implement"): Promise<TaskEnd | undefined> {
   const { project } = d.cfg;
-  const r = await d.workspace.prepare({ sha: head, base: project.repo.base_branch, role, runtime: project.agents.implement.runtime, setup: role === "plan" ? undefined : project.commands.setup });
+  const r = await d.workspace.prepare({ sha: head, base: project.repo.base_branch, role, runtime: project.agents.implement.runtime, setup: role === "plan" || setupFindingsFor(d, head) !== undefined ? undefined : project.commands.setup });
   d.store.appendEvent({ taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
-  if (!r.ok) return block(d, r.kind === "setup_failed" ? "setup_failed" : "policy", r.detail);
+  if (!r.ok && r.kind === "setup_failed") {
+    const end = await classifyPrepareFailure(d, head, r.detail);
+    return end === undefined ? PREPARE_RETRY : block(d, end.reason, end.detail);
+  }
+  if (!r.ok) return block(d, "policy", r.detail);
   const sw = d.activeSwitch();
   return sw === undefined ? undefined : { status: "paused", reason: "kill_switch", detail: `${sw.name} set by ${sw.source} at ${sw.at}` };
 }
@@ -112,6 +120,11 @@ async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: P
   return await afterFinished(d, runLabel, prog, handoff!, cp.head);
 }
 
+function feedbackOf(d: RunDeps, head: string): { feedback?: string } {
+  const f = setupFindingsFor(d, head);
+  return f === undefined ? {} : { feedback: setupFindingsBrief(f) };
+}
+
 async function execute(d: RunDeps, run: Run, head: string, prog: Progress, startedAt: number): Promise<TaskEnd | undefined> {
   const t = d.store.getTask(d.cfg.task.task_id)!;
   const runLabel = label(run.seq);
@@ -120,7 +133,7 @@ async function execute(d: RunDeps, run: Run, head: string, prog: Progress, start
     agent: d.cfg.project.agents.implement, assignedSha: head, ref: d.cfg.ref,
   };
   recordAssignment(d.store, t.id, run.id, a);
-  const brief = await briefFor(d, { label: runLabel, attempt: a.attempt, previousHandoffInvalid: previousHandoffInvalid(d) }, prog);
+  const brief = await briefFor(d, { label: runLabel, attempt: a.attempt, previousHandoffInvalid: previousHandoffInvalid(d), ...feedbackOf(d, head) }, prog);
   const result = await runAgent(d, { runId: run.id, label: runLabel, brief, startedAt });
   return await settle(d, run, a, head, prog, result);
 }
@@ -140,6 +153,7 @@ export async function performRun(d: RunDeps, head: string, prog: Progress): Prom
   let run: Run | undefined;
   try {
     const stop = await prepareRun(d, head);
+    if (stop === PREPARE_RETRY) return undefined;
     if (stop !== undefined) return stop;
     const reserved = reserve(d);
     if ("status" in reserved) return reserved;

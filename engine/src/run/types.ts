@@ -7,6 +7,7 @@ import type { ProjectGit } from "../git/index.ts";
 import type { PushResult, TokenProvider } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
+import type { SetupRunner } from "../recovery/index.ts";
 import type { SwitchInfo } from "./switches.ts";
 import type { AgentIdentity, EvaluateHeadResult } from "../evaluate/index.ts";
 import type { Plan } from "../contract/index.ts";
@@ -122,4 +123,6 @@ export type RunDeps = {
   tmpDir: string;
   /** Absent: the task cannot pass EVALUATING and ends BLOCKED (config). */
   evaluator?: EvaluatorPort;
+  /** Runs the same `setup` again on a clean container at a given commit (recovery/, spec 4.4). Absent: a setup failure blocks as in week 1. */
+  setupRunner?: SetupRunner;
 };
