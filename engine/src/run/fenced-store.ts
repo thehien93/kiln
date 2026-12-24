@@ -18,11 +18,17 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   "listHandoffs", "getPushState", "lockTtlMs",
 ]);
 
+/**
+ * The lock methods: they take a lock on ANOTHER key (the slots of a project, `startupSlots`) with their own proof and their own
+ * transaction, so they neither need the task's right to write nor can run inside its transaction (BEGIN does not nest).
+ */
+export const LOCK_METHODS: ReadonlySet<string> = new Set(["acquireTaskLock", "renewTaskLock", "releaseTaskLock", "withTaskLock"]);
+
 export function fencedStore(store: Store, write: WriteFn): FencedStore {
   return new Proxy(store, {
     get(target, prop) {
       const v = Reflect.get(target, prop, target) as unknown;
-      if (typeof v !== "function" || typeof prop !== "string" || READ_METHODS.has(prop)) return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      if (typeof v !== "function" || typeof prop !== "string" || READ_METHODS.has(prop) || LOCK_METHODS.has(prop)) return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
       return (...args: unknown[]) => write(() => (v as (...a: unknown[]) => unknown).apply(target, args));
     },
   }) as FencedStore;
