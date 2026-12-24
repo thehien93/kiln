@@ -175,7 +175,7 @@ test("without a reservation that covers the upper limit nothing is sent", async 
 });
 
 test("the upper limit is derived from the real prompt builder at its largest, in bytes, and a default budget can afford it", () => {
-  const body = `Intro.\n\n## Acceptance criteria\n- ${"\u{1F600}".repeat(200)}\n\n${"\u{1F600}".repeat(MAX_PROMPT_TICKET_CHARS)}`;
+  const body = `${"\u{1F600}".repeat(MAX_PROMPT_TICKET_CHARS)}\n\n## Acceptance criteria\n- ${"\u{1F600}".repeat(200)}`;
   const parsed = parseTicket(ticketOf({ title: "\u{1F600}".repeat(50), body }));
   const req = { system: READINESS_SYSTEM, prompt: buildReadinessPrompt(parsed) };
   const worstBytes = bytes(req.system) + bytes(req.prompt);
