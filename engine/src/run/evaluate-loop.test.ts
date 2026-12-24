@@ -8,7 +8,8 @@ import type { EvaluateCode } from "../evaluate/index.ts";
 import { runTask } from "./loop.ts";
 import { recoverEngine } from "./recovery.ts";
 import { BLOCK_REASONS, assertKnownReason } from "./failure-class.ts";
-import { FAIL, PASS, TASK_ID, handoffOf, makeEnv, planWith, resultOf, verdictOf } from "./test-kit.ts";
+import { move } from "./transition.ts";
+import { FAIL, PASS, REF, TASK_ID, seedRunning, handoffOf, makeEnv, planWith, resultOf, verdictOf } from "./test-kit.ts";
 import type { Env, Options, Script } from "./test-kit.ts";
 
 const open: Env[] = [];
@@ -61,6 +62,25 @@ describe("reject and verify fail go back to implement (spec 6.2)", () => {
     assert.deepEqual([end.status, end.reason, task(e).attempts], ["blocked", "max_infra_retries", 0]);
     assert.equal(e.calls.verify.length, e.deps.cfg.limits.max_infra_retries);
     assert.equal(e.evalCalls.length, 0, "an evaluator is never paid for a head that was not verified");
+  });
+});
+
+describe("a verify that timed out", () => {
+  test("is the row verify-timeout (one attempt, finding timeout), told apart from a fail", async () => {
+    const e = await env({ steps: 3 });
+    e.script = finishAll as Script;
+    seedRunning(e, 20);
+    move(e.deps, "done"); // RUNNING[implement] -> VERIFYING at the base head
+    e.store.beginPush("proj", REF, e.base);
+    e.store.promotePush("proj", REF);
+    e.store.appendEvent({ taskId: TASK_ID, type: "run.verified", payload: { sha: e.base, passed: false, stage: "verify", reason: "verify timed out and was killed", result: null, timedOut: true } });
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "done", end.detail);
+    const t = events(e, "task.transition").map((x) => x.payload as { event: string; detail?: string });
+    const row = t.find((x) => x.event === "verify-timeout");
+    assert.match(row?.detail ?? "", /timeout/);
+    assert.equal(t.some((x) => x.event === "verify-fail"), false);
+    assert.equal(task(e).attempts, 1);
   });
 });
 

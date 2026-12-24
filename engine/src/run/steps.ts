@@ -69,7 +69,7 @@ function verifyIdFor(d: RunDeps, sha: string): string {
 export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): Promise<TaskEnd | undefined> {
   const r = await d.workspace.verify(sha, verifyIdFor(d, sha));
   const result = r.passed ? (r.evidence.state === "valid" ? r.evidence.result : null) : r.briefResult;
-  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: r.reason.slice(0, 300), result };
+  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: r.reason.slice(0, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}) };
   d.store.appendEvent({ taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });
   if (result !== null && r.passed) {
     try {

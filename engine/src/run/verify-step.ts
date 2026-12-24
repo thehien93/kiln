@@ -42,6 +42,10 @@ export async function verifyStep(d: RunDeps): Promise<TaskEnd | undefined> {
   }
   const prog = await progressAt(d, head);
   if (v?.passed === true && isComplete(prog, head)) return noteBlocked(d, move(d, "verify-pass"));
+  if (v?.timedOut === true) {
+    noteFixOwed(d, head, "verify timed out");
+    return noteBlocked(d, move(d, "verify-timeout", {}, "timeout: verify ran past the stage timeout and was killed"));
+  }
   const why = v?.passed === true ? "verify passed but plan steps are not all done" : `verify failed: ${v?.reason ?? "no result"}`;
   noteFixOwed(d, head, why);
   return noteBlocked(d, move(d, "verify-fail", {}, why));
