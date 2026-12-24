@@ -70,7 +70,7 @@ describe("what a bound link went through (via) and the cost of many links (L86)"
   test("a bound directory says which one (so nothing can be added to it), a bound file does not", async () => {
     const l = tree({ ".claude/dir": link("real"), ".claude/file": link("real/f.md"), ".claude/real/f.md": "x" });
     const v = (p: string): Promise<unknown> => classifyGuardedLink(p, blobs.get(l.get(p)!.oid)!, l, guardedNames, false, read);
-    assert.deepEqual(await v(".claude/dir"), { kind: "bound", via: [".claude/real"], dir: ".claude/real" });
+    assert.deepEqual(await v(".claude/dir"), { kind: "bound", via: [".claude/real"], end: ".claude/real", dir: ".claude/real" });
     assert.equal(((await v(".claude/file")) as { dir?: string }).dir, undefined);
   });
   test("growth: 3000 links to one directory of 3000 guarded files cost at most one scan of the directory, never links times files", async () => {
