@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import { dispatchNext } from "../scheduler/claim.ts";
+import { makeDeps } from "../scheduler/testkit.ts";
+import { merged, PROJECT, rig, sha } from "../reconciler/testkit.ts";
+import type { Rig } from "../reconciler/testkit.ts";
+import { reconcileTick } from "../reconciler/tick.ts";
+import { MAX_PENDING_REVERTS, listPendingReverts, pendingCapReached } from "../store/index.ts";
+import { runCli } from "./commands.ts";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const c of cleanup.splice(0)) c(); });
+
+const hex = (n: number): string => n.toString(16).padStart(40, "0");
+const commit = (i: number, lines: string[]) => ({ sha: hex(900_000 + i), message: `Squash\n\n${lines.map((s) => `This reverts commit ${s}.`).join("\n")}` });
+
+function home(): { dir: string; r: Rig } {
+  const dir = mkdtempSync(join(tmpdir(), "kiln-reverts-"));
+  const r = rig({}, join(dir, "kiln.sqlite"));
+  cleanup.push(() => { r.store.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { dir, r };
+}
+
+async function cli(dir: string, r: Rig, ...args: string[]): Promise<{ code: number; out: string; err: string }> {
+  let out = "";
+  let err = "";
+  const code = await runCli(["reverts", "--home", dir, ...args], { stdout: (s: string) => { out += s; }, stderr: (s: string) => { err += s; } } as never, { env: { KILN_USER: "alice" }, cwd: dir, clock: r.clock.now });
+  return { code, out, err };
+}
+
+function dependents(r: Rig) {
+  merged(r, "proj#5", "MERGED", sha(5));
+  r.task("proj#6", "QUEUED");
+  r.task("proj#7", "QUEUED");
+  return makeDeps(r.store, { dependsOn: (t) => (t.id === "proj#6" ? ["proj#5"] : []) });
+}
+
+test("2000 real shas in ONE commit give one row, and the known merge in it is still matched", async () => {
+  const { r } = home();
+  merged(r, "proj#1", "MERGED", hex(1));
+  const real = Array.from({ length: 2000 }, (_, i) => hex(10_000 + i));
+  r.state.history = new Set([hex(1), ...real]);
+  r.state.commits = [commit(1, [hex(1), ...real])];
+  await reconcileTick(r.deps);
+  const rows = listPendingReverts(r.store, PROJECT).map((p) => p.target);
+  assert.deepEqual(rows, [`commit:${r.state.commits[0]!.sha}:2000`]);
+  assert.deepEqual(r.store.listEvents("proj#1").filter((e) => e.type === "task.reverted").map((e) => e.payload), [{ sha: hex(1) }], "the known merge was matched first");
+  assert.equal(r.signals.filter((s) => s.kind === "revert-unmatched").length, 1);
+  assert.equal(pendingCapReached(r.store, PROJECT), false);
+});
+
+test("1001 commits with one real sha each reach the cap; the claim waits; `kiln reverts clear` lifts it; the dependent is claimed next tick", async () => {
+  const { dir, r } = home();
+  const deps = dependents(r);
+  const shas = Array.from({ length: MAX_PENDING_REVERTS + 1 }, (_, i) => hex(50_000 + i));
+  r.state.history = new Set([sha(5), ...shas]);
+  r.state.commits = shas.map((s, i) => commit(i, [s]));
+  await reconcileTick(r.deps);
+  await reconcileTick(r.deps);
+  assert.ok(pendingCapReached(r.store, PROJECT));
+  assert.equal(listPendingReverts(r.store, PROJECT).length, MAX_PENDING_REVERTS);
+  assert.deepEqual(r.signals.filter((s) => s.kind === "revert-cap"), [{ kind: "revert-cap", command: "kiln reverts" }], "once");
+
+  const first = dispatchNext(deps, "w1");
+  assert.equal(first.claimed?.task.id, "proj#7", "a task without dependencies still runs");
+  const waiting = first.skipped.find((s) => s.taskId === "proj#6");
+  assert.match(waiting?.detail ?? "", /kiln reverts clear/, "the waiting reason names the command");
+  assert.equal(dispatchNext(deps, "w2").claimed, null);
+
+  const listed = await cli(dir, r);
+  assert.equal(listed.code, 0);
+  assert.match(listed.out, /1000 row\(s\)/);
+  assert.match(listed.out, /FULL/);
+
+  const cleared = await cli(dir, r, "clear", "--project", PROJECT, "--all");
+  assert.equal(cleared.code, 0, cleared.err);
+  assert.match(cleared.out, /cleared 1000 row\(s\).*by alice/);
+  assert.equal(pendingCapReached(r.store, PROJECT), false, "the cap is lifted");
+  const intervention = r.store.listEvents("proj#5").concat(r.store.listEvents("proj#6")).find((e) => e.type === "human.intervention");
+  assert.deepEqual(intervention && { ...(intervention.payload as object) }, { kind: "reverts_cleared", by: "alice", at: (intervention?.payload as { at: string }).at, cleared: 1000, remaining: 0 });
+
+  const again = await cli(dir, r, "clear", "--project", PROJECT, "--all");
+  assert.equal(again.code, 0);
+  assert.match(again.out, /nothing to clear/);
+
+  assert.equal(dispatchNext(deps, "w3").claimed?.task.id, "proj#6", "claimed at the next tick");
+});
+
+test("clear needs a project and targets, a named commit clears only its row, and a held lock is answered clearly", async () => {
+  const { dir, r } = home();
+  r.state.history = new Set([hex(1), ...Array.from({ length: 30 }, (_, i) => hex(70_000 + i))]);
+  r.state.commits = [commit(1, Array.from({ length: 30 }, (_, i) => hex(70_000 + i))), commit(2, [hex(1)])];
+  await reconcileTick(r.deps);
+  assert.equal(listPendingReverts(r.store, PROJECT).length, 2);
+  assert.equal((await cli(dir, r, "clear")).code, 2);
+  assert.equal((await cli(dir, r, "clear", "--project", PROJECT)).code, 2);
+  const lock = r.store.acquireTaskLock(`reverts:${PROJECT}`);
+  const held = await cli(dir, r, "clear", "--project", PROJECT, "--all");
+  assert.equal(held.code, 1);
+  assert.match(held.err, /another/);
+  r.store.releaseTaskLock(lock);
+  const one = await cli(dir, r, "clear", "--project", PROJECT, hex(900_001));
+  assert.equal(one.code, 0, one.err);
+  assert.equal(listPendingReverts(r.store, PROJECT).length, 1, "only the row of that commit went");
+});

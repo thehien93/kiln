@@ -68,6 +68,8 @@ async function merged(input: SyncInput, listed: PullRequest): Promise<SyncDecisi
   const isCancelled = task.state === "CANCELLED";
   // A cancelled task counts only when a newer version took its place; a settled one has its merge already.
   if (SETTLED.has(task.state) || (isCancelled && !task.superseded)) return { kind: "none", pr: listed };
+  // Only a merge into the project's base branch is the task's merge, whoever opened the PR (spec 4.2): a person's PR from the task branch into another branch is not.
+  if (listed.baseRef !== input.client.baseBranch) return { kind: "none", pr: listed };
   // The list has no `merged_by`: the single read has it and is the fresher answer.
   const pr = await input.client.read(listed.number);
   if (!pr.merged || pr.mergeSha === null) throw new PrError("BAD_ANSWER", "GitHub answer: a merged pull request without a merge commit");

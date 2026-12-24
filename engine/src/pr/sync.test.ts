@@ -190,3 +190,18 @@ test("a merge by the engine's own login is by engine, and the logins come from t
   const d = await sync(fake, task());
   assert.ok(d.kind === "merged" && d.event.payload.by === "engine");
 });
+
+test("a person's merge of the task branch into ANOTHER base is not the task's merge, whoever opened the PR", async () => {
+  for (const state of NON_TERMINAL) {
+    const fake = new FakeGithub();
+    fake.addPr({ headRef: BRANCH, ...merge, baseRef: "release", author: "mallory" });
+    const d = await sync(fake, task({ state }));
+    assert.equal(d.kind, "none", state);
+    const own = new FakeGithub();
+    own.addPr({ headRef: BRANCH, ...merge, baseRef: "release" });
+    assert.equal((await sync(own, task({ state }))).kind, "none", `${state}: the engine's own PR into another base`);
+  }
+  const ok = new FakeGithub();
+  ok.addPr({ headRef: BRANCH, ...merge });
+  assert.equal((await sync(ok, task())).kind, "merged", "control: a merge into the base branch counts");
+});
