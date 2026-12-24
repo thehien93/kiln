@@ -1,22 +1,31 @@
-import { cleanPlain } from "./clean.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { clearQuarantine, Store } from "../store/index.ts";
 import { assertNotQuarantined, markQuarantined } from "./slot-quarantine.ts";
 
-test("a slot is usable until it is marked, refused after, and usable again once the file is gone", () => {
-  const home = mkdtempSync(join(tmpdir(), "kiln-q-"));
+const open = (file: string): Store => Store.open(file, { clock: () => new Date(0) });
+const entry = { projectId: "demo", slotId: "s1", slotIndex: 0, taskId: "demo#1", reason: "eval container not removed", at: new Date(0) };
+
+test("a quarantined slot is refused, also by a new process, until a person clears it in the store; other slots are not affected", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiln-q-"));
+  const file = join(dir, "kiln.sqlite");
   try {
-    assert.doesNotThrow(() => assertNotQuarantined(home, "demo", "s1"));
-    const file = markQuarantined(home, "demo", "s1", { taskId: "demo#1", reason: cleanPlain("eval container not removed", 100), at: new Date(0) });
-    assert.throws(() => assertNotQuarantined(home, "demo", "s1"), /in quarantine \(eval container not removed\).*kiln\.slot/);
-    assert.doesNotThrow(() => assertNotQuarantined(home, "demo", "s2"), "another slot is not affected");
-    rmSync(file);
-    assert.ok(!existsSync(file));
-    assert.doesNotThrow(() => assertNotQuarantined(home, "demo", "s1"));
+    let store = open(file);
+    assert.doesNotThrow(() => assertNotQuarantined(store, "demo", "s1"));
+    markQuarantined(store, entry);
+    assert.throws(() => assertNotQuarantined(store, "demo", "s1"), /in quarantine \(eval container not removed\).*kiln\.slot/);
+    store.close();
+    store = open(file); // a restart: the list is the store's, not memory
+    assert.throws(() => assertNotQuarantined(store, "demo", "s1"), /in quarantine/);
+    assert.doesNotThrow(() => assertNotQuarantined(store, "demo", "s2"));
+    assert.doesNotThrow(() => assertNotQuarantined(store, "other", "s1"));
+    assert.equal(clearQuarantine(store, "demo", "s1"), true);
+    assert.doesNotThrow(() => assertNotQuarantined(store, "demo", "s1"));
+    store.close();
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });

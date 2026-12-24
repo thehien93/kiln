@@ -84,7 +84,7 @@ export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "ver
 export const portsOf = (project: RunConfig["project"]): Readonly<Record<string, number>> => project.workspace?.ports ?? {};
 
 /** The workspace, and the slot behind it for the evaluator (it grades in the same slot, spec 7.4). */
-export type DockerWorkspace = Workspace & { slotHandle(): Promise<Slot> };
+export type DockerWorkspace = Workspace & { slotHandle(): Promise<Slot>; readonly slotIndex: number };
 
 /** One slot for the whole task, made on first use and removed by `destroy` (spec 7.4 rule 1). */
 export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
@@ -108,6 +108,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
   const agentExec: ExecFn = async (req) => containerExec(await ensure().then((s) => s.runner))(req);
   return {
     slotHandle: ensure,
+    slotIndex: o.slotIndex ?? 0,
     slot: { projectId, slotId: o.slotId },
     agentExec,
     paths: { cwd: WORK, settings: `${HOME}/.claude/settings.json`, schema: `${HOME}/${SCHEMA_FILE}`, planSchema: `${HOME}/${PLAN_SCHEMA_FILE}`, home: HOME, codexHome: CODEX_HOME },

@@ -1,9 +1,12 @@
 import { Ajv } from "ajv";
-import { clip, sanitize } from "../context/index.ts";
+import { sanitize } from "../context/index.ts";
+import { cutBytes } from "../pr/text.ts";
 import { EvaluateFailure } from "./errors.ts";
 
 export const MAX_OBJECTIONS = 10;
 export const MAX_OBJECTION_CHARS = 400;
+/** What one objection may weigh once cleaned: UTF-8 bytes, not characters (a character is up to 4 bytes). */
+export const MAX_OBJECTION_BYTES = 400;
 const MAX_ANSWER_CHARS = 64 * 1024;
 
 /**
@@ -29,7 +32,7 @@ const bad = (why: string): EvaluateFailure => new EvaluateFailure("verdict_inval
 /**
  * The text the reviewer wrote becomes `agree` or `object` only when it is exactly the schema. Anything else, an empty answer
  * included, is `verdict_invalid` (infra): it is never read as an agreement. Each objection is cleaned (sanitize, then cut) on one line.
- * Order for each objection (L146): sanitize, then redact, then cut. `redact` was also applied where the whole text entered the engine (L116).
+ * Order for each objection (L146): sanitize, then redact, then cut to MAX_OBJECTION_BYTES bytes (`cutBytes`, at a code point). `redact` was also applied where the whole text entered the engine (L116).
  */
 export function parseReview(text: string, redact: (t: string) => string = (t) => t): ReviewAnswer {
   if (text.length > MAX_ANSWER_CHARS) throw bad("the answer is too long");
@@ -43,7 +46,7 @@ export function parseReview(text: string, redact: (t: string) => string = (t) =>
   const a = value as ReviewAnswer;
   if (a.decision === "agree" && a.objections.length > 0) throw bad("an agreement with objections");
   if (a.decision === "object" && a.objections.length === 0) throw bad("an objection without a reason");
-  const objections = a.objections.map((o) => clip(redact(sanitize(o)).replace(/\s+/g, " ").trim(), MAX_OBJECTION_CHARS).text);
+  const objections = a.objections.map((o) => cutBytes(redact(sanitize(o)).replace(/\s+/g, " ").trim(), MAX_OBJECTION_BYTES).replace("\n[cut]", " [cut]"));
   if (a.decision === "object" && objections.some((o) => o === "")) throw bad("an objection with an empty reason");
   return { decision: a.decision, objections };
 }

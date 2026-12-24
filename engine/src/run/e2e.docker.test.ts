@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
@@ -21,7 +21,7 @@ import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { CONTRACT_REVIEWED_EVENT } from "./contract-review.ts";
 import { VERDICT_EVENT } from "./evaluate-step.ts";
 import { refTip } from "./facts.ts";
-import { quarantineFile } from "./slot-quarantine.ts";
+import { listQuarantine } from "../store/index.ts";
 import { openRuntime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -143,7 +143,7 @@ async function noKeyAnywhere(s: Awaited<ReturnType<typeof scenario>>): Promise<v
   const log = (await runGit(["log", "-p", "--all"], { gitDir: remote, maxOutputBytes: 8 * 1024 * 1024 })).stdout.toString();
   const seen = [s.text, JSON.stringify(s.d.store.listEvents(s.d.cfg.task.task_id)), log, ...files(s.d.dossier.root).filter((f) => statSync(f).size < 4 * 1024 * 1024).map((f) => readFileSync(f, "utf8"))];
   for (const x of seen) assert.ok(!x.includes(KEY), "the model key shows up nowhere in the output, the events, the branch or the dossier");
-  assert.ok(!existsSync(quarantineFile(s.home, "ke2e", slotId)), "no slot was quarantined");
+  assert.deepEqual(listQuarantine(s.d.store), [], "no slot was quarantined");
 }
 
 const reviewed = (d: Runtime["deps"]): string[] => d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === CONTRACT_REVIEWED_EVENT).map((e) => (e.payload as { decision: string }).decision);
