@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { StoreError } from "../store/index.ts";
-import { LOCK_METHODS, READ_METHODS, fencedStore } from "./fenced-store.ts";
+import { LOCK_METHODS, READ_METHODS, fencedStore, lockedWrite } from "./fenced-store.ts";
 import { runTask } from "./loop.ts";
-import { TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
+import { TASK_ID, handoffOf, makeEnv, resultOf, seedRunning } from "./test-kit.ts";
 import type { Env, Script } from "./test-kit.ts";
 
 const open: Env[] = [];
@@ -83,6 +83,21 @@ describe("the fenced store", () => {
     const l = fenced.acquireTaskLock("slots:p");
     assert.equal(fenced.releaseTaskLock(l), true);
     assert.equal(writes, 0, "a lock method does not go through write");
+  });
+
+  test("`kiln run` holds `run:<task>`, so the push and the crash recovery can still take the task lock `<task>` (it is not reentrant); a second `kiln run` is refused", async () => {
+    const e = await env();
+    seedRunning(e, 3);
+    const proof = e.store.acquireTaskLock(`run:${TASK_ID}`);
+    const write = lockedWrite(e.store, proof);
+    const fenced = fencedStore(e.store, write);
+    assert.equal(await fenced.withTaskLock(TASK_ID, () => "pushed"), "pushed");
+    assert.throws(() => e.store.acquireTaskLock(`run:${TASK_ID}`), (err: unknown) => err instanceof StoreError && err.code === "LOCK_HELD");
+    const before = e.store.listEvents(TASK_ID).length;
+    write(() => fenced.appendEvent({ taskId: TASK_ID, type: "x.y" }));
+    assert.equal(e.store.listEvents(TASK_ID).length, before + 1);
+    e.store.releaseTaskLock(proof);
+    assert.throws(() => write(() => fenced.appendEvent({ taskId: TASK_ID, type: "x.z" })), (err: unknown) => err instanceof StoreError && err.code === "LOCK_LOST");
   });
 
   test("a read does not need the lease", async () => {

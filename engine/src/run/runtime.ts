@@ -150,9 +150,9 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const tmpDir = join(o.home, "tmp");
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   const rawStore = o.store ?? Store.open(join(o.home, "kiln.sqlite"), { clock });
-  // `kiln run` has no scheduler: it holds the lock of the task and every write checks it. A scheduler passes its own `write` (the lease).
+  // `kiln run` has no scheduler: it holds the lock `run:<task>` and every write checks it. NOT the lock `<task>`: a push and a crash recovery take that one themselves, and it is not reentrant. A scheduler passes its own `write` (the lease).
   let lock: TaskLock | undefined;
-  if (o.write === undefined) lock = rawStore.acquireTaskLock(cfg.task.task_id);
+  if (o.write === undefined) lock = rawStore.acquireTaskLock(`run:${cfg.task.task_id}`);
   const store = fencedStore(rawStore, o.write ?? lockedWrite(rawStore, lock!));
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
