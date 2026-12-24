@@ -109,6 +109,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const run = reserve(d, "evaluate");
   if ("status" in run) return run;
   const runLabel = label(run.seq);
+  let recorded: FindingsPayload;
   try {
     const r = await port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers });
     if (r.kind === "app_failed") {
@@ -126,9 +127,11 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
     d.store.appendEvent({ taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length } });
     d.store.appendEvent({ taskId: id, runId: run.id, type: FINDINGS_EVENT, payload: { decision: r.verdict.decision, headSha: head, text } satisfies FindingsPayload });
     closeRun(d.store, run.id, r.verdict.decision);
-    return apply(d, { decision: r.verdict.decision, headSha: head, text });
+    recorded = { decision: r.verdict.decision, headSha: head, text };
   } catch (e) {
     closeRun(d.store, run.id, "error");
     return await failed(d, e);
   }
+  // Outside the try: a failure to write the transition is not an evaluator failure. The verdict is recorded, so a restart applies it.
+  return apply(d, recorded);
 }
