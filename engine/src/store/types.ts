@@ -127,3 +127,22 @@ export function requireText(name: string, value: string): void {
   }
 }
 
+
+export interface SpendScope {
+  project: string;
+  taskId?: string;
+  /** A run counts when it overlaps [startIso, endIso): reserved before endIso and not ended before startIso. Both absent: every run. */
+  startIso?: string;
+  endIso?: string;
+  /** What a run with neither a valid cost nor a valid reservation counts for. */
+  fallbackUsd: number;
+  /** At most this many runs are summed; one more and `truncated` is true. */
+  limit: number;
+}
+
+export interface SpendTotal {
+  usd: number;
+  runs: number;
+  /** More than `limit` runs (or stray cost events) matched: `usd` is a lower bound and must not be used to allow anything. */
+  truncated: boolean;
+}
