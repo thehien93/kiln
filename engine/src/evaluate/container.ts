@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { fileListPrefix } from "./filelist-sweep.ts";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,7 +56,7 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
     if (!(await removeEvalBox(slot))) throw new Error("a box of an earlier run could not be removed");
     // The file list (names of the head) lives outside the checkout, on a read-only mount: the evaluator can read it and not change it.
     if (o.fileList !== undefined) {
-      listDir = await mkdtemp(join(tmpdir(), "kiln-filelist-"));
+      listDir = await mkdtemp(join(tmpdir(), fileListPrefix()));
       createdListDirs.add(listDir);
       await writeFile(join(listDir, "files.txt"), o.fileList!, { mode: 0o644 });
       await chmod(listDir, 0o755);

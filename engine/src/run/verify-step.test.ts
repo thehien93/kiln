@@ -25,13 +25,15 @@ describe("VERIFYING with a head that has no verify result (the catch of verifySt
   test("an infrastructure error leaves the state VERIFYING, counts infra once, no attempt, writes run.infra, and blocks as infra at max_infra_retries", async () => {
     const e = await verifying();
     const seen: { status: string; infra: number; attempts: number; infraEvents: number }[] = [];
-    e.verifyScript = () => {
+    const max = e.deps.cfg.limits.max_infra_retries;
+    e.verifyScript = (_s, n) => {
+      // L144: a loop that does not count infra would call verify for ever; fail the test instead of hanging it.
+      if (n > max + 2) assert.fail(`verify was called ${n} times: the infra ceiling of ${max} did not stop the loop`);
       const t = task(e);
       seen.push({ status: t.status, infra: t.infra, attempts: t.attempts, infraEvents: events(e, "run.infra").length });
       throw new Error("docker daemon went away");
     };
     const end = await runTask(e.deps);
-    const max = e.deps.cfg.limits.max_infra_retries;
     assert.deepEqual([end.status, end.reason], ["blocked", "max_infra_retries"], end.detail);
     assert.equal(seen.length, max);
     assert.deepEqual(seen[1], { status: "VERIFYING", infra: 1, attempts: 0, infraEvents: 1 }, "after the first failure: same state, infra 1, no attempt");
@@ -52,5 +54,15 @@ describe("VERIFYING with a head that has no verify result (the catch of verifySt
       assert.equal(task(e).infra, 0);
       assert.equal(e.calls.verify.length, 1);
     }
+  });
+
+  test("a bug of the engine (a TypeError from verify) is not infrastructure: runTask rejects, nothing is counted, nothing is retried", async () => {
+    const e = await verifying();
+    e.verifyScript = () => { throw new TypeError("x is not a function"); };
+    await assert.rejects(runTask(e.deps), TypeError);
+    assert.equal(task(e).infra, 0);
+    assert.equal(task(e).status, "VERIFYING");
+    assert.equal(events(e, "run.infra").length, 0);
+    assert.equal(e.calls.verify.length, 1);
   });
 });

@@ -47,7 +47,7 @@ export async function reviewAndFreeze(d: RunDeps, planLabel: string, plan: Plan,
     review = checkReview(await port.reviewContract({ label: label(run.seq), contractMd: markdown, plan, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }));
   } catch (e) {
     closeRun(d.store, run.id, "error");
-    return await evaluatorFailure(d, e);
+    return await evaluatorFailure(d, e, run.id);
   }
   if (review.costUsd !== undefined) writeEvent(d, { taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: review.costUsd } });
   if (review.cleanupFailed) writeEvent(d, { taskId: id, runId: run.id, type: "eval.cleanup_failed", payload: { review: true } });

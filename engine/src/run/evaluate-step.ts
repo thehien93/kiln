@@ -70,14 +70,15 @@ function apply(d: RunDeps, p: FindingsPayload): TaskEnd | undefined {
 }
 
 /** An evaluator failure that is not a verdict: by class (L11), never by text. infra is counted and retried; it is never a reject. */
-export async function evaluatorFailure(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
-  return await failed(d, e);
+export async function evaluatorFailure(d: RunDeps, e: unknown, runId?: number): Promise<TaskEnd | undefined> {
+  return await failed(d, e, runId);
 }
 
-async function failed(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
+/** `runId`: the run the failure belongs to, so its cost replaces the reservation of that run and is not counted on top of it. */
+async function failed(d: RunDeps, e: unknown, runId?: number): Promise<TaskEnd | undefined> {
   if (e instanceof EvaluateFailure) {
     const cost = (e as { costUsd?: number }).costUsd;
-    if (cost !== undefined) writeEvent(d, { taskId: d.cfg.task.task_id, type: COST_EVENT, payload: { usd: cost } });
+    if (cost !== undefined) writeEvent(d, { taskId: d.cfg.task.task_id, ...(runId === undefined ? {} : { runId }), type: COST_EVENT, payload: { usd: cost } });
     if (e.class === "infra") {
       await countInfra(d, say`evaluator ${word(e.code)}: ${cleanFor(d, e.message, 500)}`);
       return undefined;
@@ -132,7 +133,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
     recorded = { decision: r.verdict.decision, headSha: head, text };
   } catch (e) {
     closeRun(d.store, run.id, "error");
-    return await failed(d, e);
+    return await failed(d, e, run.id);
   }
   // Outside the try: a failure to write the transition is not an evaluator failure. The verdict is recorded, so a restart applies it.
   return apply(d, recorded);

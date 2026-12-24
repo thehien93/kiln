@@ -76,7 +76,8 @@ async function runCommand(args: string[], io: Io, ctx: CliContext): Promise<numb
   };
   const rt = await (ctx.open ?? openRuntime)(options);
   try {
-    await recoverEngine(rt.deps);
+    const swept = await recoverEngine(rt.deps);
+    for (const f of swept.failed) io.stderr(`kiln: could not remove the left-over folder ${f.dir}: ${f.error}\n`);
     const end = await runTask(rt.deps);
     io.stdout(`kiln: ${end.status}: ${end.reason}${end.detail === "" ? "" : `: ${end.detail}`}\n`);
     return EXIT[end.status];

@@ -1,4 +1,6 @@
 import { cleanFor, say, word } from "./clean.ts";
+import { sweepFileListDirs } from "../evaluate/index.ts";
+import type { SweepOptions, SweepResult } from "../evaluate/index.ts";
 import { classifyFor, writeEvent } from "./state.ts";
 import { countInfra } from "./steps.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -12,13 +14,15 @@ export const RECOVERY_SEEN_EVENT = "run.recovery_seen";
  * run it finds is written as an event of its task, which that task's `runTask` reads once (`run.recovered`).
  * Two functions for a scheduler: `recoverEngine(deps)` once at start, then `runTask(deps)` per task.
  */
-export async function recoverEngine(d: Pick<RunDeps, "startup" | "store" | "agentEnv">): Promise<void> {
+export async function recoverEngine(d: Pick<RunDeps, "startup" | "store" | "agentEnv">, o: SweepOptions = {}): Promise<SweepResult> {
+  const fileLists = await sweepFileListDirs(o);
   const report = await d.startup();
   for (const o of report.outcomes) {
     if (d.store.getTask(o.taskId) === undefined) continue;
     const failed = o.action === "failed" ? classifyFor(d, o.error) : {};
     writeEvent(d, { taskId: o.taskId, type: RECOVERED_EVENT, payload: { runId: o.runId, action: o.action, ...failed } });
   }
+  return fileLists;
 }
 
 type Recovered = { runId: number; action: string; kind?: string; message?: string };
