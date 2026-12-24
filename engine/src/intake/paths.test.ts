@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AGENT_INSTRUCTION_GLOBS } from "../guardrails/index.ts";
-import { findInstructionPaths, renderedView, resolveLexically, textViews } from "./paths.ts";
+import { findInstructionPaths, resolveLexically, UNRESOLVABLE } from "./paths.ts";
+import { MAX_RENDER_ROUNDS, renderOnce, textViews } from "./render.ts";
 
 /** A concrete file for each glob, read from the constant itself (L43): a new glob without a case fails here. */
 const concrete = (glob: string): string => glob.replace(/^\*\*\//, "").replace("/**", "/sub/dir/file.md").replace("*", "x");
@@ -88,13 +89,6 @@ test("the named hiding forms of the review are found", () => {
   }
 });
 
-test("renderedView removes tags, emphasis marks, code marks and backslashes, and nothing else; textViews lists each reading once", () => {
-  assert.equal(renderedView("<b>a</b>*b*_c_~d~`e`\\f<!-- g -->h-i.j/k"), "abcdef<!-- g -->h-i.j/k");
-  assert.equal(renderedView("a < b > c <3 and <a<b>"), "a < b > c <3 and <a");
-  assert.deepEqual(textViews("plain"), ["plain"]);
-  assert.equal(textViews("**a** &#46;").length, 4);
-});
-
 test("a name that only looks like a hidden form is still left alone", () => {
   for (const text of ["**bold** words and _italic_ ones", "snake_case_name and my_agents_file", "see <b>this</b> and [docs](https://example.com/guide)", "~~old~~ new"]) {
     assert.deepEqual(findInstructionPaths(text), [], text);
@@ -151,6 +145,7 @@ test("resolveLexically follows the file system for . and .., drops what leaves t
   assert.equal(resolveLexically("a\\b\\..\\c"), "a/c");
   assert.equal(resolveLexically("//~/x"), "x");
   assert.equal(resolveLexically(".."), "");
+  assert.equal(resolveLexically(".\\~~x/y"), "x/y", "a tilde that resolution brings to the front is dropped too");
 });
 
 test("a long ticket is read in linear time: ten times the text costs about ten times the CPU time, not a hundred times", () => {

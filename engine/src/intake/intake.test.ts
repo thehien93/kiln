@@ -10,6 +10,9 @@ import { validateAgainst } from "../contract/validate.ts";
 import { ContractError } from "../contract/errors.ts";
 import { buildTask } from "./contract.ts";
 import { parseTicket } from "./parse.ts";
+import { textFingerprint } from "./hash.ts";
+import { decideTicketClosed, decideTicketEdit } from "./decisions.ts";
+import { EVENTS } from "../state/types.ts";
 
 const ask = (q: string[]) => JSON.stringify({ verdict: "needs-clarification", questions: q });
 const llmFailed = (e: unknown) => e instanceof IntakeError && e.code === "READINESS_LLM_FAILED";
@@ -220,4 +223,28 @@ test("the same ticket turns ready when it becomes trusted, and the fingerprint t
   assert.equal(approved.readiness, "ready");
   assert.equal(waiting.contentHash, approved.contentHash);
   assert.notEqual(waiting.gateFingerprint, approved.gateFingerprint);
+});
+
+test("intake refuses a text other than the one that was verified, before the gate and the model", async () => {
+  const { llm, log } = fakeLlm();
+  await assert.rejects(
+    intakeTicket(inputOf({ llm, verifiedText: textFingerprint(ticketOf({ body: "the text that was trusted" })) })),
+    (e: unknown) => e instanceof IntakeError && e.code === "INVALID_INPUT",
+  );
+  assert.equal(log.length, 0);
+  for (const other of [ticketOf({ title: "other" }), ticketOf({ body: `${ticketOf().body} x` }), ticketOf({ labels: ["kiln:allow-high-risk"] })]) {
+    await assert.rejects(intakeTicket(inputOf({ ticket: other, verifiedText: textFingerprint(ticketOf()) })), /verified/);
+  }
+});
+
+test("every event name that intake sends is an event of the state machine's table", async () => {
+  const sent = new Set<string>();
+  sent.add((await intakeTicket(inputOf())).event);
+  sent.add((await intakeTicket(inputOf({ trust: { trusted: false, reason: "not-written-by-writer" } }))).event);
+  sent.add((decideTicketEdit({ state: "QUEUED", claimed: false, version: 1, storedHash: "a", currentHash: "b", storedGate: "g", currentGate: "g", trusted: true } as never) as { event: string }).event);
+  sent.add((decideTicketEdit({ state: "RUNNING", claimed: true, version: 1, storedHash: "a", currentHash: "b", storedGate: "g", currentGate: "g", trusted: true } as never) as { event: string }).event);
+  const closed = decideTicketClosed({ state: "QUEUED", ticketUrl: "u", closure: { open: false, closedAt: "t", stateReason: "completed", viaCommit: false, closedBy: null }, engineClosures: [], taskPrMerged: false, closeTrusted: true } as never);
+  if ("event" in closed) sent.add(closed.event as string);
+  assert.deepEqual([...sent].sort(), ["readiness-fail", "readiness-ok", "ticket-cancelled", "ticket-edited"]);
+  for (const event of sent) assert.ok((EVENTS as readonly string[]).includes(event), `${event} is in EVENTS`);
 });

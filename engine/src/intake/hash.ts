@@ -27,3 +27,11 @@ export function gateFingerprint(ticket: Pick<TrackerTicket, "labels">, policy: R
   const present = [...new Set(ticket.labels.map((l) => l.toLowerCase()).filter((l) => watched.has(l)))].sort();
   return sha256({ gate_labels: present, trusted });
 }
+
+/**
+ * Everything of a ticket that trust and the gate read: title, body and labels, as separate fields. Two reads of a ticket with
+ * the same fingerprint are the same text for every purpose here; the fingerprint of the trusted read is what intake checks (intake.ts).
+ */
+export function textFingerprint(ticket: Pick<TrackerTicket, "title" | "body" | "labels">): string {
+  return sha256({ title: ticket.title, body: ticket.body, labels: [...ticket.labels].sort() });
+}

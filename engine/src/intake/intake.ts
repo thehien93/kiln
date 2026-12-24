@@ -2,7 +2,7 @@ import { buildTask, taskIdOf } from "./contract.ts";
 import { clarificationComment } from "./comment.ts";
 import { IntakeError } from "./errors.ts";
 import { runGate } from "./gate.ts";
-import { contentHash, gateFingerprint } from "./hash.ts";
+import { contentHash, gateFingerprint, textFingerprint } from "./hash.ts";
 import { askReadiness } from "./llm.ts";
 import type { ReadinessLlm } from "./llm.ts";
 import { parseTicket } from "./parse.ts";
@@ -18,6 +18,8 @@ export type IntakeInput = {
   policy: RiskPolicy;
   /** Required: `assessTrust` of the ticket as it is now. An untrusted ticket is refused before the gate and never reaches the model. */
   trust: TrustVerdict;
+  /** Required: `textFingerprint` of the ticket that `trust` was assessed on (the snapshot's). Any other text is refused: what is used is what was trusted. */
+  verifiedText: string;
   llm: ReadinessLlm;
   now: () => Date;
   /** Required (L118): every secret the engine holds, so that a comment never carries one. */
@@ -46,6 +48,7 @@ export async function intakeTicket(input: IntakeInput): Promise<IntakeResult> {
     throw new IntakeError("INVALID_INPUT", "the project id or the version is not valid");
   }
   const { ticket, policy } = input;
+  if (textFingerprint(ticket) !== input.verifiedText) throw new IntakeError("INVALID_INPUT", "the ticket text is not the text that was verified");
   const parsed = parseTicket(ticket);
   const common: Common = {
     taskId: taskIdOf(input.projectId, ticket.ref, input.version),

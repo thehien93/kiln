@@ -1,4 +1,5 @@
-import { findInstructionPaths, textViews } from "./paths.ts";
+import { findInstructionPaths } from "./paths.ts";
+import { textViews } from "./render.ts";
 import { MAX_AC_ITEMS, MAX_AC_ITEM_CHARS, MAX_TICKET_BYTES, bytes, normalize } from "./text.ts";
 import { taskTypeOf } from "./parse.ts";
 import type { ParsedTicket } from "./parse.ts";
@@ -21,7 +22,9 @@ export function findHighRisk(ticket: TrackerTicket, policy: RiskPolicy): string 
   for (const l of policy.labels) if (have.has(l.toLowerCase())) return `label ${l}`;
   const re = keywordRegex(policy.keywords);
   // Raw text and the text as a renderer shows it: `pay**ment**` is still a payment.
-  for (const view of textViews(`${ticket.title}\n${ticket.body}`)) {
+  const { views, settled } = textViews(`${ticket.title}\n${ticket.body}`);
+  if (!settled) return "text that cannot be resolved";
+  for (const view of views) {
     const hit = re?.exec(normalize(view).normalize("NFKC").toLowerCase());
     if (hit !== null && hit !== undefined) return `word ${hit[0]}`;
   }
