@@ -1,0 +1,122 @@
+import type { Store, Task } from "../store/index.ts";
+import type { PrClient } from "../pr/index.ts";
+import type { Limits } from "../state/index.ts";
+import type { RiskPolicy } from "../intake/index.ts";
+import type { TicketClosure, TrackerTicket } from "../tracker/types.ts";
+
+/**
+ * A ticket as the tick reads it. `editTrusted` and `closeTrusted` come from the tracker snapshot (#30, decided 21:00):
+ * the reconciler never computes them. An untrusted edit or close gives a signal and one comment and stops nothing.
+ */
+export interface TicketRead {
+  ticket: TrackerTicket;
+  closure: TicketClosure;
+  editTrusted: boolean;
+  closeTrusted: boolean;
+}
+
+/** Any throw is "unknown": a failure, a timeout, a 404 or a partial answer never reads as "gone". */
+export interface TicketsPort {
+  read(ref: string): Promise<TicketRead>;
+  comment(ref: string, text: string): Promise<void>;
+}
+
+export interface BaseCommit {
+  sha: string;
+  /** Untrusted. */
+  message: string;
+}
+
+/**
+ * Commits of the base branch since the caller's persisted cursor. `advance` moves the cursor; the tick calls it only
+ * when `complete` is true and every commit was handled, never after a failed, truncated or capped read.
+ */
+export interface RevertSource {
+  read(): Promise<{ commits: readonly BaseCommit[]; complete: boolean; advance: () => void | Promise<void> }>;
+}
+
+/** What the run loop and the merge queue need to hear when a task leaves a state that runs. Idempotent. */
+export interface RunControl {
+  /** Stop the run of the task and set the abort flag of its merge lap. */
+  stop(taskId: string): Promise<void>;
+}
+
+export type Signal =
+  | { kind: "deps-unsatisfiable"; taskId: string; dep: string }
+  | { kind: "ticket-edited-untrusted" | "ticket-closed-untrusted" | "ticket-edited-after-merge"; taskId: string }
+  | { kind: "revert"; taskId: string; sha: string };
+
+export type Finding = {
+  taskId: string | null;
+  phase: string;
+  /** `unknown-evidence`: a read failed, so nothing destructive was done. */
+  code: string;
+  detail: string;
+};
+
+export interface Quarantined {
+  slotId: string;
+  taskId: string | null;
+  leftover: readonly string[];
+  error: string;
+  at: string;
+  reportedAt: string | null;
+  /** Set when a person cleared the cause. */
+  clearedAt: string | null;
+  retriedAt: string | null;
+}
+
+/** Storage of quarantined slots. It must survive a restart of the engine; the pool's memory does not count. */
+export interface QuarantineStore {
+  list(): readonly Quarantined[];
+  add(q: Quarantined): void;
+  markReported(slotId: string, at: string): void;
+  noteRetry(slotId: string, at: string, error: string): void;
+  remove(slotId: string): void;
+}
+
+export interface SlotsPort {
+  /** Slots of THIS project found by label. A throw is unknown. */
+  list(): Promise<readonly string[]>;
+  /** slot id to task id, for tasks that hold a slot, and the number of holders that have no slot id yet (a create in flight). */
+  holders(): Promise<{ bySlot: ReadonlyMap<string, string>; unattributed: number }>;
+  /** Remove the slot completely. Reports a failure instead of throwing. */
+  destroy(slotId: string): Promise<{ ok: true } | { ok: false; error: string; leftover: readonly string[] }>;
+  retryQuarantined(slotId: string): Promise<boolean>;
+}
+
+export interface SlotDuty {
+  port: SlotsPort;
+  quarantine: QuarantineStore;
+  /** Tell a person. Called at least once per quarantined slot. */
+  notifyHuman(q: Quarantined): void | Promise<void>;
+}
+
+export interface ReconcilerDeps {
+  store: Store;
+  clock: () => Date;
+  project: string;
+  limits: Limits;
+  /** The redactor of the project's secrets: the state module needs it for every free text. */
+  redact: (text: string) => string;
+  /** max_runs of a new version. */
+  maxRuns: number;
+  prs: PrClient;
+  tickets: TicketsPort;
+  risk: RiskPolicy;
+  /** The task ids this task depends on (from its task.yaml), without versions. */
+  dependsOn: (task: Task) => readonly string[];
+  base: RevertSource;
+  control: RunControl;
+  slots?: SlotDuty;
+  /** A slot with no holder is destroyed only after it was seen without one for this long. Default 60000. */
+  orphanGraceMs?: number;
+  signal: (s: Signal) => void | Promise<void>;
+  report: (f: Finding) => void;
+}
+
+export interface TickReport {
+  applied: { taskId: string; event: string; to: string }[];
+  skipped: { taskId: string; reason: string }[];
+  findings: Finding[];
+}
