@@ -123,7 +123,7 @@ test("SIGKILL of the real engine process in the middle of a run: running again c
     assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
     const runs = rt.deps.store.listRuns("krun#1");
     assert.equal(runs.length, 3, "recovery closed run 1; the rerun made an implement run and an evaluate run");
-    assert.deepEqual(runs.map((r) => r.outcome), ["crashed", "finished", "finished"]);
+    assert.deepEqual(runs.map((r) => r.outcome), ["crashed", "finished", "accept"]);
     assert.equal(rt.deps.store.getTask("krun#1")!.infra, 1, "the crash counted once as infra");
     const ref = "refs/heads/kiln/krun-1";
     const log = (await runGit(["log", "--reverse", "--format=%H %s%n%b", ref], { gitDir: remote })).stdout.toString();

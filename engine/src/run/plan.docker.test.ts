@@ -99,7 +99,7 @@ test("no contract and no --plan: a planner run, then the implement run; the file
 
   const ref = "refs/heads/kiln/kpln-1";
   const log = (await runGit(["log", "--format=%s", ref], { gitDir: remote })).stdout.toString();
-  assert.match(log, /kiln: checkpoint r-0002/);
+  assert.match(log, /kiln: checkpoint r-0003/);
   assert.doesNotMatch(log, /r-0001/, "the plan run was not checkpointed");
   const tree = (await runGit(["ls-tree", "-r", "--name-only", ref], { gitDir: remote })).stdout.toString().split("\n");
   assert.ok(tree.includes("src/step3.txt"));
