@@ -3,21 +3,9 @@ import { assertTaskBranch } from "./client.ts";
 import type { PrClient, PullRequest } from "./client.ts";
 import { isSha } from "./shapes.ts";
 
-/** The branch of a task version (spec 4.3): `kiln/<task_id>`, and `kiln/<task_id>-vN` from version 2. */
-export function taskBranch(taskId: string): string {
-  const m = /^(.+?)(?:@v([0-9]+))?$/.exec(taskId);
-  const id = m?.[1];
-  if (id === undefined) throw new PrError("BAD_ARGUMENT", "bad task id");
-  const version = m?.[2] === undefined ? 1 : Number(m[2]);
-  if (!Number.isSafeInteger(version) || version < 1) throw new PrError("BAD_ARGUMENT", "bad task version");
-  return assertTaskBranch(version >= 2 ? `kiln/${id}-v${version}` : `kiln/${id}`);
-}
-
 export type EnsureInput = {
   client: PrClient;
   branch: string;
-  /** The base branch the PR targets. */
-  base: string;
   title: string;
   body: string;
   /** The head SHA that the accepted verdict covers. A PR is announced only when GitHub shows exactly this head. */
@@ -30,12 +18,14 @@ export type EnsureInput = {
  *   time, because a crash may have come before the store write: the writer keeps one event per PR number.
  * - head-not-pushed: the branch does not exist on GitHub, or the PR was just created for a head that is not the verified one.
  * - head-diverged: the branch (or the open PR) is at another SHA than the verified one. No `pr.opened`, ever.
+ * - foreign-pr: an open PR sits on the task branch but the engine may not write to it (a person opened it, or it has another base). Not recorded as `pr.opened`.
  * - settled: a PR exists and is closed or merged. The caller reads it (syncPr) and decides.
  */
 export type EnsureResult =
   | { kind: "opened"; pr: PullRequest; created: boolean; event: { type: "pr.opened"; payload: { number: number; url: string; headSha: string } } }
   | { kind: "head-not-pushed"; verifiedSha: string }
   | { kind: "head-diverged"; pr?: PullRequest; headSha: string; verifiedSha: string }
+  | { kind: "foreign-pr"; pr: PullRequest }
   | { kind: "settled"; pr: PullRequest };
 
 // Two calls for the same repository and branch in this process share one run. Another process is stopped by GitHub itself
@@ -47,8 +37,14 @@ function pick(found: readonly PullRequest[]): PullRequest | undefined {
   return found[0];
 }
 
-function judge(pr: PullRequest, created: boolean, verifiedSha: string): EnsureResult {
+function judge(client: PrClient, branch: string, pr: PullRequest, created: boolean, verifiedSha: string): EnsureResult {
   if (pr.state !== "open") return { kind: "settled", pr };
+  try {
+    client.own(pr, branch);
+  } catch (e) {
+    if (e instanceof PrError && e.code === "NOT_OWNED") return { kind: "foreign-pr", pr };
+    throw e;
+  }
   if (pr.headSha !== verifiedSha) return { kind: "head-diverged", pr, headSha: pr.headSha, verifiedSha };
   return { kind: "opened", pr, created, event: { type: "pr.opened", payload: { number: pr.number, url: pr.url, headSha: pr.headSha } } };
 }
@@ -56,19 +52,19 @@ function judge(pr: PullRequest, created: boolean, verifiedSha: string): EnsureRe
 async function run(input: EnsureInput): Promise<EnsureResult> {
   const { client, branch, verifiedSha } = input;
   const existing = pick(await client.listByBranch(branch));
-  if (existing !== undefined) return judge(existing, false, verifiedSha);
+  if (existing !== undefined) return judge(client, branch, existing, false, verifiedSha);
   const head = await client.branchHead(branch);
   if (head === undefined) return { kind: "head-not-pushed", verifiedSha };
   if (head !== verifiedSha) return { kind: "head-diverged", headSha: head, verifiedSha };
   try {
-    return judge(await client.createDraft({ branch, base: input.base, title: input.title, body: input.body }), true, verifiedSha);
+    return judge(client, branch, await client.createDraft({ branch, base: client.baseBranch, title: input.title, body: input.body }), true, verifiedSha);
   } catch (e) {
     const lost = e instanceof PrError && e.code === "OUTCOME_UNKNOWN";
     const duplicate = e instanceof PrError && e.code === "GITHUB_REFUSED" && e.status === 422;
     if (!lost && !duplicate) throw e;
     // The create may have worked, or another process created it: read before anything else. No second create from here.
     const after = pick(await client.listByBranch(branch));
-    if (after !== undefined) return judge(after, false, verifiedSha);
+    if (after !== undefined) return judge(client, branch, after, false, verifiedSha);
     throw e;
   }
 }

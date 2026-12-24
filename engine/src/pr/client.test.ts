@@ -7,7 +7,7 @@ import type { PrErrorCode } from "./errors.ts";
 import type { OwnedPr, PrClient, PullRequest } from "./client.ts";
 import { ENGINE, FakeGithub, REPO, TOKEN, sha } from "./test-fixtures.ts";
 
-const BRANCH = "kiln/a#1";
+const BRANCH = "kiln/a-1";
 const code = async (p: Promise<unknown>) => {
   try {
     await p;
@@ -18,7 +18,7 @@ const code = async (p: Promise<unknown>) => {
   }
   return "none";
 };
-const answering = (status: number, body: unknown) => createPrClient({ github: createGithubClient({ token: TOKEN, fetch: async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status }) }), repo: REPO, engineLogins: [ENGINE] });
+const answering = (status: number, body: unknown) => createPrClient({ github: createGithubClient({ token: TOKEN, fetch: async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status }) }), repo: REPO, engineLogins: [ENGINE], baseBranch: "main" });
 const plain: PullRequest = {
   number: 1, nodeId: "n", url: "https://github.com/acme/app/pull/1", state: "open", draft: true, merged: false, mergeSha: null, mergedBy: null,
   author: ENGINE, headRef: BRANCH, headSha: sha(1), headRepo: REPO, baseRef: "main", baseRepo: REPO,
@@ -53,7 +53,7 @@ test("each call hits its exact GitHub endpoint with the right method and body", 
   assert.equal(await c.branchHead(BRANCH), sha(5));
   assert.deepEqual(fake.log, [
     `GET /repos/${REPO}/pulls/${pr.number}`, "POST /graphql", `POST /repos/${REPO}/issues/${pr.number}/comments`, `PATCH /repos/${REPO}/pulls/${pr.number}`,
-    `GET /repos/${REPO}/git/ref/heads/kiln/a%231`, `GET /repos/${REPO}/git/ref/heads/kiln/a%231`,
+    `GET /repos/${REPO}/git/ref/heads/kiln/a-1`, `GET /repos/${REPO}/git/ref/heads/kiln/a-1`,
   ]);
   assert.equal(pr.draft, false);
   assert.equal(pr.state, "closed");
@@ -74,6 +74,7 @@ test("a PR created is a draft, with the head and base of the request", async () 
     github: createGithubClient({ token: TOKEN, fetch: async (_u, i) => (seen.push(JSON.parse(String(i?.body))), new Response(JSON.stringify(wirePr()), { status: 201 })) }),
     repo: REPO,
     engineLogins: [ENGINE],
+    baseBranch: "main",
   });
   await c.createDraft({ branch: BRANCH, base: "main", title: "t", body: "b" });
   assert.deepEqual(seen, [{ title: "t", head: BRANCH, base: "main", body: "b", draft: true }]);
@@ -129,18 +130,18 @@ test("statuses: 5xx on a read is infra, on a write an unknown outcome; 401 403 4
 
 test("a network failure on a write is an unknown outcome and the write is sent once; on a read it is plain infra", async () => {
   let calls = 0;
-  const net = createPrClient({ github: createGithubClient({ token: TOKEN, fetch: async () => (calls++, Promise.reject(new TypeError(`x ${TOKEN}`))) }), repo: REPO, engineLogins: [ENGINE] });
+  const net = createPrClient({ github: createGithubClient({ token: TOKEN, fetch: async () => (calls++, Promise.reject(new TypeError(`x ${TOKEN}`))) }), repo: REPO, engineLogins: [ENGINE], baseBranch: "main" });
   assert.equal(await code(net.close(net.own(plain, BRANCH))), "OUTCOME_UNKNOWN");
   assert.equal(calls, 1);
   assert.equal(await code(net.read(1)), "GITHUB_UNAVAILABLE");
-  const big = createPrClient({ github: createGithubClient({ token: TOKEN, fetch: async () => new Response(`"${"x".repeat(100)}"`), maxBodyBytes: 50 }), repo: REPO, engineLogins: [ENGINE] });
+  const big = createPrClient({ github: createGithubClient({ token: TOKEN, fetch: async () => new Response(`"${"x".repeat(100)}"`), maxBodyBytes: 50 }), repo: REPO, engineLogins: [ENGINE], baseBranch: "main" });
   assert.equal(await code(big.close(big.own(plain, BRANCH))), "OUTCOME_UNKNOWN", "an answer that is too large leaves a write unknown");
   assert.equal(await code(big.read(1)), "GITHUB_UNAVAILABLE");
 });
 
 test("arguments are checked before a request: repo, numbers, sizes", async () => {
-  assert.throws(() => createPrClient({ github: new FakeGithub().client() as never, repo: "no-slash", engineLogins: [ENGINE] }), PrError);
-  assert.throws(() => createPrClient({ github: new FakeGithub().client() as never, repo: "a/../b", engineLogins: [ENGINE] }), PrError);
+  assert.throws(() => createPrClient({ github: new FakeGithub().client() as never, repo: "no-slash", engineLogins: [ENGINE], baseBranch: "main" }), PrError);
+  assert.throws(() => createPrClient({ github: new FakeGithub().client() as never, repo: "a/../b", engineLogins: [ENGINE], baseBranch: "main" }), PrError);
   const fake = new FakeGithub();
   const c = fake.client();
   for (const n of [0, -1, 1.5, Number.NaN]) {
@@ -163,9 +164,10 @@ test("only a PR that passed the ownership check can be closed, commented on or m
     ["a fork's PR with the same branch name", { ...plain, number: 2, headRepo: "mallory/app" }],
     ["a PR whose head repository is gone", { ...plain, number: 2, headRepo: null }],
     ["a PR into another repository", { ...plain, number: 2, baseRepo: "mallory/app" }],
-    ["another branch of ours", { ...plain, number: 2, headRef: "kiln/other#9" }],
+    ["another branch of ours", { ...plain, number: 2, headRef: "kiln/other-9" }],
     ["a PR a person opened", { ...plain, number: 2, author: "alice" }],
     ["a PR with no known author", { ...plain, number: 2, author: null }],
+    ["a PR with another base branch", { ...plain, number: 2, baseRef: "release" }],
     ["a look-alike login", { ...plain, number: 2, author: "kiln[bot]x" }],
   ];
   for (const [name, pr] of cases) {
@@ -185,6 +187,7 @@ test("only a PR that passed the ownership check can be closed, commented on or m
   await c.close(ok);
   assert.equal(fake.log.length, 2);
   assert.equal(fake.prs[0]?.state, "closed");
+  for (const bad of ["", "kiln/x", "-x"]) assert.throws(() => createPrClient({ github: fake.client() as never, repo: REPO, engineLogins: [ENGINE], baseBranch: bad }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT", bad);
   assert.throws(() => c.own(plain, "main"), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
-  assert.throws(() => createPrClient({ github: fake.client() as never, repo: REPO, engineLogins: [] }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
+  assert.throws(() => createPrClient({ github: fake.client() as never, repo: REPO, engineLogins: [], baseBranch: "main" }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
 });
