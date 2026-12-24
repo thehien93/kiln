@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,3 +54,10 @@ export function makeRunning(store: Store, id: string, project = "p"): void {
 
 /** What a task made by `makeRunning` looks like to a claim. */
 export const RUNNING_EXPECT = { status: "RUNNING", stage: "implement", version: 1 } as const;
+
+/** Every wait in these tests is bounded: a broken worker ends in a failed assertion within seconds, never in a spin or a hang. */
+export async function bounded<T>(p: Promise<T>, what: string, ms = 3000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const t = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new assert.AssertionError({ message: `${what}: still running after ${ms} ms` })), ms); });
+  try { return await Promise.race([p, t]); } finally { clearTimeout(timer); }
+}

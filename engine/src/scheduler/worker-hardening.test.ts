@@ -7,7 +7,7 @@ import { Store } from "../store/index.ts";
 import { createSlotPool, type Slot, type SlotPool } from "../workspace/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
 import { createManagedPool } from "./slots.ts";
-import { LEASE_MS, LIMITS, makeDeps, makeRunning, manualClock, queued, step, tempDb } from "./testkit.ts";
+import { LEASE_MS, LIMITS, bounded, makeDeps, makeRunning, manualClock, queued, step, tempDb } from "./testkit.ts";
 import { SLOT_WAIT_MS, runWorkers, type RunContext, type WorkerOptions } from "./worker.ts";
 
 const db = tempDb("hard");
@@ -37,13 +37,6 @@ function base(over: Partial<WorkerOptions> & Pick<WorkerOptions, "signal">): Wor
 function countedSleep(n: number, ctl: AbortController): { sleep: WorkerOptions["sleep"]; count: () => number } {
   let c = 0;
   return { sleep: async () => { if (++c >= n) ctl.abort(); await tick(); }, count: () => c };
-}
-
-/** Every wait in these tests is bounded: a broken worker ends in a failed assertion within seconds, never in a spin or a hang. */
-async function bounded<T>(p: Promise<T>, what: string, ms = 3000): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const t = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new assert.AssertionError({ message: `${what}: still running after ${ms} ms` })), ms); });
-  try { return await Promise.race([p, t]); } finally { clearTimeout(timer); }
 }
 
 /** A pool that is always full; after `cap` acquire calls it stops the workers, so a worker that does not wait ends the test by itself. */
