@@ -76,4 +76,21 @@ describe("a replan handoff is a new contract version (issue 27, first comment)",
     assert.equal(e.reviewCalls, 2, "one objection sends the planner back once, the second blocks");
     assert.equal(contractVersion(e.deps.dossier), 1, "an objected contract is never written");
   });
+
+  test("each version has its own single objection: one for version 1 and one for version 2 do not add up to a block", async () => {
+    const e = await env({ steps: 3, frozen: false });
+    let planner = 0;
+    let implement = 0;
+    e.script = (i) => {
+      if (isPlan(i)) return resultOf({ plan: planWith(planner++ < 2 ? 3 : 2) });
+      implement += 1;
+      if (implement === 1) return resultOf({ handoff: handoffOf(i, { status: "replan", blocker: "new facts" }) });
+      return resultOf({ handoff: handoffOf(i, { status: "done", completed_steps: ["plan#1", "plan#2"] }) });
+    };
+    e.reviewScript = (n) => ({ decision: n === 1 || n === 3 ? "object" : "agree", objections: n === 1 || n === 3 ? ["not covered"] : [], cleanupFailed: false });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
+    assert.equal(e.reviewCalls, 4);
+    assert.equal(contractVersion(e.deps.dossier), 2);
+  });
 });
