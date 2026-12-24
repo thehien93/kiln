@@ -241,8 +241,8 @@ test("more than the listed number of blocked tasks: the total is printed with th
   assert.match(r.out, /\.\.\. and 3 more/);
 });
 
-function budgetOf(f: Fixture, over: Partial<typeof LIMITS_ALPHA>, scanLimit?: number): string {
-  writeBudgetSnapshot(f.home, "alpha", { ...LIMITS_ALPHA, ...over });
+function budgetOf(f: Fixture, over: Partial<typeof LIMITS_ALPHA>, scanLimit?: number, write = true): string {
+  if (write) writeBudgetSnapshot(f.home, "alpha", { ...LIMITS_ALPHA, ...over });
   const db = openReadOnly(join(f.home, "kiln.sqlite"));
   try {
     return budgetLines(db, f.home, NOW, scanLimit).join("\n");
@@ -267,4 +267,22 @@ test("kiln status shows the daily budget through budget/: ok, stopped with the r
   assert.doesNotMatch(cut, /alpha: ok/);
   assert.match(cut, /spent or reserved of 2 USD/);
   assert.match(cut, /\d\.\d{4}\+ USD/);
+});
+
+test("a kept limit file that cannot be used is said to be unreadable, never ok and never 'no run has kept it'", async () => {
+  const f = fixture();
+  populate(f);
+  const dir = join(f.home, "projects", "alpha");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "budget.json");
+  for (const content of ["{not json \u001b[31msecret-looking", JSON.stringify({ daily_budget_usd: -1 }), "x".repeat(5000)]) {
+    writeFileSync(file, content);
+    const out = budgetOf(f, {}, undefined, false);
+    assert.match(out, /alpha: limit not readable: the file is not valid limits/);
+    assert.doesNotMatch(out, /alpha: (ok|stopped|limit not known)/);
+    assert.doesNotMatch(out, /secret-looking|\u001b|xxxx/);
+  }
+  assert.match(budgetOf(f, {}, undefined, false), /beta: limit not known \(no run has kept it yet\)/);
+  rmSync(file);
+  assert.match(budgetOf(f, {}, undefined, false), /alpha: limit not known \(no run has kept it yet\)/);
 });

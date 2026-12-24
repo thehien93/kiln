@@ -1,11 +1,35 @@
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { MIN_RESERVE_USD, dailyBudgetReport, formatDailyBudget, readBudgetSnapshot } from "../budget/index.ts";
-import type { DailyBudgetReport } from "../budget/index.ts";
+import type { BudgetLimits, DailyBudgetReport } from "../budget/index.ts";
 import { cleanText } from "../metrics/index.ts";
 import { activeSwitch } from "../run/switches.ts";
 import { spendWithin } from "../store/spend.ts";
 
 const MAX_PROJECTS = 20;
+
+type Kept = { kind: "limits"; limits: BudgetLimits } | { kind: "none" } | { kind: "unreadable"; why: string };
+
+/**
+ * The limits the project's last run kept. No file is "none". A file that cannot be read, is too big or does not hold valid
+ * limits is "unreadable" with a short reason that never quotes the file: `readBudgetSnapshot` answers undefined for all of
+ * these, so the file is looked at first to tell them apart.
+ */
+function keptLimits(home: string, project: string): Kept {
+  try {
+    statSync(join(home, "projects", project, "budget.json"));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? { kind: "none" } : { kind: "unreadable", why: cleanText(code ?? (e instanceof Error ? e.name : "error"), 40) };
+  }
+  try {
+    const limits = readBudgetSnapshot(home, project);
+    return limits === undefined ? { kind: "unreadable", why: "the file is not valid limits (too big, not JSON, or a field is wrong)" } : { kind: "limits", limits };
+  } catch (e) {
+    return { kind: "unreadable", why: cleanText(e instanceof Error ? e.name : "error", 40) };
+  }
+}
 
 /** ok, or stopped with the reason. A spend that could not be added up completely is never "ok". The test is the gate's: less than MIN_RESERVE_USD left. */
 export function budgetState(r: DailyBudgetReport): string {
@@ -25,16 +49,12 @@ export function budgetLines(db: DatabaseSync, home: string, now: Date, scanLimit
   if (projects.length === 0) return [...out, "  (no projects)"];
   for (const project of projects.slice(0, MAX_PROJECTS)) {
     const name = cleanText(project, 60);
-    let limits;
-    try {
-      limits = readBudgetSnapshot(home, project);
-    } catch {
-      limits = undefined;
-    }
-    if (limits === undefined) {
-      out.push(`  ${name}: limit not known (no run has kept it yet)`);
+    const kept = keptLimits(home, project);
+    if (kept.kind !== "limits") {
+      out.push(`  ${name}: ${kept.kind === "none" ? "limit not known (no run has kept it yet)" : `limit not readable: ${kept.why}`}`);
       continue;
     }
+    const limits = kept.limits;
     const report = dailyBudgetReport({ spendWithin: (scope) => spendWithin(db, scope) }, limits, project, now, scanLimit);
     const paused = activeSwitch(home, project);
     out.push(`  ${name}: ${budgetState(report)}${paused === undefined ? "" : `; spawning is paused by ${cleanText(paused.name, 60)}`}`, `    ${formatDailyBudget(report)}`);
