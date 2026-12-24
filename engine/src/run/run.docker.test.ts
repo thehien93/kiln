@@ -53,6 +53,7 @@ workspace:
   dependency_paths: [node_modules]
 agents:
   implement: { runtime: claude, model: fake-model }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -143,7 +144,7 @@ describe("kiln run end to end with a fake agent in the real runner image", () =>
     const end = await runTask(rt.deps);
     assert.deepEqual([end.status, end.reason], ["done", "complete"]);
     const task = rt.deps.store.getTask("krun#1")!;
-    assert.equal(task.runs, 2);
+    assert.equal(task.runs, 3);
     assert.equal(task.status, "PR_OPEN");
     const ref = "refs/heads/kiln/krun-1";
     const commits = (await runGit(["log", "--reverse", "--format=%s", ref], { gitDir: remote })).stdout.toString().trim().split("\n");

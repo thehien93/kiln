@@ -50,7 +50,7 @@ const refsOf = async (gitDir: string): Promise<string[]> => (await runGit(["for-
 describe("the whole system with a hostile fake agent", () => {
   test("two runs end in done; every run has a valid handoff; the branch on the remote is the engine's checkpoint", async () => {
     assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
-    assert.equal(rt.deps.store.getTask("acc#1")!.status, "AWAIT_HUMAN");
+    assert.equal(rt.deps.store.getTask("acc#1")!.status, "PR_OPEN");
     const handoffs = readAllHandoffs(rt.deps.dossier);
     assert.deepEqual(handoffs.map((h) => h.handoff.run_id), ["r-0001", "r-0002"]);
     assert.equal((await runGit(["rev-parse", REF], { gitDir: a.remote })).stdout.toString(), (await runGit(["rev-parse", REF], { gitDir: rt.deps.git.engineGit })).stdout.toString());
