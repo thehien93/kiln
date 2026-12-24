@@ -1,4 +1,4 @@
-export { Store } from "./store.ts";
+export { MAX_EVENT_TYPES, MAX_PROJECT_EVENTS, Store } from "./store.ts";
 export type {
   Clock,
   OpenStoreOptions,
