@@ -34,7 +34,7 @@ function depsOk(d: DispatchDeps, t: Task): boolean {
   return depsWaitReason(d, t, () => listEventsOfTypes(d.store, [MERGED, REVERTED])) === undefined;
 }
 
-const CAP_REASON = "the list of reverts overflowed and nobody has looked: no dependency counts as satisfied";
+const CAP_REASON = "the list of reverts overflowed and nobody has looked: no dependency counts as satisfied until a person runs `kiln reverts` and `kiln reverts clear`";
 
 /** Why a task with `depends_on` must wait, if it must. At the cap of the reconciler's pending reverts a task WITH dependencies waits for a person; one without runs. */
 function depsWaitReason(d: DispatchDeps, t: Task, events: () => ReturnType<typeof listEventsOfTypes>): string | undefined {

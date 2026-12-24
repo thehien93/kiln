@@ -180,7 +180,7 @@ test("the pending list is bounded: at the limit the cursor stays, a finding and 
   const rep = await reconcileTick(r.deps);
   assert.equal(r.state.advanced, 0, "the cursor did not move");
   assert.ok(rep.findings.some((f) => f.code === "pending-full"));
-  assert.deepEqual(r.signals, [{ kind: "revert-unmatched", target: "limit" }]);
+  assert.deepEqual(r.signals, [{ kind: "revert-cap", command: "kiln reverts" }]);
   assert.equal(listPendingReverts(r.store, PROJECT).length, MAX_PENDING_REVERTS, "the new one was not stored");
   r.cleanup();
 });
@@ -258,7 +258,7 @@ test("the cap: oldest reported rows go first, a person is told ONCE, and while n
   r.state.history = new Set([sha(77), sha(5)]);
   await reconcileTick(r.deps);
   await reconcileTick(r.deps);
-  assert.equal(r.signals.filter((s) => s.kind === "revert-unmatched").length, 1, "once, not at every tick");
+  assert.equal(r.signals.filter((s) => s.kind === "revert-cap").length, 1, "once, not at every tick");
   assert.ok(pendingCapReached(r.store, PROJECT));
   assert.equal(status(r, "proj#6"), "BLOCKED", "the dependent is not left running on a merge nobody can vouch for");
   // a person looked: the list has room (a reported row), the flag is cleared

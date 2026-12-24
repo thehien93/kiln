@@ -55,6 +55,8 @@ export type Signal =
   | { kind: "ticket-edited-untrusted" | "ticket-closed-untrusted" | "ticket-edited-after-merge"; taskId: string }
   | { kind: "revert"; taskId: string; sha: string }
   | { kind: "revert-unmatched"; target: string }
+  /** The list of pending reverts is full; a person runs `command` (kiln reverts, then kiln reverts clear). */
+  | { kind: "revert-cap"; command: string }
   | { kind: "ac-mismatch"; taskId: string; sha: string };
 
 export type Finding = {

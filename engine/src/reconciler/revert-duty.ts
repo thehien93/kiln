@@ -60,6 +60,7 @@ export async function matchPendingReverts(d: ReconcilerDeps, shared: TickShared,
   prunePendingReverts(d.store, d.project, new Date(d.clock().getTime() - (d.pendingRevertKeepMs ?? 30 * DAY_MS)).toISOString());
   let wrote = false;
   for (const p of listPendingReverts(d.store, d.project)) {
+    if (p.target.startsWith("commit:")) continue; // for a person: `kiln reverts`
     const pairs = resolve(p.target, owner, byPr);
     if (pairs.length === 0) {
       const wait = d.pendingRevertReportMs ?? DAY_MS;
@@ -81,7 +82,9 @@ export async function matchPendingReverts(d: ReconcilerDeps, shared: TickShared,
   return wrote;
 }
 
-const MAX_MESSAGE_CHARS = 65_536;
+const MAX_MESSAGE_CHARS = 262_144;
+/** More unmatched targets than this in one commit make ONE row. */
+export const MAX_TARGETS_PER_COMMIT = 20;
 
 interface Collected { full: boolean; unknown: boolean; wrote: boolean }
 
@@ -101,7 +104,7 @@ async function collectTargets(d: ReconcilerDeps, shared: TickShared, commits: re
     if (e.type === "pr.opened" && typeof n === "number") byPr.set(n, e.taskId);
   }
   const verdict = new Map<string, boolean | undefined>();
-  const real = async (target: string): Promise<boolean | undefined> => {
+  const check = async (target: string): Promise<boolean | undefined> => {
     if (verdict.has(target)) return verdict.get(target);
     let v: boolean | undefined;
     try {
@@ -116,6 +119,7 @@ async function collectTargets(d: ReconcilerDeps, shared: TickShared, commits: re
   for (const c of commits) {
     const t = revertTargets(c.message.slice(0, MAX_MESSAGE_CHARS), d.prs.repo);
     let dropped = 0;
+    const real: string[] = [];
     for (const target of [...new Set(t.shas.map((x) => `sha:${x}`)), ...new Set(t.prs.map((n) => `pr:${n}`))]) {
       const pairs = resolve(target, owner, byPr);
       if (pairs.length > 0) {
@@ -127,10 +131,17 @@ async function collectTargets(d: ReconcilerDeps, shared: TickShared, commits: re
         }
         continue;
       }
-      const ok = await real(target);
+      const ok = await check(target);
       if (ok === undefined) out.unknown = true;
       else if (!ok) dropped++;
-      else if (addPendingRevert(d.store, d.project, target) === "full") out.full = true;
+      else real.push(target);
+    }
+    // One commit cannot fill the list: a message with many real targets that match nothing is ONE row for a person to look at.
+    const rows = real.length > MAX_TARGETS_PER_COMMIT ? [`commit:${c.sha}:${real.length}`] : real;
+    for (const target of rows) {
+      const r = addPendingRevert(d.store, d.project, target);
+      if (r === "full") out.full = true;
+      if (r === "stored" && target.startsWith("commit:")) await d.signal({ kind: "revert-unmatched", target });
     }
     if (dropped > 0) emit(d, report, { taskId: null, phase: "revert", code: "revert-target-not-in-history", detail: `${dropped} revert target(s) of commit ${c.sha.slice(0, 12)} are not in the base history and were dropped` });
   }
@@ -156,7 +167,7 @@ export async function revertScan(d: ReconcilerDeps, shared: TickShared, report: 
   const outcome = await collectTargets(d, shared, read.commits, report);
   if (outcome.full) {
     emit(d, report, { taskId: null, phase: "revert", code: "pending-full", detail: `the pending reverts reached ${MAX_PENDING_REVERTS}; the cursor stays` });
-    if (flagPendingCap(d.store, d.project)) await d.signal({ kind: "revert-unmatched", target: "limit" });
+    if (flagPendingCap(d.store, d.project)) await d.signal({ kind: "revert-cap", command: "kiln reverts" });
   }
   const wrote = (await matchPendingReverts(d, shared, report)) || outcome.wrote;
   if (outcome.full || outcome.unknown) return wrote;
