@@ -134,3 +134,26 @@ test("the differential: the same events with the re-blocks left out give the sam
   assert.ok(withReblock.length > withoutReblock.length);
   assert.deepEqual(evaluateBreaker(withReblock, 3, true), evaluateBreaker(withoutReblock, 3, true));
 });
+
+/** A person acts on a blocked task: resume to PR_OPEN, or a merge by hand. Written by decide() and applyTransition(). */
+function personActs(project: string, id: string, event: string, ctx: Partial<DecideContext>): string {
+  const view = taskView(store.getTask(id)!);
+  const d = decide(view, { name: event }, ctxWith(ctx));
+  assert.ok(d.kind === "transition" && d.from === "BLOCKED", JSON.stringify(d));
+  applyTransition(store, id, view, d);
+  return d.to;
+}
+
+test("a resume to PR_OPEN or a merge by hand of a blocked task is not a success: it neither resets nor starts a streak", () => {
+  const p = "person";
+  const a = infraBlock(p);
+  const b = infraBlock(p);
+  const c = infraBlock("elsewhere");
+  assert.equal(personActs(p, a, "resume", { blockedFrom: "MERGE_QUEUED", blockedReason: "max-merge-laps" }), "PR_OPEN");
+  assert.equal(personActs("elsewhere", c, "merged-externally", { hasOpenPr: true }), "MERGED");
+  assert.deepEqual(breaker(p, 3), { status: "closed", streak: { failureClass: "infra", tasks: 2 } }, "the resume did not reset the two failures");
+  assert.deepEqual(breaker("elsewhere", 3), { status: "closed", streak: { failureClass: "infra", tasks: 1 } }, "the merge by hand did not reset");
+  const x = infraBlock(p);
+  const d = breaker(p, 3);
+  assert.ok(d.status === "open" && d.tasks.join() === [a, b, x].join(), JSON.stringify(d));
+});
