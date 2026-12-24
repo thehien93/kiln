@@ -64,6 +64,7 @@ let evalImage: string;
 let slotId: string;
 let home: string;
 let rt: Runtime | undefined;
+let real: Runtime | undefined;
 
 before(async () => {
   t = await setupTestEnv();
@@ -84,7 +85,7 @@ before(async () => {
 }, { timeout: 40 * 60_000 });
 
 after(async () => {
-  try { rt?.close(); } catch { /* closed */ }
+  try { real?.close(); } catch { /* closed */ }
   await destroySlot("ke2e", slotId).catch(() => undefined);
   await docker(["image", "rm", verifyImage]).catch(() => undefined);
   await docker(["image", "rm", evalImage]).catch(() => undefined);
@@ -107,7 +108,7 @@ test("kiln run: plan, contract review, implement, verify, evaluate (reject), imp
   const code = await runCli(["run", join(t.dir, "task.yaml"), "--repo", fixture.project.engineGit, "--home", home], { stdout: (s) => void out.push(s), stderr: (s) => void out.push(s) }, {
     env: { ANTHROPIC_API_KEY: KEY }, cwd: t.dir, clock: () => new Date(),
     open: async (o) => {
-      rt = await openRuntime({
+      real = await openRuntime({
         ...o, labels: t.labels, image: t.image, verifyImage, slotId,
         evaluatorApi: {
           ensureEvalImage: async () => evalImage,
@@ -124,7 +125,9 @@ test("kiln run: plan, contract review, implement, verify, evaluate (reject), imp
           },
         },
       });
-      rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: AGENT_PATH });
+      real.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: AGENT_PATH });
+      // `kiln run` closes the store when it ends; the test reads it afterwards, so the close is deferred to after().
+      rt = { deps: real.deps, close: () => undefined };
       return rt;
     },
   });
