@@ -150,7 +150,7 @@ test("the duty has no way to destroy by itself: the only calls it makes on the p
   r.state.slots = ["s0"];
   const calls: string[] = [];
   const inner = r.deps.slots.pool;
-  const pool = new Proxy(inner, { get: (t, k) => { calls.push(String(k)); return Reflect.get(t, k); } });
+  const pool = new Proxy(inner, { get: (t, k) => { calls.push(String(k)); return (t as unknown as Record<string, unknown>)[String(k)]; } });
   await reconcileTick({ ...r.deps, slots: { ...r.deps.slots, pool } });
   assert.deepEqual([...new Set(calls)].sort(), ["held", "removeIfIdle"]);
   r.cleanup();
