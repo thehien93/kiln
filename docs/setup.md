@@ -68,7 +68,7 @@ GitHub App là tài khoản riêng của Kiln trên GitHub. Kiln không dùng t�
    | Commit statuses | Read-only | đọc trạng thái CI |
    | Issues | Read & write | tracker GitHub Issues (issue #30): đọc ticket, đổi label, comment, đóng ticket |
 
-   Quyền Metadata (Read-only) GitHub tự thêm, không cần chọn. Tracker dùng nó để hỏi quyền của một người trên repo (`GET /repos/{owner}/{repo}/collaborators/{username}/permission`, quyền yêu cầu: Metadata, read; xem https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user), nên App không cần thêm quyền nào khác cho việc này.
+   Quyền Metadata (Read-only) GitHub tự thêm, không cần chọn. Tracker dùng nó để hỏi quyền của một người trên repo (`GET /repos/{owner}/{repo}/collaborators/{username}/permission`, quyền yêu cầu: Metadata, read; xem https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#repository-permissions-for-metadata), nên App không cần thêm quyền nào khác cho việc này.
 
    **Không cấp quyền Workflows.** Kiln không được sửa CI, và code của Kiln từ chối yêu cầu token có quyền này. Tên quyền trong GitHub là **Commit statuses**, không phải "Statuses".
 

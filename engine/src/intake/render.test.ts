@@ -4,7 +4,8 @@ import { AGENT_INSTRUCTION_GLOBS } from "../guardrails/index.ts";
 import { runGate } from "./gate.ts";
 import { parseTicket } from "./parse.ts";
 import { findInstructionPaths, UNRESOLVABLE } from "./paths.ts";
-import { MAX_RENDER_ROUNDS, renderOnce, textViews } from "./render.ts";
+import type { Meter } from "./render.ts";
+import { MAX_RENDER_ROUNDS, MAX_VIEW_CHARS, renderOnce, textViews } from "./render.ts";
 import { GOOD_BODY, ticketOf } from "./test-fixtures.ts";
 import { DEFAULT_RISK_POLICY } from "./types.ts";
 
@@ -28,6 +29,10 @@ const SEPARATORS: [string, string][] = [
   ["empty link", "[](u)"],
   ["autolink", "<https://example.com>"],
   ["reference use", "[][r]"],
+  ["cdata", "<![CDATA[x]]>"],
+  ["cdata with angle", "<![CDATA[a<b]]>"],
+  ["processing instruction", "<?x y?>"],
+  ["doctype", "<!DOCTYPE x>"],
 ];
 
 test("every guarded name, split at EVERY position by every separator, is found", () => {
@@ -42,7 +47,7 @@ test("every guarded name, split at EVERY position by every separator, is found",
 });
 
 test("every guarded name, split at every position by every ordered pair of two different separators, is found", () => {
-  const some = SEPARATORS.filter(([l]) => !["zero width entity", "reference use", "autolink", "empty comment"].includes(l));
+  const some = SEPARATORS.filter(([l]) => !["zero width entity", "reference use", "autolink", "empty comment", "cdata with angle"].includes(l));
   for (const name of NAMES.slice(0, 6)) {
     for (let i = 1; i < name.length; i++) {
       for (const [la, a] of some) {
@@ -129,4 +134,46 @@ test("the views grow linearly: ten times the text costs about ten times the CPU 
   const small = cpu(600);
   const big = cpu(6_000);
   assert.ok(big < small * 40, `10x the text took ${(big / small).toFixed(1)}x the CPU time`);
+});
+
+const SIXTY_FOUR_KB = 64 * 1024;
+const repeatTo = (unit: string): string => unit.repeat(Math.ceil(SIXTY_FOUR_KB / unit.length)).slice(0, SIXTY_FOUR_KB);
+
+test("work, not time: the reviewer's inputs and every separator repeated to 64 KB cost a bounded number of steps", () => {
+  const inputs = ["](", "](a", "[](", "((((](", "](((", ")](", "<!", "<?", "<a", "<", "[", "]", "<!--", "&#", "&", "\\", ...SEPARATORS.map(([, v]) => v)];
+  for (const unit of inputs) {
+    const text = repeatTo(unit);
+    const meter: Meter = { steps: 0 };
+    const t0 = process.cpuUsage();
+    const v = textViews(text, meter);
+    const ms = process.cpuUsage(t0).user / 1000;
+    assert.ok(meter.steps <= text.length * MAX_RENDER_ROUNDS * 2 * 4, `${JSON.stringify(unit)}: ${meter.steps} steps for ${text.length} chars`);
+    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms} ms`);
+    assert.equal(typeof v.settled, "boolean");
+  }
+  const meter: Meter = { steps: 0 };
+  textViews("](".repeat(32_000), meter);
+  assert.ok(meter.steps < 64_000 * 40, `${meter.steps} steps`);
+});
+
+test("steps grow linearly: twice the text, about twice the steps", () => {
+  const steps = (n: number): number => {
+    const meter: Meter = { steps: 0 };
+    textViews("](".repeat(n), meter);
+    return meter.steps;
+  };
+  assert.ok(steps(16_000) <= steps(8_000) * 2.2);
+});
+
+test("a text over the stated size is refused unread", () => {
+  const big = "a".repeat(MAX_VIEW_CHARS + 1);
+  const meter: Meter = { steps: 0 };
+  assert.equal(textViews(big, meter).settled, false);
+  assert.equal(meter.steps, 0);
+  assert.deepEqual(findInstructionPaths(big), [UNRESOLVABLE]);
+});
+
+test("a declaration or a CDATA section inside a name is removed, as a comment is", () => {
+  for (const text of ["AGEN<![CDATA[x]]>TS.md", ".mc<?php x ?>p.json", "AG<!DOCTYPE x>ENTS.md"]) assert.notDeepEqual(findInstructionPaths(text), [], text);
+  assert.deepEqual(findInstructionPaths("a <!unclosed AGENT"), []);
 });

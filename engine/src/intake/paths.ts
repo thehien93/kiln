@@ -1,4 +1,5 @@
 import { textViews } from "./render.ts";
+import type { Views } from "./render.ts";
 import { AGENT_INSTRUCTION_GLOBS, compileGlobSet, matchGuardrail } from "../guardrails/index.ts";
 
 const SET = compileGlobSet(AGENT_INSTRUCTION_GLOBS);
@@ -49,9 +50,9 @@ function forms(token: string): string[] {
  * whole raw text is read, hidden `<!-- -->` comments included. Case-insensitive; `./`, `..`, `\`, `%2e`, a leading `/`
  * or `~`, `%2e` and `&#46;` spellings, emphasis, escapes and tags (renderedView), fullwidth forms and a trailing full stop are resolved first. resolveLexically leaves nothing for matchGuardrail to refuse; if it ever throws, the ContractError reaches the caller and the ticket is not ready either.
  */
-export function findInstructionPaths(rawText: string, max = 5): string[] {
+export function findInstructionPaths(rawText: string, max = 5, computed?: Views): string[] {
   const found: string[] = [];
-  const { views, settled } = textViews(rawText);
+  const { views, settled } = computed ?? textViews(rawText);
   // A text that still changes after the last round cannot be judged: the gate refuses it.
   if (!settled) return [UNRESOLVABLE];
   for (const token of new Set(views.flatMap((v) => v.split(DELIMITERS)))) {
