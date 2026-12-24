@@ -38,6 +38,8 @@ export type EvaluatorPortOptions = {
   verifyImage?: string;
   /** Tells a person (stderr of the CLI). Called once per quarantine, after it is recorded. */
   notify: (line: string) => void;
+  /** Test seam: a fake evaluator CLI inside the real eval container (evaluateHead's `forTests`). Production passes nothing. */
+  forTests?: EvaluateHeadInput["forTests"];
   /** Test seam: the docker-backed functions. */
   api?: Partial<{ evaluateHead: (i: EvaluateHeadInput) => Promise<EvaluateHeadResult>; ensureEvalImage: typeof ensureEvalImage; reviewContract: typeof reviewContract }>;
 };
@@ -95,6 +97,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
           ...(cfg.project.knowledge?.index === undefined ? {} : { knowledgeIndex: cfg.project.knowledge.index }),
         },
         systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: cfg.limits.run_budget_usd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
+        ...(o.forTests === undefined ? {} : { forTests: o.forTests }),
       };
       let r: EvaluateHeadResult;
       try {

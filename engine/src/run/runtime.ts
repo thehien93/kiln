@@ -49,6 +49,8 @@ export type RuntimeOptions = {
   notify?: (line: string) => void;
   /** Test seam: the docker-backed functions of the evaluator. */
   evaluatorApi?: EvaluatorPortOptions["api"];
+  /** Test seam: a fake evaluator CLI in the real eval container. */
+  evaluatorForTests?: EvaluatorPortOptions["forTests"];
 };
 
 export type Runtime = { deps: RunDeps; close(): void };
@@ -151,7 +153,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     cfg, git, store, dossier, home: o.home, clock, workspace, baseReader, kitReader: dirReader(join(kitDir, "skills")), key: evalKey,
     notify: o.notify ?? ((line) => void process.stderr.write(line)),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
-    ...(o.evaluatorApi === undefined ? {} : { api: o.evaluatorApi }),
+    ...(o.evaluatorApi === undefined ? {} : { api: o.evaluatorApi }), ...(o.evaluatorForTests === undefined ? {} : { forTests: o.evaluatorForTests }),
   });
   // Spec 4.4: the failing `setup` is run again on a clean container at base. The slot is made on first use by the workspace.
   const setupRunner = (): ReturnType<typeof verifyHeadSetupRunner> => async (req) => {
