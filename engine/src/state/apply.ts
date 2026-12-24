@@ -1,4 +1,4 @@
-import { StoreError, type Store, type Task } from "../store/index.ts";
+import { StoreError, assertCleanText, type Store, type Task } from "../store/index.ts";
 import { EVENTS, FAILURE_CLASSES, RESUME_STAGES, STAGES, STATES, TRANSITION_EVENT, type TaskView, type Transition, type TransitionPayload } from "./types.ts";
 
 const bad = (message: string): StoreError => new StoreError("INVALID_ARGUMENT", message);
@@ -20,6 +20,8 @@ export function assertTransition(t: Transition): void {
   const blocked = t.to === "BLOCKED";
   if (blocked !== (t.failureClass !== undefined)) throw bad(blocked ? "a transition to BLOCKED needs a failure class" : "only a transition to BLOCKED has a failure class");
   if (blocked && !oneOf(FAILURE_CLASSES, t.failureClass)) throw bad(`unknown failure class ${JSON.stringify(t.failureClass)}`);
+  assertCleanText("reason", t.reason);
+  assertCleanText("detail", t.detail);
   if (blocked !== (t.reason !== undefined)) throw bad(blocked ? "a transition to BLOCKED needs a reason" : "only a transition to BLOCKED has a reason");
 }
 
