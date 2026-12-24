@@ -22,6 +22,17 @@ export interface Task {
   /** Count of reserved runs, derived from the runs table. */
   runs: number;
   maxRuns: number;
+  /** RUNNING only: plan | implement | rebase. */
+  stage: string | null;
+  /** Where the task re-enters after QUEUED or BLOCKED: a stage or `verify`. */
+  resumeStage: string | null;
+  mergeLaps: number;
+  leaseOwner: string | null;
+  leaseUntil: string | null;
+  /** Task version, the N of task_id@vN. */
+  version: number;
+  ticketHash: string | null;
+  prNumber: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -76,6 +87,14 @@ export function toTask(r: Row): Task {
     infra: r.infra as number,
     runs: r.runs as number,
     maxRuns: r.max_runs as number,
+    stage: (r.stage as string | null) ?? null,
+    resumeStage: (r.resume_stage as string | null) ?? null,
+    mergeLaps: r.merge_laps as number,
+    leaseOwner: (r.lease_owner as string | null) ?? null,
+    leaseUntil: (r.lease_until as string | null) ?? null,
+    version: r.version as number,
+    ticketHash: (r.ticket_hash as string | null) ?? null,
+    prNumber: (r.pr_number as number | null) ?? null,
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
