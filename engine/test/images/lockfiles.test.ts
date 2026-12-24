@@ -137,7 +137,7 @@ test("commandProblems: comments and the `ln -s` of a tool into the lockfile inst
 });
 
 test("the packages that run an install script are pinned for every image found by listing: claude-code in runner and eval, none in verify; each Dockerfile rebuilds exactly those by name", () => {
-  const pinned: Record<string, string[]> = { eval: ["@anthropic-ai/claude-code"], runner: ["@anthropic-ai/claude-code"], verify: [] };
+  const pinned: Record<string, string[]> = { "eval": ["@anthropic-ai/claude-code"], runner: ["@anthropic-ai/claude-code"], verify: [] };
   const found = dockerfiles(IMAGES).map((d) => d.slice(IMAGES.length).replace(/\/Dockerfile$/, ""));
   assert.deepEqual(found, Object.keys(pinned).sort(), "an image that is not pinned here fails: add it on purpose");
   for (const i of found) {
