@@ -56,6 +56,8 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
     reads: new Map<string, TicketRead>(),
     readFails: undefined as Error | undefined,
     commentFails: undefined as Error | undefined,
+    /** Markers GitHub already holds: the tracker side of commentOnce. */
+    posted: new Set<string>(),
     commits: [] as BaseCommit[],
     complete: true,
     baseFails: undefined as Error | undefined,
@@ -101,9 +103,12 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
         if (r === undefined) throw new Error("no such ticket");
         return r;
       },
-      async comment(ref, text) {
+      async commentOnce(ref, marker, text) {
         if (state.commentFails) throw state.commentFails;
+        if (state.posted.has(marker)) return { posted: false };
         log.push(`ticket.comment ${ref}: ${text.slice(0, 30)}`);
+        state.posted.add(marker);
+        return { posted: true };
       },
     },
     dependsOn: (t) => { if (state.depsFail) throw state.depsFail; return state.deps.get(t.id) ?? []; },
@@ -114,7 +119,8 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
       },
     },
     control: { async stop(id) { log.push(`stop ${id}`); } },
-    slots: { port, quarantine, notifyHuman: (q) => { state.notified.push(q); } },
+    slots: { guard: async (fn) => fn(), port, quarantine, notifyHuman: (q) => { state.notified.push(q); } },
+    patchIds: { verified: () => undefined, ofMerge: async () => null },
     orphanGraceMs: 0,
     signal: (s) => { signals.push(s); },
     report: (f) => { findings.push(f); },

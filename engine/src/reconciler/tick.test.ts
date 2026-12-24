@@ -78,3 +78,18 @@ test("an open run of a task that left the states that run is stopped, every tick
   assert.equal(sha(1).length, 40);
   r.cleanup();
 });
+
+test("two ticks at the same time: one does the work, the other skips the locked task; one merge event, one transition", async () => {
+  const r = rig();
+  r.task("proj#1", "AWAIT_HUMAN", { claimed: true, pr: 101 });
+  r.store.beginPush("proj", "refs/heads/kiln/proj-1", sha(2));
+  r.store.promotePush("proj", "refs/heads/kiln/proj-1");
+  r.github.addPr({ headRef: "kiln/proj-1", state: "closed", mergedAt: "2026-12-01T00:00:00Z", mergeSha: sha(9), mergedBy: "alice", headSha: sha(2) });
+  const [a, b] = await Promise.all([reconcileTick(r.deps), reconcileTick(r.deps)]);
+  const skipped = [...a.skipped, ...b.skipped];
+  assert.deepEqual(skipped.map((s) => s.reason), ["locked"]);
+  assert.equal(r.store.listEvents("proj#1").filter((e) => e.type === "task.merged").length, 1);
+  assert.equal(r.store.getTask("proj#1")?.status, "MERGED");
+  assert.deepEqual(r.findings.filter((f) => f.code === "error"), []);
+  r.cleanup();
+});

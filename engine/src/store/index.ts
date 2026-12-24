@@ -27,3 +27,5 @@ export {
   addQuarantineRow, listQuarantineRows, markQuarantineCleared, markQuarantineReported, noteQuarantineRetry, removeQuarantineRow,
 } from "./quarantine-state.ts";
 export type { QuarantineRow } from "./quarantine-state.ts";
+export { addPendingRevert, listPendingReverts, markPendingReported, removePendingRevert } from "./revert-pending.ts";
+export type { PendingRevert } from "./revert-pending.ts";

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { addPendingRevert, listPendingReverts } from "../store/index.ts";
 import { revertTargets } from "./revert-duty.ts";
 import { PROJECT, merged, rig, sha } from "./testkit.ts";
 import type { Rig } from "./testkit.ts";
@@ -105,5 +106,54 @@ test("a revert commit that names no recorded SHA, or a SHA nobody merged, change
   await reconcileTick(r.deps);
   assert.equal(r.snapshot(), before);
   assert.equal(r.state.advanced, 1);
+  r.cleanup();
+});
+
+const REF = "refs/heads/kiln/proj-1";
+function handMerged(r: Rig): void {
+  r.task("proj#1", "AWAIT_HUMAN", { claimed: true, pr: 101 });
+  r.store.beginPush(PROJECT, REF, sha(2));
+  r.store.promotePush(PROJECT, REF);
+  r.github.addPr({ headRef: "kiln/proj-1", state: "closed", mergedAt: "2026-12-01T00:00:00Z", mergeSha: sha(9), mergedBy: "alice", headSha: sha(2) });
+}
+
+test("a merge by hand and its revert in ONE window: the revert is kept pending and applied, in the same tick and after the cursor moved", async () => {
+  const r = rig();
+  handMerged(r);
+  r.state.commits = [revert(sha(9))];
+  await reconcileTick(r.deps);
+  assert.deepEqual(revertEvents(r, "proj#1"), [{ sha: sha(9) }], "the merge was recorded in the middle of the tick, the revert found it at its end");
+  assert.ok(r.state.advanced >= 1, "the cursor moved");
+  r.state.commits = []; // the source never shows that window again
+  await reconcileTick(r.deps);
+  assert.equal(status(r, "proj#1"), "REVERTED");
+  assert.deepEqual(r.signals.map((s) => s.kind), ["revert"]);
+  const before = r.snapshot();
+  await reconcileTick(r.deps);
+  assert.equal(r.snapshot(), before);
+  r.cleanup();
+});
+
+test("a crash after the pending row and before anything else: the next tick applies it without the commit", async () => {
+  const r = rig();
+  merged(r, "proj#1", "MERGED", sha(9));
+  addPendingRevert(r.store, PROJECT, `sha:${sha(9)}`);
+  r.state.commits = [];
+  await reconcileTick(r.deps);
+  assert.equal(status(r, "proj#1"), "REVERTED");
+  assert.deepEqual(listPendingReverts(r.store, PROJECT), [], "the row is dropped once it matched");
+  r.cleanup();
+});
+
+test("a revert of a merge that is never recorded stays pending and is reported ONCE after the wait", async () => {
+  const r = rig({ pendingRevertReportMs: 1000 });
+  r.state.commits = [revert(sha(77))];
+  await reconcileTick(r.deps);
+  assert.equal(r.signals.length, 0, "not yet");
+  r.clock.advance(2000);
+  await reconcileTick(r.deps);
+  await reconcileTick(r.deps);
+  assert.deepEqual(r.signals, [{ kind: "revert-unmatched", target: `sha:${sha(77)}` }]);
+  assert.equal(listPendingReverts(r.store, PROJECT).length, 1, "kept: the merge may still be recorded");
   r.cleanup();
 });

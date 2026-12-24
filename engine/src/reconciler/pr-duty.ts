@@ -5,6 +5,7 @@ import { taskBranch } from "../git/index.ts";
 import type { SyncDecision } from "../pr/index.ts";
 import type { Task } from "../store/index.ts";
 import { T_MERGED } from "./events.ts";
+import { noteOnce } from "./ticket-duty.ts";
 import { baseOf } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
 import { emit, step } from "./step.ts";
@@ -41,24 +42,27 @@ function foreignDetail(d: ReconcilerDeps, task: Task, ref: string, head: string)
 }
 
 type MergePayload = Extract<SyncDecision, { kind: "merged" }>["event"]["payload"];
+type RecordedMerge = MergePayload & { acVerifiedPatchId?: string; acMismatch?: true };
 
 /**
- * Spec 3: an engine merge satisfies `depends_on` only when the patch-id of the merge commit equals the one the accepted
- * evaluation covered. The scheduler does not compare them; the id is added to the record here, only on equality. No source,
- * no id, a failed read or a different id: the record has none, and the dependency stays unmet (closed by default).
+ * Spec 4.6: after an engine merge the patch-id of the merge commit is compared with the one the accepted evaluation
+ * covered. Equal: the record carries `acVerifiedPatchId` and the merge satisfies `depends_on`. Different, or unknown (no
+ * verified id, a failed or empty read): the record carries `acMismatch` and no id, so `depends_on` stays unmet, and a person
+ * is told once (comment and signal, see `tellMismatch`). A person's merge needs no id.
  */
-async function withPatchId(d: ReconcilerDeps, task: Task, p: MergePayload, report: TickReport): Promise<MergePayload & { acVerifiedPatchId?: string }> {
-  if (p.by !== "engine" || d.patchIds === undefined) return p;
+async function withPatchId(d: ReconcilerDeps, task: Task, p: MergePayload, report: TickReport): Promise<RecordedMerge> {
+  if (p.by !== "engine") return p;
   const expected = d.patchIds.verified(task);
-  if (expected === undefined) return p;
+  let got: string | null = null;
   try {
-    const got = await d.patchIds.ofMerge(p.mergeSha);
-    return got !== null && got === expected ? { ...p, acVerifiedPatchId: got } : p;
+    got = await d.patchIds.ofMerge(p.mergeSha);
   } catch (e) {
     emit(d, report, { taskId: task.id, phase: "pr", code: "unknown-evidence", detail: `patch-id of the merge not readable: ${e instanceof Error ? e.name : "error"}` });
-    return p;
   }
+  return expected !== undefined && got !== null && got === expected ? { ...p, acVerifiedPatchId: got } : { ...p, acMismatch: true };
 }
+
+const MISMATCH = "The merge commit of this task does not carry the change that was verified (or Kiln could not check it). Kiln does not count this merge for the tasks that depend on it until a person confirms it with `kiln accept`.";
 
 async function applyDecision(d: ReconcilerDeps, task: Task, facts: TaskFacts, decision: SyncDecision, report: TickReport): Promise<boolean> {
   const sf = { limits: d.limits, redact: d.redact, facts };
@@ -70,6 +74,7 @@ async function applyDecision(d: ReconcilerDeps, task: Task, facts: TaskFacts, de
   if (decision.kind === "merged") {
     const p = await withPatchId(d, task, decision.event.payload, report);
     if (!facts.merged.some((m) => m.mergeSha === p.mergeSha)) d.store.appendEvent({ taskId: task.id, type: decision.event.type, payload: p });
+    if (p.acMismatch === true) await noteOnce(d, task, facts, `ac-mismatch:${p.mergeSha}`, MISMATCH, { kind: "ac-mismatch", taskId: task.id, sha: p.mergeSha });
     if (decision.to === "CANCELLED") return true;
     return record(step(d.store, task, "merged-externally", { ...sf, hasOpenPr: true }), "merged-externally");
   }

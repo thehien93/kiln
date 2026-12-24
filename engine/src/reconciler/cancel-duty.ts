@@ -1,8 +1,8 @@
 import { PrError } from "../pr/index.ts";
 import { taskBranch } from "../git/index.ts";
 import type { Task } from "../store/index.ts";
-import { intakeTaskId } from "./ids.ts";
-import { T_PR_CLOSED_BY_ENGINE, T_PR_CLOSE_COMMENTED, T_PR_CLOSE_REQUESTED, T_TICKET_SEEN, T_VERSION_CREATED } from "./events.ts";
+import { intakeTaskId, markerOf } from "./ids.ts";
+import { T_PR_CLOSED_BY_ENGINE, T_PR_CLOSE_REQUESTED, T_TICKET_SEEN, T_VERSION_CREATED } from "./events.ts";
 import { hasMarker, ticketRefOf } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
 import type { TickShared } from "./pr-duty.ts";
@@ -43,13 +43,12 @@ export async function versionDuty(d: ReconcilerDeps, task: Task, facts: TaskFact
 }
 
 /**
- * Closing duty (spec 4.2, "Quy tắc chung khi vào CANCELLED"): the PR of a cancelled task is closed with a comment, once.
- * Every step has a marker written after it: requested, commented, closed. A person who reopens the PR afterwards is
- * not fought. Window: a crash between the comment and its marker repeats the comment (GitHub lists no comments here).
+ * Closing duty (spec 4.2): the PR of a cancelled task is closed at EVERY tick until GitHub says it is closed, whatever
+ * happens to its next version or to the trust of the ticket (the two duties do not wait for each other). The comment goes
+ * through commentOnce (GitHub is asked first), then close, then the marker. A person who reopens the PR afterwards is not fought.
  */
 export async function closePrDuty(d: ReconcilerDeps, task: Task, facts: TaskFacts, shared: TickShared, report: TickReport): Promise<boolean> {
   if (task.status !== "CANCELLED" || !facts.everClaimed) return false;
-  if (cancelledByEdit(task, facts) && nextOf(task, shared) === undefined) return false;
   const branch = taskBranch(task.id);
   try {
     const open = (await d.prs.listByBranch(branch)).find((p) => p.state === "open" && !p.merged);
@@ -57,11 +56,8 @@ export async function closePrDuty(d: ReconcilerDeps, task: Task, facts: TaskFact
     const owned = d.prs.own(open, branch);
     const mark = (type: string): void => void d.store.appendEvent({ taskId: task.id, type, payload: { number: open.number } });
     if (!hasMarker(facts.events, T_PR_CLOSE_REQUESTED, "number", open.number)) mark(T_PR_CLOSE_REQUESTED);
-    if (!hasMarker(facts.events, T_PR_CLOSE_COMMENTED, "number", open.number)) {
-      const next = nextOf(task, shared);
-      await d.prs.comment(owned, next === undefined ? "Kiln closed this pull request because the task was cancelled." : `Kiln closed this pull request: the ticket changed and the work continues as ${next.id}. Do not merge this one.`);
-      mark(T_PR_CLOSE_COMMENTED);
-    }
+    const next = nextOf(task, shared);
+    await d.prs.commentOnce(owned, markerOf("pr-close", task.id, String(open.number)), next === undefined ? "Kiln closed this pull request because the task was cancelled." : `Kiln closed this pull request: the ticket changed and the work continues as ${next.id}. Do not merge this one.`);
     await d.prs.close(owned);
     mark(T_PR_CLOSED_BY_ENGINE);
     report.applied.push({ taskId: task.id, event: "pr-closed-by-engine", to: task.status });

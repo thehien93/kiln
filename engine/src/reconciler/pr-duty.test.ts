@@ -65,7 +65,7 @@ test("`by` is engine for the engine's own login and builtOn lists only unreverte
   r.github.addPr({ headRef: "kiln/proj-1-v2", ...merged, mergedBy: ENGINE });
   await reconcileTick(r.deps);
   const ev = r.store.listEvents("proj#1@v2").find((e) => e.type === "task.merged");
-  assert.deepEqual(ev?.payload, { mergeSha: sha(9), prHeadSha: sha(2), builtOn: [sha(20)], by: "engine" });
+  assert.deepEqual(ev?.payload, { mergeSha: sha(9), prHeadSha: sha(2), builtOn: [sha(20)], by: "engine", acMismatch: true });
   r.cleanup();
 });
 
@@ -136,22 +136,27 @@ test("the repo constant of the fakes is the one the revert scan compares", () =>
   assert.equal(REPO, "acme/app");
 });
 
-test("an engine merge carries acVerifiedPatchId only when the merge commit's patch-id equals the verified one; a person's merge needs none", async () => {
+test("an engine merge carries acVerifiedPatchId only when the merge commit's patch-id equals the verified one; otherwise acMismatch, one comment and one signal; a person's merge needs none", async () => {
   const cases: { name: string; verified: string | undefined; ofMerge: () => Promise<string | null>; by: string; want: string | undefined }[] = [
     { name: "equal", verified: sha(7), ofMerge: async () => sha(7), by: ENGINE, want: sha(7) },
     { name: "different", verified: sha(7), ofMerge: async () => sha(8), by: ENGINE, want: undefined },
     { name: "unknown on base", verified: sha(7), ofMerge: async () => null, by: ENGINE, want: undefined },
     { name: "read throws", verified: sha(7), ofMerge: async () => { throw new Error("git down"); }, by: ENGINE, want: undefined },
     { name: "nothing was verified", verified: undefined, ofMerge: async () => sha(7), by: ENGINE, want: undefined },
-    { name: "a person merged", verified: sha(7), ofMerge: async () => sha(7), by: "alice", want: undefined },
+    { name: "a person merged", verified: sha(7), ofMerge: async () => sha(8), by: "alice", want: undefined },
   ];
   for (const c of cases) {
     const r = rig({ patchIds: { verified: () => c.verified, ofMerge: c.ofMerge } });
     withPr(r, "proj#1", "AWAIT_HUMAN");
     r.github.addPr({ headRef: BRANCH, ...merged, mergedBy: c.by });
     await reconcileTick(r.deps);
-    const p = r.store.listEvents("proj#1").find((e) => e.type === "task.merged")?.payload as { acVerifiedPatchId?: string } | undefined;
+    await reconcileTick(r.deps);
+    const p = r.store.listEvents("proj#1").find((e) => e.type === "task.merged")?.payload as { acVerifiedPatchId?: string; acMismatch?: boolean } | undefined;
     assert.equal(p?.acVerifiedPatchId, c.want, c.name);
+    const flagged = c.by === ENGINE && c.want === undefined;
+    assert.equal(p?.acMismatch, flagged ? true : undefined, `${c.name}: flag`);
+    assert.deepEqual(r.signals.filter((s) => s.kind === "ac-mismatch").length, flagged ? 1 : 0, `${c.name}: one signal, ever`);
+    assert.equal(r.log.filter((l) => l.startsWith("ticket.comment")).length, flagged ? 1 : 0, `${c.name}: one comment, ever`);
     assert.equal(r.store.getTask("proj#1")?.status, "MERGED", `${c.name}: the state still moves`);
     r.cleanup();
   }

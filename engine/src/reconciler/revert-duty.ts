@@ -2,6 +2,7 @@ import { T_REVERTED } from "./events.ts";
 import { noted } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
 import { revertedShas } from "../scheduler/index.ts";
+import { addPendingRevert, listPendingReverts, markPendingReported, removePendingRevert } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { emit, step } from "./step.ts";
@@ -29,10 +30,63 @@ function mergeShasByTask(shared: TickShared): Map<string, string> {
   return out;
 }
 
+const DAY_MS = 86_400_000;
+
+/** The (task, sha) pairs a pending target names right now; none while the merge it names is not recorded. */
+function resolve(target: string, owner: ReadonlyMap<string, string>, byPr: ReadonlyMap<number, string>): { taskId: string; sha: string }[] {
+  if (target.startsWith("sha:")) {
+    const sha = target.slice(4);
+    const taskId = owner.get(sha);
+    return taskId === undefined ? [] : [{ taskId, sha }];
+  }
+  const task = byPr.get(Number(target.slice(3)));
+  return [...owner].filter(([, t]) => t === task).map(([sha, taskId]) => ({ taskId, sha }));
+}
+
 /**
- * Reads the base branch for reverts of a recorded merge SHA and writes `task.reverted { sha }` on the task that owns
- * it, once per SHA. The cursor moves only when the read was complete and every write worked. Not seen: a revert older
- * than the cursor of the source, a revert of a revert, and a revert whose message names neither a SHA nor this repo's PR.
+ * Matches the stored pending reverts with the merges recorded so far: a match writes `task.reverted { sha }` on the task
+ * that owns the SHA, once per SHA, and then drops the pending row. A row that matches nothing stays; after
+ * `pendingRevertReportMs` (a day) a person is told once. Run at the start of a tick and again at its end, so a merge
+ * recorded in the middle of a tick finds its revert in the same tick.
+ */
+export async function matchPendingReverts(d: ReconcilerDeps, shared: TickShared, report: TickReport): Promise<boolean> {
+  const owner = mergeShasByTask(shared);
+  const already = revertedShas(shared.mergeEvents);
+  const byPr = new Map<number, string>();
+  for (const e of shared.prEvents) {
+    const n = payloadOf(e)["number"];
+    if (e.type === "pr.opened" && typeof n === "number") byPr.set(n, e.taskId);
+  }
+  let wrote = false;
+  for (const p of listPendingReverts(d.store, d.project)) {
+    const pairs = resolve(p.target, owner, byPr);
+    if (pairs.length === 0) {
+      const wait = d.pendingRevertReportMs ?? DAY_MS;
+      if (p.reportedAt === null && d.clock().getTime() - Date.parse(p.seenAt) >= wait) {
+        emit(d, report, { taskId: null, phase: "revert", code: "unmatched-revert", detail: "a revert names a merge the store never recorded" });
+        await d.signal({ kind: "revert-unmatched", target: p.target });
+        markPendingReported(d.store, d.project, p.target);
+      }
+      continue;
+    }
+    for (const { taskId, sha } of pairs) {
+      if (already.has(sha)) continue;
+      d.store.appendEvent({ taskId, type: T_REVERTED, payload: { sha } });
+      already.add(sha);
+      wrote = true;
+    }
+    removePendingRevert(d.store, d.project, p.target);
+  }
+  return wrote;
+}
+
+/**
+ * Reads the base branch for reverts (spec 8.1). Every target it names is stored as pending FIRST, then matched, and only
+ * then does the source's cursor move: a crash in between rescans the window and the insert is a no-op, so a revert of a
+ * merge that is not recorded yet (a person merged and reverted inside one window) is kept, never skipped. The cursor
+ * moves only when the read was complete. Not seen: a revert of a revert, and a message naming neither a SHA nor this repo's PR.
+ * Believed: a commit message that claims a revert, also when a person wrote it; the wrong answer is the safe side
+ * (dependents wait and a person is told).
  */
 export async function revertScan(d: ReconcilerDeps, shared: TickShared, report: TickReport): Promise<boolean> {
   let read: Awaited<ReturnType<ReconcilerDeps["base"]["read"]>>;
@@ -42,25 +96,12 @@ export async function revertScan(d: ReconcilerDeps, shared: TickShared, report: 
     emit(d, report, { taskId: null, phase: "revert", code: "unknown-evidence", detail: e instanceof Error ? e.name : "error" });
     return false;
   }
-  const owner = mergeShasByTask(shared);
-  const already = revertedShas(shared.mergeEvents);
-  const byPr = new Map<number, string>();
-  for (const e of shared.prEvents) {
-    const n = payloadOf(e)["number"];
-    if (e.type === "pr.opened" && typeof n === "number") byPr.set(n, e.taskId);
-  }
-  let wrote = false;
   for (const c of read.commits) {
     const t = revertTargets(c.message, d.prs.repo);
-    const fromPr = t.prs.flatMap((n) => [...owner].filter(([, task]) => task === byPr.get(n)).map(([sha]) => sha));
-    for (const sha of new Set([...t.shas, ...fromPr])) {
-      const taskId = owner.get(sha);
-      if (taskId === undefined || already.has(sha)) continue;
-      d.store.appendEvent({ taskId, type: T_REVERTED, payload: { sha } });
-      already.add(sha);
-      wrote = true;
-    }
+    for (const sha of new Set(t.shas)) addPendingRevert(d.store, d.project, `sha:${sha}`);
+    for (const n of new Set(t.prs)) addPendingRevert(d.store, d.project, `pr:${n}`);
   }
+  const wrote = await matchPendingReverts(d, shared, report);
   if (!read.complete) emit(d, report, { taskId: null, phase: "revert", code: "truncated", detail: "the base history was not read to the cursor; the cursor stays" });
   else await read.advance();
   return wrote;

@@ -145,33 +145,47 @@ test("crash after v1 was cancelled and before v2 existed: the next tick makes v2
   r.cleanup();
 });
 
-test("no v2 while the ticket cannot be read, and the PR stays open until v2 exists", async () => {
-  const r = await claimed();
-  r.state.reads.set("1", edited());
-  await reconcileTick(r.deps);
-  r.state.readFails = new Error("timeout");
-  await reconcileTick(r.deps);
-  assert.equal(r.store.getTask("proj#1@v2"), undefined);
-  assert.equal(r.github.prs[0]?.state, "open");
-  r.state.readFails = undefined;
-  await reconcileTick(r.deps);
-  assert.equal(r.github.prs[0]?.state, "closed");
-  r.cleanup();
-});
-
-test("crash steps of the PR close: after `requested`, and after `commented`, finish without a second comment where the marker shows it", async () => {
-  for (const marks of [["pr.close_requested"], ["pr.close_requested", "pr.close_commented"]]) {
+test("the PR of a cancelled task is closed at every tick whatever happens to v2: the ticket unreadable, untrusted or closed", async () => {
+  const faults: [string, (r: Awaited<ReturnType<typeof claimed>>) => void][] = [
+    ["unreadable", (r) => { r.state.readFails = new Error("timeout"); }],
+    ["edit not trusted", (r) => { r.state.reads.set("1", { ...edited(), editTrusted: false }); }],
+    ["closed by a stranger", (r) => { r.state.reads.set("1", { ...edited(), editTrusted: false, closeTrusted: false, closure: { open: false, closedAt: "2026-12-02T00:00:00Z", closedBy: "mallory", reason: "completed" } as never }); }],
+  ];
+  for (const [name, fault] of faults) {
     const r = await claimed();
     r.state.reads.set("1", edited());
+    await reconcileTick(r.deps); // trusted edit: v1 CANCELLED
+    assert.equal(r.store.getTask("proj#1")?.status, "CANCELLED", name);
+    fault(r);
     await reconcileTick(r.deps);
-    r.store.createVersion({ id: "proj#1@v2", project: "proj", maxRuns: 10, version: 2, ticketHash: "h", events: [] });
-    for (const type of marks) r.store.appendEvent({ taskId: "proj#1", type, payload: { number: 101 } });
+    assert.equal(r.github.prs[0]?.state, "closed", `${name}: closed with no v2`);
+    assert.equal(r.store.getTask("proj#1@v2"), undefined, `${name}: no v2 without a trusted open ticket`);
+    r.state.readFails = undefined;
+    r.state.reads.set("1", edited());
     await reconcileTick(r.deps);
-    assert.equal(r.github.prs[0]?.state, "closed", marks.join());
-    assert.equal(r.github.comments.length, marks.includes("pr.close_commented") ? 0 : 1);
-    assert.ok(types(r, "proj#1").includes("pr.closed_by_engine"));
+    assert.ok(r.store.getTask("proj#1@v2"), `${name}: v2 once the ticket is trusted again`);
+    assert.equal(r.github.comments.filter((c) => c.body.includes("kiln:pr-close")).length, 1, `${name}: one comment`);
     r.cleanup();
   }
+});
+
+test("the closing comment is posted once, also after a crash before its record: GitHub is asked first, and a stranger's marker does not count", async () => {
+  const r = await claimed();
+  r.state.reads.set("1", edited());
+  for (let i = 0; i < 3; i++) await reconcileTick(r.deps);
+  const marker = r.github.comments.find((c) => c.body.includes("kiln:pr-close"));
+  assert.ok(marker);
+  // the crash: the comment and the close happened, nothing of it was recorded, and a person reopened the PR
+  r.github.prs[0]!.state = "open";
+  const before = r.github.comments.length;
+  const stranger = await claimed();
+  stranger.github.comments.push({ number: 101, body: marker.body, author: "mallory" });
+  stranger.state.reads.set("1", edited());
+  for (let i = 0; i < 3; i++) await reconcileTick(stranger.deps);
+  assert.equal(stranger.github.comments.filter((c) => c.author === undefined).length, 1, "the stranger's text did not stop the engine's comment");
+  assert.equal(r.github.comments.length, before);
+  r.cleanup();
+  stranger.cleanup();
 });
 
 test("a PR that a person reopens after the engine closed it is not closed again", async () => {

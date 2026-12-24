@@ -1,3 +1,4 @@
+import { markerOf } from "./ids.ts";
 import { createHash } from "node:crypto";
 import { effectiveMerges, revertedShas } from "../scheduler/index.ts";
 import type { Task } from "../store/index.ts";
@@ -40,7 +41,7 @@ export function depLoss(dep: string, shared: TickShared): DepLoss | undefined {
 async function tell(d: ReconcilerDeps, task: Task, loss: DepLoss, dep: string): Promise<void> {
   await d.signal({ kind: "deps-unsatisfiable", taskId: task.id, dep });
   const what = SHAPE.test(dep) ? ` (${dep})` : "";
-  await d.tickets.comment(ticketRefOf(task), `A task this one depends on${what} no longer has a merge in effect (${loss.kind === "lost" ? "it was reverted" : "it ended without a merge"}). Change depends_on to the ticket that redoes it.`);
+  await d.tickets.commentOnce(ticketRefOf(task), markerOf("deps", task.id, loss.key, dep), `A task this one depends on${what} no longer has a merge in effect (${loss.kind === "lost" ? "it was reverted" : "it ended without a merge"}). Change depends_on to the ticket that redoes it.`);
   d.store.appendEvent({ taskId: task.id, type: T_DEPS_NOTIFIED, payload: { key: loss.key, dep, kind: loss.kind } });
 }
 

@@ -158,6 +158,20 @@ CREATE TABLE slot_quarantine_state (
 ) STRICT;
 `,
   },
+  {
+    version: 6,
+    // A revert the reconciler read from the base branch that names a merge not recorded yet (a person merged and it was
+    // reverted inside one window). Kept until the merge is recorded, so the revert is not lost when the cursor moves on (#36).
+    sql: `
+CREATE TABLE revert_pending (
+  project     TEXT NOT NULL,
+  target      TEXT NOT NULL,
+  seen_at     TEXT NOT NULL,
+  reported_at TEXT,
+  PRIMARY KEY (project, target)
+) STRICT;
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

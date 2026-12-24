@@ -6,7 +6,7 @@ import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
 import { factsOf } from "./facts.ts";
 import { prPhase } from "./pr-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
-import { revertPhase, revertScan } from "./revert-duty.ts";
+import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
 import { SLOT_STATES, newSlotMemory, slotDuty } from "./slots-duty.ts";
 import type { SlotMemory } from "./slots-duty.ts";
 import { emit } from "./step.ts";
@@ -82,6 +82,11 @@ export async function reconcileTick(d: ReconcilerDeps, memory: SlotMemory = newS
     } finally {
       d.store.releaseTaskLock(lock);
     }
+  }
+  try {
+    await matchPendingReverts(d, load(d), report);
+  } catch (e) {
+    emit(d, report, { taskId: null, phase: "revert", code: "error", detail: e instanceof Error ? e.name : "error" });
   }
   try {
     await slotDuty(d, load(d).tasks, memory, report);

@@ -130,3 +130,41 @@ test("a full pool is a wait: no event, no counter, no transition; a failed creat
   assert.deepEqual(ok, { kind: "acquired", slot: "S" });
   r.cleanup();
 });
+
+test("a task that claims the slot between the snapshot and the destroy keeps it: the holders are read again under the slot lock", async () => {
+  const r = rig();
+  r.task("proj#1", "RUNNING");
+  r.state.slots = ["s0"];
+  r.state.holders = new Map();
+  const inner = r.deps.slots;
+  const claimed: string[] = [];
+  const deps = { ...r.deps, slots: { ...inner, guard: async <T>(fn: () => Promise<T>) => {
+    r.state.holders = new Map([["s0", "proj#1"]]); // the claim lands after the snapshot, before the lock is ours
+    claimed.push("claim");
+    return fn();
+  } } };
+  await reconcileTick(deps);
+  assert.deepEqual(claimed, ["claim"]);
+  assert.deepEqual(slotLog(r), [], "not destroyed");
+  assert.deepEqual(r.state.slots, ["s0"]);
+  assert.equal(r.quarantine.list().length, 0);
+  r.cleanup();
+});
+
+test("the slot lock is held while the destroy runs, and a lock that cannot be taken means not now", async () => {
+  const r = rig();
+  r.state.slots = ["s0"];
+  let inside = false;
+  const seen: boolean[] = [];
+  const base = r.deps.slots;
+  const port = { ...base.port, destroy: async (id: string) => { seen.push(inside); return base.port.destroy(id); } };
+  await reconcileTick({ ...r.deps, slots: { ...base, port, guard: async <T>(fn: () => Promise<T>) => { inside = true; try { return await fn(); } finally { inside = false; } } } });
+  assert.deepEqual(seen, [true]);
+  const r2 = rig();
+  r2.state.slots = ["s0"];
+  const rep = await reconcileTick({ ...r2.deps, slots: { ...r2.deps.slots, guard: async () => { throw new Error("LOCK_HELD"); } } });
+  assert.deepEqual(slotLog(r2), []);
+  assert.ok(rep.findings.some((f) => f.phase === "slots" && f.code === "unknown-evidence"));
+  r.cleanup();
+  r2.cleanup();
+});

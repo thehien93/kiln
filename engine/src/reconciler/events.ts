@@ -34,7 +34,6 @@ export const T_CLOSED_BY_ENGINE = "ticket.closed_by_engine";
 export const T_TICKET_SEEN = "ticket.seen";
 /** `{ number }`: the engine is about to close this PR itself (cancel). Its own close is not a person's. */
 export const T_PR_CLOSE_REQUESTED = "pr.close_requested";
-export const T_PR_CLOSE_COMMENTED = "pr.close_commented";
 export const T_PR_CLOSED_BY_ENGINE = "pr.closed_by_engine";
 /** `{ key }`: a comment and a signal for a ticket edit or close that nobody trusted, or for edited-after-merge. */
 export const T_NOTED = "reconciler.noted";

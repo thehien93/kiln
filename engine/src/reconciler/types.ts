@@ -18,7 +18,11 @@ export interface TicketRead {
 /** Any throw is "unknown": a failure, a timeout, a 404 or a partial answer never reads as "gone". */
 export interface TicketsPort {
   read(ref: string): Promise<TicketRead>;
-  comment(ref: string, text: string): Promise<void>;
+/**
+   * Posts `text` unless a comment of the engine's own account already holds `marker`: it asks the tracker before it posts,
+   * so a crash between the comment and the engine's own record repeats nothing. A throw is unknown, nothing is assumed.
+   */
+  commentOnce(ref: string, marker: string, text: string): Promise<{ posted: boolean }>;
 }
 
 export interface BaseCommit {
@@ -44,7 +48,9 @@ export interface RunControl {
 export type Signal =
   | { kind: "deps-unsatisfiable"; taskId: string; dep: string }
   | { kind: "ticket-edited-untrusted" | "ticket-closed-untrusted" | "ticket-edited-after-merge"; taskId: string }
-  | { kind: "revert"; taskId: string; sha: string };
+  | { kind: "revert"; taskId: string; sha: string }
+  | { kind: "revert-unmatched"; target: string }
+  | { kind: "ac-mismatch"; taskId: string; sha: string };
 
 export type Finding = {
   taskId: string | null;
@@ -86,6 +92,11 @@ export interface SlotsPort {
 }
 
 export interface SlotDuty {
+  /**
+   * Runs `fn` while holding the project's slot lock, the one a task takes to claim a slot. The duty reads the holders AGAIN
+   * inside and destroys only a slot that still has none. A throw (lock held) means "not now": the slot is looked at next tick.
+   */
+  guard<T>(fn: () => Promise<T>): Promise<T>;
   port: SlotsPort;
   quarantine: QuarantineStore;
   /** Tell a person. Called at least once per quarantined slot. */
@@ -108,9 +119,9 @@ export interface ReconcilerDeps {
   dependsOn: (task: Task) => readonly string[];
   base: RevertSource;
   control: RunControl;
-  slots?: SlotDuty;
-  /** Without it an engine merge never carries `acVerifiedPatchId`, so it never satisfies `depends_on`. */
-  patchIds?: {
+  slots: SlotDuty;
+  /** Spec 4.6: the patch-id of an engine merge is compared with the verified one; unknown counts as a mismatch. */
+  patchIds: {
     /** The patch-id the accepted evaluation of this task covered, if any. */
     verified(task: Task): string | undefined;
     /** The patch-id of the merge commit as it is on the base branch; null when unknown. */
@@ -118,6 +129,8 @@ export interface ReconcilerDeps {
   };
   /** A slot with no holder is destroyed only after it was seen without one for this long. Default 60000. */
   orphanGraceMs?: number;
+  /** A revert that names a merge the store never recorded is reported once after this long. Default one day. */
+  pendingRevertReportMs?: number;
   signal: (s: Signal) => void | Promise<void>;
   report: (f: Finding) => void;
 }

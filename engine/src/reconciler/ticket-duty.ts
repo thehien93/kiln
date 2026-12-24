@@ -2,6 +2,7 @@ import { contentHash, decideTicketClosed, decideTicketEdit, gateFingerprint, par
 import type { TaskStateName } from "../intake/index.ts";
 import type { Task } from "../store/index.ts";
 import { T_NOTED, T_TICKET_SEEN } from "./events.ts";
+import { markerOf } from "./ids.ts";
 import { noted, ticketRefOf } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
 import type { PrPhase } from "./pr-duty.ts";
@@ -9,10 +10,10 @@ import { emit, step } from "./step.ts";
 import type { ReconcilerDeps, Signal, TickReport, TicketRead } from "./types.ts";
 
 /** One comment and one signal per key, ever. The marker is written after both: a crash between repeats them once (at least once). */
-async function noteOnce(d: ReconcilerDeps, task: Task, facts: TaskFacts, key: string, text: string, signal: Signal): Promise<void> {
+export async function noteOnce(d: ReconcilerDeps, task: Task, facts: TaskFacts, key: string, text: string, signal: Signal): Promise<void> {
   if (noted(facts.events, key)) return;
   await d.signal(signal);
-  await d.tickets.comment(ticketRefOf(task), text);
+  await d.tickets.commentOnce(ticketRefOf(task), markerOf("note", task.id, key), text);
   d.store.appendEvent({ taskId: task.id, type: T_NOTED, payload: { key } });
 }
 
