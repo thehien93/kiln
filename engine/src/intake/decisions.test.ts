@@ -9,9 +9,9 @@ import type { TaskStateName } from "./types.ts";
 const URL_ = "https://github.com/acme/site/issues/42";
 const AT = "2026-12-05T08:30:01Z";
 const closed = (over: Partial<{ closedAt: string; stateReason: string | null; viaCommit: boolean }> = {}) =>
-  ({ open: false as const, closedAt: AT, stateReason: "completed", viaCommit: false, ...over });
+  ({ open: false as const, closedAt: AT, stateReason: "completed", viaCommit: false, closedBy: { login: "maintainer", person: true }, ...over });
 const closedIn = (over: Partial<DecideClosedInput> = {}): DecideClosedInput => ({
-  state: "RUNNING", ticketUrl: URL_, closure: closed(), engineClosures: [], taskPrMerged: false, ...over,
+  state: "RUNNING", ticketUrl: URL_, closure: closed(), engineClosures: [], taskPrMerged: false, closeTrusted: true, ...over,
 });
 const cancelled = (reason: string) => ({ action: "cancel", event: "ticket-cancelled", to: "CANCELLED", reason });
 
@@ -119,4 +119,14 @@ test("after a claim an edit by an account without write access neither cancels n
 test("before a claim trust does not change the decision: intake itself refuses an untrusted ticket", () => {
   assert.equal(decideTicketEdit(edit({ currentHash: "h2", trusted: false })).action, "reintake");
   assert.equal(decideTicketEdit(edit({ currentGate: "g2", trusted: false })).action, "reintake");
+});
+
+test("a close by a stranger (the author of their own ticket) never cancels work, whatever the reason; a trusted closer still does", () => {
+  for (const stateReason of ["completed", "not_planned", "duplicate", null]) {
+    assert.deepEqual(decideTicketClosed(closedIn({ closure: closed({ stateReason }), closeTrusted: false })), { action: "ignore", reason: "untrusted-closer" }, String(stateReason));
+    assert.equal(decideTicketClosed(closedIn({ closure: closed({ stateReason }), closeTrusted: true })).action, "cancel", String(stateReason));
+  }
+  // an explained close stays explained, trusted or not
+  assert.deepEqual(decideTicketClosed(closedIn({ engineClosures: [{ ticket: URL_, at: AT }], closeTrusted: false })), { action: "ignore", reason: "closed-by-engine" });
+  assert.deepEqual(decideTicketClosed(closedIn({ closure: closed({ viaCommit: true }), taskPrMerged: true, closeTrusted: false })), { action: "ignore", reason: "closed-by-merge" });
 });

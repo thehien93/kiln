@@ -84,6 +84,7 @@ test("with several ready labels every one must be set by a writer after the last
   assert.equal((await assessTrust(s([label(T(2), person("maint")), label(T(2), person("owner"))]), "42")).trusted, true);
   assert.equal((await assessTrust(s([label(T(2), person("maint")), null]), "42")).trusted, false);
   assert.equal((await assessTrust(s([label(T(2), person("maint")), label(T(2), person("mallory"))]), "42")).trusted, false);
+  assert.equal((await assessTrust(s([label(T(2), person("maint")), label(T(0), person("owner"))]), "42")).trusted, false, "one label set before the last change");
   assert.equal((await assessTrust(s([]), "42")).trusted, false, "no label to approve with");
 });
 

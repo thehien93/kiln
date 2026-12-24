@@ -5,7 +5,7 @@ import type { EngineClosure, TicketClosure } from "../tracker/types.ts";
 
 export type ClosedDecision =
   | { action: "none"; reason: "open" | "terminal" }
-  | { action: "ignore"; reason: "closed-by-engine" | "closed-by-merge" | "already-merged" }
+  | { action: "ignore"; reason: "closed-by-engine" | "closed-by-merge" | "already-merged" | "untrusted-closer" }
   | {
       action: "cancel";
       /** `event` for the transition row "ticket closed" of spec 4.2; the target state is CANCELLED, the branch is kept. */
@@ -22,6 +22,8 @@ export type DecideClosedInput = {
   engineClosures: readonly EngineClosure[];
   /** The PR of THIS task is merged, as the PR-sync read it from GitHub just now. Needed to tell its "Closes #N" from a stranger's. */
   taskPrMerged: boolean;
+  /** The closer is a person with write access now (`readTicketSnapshot`). A stranger can close their own ticket; that never cancels work (owner's rule for public repositories). */
+  closeTrusted: boolean;
 };
 
 /**
@@ -39,6 +41,8 @@ export function decideTicketClosed(input: DecideClosedInput): ClosedDecision {
   if (input.closure.open) return { action: "none", reason: "open" };
   if (input.state === "MERGED" || input.state === "LEARNING") return { action: "ignore", reason: "already-merged" };
   const { closedAt, stateReason, viaCommit } = input.closure;
+  const wouldCancel = !(stateReason === "completed" && (input.engineClosures.some((c) => c.ticket === input.ticketUrl && c.at === closedAt) || (viaCommit && input.taskPrMerged)));
+  if (wouldCancel && !input.closeTrusted) return { action: "ignore", reason: "untrusted-closer" };
   if (stateReason !== "completed") {
     return { action: "cancel", event: "ticket-cancelled", to: "CANCELLED", reason: stateReason === "not_planned" ? "not-planned" : "closed-by-person" };
   }

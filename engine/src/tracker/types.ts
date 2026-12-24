@@ -37,7 +37,7 @@ export type TransitionReceipt = {
 
 export type CommentReceipt = { id: number; at: string };
 
-/** What a closed ticket tells us about its close. Who closed it is not here on purpose: the actor is never evidence (spec 7.2). */
+/** What a closed ticket tells us about its close. The actor is not evidence of the ENGINE's close (spec 7.2); `closedBy` only serves `closeTrusted`. */
 export type TicketClosure =
   | { open: true }
   | {
@@ -46,6 +46,8 @@ export type TicketClosure =
       stateReason: string | null;
       /** The latest `closed` event of the ticket carries a commit: the close came from a "Closes #N" in a merged PR or a commit. */
       viaCommit: boolean;
+      /** Who closed it, as GitHub says. Never used to tell the engine's close (that is the engine's record); used to ask whether the closer may cancel work. */
+      closedBy: Actor | null;
     };
 
 /** Who did something. `person` is true only for a user account: a bot, an app, a template or a missing account is not a person. */

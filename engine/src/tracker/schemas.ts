@@ -21,7 +21,7 @@ const issue = {
     state: { enum: ["open", "closed"] },
     state_reason: { type: ["string", "null"], maxLength: 32 },
     closed_at: { type: ["string", "null"], maxLength: GITHUB_LIMITS.time },
-    closed_by: { type: ["object", "null"], required: ["login"], properties: { login: { type: "string", maxLength: 100 } } },
+    closed_by: { type: ["object", "null"], required: ["login"], properties: { login: { type: "string", maxLength: 100 }, type: { type: "string", maxLength: 32 } } },
     updated_at: { type: "string", maxLength: GITHUB_LIMITS.time },
     pull_request: {},
     labels: {
@@ -122,7 +122,7 @@ export type GithubIssue = {
   state: "open" | "closed";
   state_reason?: string | null;
   closed_at?: string | null;
-  closed_by?: { login: string } | null;
+  closed_by?: { login: string; type?: string } | null;
   updated_at: string;
   pull_request?: unknown;
   labels: { name: string }[];

@@ -68,6 +68,7 @@ const WRAPPERS: [string, (p: string) => string][] = [
   ["underscore in the middle", (p) => `${p.slice(0, 4)}_${p.slice(4)}`],
   ["strike in the middle", (p) => `${p.slice(0, 4)}~~${p.slice(4)}~~`],
   ["tag in the middle", (p) => `${p.slice(0, 4)}<b>${p.slice(4)}</b>`],
+  ["tag with attributes in the middle", (p) => `${p.slice(0, 4)}<span class="x y">${p.slice(4)}</span>`],
   ["tag with attributes", (p) => `<span class="x y">${p}</span>`],
   ["entity and emphasis", (p) => `**${p.replace(/\./g, "&#46;")}**`],
 ];

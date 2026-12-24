@@ -17,3 +17,5 @@ export { assessTrust, untrustedEditComment } from "./trust.ts";
 export type { TrustSource, TrustVerdict } from "./trust.ts";
 export { DEFAULT_RISK_POLICY, TASK_STATES, TASK_TYPES, TERMINAL_STATES } from "./types.ts";
 export type { Reason, ReasonCode, RiskPolicy, TaskContract, TaskStateName, TaskType } from "./types.ts";
+export { readTicketSnapshot } from "./snapshot.ts";
+export type { TicketSnapshot } from "./snapshot.ts";

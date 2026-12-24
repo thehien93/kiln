@@ -221,7 +221,11 @@ test("closure reports the close time and reason, and whether the latest close ca
     return createGithubIssuesAdapter(options(api)).closure("42");
   };
   const at = "2026-12-05T08:30:01Z";
-  assert.deepEqual(await run([closedEv(at, null)]), { open: false, closedAt: at, stateReason: "completed", viaCommit: false });
+  assert.deepEqual(await run([closedEv(at, null)]), { open: false, closedAt: at, stateReason: "completed", viaCommit: false, closedBy: null });
+  const by = (await run([closedEv(at, null)], closedIssue({ closed_by: { login: "dave", type: "User" } }))) as { closedBy: unknown };
+  assert.deepEqual(by.closedBy, { login: "dave", person: true });
+  const bot = (await run([closedEv(at, null)], closedIssue({ closed_by: { login: "x[bot]", type: "Bot" } }))) as { closedBy: unknown };
+  assert.deepEqual(bot.closedBy, { login: "x[bot]", person: false });
   assert.equal((await run([closedEv(at, "abc123")]) as { viaCommit: boolean }).viaCommit, true);
   // An earlier close with a commit does not count: only the latest close made this `closed_at`.
   assert.equal((await run([closedEv("2026-12-01T00:00:00Z", "abc"), { event: "reopened", created_at: "2026-12-02T00:00:00Z" }, closedEv(at, null)]) as { viaCommit: boolean }).viaCommit, false);

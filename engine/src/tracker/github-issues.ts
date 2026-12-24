@@ -190,7 +190,9 @@ class GithubIssuesAdapter implements TrackerAdapter {
     const lastClosed = events.filter((e) => e.event === "closed").at(-1);
     // The close is a commit's only when that event is the one that made `closed_at`. Anything unclear reads as a person's close.
     const viaCommit = lastClosed?.created_at === closedAt && typeof lastClosed.commit_id === "string" && lastClosed.commit_id !== "";
-    return { open: false, closedAt, stateReason: issue.state_reason ?? null, viaCommit };
+    const by = issue.closed_by;
+    const closedBy = by === null || by === undefined ? null : { login: by.login, person: by.type === "User" };
+    return { open: false, closedAt, stateReason: issue.state_reason ?? null, viaCommit, closedBy };
   }
 
   provenance(ref: string): Promise<TicketProvenance> {

@@ -20,6 +20,7 @@ test("the engine's text comes first and every reason has its own sentence", () =
   }
   assert.match(clarificationComment([{ code: "missing-ac" }], [], []), /Acceptance criteria/);
   assert.match(clarificationComment([{ code: "instruction-path" }], [], []), /done by a person/);
+  assert.match(clarificationComment([{ code: "untrusted" }], [], []), /Kiln only works on tickets whose current text was written, or approved with the ready label, by a person with write access/);
 });
 
 test("text of the ticket or the model is made inert: no mention, no link, no image, no html, no hidden character, one line", () => {
