@@ -17,3 +17,7 @@ export type { TaskLock } from "./lock.ts";
 export type { TransitionCommit, TransitionExpected, TransitionNext } from "./transition.ts";
 export { TASK_STATES, FAILURE_CLASSES, TRANSITION_EVENT_TYPE } from "./transition.ts";
 export type { TaskState, FailureClass } from "./transition.ts";
+export {
+  claimLease, clearQuarantine, listEventsOfTypes, listQuarantine, listTasks, releaseLease, reapLease, renewLease, saveQuarantine, withFence,
+} from "./scheduler-store.ts";
+export type { StoredQuarantine } from "./scheduler-store.ts";
