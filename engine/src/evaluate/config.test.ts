@@ -90,7 +90,7 @@ test("the eval image and the runner image pin the same Claude CLI; the npm tree 
   }
   assert.equal(lock.packages["node_modules/@anthropic-ai/claude-code"]?.version, ver("kit/images/eval/Dockerfile"));
   assert.match(lock.packages["node_modules/@playwright/mcp"]?.version ?? "", /^0\.0\.88$/);
-  assert.match(d, /npm ci --no-fund --no-audit/);
+  assert.match(d, /npm ci --ignore-scripts --no-fund --no-audit/);
   assert.ok(!/npm (install|i|pack)\b/.test(d.replace(/#.*$/gm, "")), "nothing is installed outside the lockfile");
   assert.ok(!/(npm|pnpm) (install|i)\b[^\n]*(\.\/|\/work|package\.json)/.test(d.replace(/#.*$/gm, "")), "nothing from the product repo is installed in it");
   assert.ok(!d.includes("COPY . "));

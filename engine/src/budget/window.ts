@@ -28,7 +28,7 @@ function isMidnight(zone: string, at: Date, y: number, m: number, d: number): bo
  * the earlier. One valid: that one. None (clocks go forward over midnight, so 00:00 does not exist): the later candidate,
  * which is the instant of the jump, so the day starts there and the day before ends there.
  */
-function localMidnight(zone: string, y: number, m: number, d: number): Date {
+export function localMidnight(zone: string, y: number, m: number, d: number): Date {
   const wall = Date.UTC(y, m - 1, d);
   const norm = new Date(wall);
   const [ny, nm, nd] = [norm.getUTCFullYear(), norm.getUTCMonth() + 1, norm.getUTCDate()];

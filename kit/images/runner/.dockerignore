@@ -1,3 +1,5 @@
 *
 !Dockerfile
 !egress-proxy.ts
+!npm/package.json
+!npm/package-lock.json
