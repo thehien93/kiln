@@ -40,10 +40,22 @@ export function setBaseCursor(store: Store, project: string, expected: string | 
   });
 }
 
-/** The way out of a cursor that cannot move (a read that is always too big, a cursor lost for good): the next read starts again at the tip. A person decides; the caller records who. */
-export function clearBaseCursor(store: Store, project: string): boolean {
+/**
+ * The way out of a cursor that cannot move (a read that is always too big, a cursor lost for good): the next read starts again
+ * at the tip, and what lay between is not read. A person decides, so `by` is required and recorded as `human.intervention`
+ * on the project's first task, as `kiln reverts clear` does. Returns whether a cursor was set.
+ */
+export function clearBaseCursor(store: Store, project: string, by: string): boolean {
   requireText("project", project);
-  return store.transaction((db) => Number(db.prepare("DELETE FROM base_cursor WHERE project = ?").run(project).changes) > 0);
+  requireText("by", by);
+  return store.transaction((db, now) => {
+    const had = Number(db.prepare("DELETE FROM base_cursor WHERE project = ?").run(project).changes) > 0;
+    const task = db.prepare("SELECT id FROM tasks WHERE project = ? ORDER BY created_at, id LIMIT 1").get(project) as { id: string } | undefined;
+    if (had && task !== undefined) {
+      db.prepare("INSERT INTO events (task_id, run_id, type, payload, at) VALUES (?, NULL, 'human.intervention', ?, ?)").run(task.id, JSON.stringify({ kind: "base_cursor_reset", by, at: now }), now);
+    }
+    return had;
+  });
 }
 
 /** The only kinds a notice can have. A kind is a word the engine chose; the list is checked at the write. */

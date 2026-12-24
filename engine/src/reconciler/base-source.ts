@@ -1,5 +1,5 @@
 import { GitError, assertBaseBranch, assertSha, hasCommit, resolveCommit, runGit } from "../git/index.ts";
-import { clearBaseCursor, readBaseCursor, setBaseCursor } from "../store/index.ts";
+import { readBaseCursor, setBaseCursor } from "../store/index.ts";
 import type { Store } from "../store/index.ts";
 import { sanitize } from "../context/fence.ts";
 import type { NoticeInput } from "./notify.ts";
@@ -156,9 +156,4 @@ export function gitRevertSource(o: GitRevertSourceOptions): RevertSource {
       return await isAncestor(o.gitDir, sha, pinned);
     },
   };
-}
-
-/** `kiln reverts reset-cursor`: the next read starts at the tip. Returns whether a cursor was set. */
-export function resetBaseCursor(store: Store, project: string): boolean {
-  return clearBaseCursor(store, project);
 }
