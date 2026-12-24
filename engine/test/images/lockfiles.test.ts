@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ImageBuildError } from "../../src/workspace/errors.ts";
 import { hashDir } from "../../src/workspace/image.ts";
-import { commandProblems, ignoredCopies, dockerfiles, imageProblems, lockProblems } from "./lockfiles.ts";
+import { commandProblems, ignoredCopies, installScripts, rebuilds, dockerfiles, imageProblems, lockProblems } from "./lockfiles.ts";
 
 const IMAGES = new URL("../../../kit/images/", import.meta.url).pathname;
 const read = (p: string): string => readFileSync(join(IMAGES, p), "utf8");
@@ -135,11 +136,62 @@ test("commandProblems: comments and the `ln -s` of a tool into the lockfile inst
   assert.equal(commandProblems("RUN ln -s /opt/kiln-npm/node_modules/.bin/pnpm /usr/local/bin/pnpm && npm install x\n").length, 1);
 });
 
-test("hashDir covers files in subdirectories (the lockfile of an image is in npm/): a changed lockfile gives a new tag, a flat directory hashes as before", async () => {
+test("the packages that run an install script are pinned: runner and eval have exactly claude-code, verify has none; the runner rebuilds exactly those by name", () => {
+  const lockOf = (i: string): string => read(`${i}/npm/package-lock.json`);
+  assert.deepEqual(installScripts(lockOf("runner")), ["@anthropic-ai/claude-code"]);
+  assert.deepEqual(installScripts(lockOf("eval")), ["@anthropic-ai/claude-code"]);
+  assert.deepEqual(installScripts(lockOf("verify")), []);
+  assert.deepEqual(rebuilds(read("runner/Dockerfile")), ["@anthropic-ai/claude-code"]);
+  assert.deepEqual(rebuilds(read("verify/Dockerfile")), []);
+  for (const i of ["runner", "verify"]) assert.match(read(`${i}/Dockerfile`), /npm ci --ignore-scripts --no-fund --no-audit/, i);
+  assert.match(read("runner/PINNING.md"), /@anthropic-ai\/claude-code[\s\S]*postinstall/);
+  assert.match(read("verify/PINNING.md"), /no install script/);
+});
+
+test("a new package with an install script, or one that is not rebuilt, fails the whole check", () => {
+  const withScript = JSON.parse(lock(good)) as { packages: Record<string, Record<string, unknown>> };
+  withScript.packages["node_modules/x"]!["hasInstallScript"] = true;
+  const files = (df: string): Record<string, string> => ({ "a/Dockerfile": df, "a/npm/package.json": pkgJson, "a/npm/package-lock.json": JSON.stringify(withScript) });
+  const head = "FROM node:24\nCOPY npm/package.json npm/package-lock.json /opt/kiln-npm/\nRUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --ignore-scripts --no-fund --no-audit";
+  assert.match(all(plant(files(`${head}\n`))).join("\n"), /install script: \["x"\], rebuilt by name: \[\]/);
+  assert.match(all(plant(files(`${head}; \\\n    npm rebuild @s/x --no-fund --no-audit\n`))).join("\n"), /\["x"\], rebuilt by name: \["@s\/x"\]/);
+  assert.match(all(plant(files(`${head.replace(" --ignore-scripts", "")}; \\\n    npm rebuild x2 --no-fund --no-audit\n`))).join("\n"), /not allowed|without --ignore-scripts/);
+  assert.match(all(plant(files(`${head}; \\\n    npm rebuild --no-fund --no-audit\n`))).join("\n"), /not allowed/);
+});
+
+test("hashDir: no two different trees give the same input (file `a` = X NUL b NUL Y against `a` = X plus `b` = Y)", async () => {
+  const mk = (files: Record<string, string>): string => {
+    const d = mkdtempSync(join(tmpdir(), "kiln-hash-"));
+    for (const [p, c] of Object.entries(files)) { mkdirSync(join(d, p, ".."), { recursive: true }); writeFileSync(join(d, p), c); }
+    return d;
+  };
+  assert.notEqual(await hashDir(mk({ a: "X\0b\0Y" })), await hashDir(mk({ a: "X", b: "Y" })));
+  assert.notEqual(await hashDir(mk({ "a/b": "Y" })), await hashDir(mk({ "a:b": "Y" })), "a path split is not a name");
+});
+
+test("hashDir: the executable bit and an empty directory are part of the hash; a symlink is refused with a clear error", async () => {
+  const mk = (): string => { const d = mkdtempSync(join(tmpdir(), "kiln-hash-")); writeFileSync(join(d, "run"), "x"); return d; };
+  const plain = mk();
+  const exec = mk();
+  chmodSync(join(exec, "run"), 0o755);
+  assert.notEqual(await hashDir(plain), await hashDir(exec));
+  const emptyDir = mk();
+  mkdirSync(join(emptyDir, "e"));
+  assert.notEqual(await hashDir(plain), await hashDir(emptyDir));
+  const withLink = mk();
+  symlinkSync("run", join(withLink, "l"));
+  await assert.rejects(hashDir(withLink), (e: unknown) => e instanceof ImageBuildError && /a symlink: "l"/.test(e.message));
+  const nested = mk();
+  mkdirSync(join(nested, "d"));
+  symlinkSync("../run", join(nested, "d", "l"));
+  await assert.rejects(hashDir(nested), /a symlink: "d\/l"/);
+});
+
+test("hashDir covers files in subdirectories (the lockfile of an image is in npm/): a changed lockfile gives a new tag; a flat directory has a pinned value", async () => {
   const d = mkdtempSync(join(tmpdir(), "kiln-hash-"));
   writeFileSync(join(d, "a"), "1");
   const flat = await hashDir(d);
-  assert.equal(flat, "8bf19097aa1a", "the value that the flat algorithm gave (name, NUL, content, NUL)");
+  assert.equal(flat, "6d7b10ccaf7b", "pinned: length-prefixed type, path, executable bit, content; this value changed once, so the images are rebuilt once");
   mkdirSync(join(d, "npm"));
   writeFileSync(join(d, "npm", "package-lock.json"), "x");
   const one = await hashDir(d);
@@ -147,4 +199,16 @@ test("hashDir covers files in subdirectories (the lockfile of an image is in npm
   const two = await hashDir(d);
   assert.notEqual(one, flat);
   assert.notEqual(one, two);
+});
+
+test("hashDir works on every real image directory under kit/images, found by listing (it threw EISDIR on eval)", async () => {
+  const dirs = readdirSync(IMAGES, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  assert.ok(dirs.length >= 3 && ["eval", "runner", "verify"].every((n) => dirs.includes(n)), dirs.join());
+  const seen = new Set<string>();
+  for (const n of dirs) {
+    const h = await hashDir(join(IMAGES, n));
+    assert.match(h, /^[0-9a-f]{12}$/, n);
+    assert.ok(!seen.has(h), `${n} has its own hash`);
+    seen.add(h);
+  }
 });

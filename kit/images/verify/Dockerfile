@@ -13,7 +13,7 @@ RUN apt-get update \
 COPY npm/package.json npm/package-lock.json /opt/kiln-npm/
 RUN set -eu; \
     cd /opt/kiln-npm; \
-    npm ci --no-fund --no-audit; \
+    npm ci --ignore-scripts --no-fund --no-audit; \
     ln -s /opt/kiln-npm/node_modules/.bin/pnpm /usr/local/bin/pnpm; \
     ln -s /opt/kiln-npm/node_modules/.bin/pnpx /usr/local/bin/pnpx; \
     rm -rf /tmp/* "$HOME/.npm"; \

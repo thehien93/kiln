@@ -3,7 +3,9 @@ import { basename, join } from "node:path";
 
 /** Every command word that can install or fetch a package of npm. A word on this list is allowed in exactly two forms (see `commandProblems`). */
 const TOOLS = new Set(["npm", "npx", "pnpm", "pnpx", "yarn", "corepack", "bun", "bunx"]);
-const NPM_CI = "npm ci --no-fund --no-audit";
+const NPM_CI_FORMS = ["npm ci --no-fund --no-audit", "npm ci --ignore-scripts --no-fund --no-audit"];
+const PROBE = "pnpm --version >/dev/null";
+const REBUILD = /^npm rebuild (@[a-z0-9-]+\/[a-z0-9-]+) --no-fund --no-audit$/;
 const BIN_DIR = "/opt/kiln-npm/node_modules/.bin/";
 
 /** The instructions of a Dockerfile as single lines: comments dropped, `\`-continued lines joined. */
@@ -30,7 +32,7 @@ const segments = (run: string): string[] => run.split(/&&|\|\||[;|`\n]|\$\(|\(|\
 
 /**
  * Allow-list (L23): in a RUN line, a word that names a package tool may appear only as
- * (a) the whole command `npm ci --no-fund --no-audit`, or (b) a path argument of `ln -s` that points into /opt/kiln-npm/node_modules/.bin/.
+ * (a) the whole command `npm ci [--ignore-scripts] --no-fund --no-audit`, or `npm rebuild <one scoped package> --no-fund --no-audit`, or (b) a path argument of `ln -s` that points into /opt/kiln-npm/node_modules/.bin/.
  * Anything else (`npm install -g x`, `npx x`, `pnpm add`, `corepack prepare`, `sh -c "npm i x"`, `env npm install`) is a problem.
  */
 export function commandProblems(dockerfile: string): string[] {
@@ -42,7 +44,7 @@ export function commandProblems(dockerfile: string): string[] {
       const words = seg.split(/\s+/);
       if (!words.some((w) => TOOLS.has(basename(w)))) continue;
       const isLink = words[0] === "ln" && words[1] === "-s" && words.length === 4 && (words[2] as string).startsWith(BIN_DIR) && TOOLS.has(basename(words[2] as string));
-      if (seg !== NPM_CI && !isLink) problems.push(`not allowed: ${JSON.stringify(seg.slice(0, 120))}`);
+      if (!NPM_CI_FORMS.includes(seg) && !REBUILD.test(seg) && seg !== PROBE && !isLink) problems.push(`not allowed: ${JSON.stringify(seg.slice(0, 120))}`);
     }
   }
   return problems;
@@ -68,6 +70,17 @@ export function lockProblems(lockText: string, pkgText: string): string[] {
     if (lock.packages?.[`node_modules/${name}`]?.version !== range) problems.push(`${name} is not locked at ${range}`);
   }
   return problems;
+}
+
+/** The packages of a lockfile that have an install script (`hasInstallScript`), sorted. */
+export function installScripts(lockText: string): string[] {
+  const lock = JSON.parse(lockText) as Lock & { packages: Record<string, { hasInstallScript?: boolean }> };
+  return Object.entries(lock.packages).filter(([, v]) => v.hasInstallScript === true).map(([k]) => k.replace(/^node_modules\//, "")).sort();
+}
+
+/** The packages that a Dockerfile rebuilds by name (the only install scripts that run when `npm ci --ignore-scripts` is used), sorted. */
+export function rebuilds(dockerfile: string): string[] {
+  return instructions(dockerfile).flatMap((l) => segments(l).map((s) => REBUILD.exec(s)?.[1])).filter((n): n is string => n !== undefined).sort();
 }
 
 /** Every Dockerfile at any depth under `root`. */
@@ -108,9 +121,15 @@ export function imageProblems(dockerfilePath: string): string[] {
   const copy = instructions(text).find((l) => /^COPY\s+npm\/package\.json\s+npm\/package-lock\.json\s+(\S+)\/$/.test(l));
   if (copy === undefined) return [...problems, "npm ci without `COPY npm/package.json npm/package-lock.json <dir>/`"];
   const dest = /(\S+)\/$/.exec(copy)?.[1] as string;
-  if (!instructions(text).some((l) => l.includes(`cd ${dest};`) && l.includes(NPM_CI))) problems.push(`npm ci does not run in ${dest}, where the lockfile is copied`);
+  if (!instructions(text).some((l) => l.includes(`cd ${dest};`) && NPM_CI_FORMS.some((f) => l.includes(f)))) problems.push(`npm ci does not run in ${dest}, where the lockfile is copied`);
   const lock = join(dir, "npm/package-lock.json");
   const pkg = join(dir, "npm/package.json");
   if (!existsSync(lock) || !existsSync(pkg)) return [...problems, "npm/package.json or npm/package-lock.json is missing"];
-  return [...problems, ...lockProblems(readFileSync(lock, "utf8"), readFileSync(pkg, "utf8"))];
+  const lockText = readFileSync(lock, "utf8");
+  const scripts = installScripts(lockText);
+  const ignoring = instructions(text).some((l) => l.includes("npm ci --ignore-scripts"));
+  const rebuilt = rebuilds(text);
+  if (ignoring && JSON.stringify(rebuilt) !== JSON.stringify(scripts)) problems.push(`packages with an install script: ${JSON.stringify(scripts)}, rebuilt by name: ${JSON.stringify(rebuilt)}`);
+  if (!ignoring && rebuilt.length > 0) problems.push("npm rebuild without --ignore-scripts");
+  return [...problems, ...lockProblems(lockText, readFileSync(pkg, "utf8"))];
 }
