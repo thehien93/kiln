@@ -1,3 +1,4 @@
+import { reserveWithBudget } from "../budget/index.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
 import type { RunResult } from "../adapters/agent/index.ts";
 import { buildCrashHandoff, diffStat, eventTail, journalTail, recordAssignment, storeCrashHandoff } from "../checkpoint/index.ts";
@@ -138,9 +139,17 @@ async function execute(d: RunDeps, run: Run, head: string, prog: Progress, start
   return await settle(d, run, a, head, prog, result);
 }
 
+/**
+ * The one place a run is reserved, for every role. The budget gate (task, project day, kill switch) and the run
+ * reservation are one transaction (budget/gate.ts). A refusal is a decision: out of task budget blocks the task
+ * (spec 4.2), out of daily budget, too many runs to add up, or a pause flag stops this spawn and leaves the task as it is.
+ */
 export function reserve(d: RunDeps, role: "implement" | "plan" | "evaluate" = "implement"): Run | TaskEnd {
   try {
-    return d.store.reserveRun(d.cfg.task.task_id, role);
+    const r = reserveWithBudget({ store: d.store, limits: d.cfg.limits, project: d.cfg.project.id, taskId: d.cfg.task.task_id, role, now: d.clock(), activeSwitch: d.activeSwitch });
+    if (r.allowed) return r.run;
+    if (r.reason === "task_budget") return block(d, "budget", r.detail);
+    return { status: "paused", reason: r.reason, detail: r.detail };
   } catch (e) {
     if (e instanceof StoreError && e.code === "MAX_RUNS_EXCEEDED") return block(d, "max_runs", e.message);
     throw e;

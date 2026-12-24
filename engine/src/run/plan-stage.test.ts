@@ -139,7 +139,7 @@ describe("a task without a frozen contract", () => {
     e.script = planning(planOf(7));
     e.setSwitch(undefined);
     let n = 0;
-    e.onPrepare = () => { if (++n === 2) e.setSwitch({ name: "pause", source: "t", at: "t" }); };
+    e.onPrepare = () => { if (++n === 2) e.setSwitch({ name: "pause", source: "t", at: "t", by: "ann" }); };
     const first = await runTask(e.deps);
     assert.equal(first.status, "paused");
     assert.equal(events(e, PLAN_REJECTED_EVENT).length, 1);
@@ -210,7 +210,7 @@ describe("a task without a frozen contract", () => {
 
   test("a kill switch set before the plan run stops it before any spawn", async () => {
     const e = await env();
-    e.setSwitch({ name: "pause", source: "t", at: "t" });
+    e.setSwitch({ name: "pause", source: "t", at: "t", by: "ann" });
     const end = await runTask(e.deps);
     assert.equal(end.status, "paused");
     assert.equal(e.calls.agent.length, 0);

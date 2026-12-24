@@ -409,7 +409,7 @@ describe("pause and restart", () => {
   test("a kill switch stops the next spawn; the task keeps its state and runs again after the switch is gone", async () => {
     const e = await env({ steps: 2 });
     e.script = (input, n) => resultOf({ handoff: handoffOf(input, { completed_steps: [`plan#${n}`], status: n === 2 ? "done" : "partial" }) });
-    e.onPrepare = () => { if (e.calls.prepare.length === 1) e.setSwitch({ name: "pause", source: "kiln pause", at: "t" }); };
+    e.onPrepare = () => { if (e.calls.prepare.length === 1) e.setSwitch({ name: "pause", source: "kiln pause", at: "t", by: "ann" }); };
     const first = await runTask(e.deps);
     assert.deepEqual([first.status, first.reason], ["paused", "kill_switch"]);
     assert.equal(e.calls.agent.length, 0, "the switch set while the workspace was made stops the spawn that was about to happen");
@@ -422,7 +422,7 @@ describe("pause and restart", () => {
 
   test("a switch set between runs stops the loop before the next prepare", async () => {
     const e = await env({ steps: 3 });
-    e.script = (input, n) => { if (n === 1) e.setSwitch({ name: "pause", source: "kiln pause", at: "t" }); return resultOf({ handoff: handoffOf(input, { completed_steps: [`plan#${n}`] }) }); };
+    e.script = (input, n) => { if (n === 1) e.setSwitch({ name: "pause", source: "kiln pause", at: "t", by: "ann" }); return resultOf({ handoff: handoffOf(input, { completed_steps: [`plan#${n}`] }) }); };
     const end = await runTask(e.deps);
     assert.equal(end.status, "paused");
     assert.equal(e.calls.agent.length, 1);
