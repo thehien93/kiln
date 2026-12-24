@@ -1,52 +1,86 @@
-import { readFileSync, readdirSync, existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
-/** Every command word that can install or fetch a package of npm. A word on this list is allowed in exactly two forms (see `commandProblems`). */
-const TOOLS = new Set(["npm", "npx", "pnpm", "pnpx", "yarn", "corepack", "bun", "bunx"]);
-const NPM_CI_FORMS = ["npm ci --no-fund --no-audit", "npm ci --ignore-scripts --no-fund --no-audit"];
-const PROBE = "pnpm --version >/dev/null";
 const REBUILD = /^npm rebuild (@[a-z0-9-]+\/[a-z0-9-]+) --no-fund --no-audit$/;
-const BIN_DIR = "/opt/kiln-npm/node_modules/.bin/";
+const PINNED = /@sha256:[0-9a-f]{64}$/;
 
-/** The instructions of a Dockerfile as single lines: comments dropped, `\`-continued lines joined. */
+/**
+ * The instructions of a Dockerfile, normalised: comments dropped (also inside a continued instruction), `\`-continued lines joined,
+ * the body of a heredoc (`<<EOF ... EOF`) kept inside its instruction, runs of white space made one space.
+ */
 export function instructions(text: string): string[] {
   const out: string[] = [];
+  const lines = text.split("\n");
   let cur = "";
-  for (const raw of text.split("\n")) {
-    if (cur === "" && /^\s*#/.test(raw)) continue;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i] as string;
+    if (/^\s*#/.test(raw)) continue;
     const line = raw.replace(/\s+$/, "");
-    if (line.endsWith("\\")) {
-      cur += `${line.slice(0, -1)} `;
-      continue;
+    cur += line.endsWith("\\") ? `${line.slice(0, -1)} ` : line;
+    if (line.endsWith("\\")) continue;
+    for (const m of cur.matchAll(/<<-?\s*(["']?)([A-Za-z_][\w]*)\1/g)) {
+      const end = m[2] as string;
+      cur += "\n";
+      while (i + 1 < lines.length) {
+        const body = lines[++i] as string;
+        cur += `${body}\n`;
+        if (body.trim() === end) break;
+      }
     }
-    cur += line;
-    if (cur.trim() !== "") out.push(cur.trim());
+    if (cur.trim() !== "") out.push(cur.trim().replace(/[ \t]+/g, " "));
     cur = "";
   }
-  if (cur.trim() !== "") out.push(cur.trim());
+  if (cur.trim() !== "") out.push(cur.trim().replace(/[ \t]+/g, " "));
   return out;
 }
 
-/** The commands of one RUN line: split at `;`, `&&`, `||`, `|`, `$(`, backtick, and the quotes of `sh -c "..."`. */
-const segments = (run: string): string[] => run.split(/&&|\|\||[;|`\n]|\$\(|\(|\)|["']/).map((s) => s.trim()).filter((s) => s !== "");
+/** The commands of one instruction: split at `;`, `&&`, `||`, `|` and newlines. */
+const segments = (run: string): string[] => run.split(/&&|\|\||[;|\n]/).map((x) => x.trim()).filter((x) => x !== "");
 
-/**
- * Allow-list (L23): in a RUN line, a word that names a package tool may appear only as
- * (a) the whole command `npm ci [--ignore-scripts] --no-fund --no-audit`, or `npm rebuild <one scoped package> --no-fund --no-audit`, or (b) a path argument of `ln -s` that points into /opt/kiln-npm/node_modules/.bin/.
- * Anything else (`npm install -g x`, `npx x`, `pnpm add`, `corepack prepare`, `sh -c "npm i x"`, `env npm install`) is a problem.
- */
-export function commandProblems(dockerfile: string): string[] {
+/** Parser directives (`# syntax=`, `# escape=`, `# check=`): they change what a build runs and are refused unless the image lists them. */
+export const directives = (text: string): string[] => text.split("\n").filter((l) => /^\s*#\s*(syntax|escape|check)\s*=/i.test(l)).map((l) => l.trim());
+
+export interface KnownImage {
+  /** The exact RUN instructions, normalised, in order. Any other RUN is a problem, whatever tool it uses. */
+  runs: string[];
+  /** Install-script packages of the lockfile next to it, rebuilt by name. Undefined: the image has no lockfile. */
+  scripts?: string[];
+  /** Why this file is allowed to break the rules of the others. */
+  exception?: string;
+  directives?: string[];
+}
+
+/** Everything that a Dockerfile does except RUN: FROM pins, ADD, COPY --from, ONBUILD, directives. */
+export function structureProblems(text: string, known: KnownImage): string[] {
   const problems: string[] = [];
-  for (const line of instructions(dockerfile)) {
-    const m = /^RUN\s+(.*)$/is.exec(line);
-    if (m === null) continue;
-    for (const seg of segments(m[1] as string)) {
-      const words = seg.split(/\s+/);
-      if (!words.some((w) => TOOLS.has(basename(w)))) continue;
-      const isLink = words[0] === "ln" && words[1] === "-s" && words.length === 4 && (words[2] as string).startsWith(BIN_DIR) && TOOLS.has(basename(words[2] as string));
-      if (!NPM_CI_FORMS.includes(seg) && !REBUILD.test(seg) && seg !== PROBE && !isLink) problems.push(`not allowed: ${JSON.stringify(seg.slice(0, 120))}`);
+  const ins = instructions(text);
+  for (const d of directives(text)) if (!(known.directives ?? []).includes(d)) problems.push(`parser directive not listed: ${d}`);
+  const args = new Map<string, string>();
+  const stages = new Set<string>();
+  let seenFrom = false;
+  for (const l of ins) {
+    const word = (l.split(" ")[0] as string).toUpperCase();
+    if (word === "ARG" && !seenFrom) {
+      const m = /^ARG (\w+)=(\S+)$/i.exec(l);
+      if (m !== null) args.set(m[1] as string, m[2] as string);
+    } else if (word === "FROM") {
+      seenFrom = true;
+      const m = /^FROM (?:--\S+ )*(\S+)(?: AS (\S+))?$/i.exec(l);
+      if (m === null) { problems.push(`FROM not understood: ${l.slice(0, 100)}`); continue; }
+      const image = (m[1] as string).replace(/\$\{?(\w+)\}?/g, (_, n: string) => args.get(n) ?? "$UNSET");
+      if (!stages.has(m[1] as string) && known.exception === undefined && !PINNED.test(image)) problems.push(`FROM is not pinned by @sha256:<64 hex>: ${l.slice(0, 100)}`);
+      if (m[2] !== undefined) stages.add(m[2]);
+    } else if (word === "ONBUILD") problems.push(`ONBUILD is refused: ${l.slice(0, 100)}`);
+    else if (word === "ADD") problems.push(`ADD is refused (it can fetch a URL or unpack): ${l.slice(0, 100)}`);
+    else if (word === "COPY") {
+      const from = /^COPY (?:--\S+ )*--from=(\S+)/i.exec(l)?.[1];
+      if (from !== undefined && !stages.has(from)) problems.push(`COPY --from an image that is not an earlier stage: ${l.slice(0, 100)}`);
     }
   }
+  const runs = ins.filter((l) => /^RUN\b/i.test(l)).map((l) => l.replace(/^RUN /i, ""));
+  for (const r of runs) if (!known.runs.includes(r)) problems.push(`RUN not on the list of this image: ${JSON.stringify(r.slice(0, 160))}`);
+  for (const r of known.runs) if (!runs.includes(r)) problems.push(`RUN on the list but not in the Dockerfile: ${JSON.stringify(r.slice(0, 80))}`);
   return problems;
 }
 
@@ -83,19 +117,6 @@ export function rebuilds(dockerfile: string): string[] {
   return instructions(dockerfile).flatMap((l) => segments(l).map((s) => REBUILD.exec(s)?.[1])).filter((n): n is string => n !== undefined).sort();
 }
 
-/** Every Dockerfile at any depth under `root`. */
-export function dockerfiles(root: string): string[] {
-  const out: string[] = [];
-  const walk = (dir: string): void => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.isDirectory()) walk(join(dir, e.name));
-      else if (e.name === "Dockerfile" || e.name.startsWith("Dockerfile.")) out.push(join(dir, e.name));
-    }
-  };
-  walk(root);
-  return out.sort();
-}
-
 /** A COPY source that a `.dockerignore` of the image (an allow-list: `*` then `!path`) leaves out of the build context: the build fails with "not found". */
 export function ignoredCopies(dockerfile: string, dockerignore: string | undefined): string[] {
   if (dockerignore === undefined) return [];
@@ -110,28 +131,66 @@ export function ignoredCopies(dockerfile: string, dockerignore: string | undefin
   return out;
 }
 
-/** All problems of one Dockerfile: its commands, and, when it runs `npm ci`, the lockfile it copies. */
-export function imageProblems(dockerfilePath: string): string[] {
-  const text = readFileSync(dockerfilePath, "utf8");
-  const dir = join(dockerfilePath, "..");
-  const ignore = join(dir, ".dockerignore");
-  const problems = [...commandProblems(text), ...ignoredCopies(text, existsSync(ignore) ? readFileSync(ignore, "utf8") : undefined)];
-  const uses = instructions(text).some((l) => /^RUN\s.*\bnpm ci\b/is.test(l));
-  if (!uses) return problems;
-  const copy = instructions(text).find((l) => /^COPY\s+npm\/package\.json\s+npm\/package-lock\.json\s+(\S+)\/$/.test(l));
-  if (copy === undefined) return [...problems, "npm ci without `COPY npm/package.json npm/package-lock.json <dir>/`"];
-  const dest = /(\S+)\/$/.exec(copy)?.[1] as string;
-  if (!instructions(text).some((l) => l.includes(`cd ${dest};`) && NPM_CI_FORMS.some((f) => l.includes(f)))) problems.push(`npm ci does not run in ${dest}, where the lockfile is copied`);
+/** Files of the repo that are, or look like, an image definition: a name with dockerfile/containerfile in any case, or (under kit/) a file that starts with FROM. */
+export function findImageFiles(root: string, tracked: readonly string[]): string[] {
+  return tracked.filter((p) => {
+    if (/dockerfile|containerfile/i.test(p.slice(p.lastIndexOf("/") + 1))) return true;
+    if (!p.startsWith("kit/")) return false;
+    try {
+      const first = readFileSync(join(root, p), "utf8").slice(0, 4096).split("\n").find((l) => l.trim() !== "" && !l.trim().startsWith("#"));
+      return first !== undefined && /^\s*FROM\s/i.test(first);
+    } catch {
+      return false;
+    }
+  }).sort();
+}
+
+/** The tracked files of the repo (git ls-files), or every file of a planted directory. */
+export function trackedFiles(root: string, planted = false): string[] {
+  if (!planted) return execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter((p) => p !== "");
+  const out: string[] = [];
+  const walk = (rel: string): void => {
+    for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+      const p = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) walk(p);
+      else out.push(p);
+    }
+  };
+  walk("");
+  return out;
+}
+
+/** All problems of a repo: unknown image files, and for each known one its structure, its RUN list and (when it has one) its lockfile. */
+export function repoProblems(root: string, tracked: readonly string[], knownImages: Record<string, KnownImage>): string[] {
+  const problems: string[] = [];
+  for (const f of findImageFiles(root, tracked)) {
+    const known = knownImages[f];
+    if (known === undefined) {
+      problems.push(`${f}: an image file that is not on the list of known images`);
+      continue;
+    }
+    const text = readFileSync(join(root, f), "utf8");
+    problems.push(...structureProblems(text, known).map((p) => `${f}: ${p}`));
+    if (known.scripts !== undefined) problems.push(...npmProblems(root, f, text, known.scripts).map((p) => `${f}: ${p}`));
+  }
+  for (const f of Object.keys(knownImages)) if (!tracked.includes(f)) problems.push(`${f}: known image that is not in the repo`);
+  return problems;
+}
+
+function npmProblems(root: string, f: string, text: string, scripts: string[]): string[] {
+  const dir = join(root, f, "..");
+  const problems: string[] = [...ignoredCopies(text, existsSync(join(dir, ".dockerignore")) ? readFileSync(join(dir, ".dockerignore"), "utf8") : undefined)];
+  const ins = instructions(text);
+  if (!ins.some((l) => /^COPY npm\/package\.json npm\/package-lock\.json \S+\/$/.test(l))) problems.push("npm ci without `COPY npm/package.json npm/package-lock.json <dir>/`");
+  if (!ins.some((l) => l.includes("npm ci --ignore-scripts --no-fund --no-audit"))) problems.push("npm ci without --ignore-scripts");
+  const rebuilt = rebuilds(text);
+  if (JSON.stringify(rebuilt) !== JSON.stringify([...scripts].sort())) problems.push(`rebuilt by name: ${JSON.stringify(rebuilt)}, pinned install scripts: ${JSON.stringify(scripts)}`);
   const lock = join(dir, "npm/package-lock.json");
   const pkg = join(dir, "npm/package.json");
   if (!existsSync(lock) || !existsSync(pkg)) return [...problems, "npm/package.json or npm/package-lock.json is missing"];
   const lockText = readFileSync(lock, "utf8");
-  const scripts = installScripts(lockText);
-  const ignoring = instructions(text).some((l) => l.includes("npm ci --ignore-scripts"));
-  const rebuilt = rebuilds(text);
-  if (!ignoring) problems.push("npm ci without --ignore-scripts: every install script of the lockfile would run at build time");
+  const found = installScripts(lockText);
+  if (JSON.stringify(found) !== JSON.stringify([...scripts].sort())) problems.push(`lockfile packages with an install script: ${JSON.stringify(found)}, pinned: ${JSON.stringify(scripts)}`);
   if (rebuilt.includes("@anthropic-ai/claude-code") && !text.includes("claude --version")) problems.push("claude-code is rebuilt but the build does not check `claude --version`");
-  if (ignoring && JSON.stringify(rebuilt) !== JSON.stringify(scripts)) problems.push(`packages with an install script: ${JSON.stringify(scripts)}, rebuilt by name: ${JSON.stringify(rebuilt)}`);
-  if (!ignoring && rebuilt.length > 0) problems.push("npm rebuild without --ignore-scripts");
   return [...problems, ...lockProblems(lockText, readFileSync(pkg, "utf8"))];
 }

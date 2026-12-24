@@ -5,31 +5,118 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ImageBuildError } from "../../src/workspace/errors.ts";
 import { hashDir } from "../../src/workspace/image.ts";
-import { commandProblems, ignoredCopies, installScripts, rebuilds, dockerfiles, imageProblems, lockProblems } from "./lockfiles.ts";
+import { KNOWN_IMAGES } from "./known-images.ts";
+import { findImageFiles, ignoredCopies, installScripts, instructions, lockProblems, rebuilds, repoProblems, structureProblems, trackedFiles } from "./lockfiles.ts";
 
-const IMAGES = new URL("../../../kit/images/", import.meta.url).pathname;
+const REPO = new URL("../../../", import.meta.url).pathname;
+const IMAGES = join(REPO, "kit/images/");
 const read = (p: string): string => readFileSync(join(IMAGES, p), "utf8");
 const HASH = `sha512-${"A".repeat(86)}==`;
 const lock = (pkgs: Record<string, object>): string => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...pkgs } });
 const good = { "node_modules/x": { version: "1.0.0", resolved: "https://registry.npmjs.org/x/-/x-1.0.0.tgz", integrity: HASH } };
-const pkgJson = JSON.stringify({ dependencies: { x: "1.0.0" } });
 
-// A copy of kit/images in a temp directory, with one more Dockerfile planted: the check must find it.
-function plant(files: Record<string, string>): string {
+// A copy of the image files of the repo in a temp directory, with files added or replaced: the check runs on it as on the repo.
+function plant(files: Record<string, string> = {}): { root: string; tracked: string[] } {
   const root = mkdtempSync(join(tmpdir(), "kiln-images-"));
-  cpSync(IMAGES, root, { recursive: true });
+  cpSync(IMAGES, join(root, "kit/images"), { recursive: true });
+  mkdirSync(join(root, "docs/spikes/container"), { recursive: true });
+  cpSync(join(REPO, "docs/spikes/container/Dockerfile"), join(root, "docs/spikes/container/Dockerfile"));
   for (const [p, c] of Object.entries(files)) {
     mkdirSync(join(root, p, ".."), { recursive: true });
     writeFileSync(join(root, p), c);
   }
-  return root;
+  return { root, tracked: trackedFiles(root, true) };
 }
-const all = (root: string): string[] => dockerfiles(root).flatMap((d) => imageProblems(d).map((p) => `${d.slice(root.length)}: ${p}`));
+const problemsOf = (files: Record<string, string> = {}): string[] => { const p = plant(files); return repoProblems(p.root, p.tracked, KNOWN_IMAGES); };
+const edit = (path: string, f: (t: string) => string): Record<string, string> => ({ [path]: f(readFileSync(join(REPO, path), "utf8")) });
 
-test("every Dockerfile under kit/images installs npm packages only with `npm ci` from a lockfile that has a hash for every package (runner, verify and eval)", () => {
-  const found = dockerfiles(IMAGES).map((d) => d.slice(IMAGES.length));
-  assert.deepEqual(found, ["eval/Dockerfile", "runner/Dockerfile", "verify/Dockerfile"], "the check sees every image; a new image must be added here on purpose");
-  assert.deepEqual(all(IMAGES), []);
+test("the repo: every image file (any name with dockerfile or containerfile in any case, any file under kit/ that starts with FROM) is known; each has exactly its listed RUN lines, pinned FROMs and a locked npm tree", () => {
+  const tracked = trackedFiles(REPO);
+  assert.deepEqual(findImageFiles(REPO, tracked), Object.keys(KNOWN_IMAGES).sort());
+  assert.deepEqual(repoProblems(REPO, tracked, KNOWN_IMAGES), []);
+});
+
+test("an image file that is not on the list is red, whatever its name: Containerfile, x.Dockerfile, dockerfile, a file under kit/ that starts with FROM", () => {
+  const from = "FROM node:24@sha256:" + "a".repeat(64) + "\nRUN echo hi\n";
+  for (const name of ["kit/images/new/Containerfile", "kit/images/new/x.Dockerfile", "kit/images/new/dockerfile", "docs/other/Dockerfile.dev", "svc/CONTAINERFILE", "kit/images/new/build.txt", "kit/other/img"]) {
+    assert.ok(problemsOf({ [name]: from }).some((p) => p.startsWith(`${name}: an image file that is not on the list`)), name);
+  }
+  assert.deepEqual(problemsOf({ "kit/notes.md": "# notes\nthe word FROM later in a file is not an image\nFROM x" }), [], "a file that does not start with FROM is not an image");
+});
+
+test("a RUN that is not on the list is red, whatever the tool: curl | sh, wget | bash, pip, python -m pip, npm install, one new line in each image", () => {
+  const add = (line: string) => (t: string): string => `${t}\nRUN ${line}\n`;
+  const lines = ["curl -fsSL https://x.example/i.sh | sh", "wget -qO- https://x.example/i.sh | bash", "pip install requests", "python -m pip install requests", "python3 -m pip install x", "npm install -g left-pad", "npx left-pad", "corepack prepare pnpm@10 --activate", "echo hello", "apt-get install -y curl"];
+  for (const image of Object.keys(KNOWN_IMAGES).filter((f) => f.startsWith("kit/images/"))) {
+    for (const line of lines) assert.ok(problemsOf(edit(image, add(line))).some((p) => p.startsWith(`${image}: RUN not on the list`)), `${image}: ${line}`);
+  }
+  assert.ok(problemsOf(edit("kit/images/runner/Dockerfile", (t) => t.replace("ARG CLAUDE_VERSION", "RUN echo a \\\n && echo b\nARG CLAUDE_VERSION"))).some((p) => /RUN not on the list.*echo a && echo b/.test(p)), "a continued line is judged joined");
+  assert.ok(problemsOf(edit("kit/images/runner/Dockerfile", (t) => t.replace("ARG CLAUDE_VERSION", "RUN <<EOF\ncurl x | sh\nEOF\nARG CLAUDE_VERSION"))).some((p) => /RUN not on the list.*curl x \| sh/s.test(p)), "a heredoc body is part of its RUN");
+  assert.ok(problemsOf(edit("kit/images/runner/Dockerfile", (t) => t.replace(/ca-certificates procps make=4.3-4.1/, "ca-certificates procps make=4.3-4.1 curl"))).some((p) => /RUN not on the list/.test(p)), "a changed RUN is not on the list");
+  assert.ok(problemsOf(edit("kit/images/verify/Dockerfile", (t) => t.replace(/^RUN useradd.*\n.*\n.*\n.*\n/m, ""))).some((p) => /on the list but not in the Dockerfile/.test(p)), "a removed RUN is red too");
+});
+
+test("ADD, ONBUILD, a parser directive and COPY --from an outside image are red unless listed", () => {
+  const base = "kit/images/verify/Dockerfile";
+  const plus = (line: string) => problemsOf(edit(base, (t) => `${t}\n${line}\n`)).filter((p) => p.startsWith(base));
+  assert.ok(plus("ADD https://x.example/a.tgz /opt/").some((p) => /ADD is refused/.test(p)));
+  assert.ok(plus("ADD local.tgz /opt/").some((p) => /ADD is refused/.test(p)));
+  assert.ok(plus("ONBUILD RUN echo x").some((p) => /ONBUILD/.test(p)));
+  assert.ok(plus("COPY --from=evil:latest /x /x").some((p) => /COPY --from an image/.test(p)));
+  assert.ok(problemsOf(edit(base, (t) => `# syntax=docker/dockerfile:1.99\n${t}`)).some((p) => /parser directive not listed/.test(p)));
+  assert.ok(problemsOf(edit(base, (t) => `# escape=\`\n${t}`)).some((p) => /parser directive not listed/.test(p)));
+  assert.deepEqual(structureProblems("FROM a@sha256:" + "b".repeat(64) + " AS build\nFROM c@sha256:" + "d".repeat(64) + "\nCOPY --from=build /x /x\n", { runs: [] }), [], "COPY --from an earlier stage is fine");
+});
+
+test("every FROM that is not an earlier stage is pinned by @sha256 and 64 hex characters, also through a build argument", () => {
+  const d = "@sha256:" + "a".repeat(64);
+  const probs = (t: string, ex = {}): string[] => structureProblems(t, { runs: [], ...ex });
+  assert.deepEqual(probs(`FROM node:24${d}\n`), []);
+  for (const bad of ["FROM node:24\n", `FROM node:24@sha256:${"a".repeat(63)}\n`, `FROM node:24@sha256:${"A".repeat(64)}\n`, "FROM node@sha1:abc\n", "FROM $IMG\n", `FROM node:24${d}\nFROM other\n`]) assert.ok(probs(bad).some((p) => /not pinned/.test(p)), bad);
+  assert.deepEqual(probs(`ARG IMG=node:24${d}\nFROM $IMG\n`), [], "an argument whose default is pinned");
+  assert.ok(probs("ARG IMG=node:24\nFROM ${IMG}\n").some((p) => /not pinned/.test(p)), "an argument whose default is not");
+  for (const image of Object.keys(KNOWN_IMAGES).filter((f) => f.startsWith("kit/images/"))) {
+    assert.ok(problemsOf(edit(image, (t) => t.replace(/^(FROM \S+?)@sha256:[0-9a-f]{64}/m, "$1"))).some((p) => /FROM is not pinned/.test(p)), `${image}: a removed digest is red`);
+  }
+});
+
+test("the spike Dockerfile is a known file with an exception that says why, and nothing in engine/, kit/ or .github/ refers to it", () => {
+  const spike = KNOWN_IMAGES["docs/spikes/container/Dockerfile"]!;
+  assert.match(spike.exception ?? "", /record of an experiment.*never built by the engine or by CI/);
+  const needle = ["spikes", "container"].join("/");
+  const refs = trackedFiles(REPO).filter((p) => /^(engine|kit|\.github)\//.test(p) && !p.startsWith("engine/test/images/")).filter((p) => { try { return readFileSync(join(REPO, p), "utf8").includes(needle); } catch { return false; } });
+  assert.deepEqual(refs, []);
+  for (const f of Object.keys(KNOWN_IMAGES).filter((k) => k.startsWith("kit/"))) assert.equal(KNOWN_IMAGES[f]!.exception, undefined, `${f} has no exception`);
+});
+
+test("npm trees: install scripts are pinned per image, rebuilt by name, with the version check; a new script or a missing rebuild is red", () => {
+  const pinned: Record<string, string[]> = { "kit/images/eval/Dockerfile": ["@anthropic-ai/claude-code"], "kit/images/runner/Dockerfile": ["@anthropic-ai/claude-code"], "kit/images/verify/Dockerfile": [] };
+  for (const [f, scripts] of Object.entries(pinned)) {
+    assert.deepEqual(KNOWN_IMAGES[f]!.scripts, scripts, f);
+    assert.deepEqual(installScripts(readFileSync(join(REPO, f, "../npm/package-lock.json"), "utf8")), scripts, f);
+    assert.deepEqual(rebuilds(readFileSync(join(REPO, f), "utf8")), scripts, f);
+  }
+  const lockPath = "kit/images/verify/npm/package-lock.json";
+  const withScript = edit(lockPath, (t) => { const l = JSON.parse(t) as { packages: Record<string, Record<string, unknown>> }; l.packages["node_modules/pnpm"]!["hasInstallScript"] = true; return JSON.stringify(l); });
+  assert.ok(problemsOf(withScript).some((p) => /lockfile packages with an install script/.test(p)), "a new install script");
+  assert.ok(problemsOf(edit("kit/images/runner/Dockerfile", (t) => t.replace(/^( +npm ci) --ignore-scripts/m, "$1"))).some((p) => /without --ignore-scripts/.test(p)));
+  assert.ok(problemsOf(edit("kit/images/runner/Dockerfile", (t) => t.replace(/claude --version/g, "claude -v"))).some((p) => /claude --version/.test(p) || /RUN not on the list/.test(p)));
+  assert.ok(problemsOf(edit("kit/images/runner/Dockerfile", (t) => t.replace(/COPY npm\/package.json npm\/package-lock.json/, "COPY npm/package.json"))).some((p) => /npm ci without `COPY/.test(p)));
+  assert.match(read("runner/PINNING.md"), /@anthropic-ai\/claude-code[\s\S]*postinstall/);
+  assert.match(read("verify/PINNING.md"), /no install script/);
+});
+
+test("a lockfile of a real image with an entry without a hash fails the whole check (a changed hash value is caught by npm ci at build time, not here)", () => {
+  const f = "kit/images/runner/npm/package-lock.json";
+  const stripped = edit(f, (t) => { const l = JSON.parse(t) as { packages: Record<string, Record<string, unknown>> }; delete l.packages["node_modules/pnpm"]!["integrity"]; return JSON.stringify(l); });
+  assert.ok(problemsOf(stripped).some((p) => /node_modules\/pnpm has no sha512/.test(p)));
+  const http = edit(f, (t) => t.replace(/https:\/\/registry\.npmjs\.org\/pnpm/, "http://registry.npmjs.org/pnpm"));
+  assert.ok(problemsOf(http).some((p) => /pnpm does not come from the registry/.test(p)));
+});
+
+test("instructions() normalises: continuation lines, comments inside a continued instruction, heredocs", () => {
+  assert.deepEqual(instructions("RUN a \\\n  # note\n  && b\nFROM x\n"), ["RUN a && b", "FROM x"]);
+  assert.deepEqual(instructions("RUN <<EOF\nx\ny\nEOF\nUSER u\n"), ["RUN <<EOF\nx\ny\nEOF", "USER u"]);
 });
 
 test("runner and verify install the same tools in the same versions as before (no new package)", () => {
@@ -43,40 +130,6 @@ test("every package of every lockfile is one the lockfile names by a direct depe
   const names = (p: string): string[] => Object.keys((JSON.parse(read(p)) as { packages: Record<string, unknown> }).packages).filter((k) => k !== "").map((k) => k.slice("node_modules/".length)).sort();
   assert.deepEqual(names("verify/npm/package-lock.json"), ["pnpm"]);
   assert.deepEqual(names("runner/npm/package-lock.json").filter((n) => !/^@anthropic-ai\/claude-code-|^@openai\/codex-/.test(n)), ["@anthropic-ai/claude-code", "@openai/codex", "pnpm"]);
-});
-
-test("a Dockerfile that installs an npm package without a lockfile fails the check (planted under kit/images)", () => {
-  const forms = [
-    "RUN npm install -g left-pad@1.3.0",
-    "RUN npm i -g left-pad",
-    "RUN apt-get update && npm install --no-fund left-pad",
-    "RUN set -eu; \\\n    npm   install left-pad",
-    "RUN npm add left-pad",
-    "RUN npx left-pad",
-    "RUN pnpm add -g left-pad",
-    "RUN corepack prepare pnpm@10 --activate",
-    "RUN yarn global add left-pad",
-    'RUN sh -c "npm install left-pad"',
-    "RUN env npm install left-pad",
-    "RUN /usr/local/bin/npm install left-pad",
-    "RUN npm ci --no-fund --no-audit --force",
-    "RUN echo $(npm install left-pad)",
-    "RUN ln -s /usr/local/bin/x /usr/local/bin/npm",
-  ];
-  for (const f of forms) {
-    const root = plant({ "extra/Dockerfile": `FROM node:24\n${f}\n` });
-    assert.ok(all(root).some((p) => p.startsWith("/extra/Dockerfile")), f);
-  }
-  assert.deepEqual(all(plant({ "extra/Dockerfile": "FROM node:24\nRUN echo hello && apt-get update\n" })), [], "a Dockerfile without npm is fine");
-});
-
-test("`npm ci` without the lockfile copied next to it, or run in another directory, or with the lockfile missing, fails", () => {
-  const ci = "RUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --ignore-scripts --no-fund --no-audit\n";
-  const copy = "COPY npm/package.json npm/package-lock.json /opt/kiln-npm/\n";
-  assert.match(all(plant({ "a/Dockerfile": `FROM node:24\n${ci}` })).join("\n"), /npm ci without `COPY/);
-  assert.match(all(plant({ "a/Dockerfile": `FROM node:24\n${copy}${ci.replace("/opt/kiln-npm;", "/tmp;")}` })).join("\n"), /does not run in \/opt\/kiln-npm/);
-  assert.match(all(plant({ "a/Dockerfile": `FROM node:24\n${copy}${ci}` })).join("\n"), /package-lock\.json is missing/);
-  assert.deepEqual(all(plant({ "a/Dockerfile": `FROM node:24\n${copy}${ci}`, "a/npm/package.json": pkgJson, "a/npm/package-lock.json": lock(good) })), []);
 });
 
 test("a lockfile entry without a hash fails, at the start, in the middle and at the end of the lockfile; so does a weak or malformed hash, a non-registry source and a link", () => {
@@ -102,17 +155,6 @@ test("a lockfile entry without a hash fails, at the start, in the middle and at 
   assert.match(lockProblems(lock(entry("a")), JSON.stringify({ dependencies: { z: "1.0.0" } })).join("\n"), /z is not locked/);
 });
 
-test("a planted image whose lockfile has an entry without a hash is found through the whole check", () => {
-  const tampered = JSON.parse(lock(good)) as { packages: Record<string, Record<string, unknown>> };
-  delete tampered.packages["node_modules/x"]!["integrity"];
-  const root = plant({
-    "a/Dockerfile": "FROM node:24\nCOPY npm/package.json npm/package-lock.json /opt/kiln-npm/\nRUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --ignore-scripts --no-fund --no-audit\n",
-    "a/npm/package.json": pkgJson,
-    "a/npm/package-lock.json": JSON.stringify(tampered),
-  });
-  assert.deepEqual(all(root), ["/a/Dockerfile: node_modules/x has no sha512 integrity hash"]);
-});
-
 test("what stays unpinned (apt packages) is listed next to each Dockerfile that installs one, and names each package of its apt-get line", () => {
   for (const image of ["runner", "verify"]) {
     const apt = /apt-get install[^\n]*?--no-install-recommends\s+([^&\\]+)/.exec(read(`${image}/Dockerfile`))?.[1]?.trim().split(/\s+/) ?? [];
@@ -129,36 +171,6 @@ test("a COPY source that the image's .dockerignore leaves out of the build conte
   assert.deepEqual(ignoredCopies(df, "*\n!npm/package-lock.json\n!egress-proxy.ts\n"), ["COPY source npm/package.json is not allowed by .dockerignore"]);
   assert.deepEqual(ignoredCopies(df, "*\n!npm/package.json\n!npm/package-lock.json\n"), ["COPY source egress-proxy.ts is not allowed by .dockerignore"]);
   assert.deepEqual(ignoredCopies(df, undefined), [], "no .dockerignore: everything is in the context");
-});
-
-test("commandProblems: comments and the `ln -s` of a tool into the lockfile install do not count", () => {
-  assert.deepEqual(commandProblems("# npm install -g x\nRUN ln -s /opt/kiln-npm/node_modules/.bin/pnpm /usr/local/bin/pnpm\n"), []);
-  assert.equal(commandProblems("RUN ln -s /opt/kiln-npm/node_modules/.bin/pnpm /usr/local/bin/pnpm && npm install x\n").length, 1);
-});
-
-test("the packages that run an install script are pinned for every image found by listing: claude-code in runner and eval, none in verify; each Dockerfile rebuilds exactly those by name", () => {
-  const pinned: Record<string, string[]> = { "eval": ["@anthropic-ai/claude-code"], runner: ["@anthropic-ai/claude-code"], verify: [] };
-  const found = dockerfiles(IMAGES).map((d) => d.slice(IMAGES.length).replace(/\/Dockerfile$/, ""));
-  assert.deepEqual(found, Object.keys(pinned).sort(), "an image that is not pinned here fails: add it on purpose");
-  for (const i of found) {
-    assert.deepEqual(installScripts(read(`${i}/npm/package-lock.json`)), pinned[i], i);
-    assert.deepEqual(rebuilds(read(`${i}/Dockerfile`)), pinned[i], i);
-    assert.match(read(`${i}/Dockerfile`), /npm ci --ignore-scripts --no-fund --no-audit/, i);
-  }
-  assert.match(read("runner/PINNING.md"), /@anthropic-ai\/claude-code[\s\S]*postinstall/);
-  assert.match(read("verify/PINNING.md"), /no install script/);
-});
-
-test("a new package with an install script, or one that is not rebuilt, fails the whole check", () => {
-  const withScript = JSON.parse(lock(good)) as { packages: Record<string, Record<string, unknown>> };
-  withScript.packages["node_modules/x"]!["hasInstallScript"] = true;
-  const files = (df: string): Record<string, string> => ({ "a/Dockerfile": df, "a/npm/package.json": pkgJson, "a/npm/package-lock.json": JSON.stringify(withScript) });
-  const head = "FROM node:24\nCOPY npm/package.json npm/package-lock.json /opt/kiln-npm/\nRUN set -eu; \\\n    cd /opt/kiln-npm; \\\n    npm ci --ignore-scripts --no-fund --no-audit";
-  assert.match(all(plant(files(`${head}\n`))).join("\n"), /install script: \["x"\], rebuilt by name: \[\]/);
-  assert.match(all(plant(files(`${head}; \\\n    npm rebuild @s/x --no-fund --no-audit\n`))).join("\n"), /\["x"\], rebuilt by name: \["@s\/x"\]/);
-  assert.match(all(plant(files(`${head.replace(" --ignore-scripts", "")}\n`))).join("\n"), /npm ci without --ignore-scripts/);
-  assert.match(all(plant(files(`${head.replace(" --ignore-scripts", "")}; \\\n    npm rebuild x2 --no-fund --no-audit\n`))).join("\n"), /not allowed|without --ignore-scripts/);
-  assert.match(all(plant(files(`${head}; \\\n    npm rebuild --no-fund --no-audit\n`))).join("\n"), /not allowed/);
 });
 
 test("hashDir: no two different trees give the same input (file `a` = X NUL b NUL Y against `a` = X plus `b` = Y)", async () => {
