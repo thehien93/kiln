@@ -47,8 +47,8 @@ async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, 
     return;
   }
   if (await depsPhase(d, task, facts, shared, report)) return;
-  if (await versionDuty(d, task, facts, shared, report)) return;
-  await closePrDuty(d, task, facts, shared, report);
+  const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
+  await closePrDuty(d, task, facts, after, report);
 }
 
 /**

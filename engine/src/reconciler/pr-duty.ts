@@ -87,6 +87,11 @@ export async function prPhase(d: ReconcilerDeps, task: Task, facts: TaskFacts, s
     emit(d, report, { taskId: task.id, phase: "pr", code: "unknown-evidence", detail: e instanceof Error ? e.name : "error" });
     return { kind: "unknown" };
   }
+  if (decision.kind === "none" && decision.pr === undefined && facts.prNumbers.length > 0) {
+    // The store knows a PR and GitHub lists none: a lag, a lost token or a deleted fork. Not evidence of anything.
+    emit(d, report, { taskId: task.id, phase: "pr", code: "unknown-evidence", detail: "no PR listed for a task with a known PR" });
+    return { kind: "unknown" };
+  }
   const changed = await applyDecision(d, task, facts, decision, report);
   return { kind: "ok", prMerged: decision.kind === "merged", changed };
 }

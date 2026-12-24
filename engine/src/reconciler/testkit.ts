@@ -1,6 +1,8 @@
 import { Store } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
-import { FakeGithub, REPO, sha } from "../pr/test-fixtures.ts";
+import { createGithubClient } from "../doctor/github.ts";
+import { createPrClient } from "../pr/index.ts";
+import { ENGINE, FakeGithub, REPO, TOKEN, sha } from "../pr/test-fixtures.ts";
 import { DEFAULT_RISK_POLICY } from "../intake/index.ts";
 import { manualClock, step, tempDb } from "../scheduler/testkit.ts";
 import type { TrackerTicket } from "../tracker/types.ts";
@@ -8,7 +10,7 @@ import type {
   BaseCommit, Finding, Quarantined, QuarantineStore, ReconcilerDeps, Signal, SlotsPort, TicketRead,
 } from "./types.ts";
 
-export { REPO, sha, FakeGithub };
+export { REPO, sha, FakeGithub, ENGINE };
 export const PROJECT = "proj";
 
 const PATHS: Readonly<Record<string, readonly [string, object?][]>> = {
@@ -22,6 +24,8 @@ const PATHS: Readonly<Record<string, readonly [string, object?][]>> = {
   AWAIT_HUMAN: [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }], ["done"], ["verify-pass"], ["accept"], ["needs-human"]],
   MERGE_QUEUED: [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }], ["done"], ["verify-pass"], ["accept"], ["needs-human"], ["review-allows"]],
   MERGED: [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }], ["done"], ["verify-pass"], ["accept"], ["needs-human"], ["review-allows"], ["merge-done"]],
+  LEARNING: [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }], ["done"], ["verify-pass"], ["accept"], ["needs-human"], ["review-allows"], ["merge-done"], ["learning-start"]],
+  DONE: [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }], ["done"], ["verify-pass"], ["accept"], ["needs-human"], ["review-allows"], ["merge-done"], ["learning-start"], ["reflect-finished"]],
   BLOCKED: [["readiness-ok"], ["claim", { depsSatisfied: true }], ["policy-violation"]],
 };
 
@@ -65,6 +69,8 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
     retryOk: true,
     notified: [] as Quarantined[],
     listFails: false,
+    /** Replaces the answer of GitHub: throw for a network failure, or return a Response (500, 404, a full page). */
+    fetchFault: undefined as ((url: string) => Response | undefined) | undefined,
   };
   const signals: Signal[] = [];
   const findings: Finding[] = [];
@@ -82,7 +88,11 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
   };
   const deps: ReconcilerDeps = {
     store, clock: clock.now, project: PROJECT, limits: { maxAttempts: 3, maxInfra: 3, maxMergeLaps: 3 }, redact: (t) => t, maxRuns: 10,
-    prs: github.client(), risk: DEFAULT_RISK_POLICY,
+    prs: createPrClient({
+      github: createGithubClient({ token: TOKEN, userAgent: "kiln-reconciler", fetch: async (url, init) => state.fetchFault?.(String(url)) ?? github.fetch(url, init) }),
+      repo: REPO, engineLogins: [ENGINE],
+    }),
+    risk: DEFAULT_RISK_POLICY,
     tickets: {
       async read(ref) {
         log.push(`ticket.read ${ref}`);
@@ -128,3 +138,10 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
 }
 
 export type Rig = ReturnType<typeof rig>;
+
+/** A task that merged at `mergeSha` (the event of the frozen contract). */
+export function merged(r: Rig, id: string, state: keyof typeof PATHS, mergeSha: string, builtOn: string[] = [], pr?: number): Task {
+  const t = r.task(id, state, { claimed: true, ...(pr === undefined ? {} : { pr }) });
+  r.store.appendEvent({ taskId: id, type: "task.merged", payload: { mergeSha, prHeadSha: sha(3), builtOn, by: "human" } });
+  return t;
+}

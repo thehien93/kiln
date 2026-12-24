@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { revertTargets } from "./revert-duty.ts";
+import { PROJECT, merged, rig, sha } from "./testkit.ts";
+import type { Rig } from "./testkit.ts";
+import { reconcileTick } from "./tick.ts";
+
+const status = (r: Rig, id: string) => r.store.getTask(id)?.status;
+const revertEvents = (r: Rig, id: string) => r.store.listEvents(id).filter((e) => e.type === "task.reverted").map((e) => e.payload);
+const revert = (s: string) => ({ sha: sha(500), message: `Revert "x"\n\nThis reverts commit ${s}.` });
+
+test("revertTargets reads both forms of spec 8.1 and only this repo's PR; a short SHA or another repo is nothing", () => {
+  const full = sha(9);
+  assert.deepEqual(revertTargets(`Revert\n\nThis reverts commit ${full}.`, "acme/app"), { shas: [full], prs: [] });
+  assert.deepEqual(revertTargets("Revert \"x\"\n\nReverts acme/app#101\n", "acme/app"), { shas: [], prs: [101] });
+  assert.deepEqual(revertTargets("Reverts other/app#101", "acme/app"), { shas: [], prs: [] });
+  assert.deepEqual(revertTargets("This reverts commit abc1234", "acme/app"), { shas: [], prs: [] });
+  assert.deepEqual(revertTargets("see Reverts acme/app#101 in text", "acme/app"), { shas: [], prs: [] }, "only a line of its own");
+});
+
+test("a revert of the merge SHA: task.reverted once, REVERTED for MERGED, LEARNING and DONE, one signal, the run stopped", async () => {
+  for (const state of ["MERGED", "LEARNING", "DONE"] as const) {
+    const r = rig();
+    merged(r, "proj#1", state, sha(9));
+    r.state.commits = [revert(sha(9))];
+    await reconcileTick(r.deps);
+    assert.equal(status(r, "proj#1"), "REVERTED", state);
+    assert.deepEqual(revertEvents(r, "proj#1"), [{ sha: sha(9) }]);
+    assert.deepEqual(r.signals.map((s) => s.kind), ["revert"]);
+    const before = r.snapshot();
+    await reconcileTick(r.deps);
+    assert.equal(r.snapshot(), before, `${state}: a second tick changes nothing`);
+    assert.equal(r.signals.length, 1);
+    r.cleanup();
+  }
+});
+
+test("GitHub's `Reverts owner/repo#N` finds the merge SHA through pr.opened, with no SHA in the message", async () => {
+  const r = rig();
+  merged(r, "proj#1", "MERGED", sha(9), [], 101);
+  r.state.commits = [{ sha: sha(500), message: "Revert \"Fix\"\n\nReverts acme/app#101" }];
+  await reconcileTick(r.deps);
+  assert.equal(status(r, "proj#1"), "REVERTED");
+  r.cleanup();
+});
+
+test("a revert of a SHA in built_on reverts the later version; the superseded v1 that merged stays CANCELLED with only the event", async () => {
+  const r = rig();
+  r.store.createVersion({ id: "proj#1@v2", project: PROJECT, maxRuns: 10, version: 2, ticketHash: "h", events: [] });
+  merged(r, "proj#1", "BLOCKED", sha(9));
+  const { step } = await import("../scheduler/testkit.ts");
+  step(r.store, "proj#1", "abandon");
+  // v2 merged on top of v1 (built_on = [v1's merge]).
+  r.store.appendEvent({ taskId: "proj#1@v2", type: "task.claimed", payload: {} });
+  r.state.commits = [revert(sha(9))];
+  const v2 = r.store.getTask("proj#1@v2");
+  assert.ok(v2);
+  for (const [name, ctx] of [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }], ["done"], ["verify-pass"], ["accept"], ["needs-human"], ["review-allows"], ["merge-done"]] as const) step(r.store, "proj#1@v2", name, ctx);
+  r.store.appendEvent({ taskId: "proj#1@v2", type: "task.merged", payload: { mergeSha: sha(10), prHeadSha: sha(3), builtOn: [sha(9)], by: "engine" } });
+  await reconcileTick(r.deps);
+  assert.equal(status(r, "proj#1"), "CANCELLED");
+  assert.equal(status(r, "proj#1@v2"), "REVERTED");
+  assert.deepEqual(revertEvents(r, "proj#1"), [{ sha: sha(9) }]);
+  assert.deepEqual(revertEvents(r, "proj#1@v2"), []);
+  r.cleanup();
+});
+
+test("crash after task.reverted was written and before the transition: the next tick finishes with one event", async () => {
+  const r = rig();
+  merged(r, "proj#1", "MERGED", sha(9));
+  r.store.appendEvent({ taskId: "proj#1", type: "task.reverted", payload: { sha: sha(9) } });
+  r.state.commits = [revert(sha(9))];
+  await reconcileTick(r.deps);
+  assert.equal(status(r, "proj#1"), "REVERTED");
+  assert.equal(revertEvents(r, "proj#1").length, 1);
+  r.cleanup();
+});
+
+test("the cursor moves only after a complete read; a truncated read still records what it found; a failing read changes nothing", async () => {
+  const r = rig();
+  merged(r, "proj#1", "MERGED", sha(9));
+  r.state.commits = [revert(sha(9))];
+  r.state.complete = false;
+  const rep = await reconcileTick(r.deps);
+  assert.equal(r.state.advanced, 0);
+  assert.ok(rep.findings.some((f) => f.phase === "revert" && f.code === "truncated"));
+  assert.equal(status(r, "proj#1"), "REVERTED");
+  const q = rig();
+  merged(q, "proj#1", "MERGED", sha(9));
+  q.state.baseFails = new Error("502");
+  q.state.commits = [revert(sha(9))];
+  const before = q.snapshot();
+  await reconcileTick(q.deps);
+  assert.equal(q.snapshot(), before);
+  assert.equal(q.state.advanced, 0);
+  r.cleanup();
+  q.cleanup();
+});
+
+test("a revert commit that names no recorded SHA, or a SHA nobody merged, changes nothing", async () => {
+  const r = rig();
+  merged(r, "proj#1", "MERGED", sha(9));
+  r.state.commits = [revert(sha(77)), { sha: sha(78), message: "Revert something else" }];
+  const before = r.snapshot();
+  await reconcileTick(r.deps);
+  assert.equal(r.snapshot(), before);
+  assert.equal(r.state.advanced, 1);
+  r.cleanup();
+});

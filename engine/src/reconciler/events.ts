@@ -1,3 +1,5 @@
+import { EVENTS } from "../state/index.ts";
+
 // Names the reconciler uses: the event names that other modules propose mapped to the table of spec 4.2, and the
 // event types it writes itself. One place, so a test can check every target against `EVENTS` of the state module.
 
@@ -14,6 +16,7 @@ export const PROPOSED_EVENT: Readonly<Record<string, string>> = Object.freeze({
 });
 
 export function tableEvent(proposed: string): string {
+  if ((EVENTS as readonly string[]).includes(proposed)) return proposed;
   const name = PROPOSED_EVENT[proposed];
   if (name === undefined) throw new TypeError(`no table event for ${JSON.stringify(proposed)}`);
   return name;
