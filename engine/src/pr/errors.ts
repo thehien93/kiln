@@ -5,7 +5,8 @@ export type PrErrorCode =
   | "OUTCOME_UNKNOWN"
   | "BAD_ANSWER"
   | "AMBIGUOUS_PR"
-  | "SECRET_IN_BODY";
+  | "SECRET_IN_BODY"
+  | "NOT_OWNED";
 
 export type PrErrorClass = "policy" | "config" | "infra";
 
@@ -21,6 +22,7 @@ export const PR_ERROR_CLASS: Readonly<Record<PrErrorCode, PrErrorClass>> = {
   BAD_ANSWER: "infra",
   AMBIGUOUS_PR: "policy",
   SECRET_IN_BODY: "policy",
+  NOT_OWNED: "policy",
 };
 
 /** Messages are fixed text plus validated numbers and rule names: never a token, never text from an agent. */

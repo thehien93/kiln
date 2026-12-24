@@ -1,7 +1,7 @@
 export { PR_ERROR_CLASS, PrError } from "./errors.ts";
 export type { PrErrorClass, PrErrorCode } from "./errors.ts";
 export { assertTaskBranch, createPrClient } from "./client.ts";
-export type { PrClient, PullRequest } from "./client.ts";
+export type { OwnedPr, PrClient, PullRequest } from "./client.ts";
 export { buildPrBody, buildPrFromDossier, buildPrTitle, MAX_PR_BODY_BYTES } from "./body.ts";
 export type { PrBodyInput } from "./body.ts";
 export { ensureDraftPr, taskBranch } from "./ensure.ts";

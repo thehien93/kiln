@@ -16,6 +16,8 @@ export type PullRequest = {
   mergeSha: string | null;
   /** Only the single-PR read has it; a list answer leaves it null. */
   mergedBy: string | null;
+  /** Who opened it (`user.login`); null for a deleted account. */
+  author: string | null;
   headRef: string;
   headSha: string;
   /** `owner/name` of the repository the head branch lives in; null when GitHub no longer has it (deleted fork). */
@@ -68,8 +70,11 @@ export function parsePull(raw: unknown): PullRequest {
   if (baseRepo === null) throw new PrError("BAD_ANSWER", "GitHub answer: base.repo is null");
   const by = o["merged_by"];
   const mergedBy = by === undefined || by === null ? null : str(obj(by, "merged_by")["login"], "merged_by.login", 100);
+  const user = o["user"];
+  const author = user === undefined || user === null ? null : str(obj(user, "user")["login"], "user.login", 100);
   const merged = mergedAt !== null;
   return {
+    author,
     number,
     nodeId: str(o["node_id"], "node_id", 200),
     url: str(o["html_url"], "html_url", 300),

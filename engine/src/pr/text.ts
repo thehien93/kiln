@@ -1,28 +1,24 @@
 import { makeRedactor } from "../adapters/agent/redact.ts";
+import { sanitize } from "../context/fence.ts";
 import { PrError } from "./errors.ts";
 
-// Characters that hide or reorder text: zero-width, bidi controls, word joiner, BOM, soft hyphen, tag characters.
-const HIDDEN_RE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
-// C0/C1 controls except tab and newline.
-const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 // A closing keyword closes something only when a reference follows it: `#1` (already turned full-width below), `GH-1`, a URL, `owner/repo#1`.
 const KEYWORD_RE = /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?=[:\s]*(?:\uFF03|GH-|https?:|[\w.-]+\/[\w.-]+\uFF03))/gi;
 
 /**
- * Makes text from an agent or a ticket harmless on GitHub. What it does, in order:
- * hidden and control characters go (they hide content, L67), `@name` and `#123` get a full-width sign so
- * nothing is mentioned or linked, and a closing keyword is bracketed so `closes #1` cannot close anything.
- * Callers still show the result inside a code span or fence: this is the second layer, not the only one.
+ * The part of the clean-up that is about GitHub: `@name` and `#123` get a full-width sign so nothing is mentioned
+ * or linked, and a closing keyword is bracketed so `closes <ref>` cannot close anything. It assumes the text went
+ * through `sanitize()` (hidden and control characters, ANSI, lone surrogates) first: see `untrusted()`.
  */
 export function defang(text: string): string {
-  return text
-    .normalize("NFC")
-    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
-    .replace(HIDDEN_RE, "")
-    .replace(CONTROL_RE, "\uFFFD")
-    .replace(/@(?=[A-Za-z0-9_])/g, "\uFF20")
-    .replace(/#(?=[0-9])/g, "\uFF03")
-    .replace(KEYWORD_RE, "[$1]");
+  return text.replace(/@(?=[A-Za-z0-9_])/g, "\uFF20").replace(/#(?=[0-9])/g, "\uFF03").replace(KEYWORD_RE, "[$1]");
+}
+
+/** The one order for text from a ticket or an agent: sanitize, scan for secrets (whole, before any cut), defang. The caller cuts to bytes last. */
+export function untrusted(text: string, known: readonly string[]): string {
+  const clean = sanitize(text);
+  assertNoSecrets(clean, known);
+  return defang(clean);
 }
 
 /** Cuts to at most `max` UTF-8 bytes at a code point boundary and says how much was cut. */
@@ -76,7 +72,7 @@ const RULES: readonly (readonly [string, RegExp])[] = [
 ];
 
 /** Names of the rules that match, never the matched text. `known` are secrets the caller holds (env values). */
-export function secretRules(text: string, known: readonly string[] = []): string[] {
+export function secretRules(text: string, known: readonly string[]): string[] {
   const hits = RULES.filter(([, re]) => re.test(text)).map(([name]) => name);
   if (known.length > 0) {
     const env = Object.fromEntries(known.map((v, i) => [`SECRET_${i}`, v]));
@@ -85,7 +81,7 @@ export function secretRules(text: string, known: readonly string[] = []): string
   return hits;
 }
 
-export function assertNoSecrets(text: string, known: readonly string[] = []): void {
+export function assertNoSecrets(text: string, known: readonly string[]): void {
   const hits = secretRules(text, known);
   if (hits.length > 0) throw new PrError("SECRET_IN_BODY", `the pull request text holds a secret (${hits.join(", ")})`);
 }
