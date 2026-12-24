@@ -1,6 +1,6 @@
 import { backoffMs } from "../recovery/index.ts";
 import { applyTransition, baseContext, decide, taskView, transitionCommit, type DecideContext, type Transition } from "../state/index.ts";
-import { claimLease, listEventsOfTypes, listTasks, reapLease, releaseLease, StoreError, storeNow, type Task } from "../store/index.ts";
+import { claimLease, listEventsOfTypes, pendingCapReached, listTasks, reapLease, releaseLease, StoreError, storeNow, type Task } from "../store/index.ts";
 import { depsSatisfied, MERGED, REVERTED } from "./deps.ts";
 import { ACTIVE_STATES, type Claimed, type DispatchDeps, type Skip } from "./types.ts";
 
@@ -31,7 +31,16 @@ function claimContext(d: DispatchDeps, depsOk: boolean): DecideContext {
 
 /** The merge and revert events are read now, from the database, every time: nothing is carried over from the snapshot. */
 function depsOk(d: DispatchDeps, t: Task): boolean {
-  return depsSatisfied(d.dependsOn(t), listEventsOfTypes(d.store, [MERGED, REVERTED]));
+  return depsWaitReason(d, t, () => listEventsOfTypes(d.store, [MERGED, REVERTED])) === undefined;
+}
+
+const CAP_REASON = "the list of reverts overflowed and nobody has looked: no dependency counts as satisfied until a person runs `kiln reverts` and `kiln reverts clear`";
+
+/** Why a task with `depends_on` must wait, if it must. At the cap of the reconciler's pending reverts a task WITH dependencies waits for a person; one without runs. */
+function depsWaitReason(d: DispatchDeps, t: Task, events: () => ReturnType<typeof listEventsOfTypes>): string | undefined {
+  const deps = d.dependsOn(t);
+  if (deps.length > 0 && pendingCapReached(d.store, t.project)) return CAP_REASON;
+  return depsSatisfied(deps, events()) ? undefined : "dependencies not satisfied";
 }
 
 /**
@@ -56,7 +65,8 @@ export function dispatchNext(d: DispatchDeps, worker: string): { claimed: Claime
     if ((counts.byProject.get(t.project) ?? 0) >= d.limits.perProject) { skipped.push({ taskId: t.id, reason: "limit-project" }); continue; }
     if (t.status === "QUEUED") {
       events ??= listEventsOfTypes(d.store, [MERGED, REVERTED]);
-      if (!depsSatisfied(d.dependsOn(t), events)) { skipped.push({ taskId: t.id, reason: "deps" }); continue; }
+      const wait = depsWaitReason(d, t, () => events!);
+      if (wait !== undefined) { skipped.push({ taskId: t.id, reason: "deps", ...(wait === CAP_REASON ? { detail: wait } : {}) }); continue; }
     }
     const verdict = d.mayDispatch(t);
     if (!verdict.allow) { skipped.push({ taskId: t.id, reason: "hook", detail: verdict.reason }); continue; }

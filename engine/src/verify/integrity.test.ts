@@ -16,6 +16,7 @@ const HELPER = join(VERIFY_IMAGE_DIR, "kiln-integrity.mjs");
 const b64 = (s: string | Buffer): string => Buffer.from(s).toString("base64");
 const globs = compileGlobSet([...(await loadGuardrailPaths(KIT_DIR))]);
 const plan = (over: Partial<IntegrityPlan> = {}): IntegrityPlan => ({ globs, expected: new Set(["scripts/verify", "package.json"]), linkTargets: new Map(), sealedDirs: [], guardedLinks: new Map([[".kiln/verify.json", b64("../AGENTS.md")]]), absent: new Set(["babel.config.js"]), dependencyPaths: ["node_modules"], writablePaths: ["test-results"], ...over });
+const CAUSE_NLINK = /^"vendor\/alpha\/package\.json": nlink \(the file has a second hard link; pnpm makes one for a "file:" directory dependency, so use a "link:" or workspace dependency instead; a hard link to a guarded file is refused whatever made it\)$/;
 const listed = (entries: Listed["entries"] = [], flagged: Listed["flagged"] = [], links: Listed["links"] = new Map()): Listed => ({ entries, flagged, count: entries.length, links, linkFaults: [] });
 const e = (path: string | undefined, type = "f"): Listed["entries"][number] => ({ path, type });
 
@@ -391,5 +392,20 @@ esac
     }
     set({ code: "0", out: CLEAN });
     assert.equal((await run()).ok, true);
+  });
+});
+
+describe("the refusal of a second hard link names its cause (a file: dependency); every other reason is shown as before", () => {
+  test("nlink: the code first, then the cause; the file is still a problem (L148: the rule is not loosened)", () => {
+    const p = judgeListing(listed([], [{ path: "vendor/alpha/package.json", reason: "nlink" }]), plan());
+    assert.equal(p.length, 1);
+    assert.match(p[0]!, CAUSE_NLINK);
+  });
+  test("differential against the message before this change: each other reason is exactly `path: reason`, and nlink starts the same way", () => {
+    for (const reason of ["missing", "parent", "notfile", "mode", "size", "content", "unreadable", "depnotdir", "nlink"]) {
+      const [line] = judgeListing(listed([], [{ path: "p/q", reason }]), plan());
+      assert.ok(line!.startsWith(`"p/q": ${reason}`), reason);
+      if (reason !== "nlink") assert.equal(line, `"p/q": ${reason}`);
+    }
   });
 });

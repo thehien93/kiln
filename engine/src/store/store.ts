@@ -129,6 +129,29 @@ export class Store {
     });
   }
 
+  /**
+   * The next version of a task (spec 3): a new row in INTAKE, so the readiness gate runs, with its version, the hash of the
+   * ticket text it was made from and its first events, all in ONE transaction. An id that already exists is returned
+   * unchanged and nothing is written, so a retry after a crash is a no-op. Used by the reconciler (#36).
+   */
+  createVersion(input: { id: string; project: string; maxRuns: number; version: number; ticketHash: string; events: readonly { type: string; payload: unknown }[] }): Task {
+    requireText("id", input.id);
+    requireText("project", input.project);
+    if (!Number.isInteger(input.version) || input.version < 2) throw new StoreError("INVALID_ARGUMENT", "version must be an integer of at least 2");
+    if (!Number.isInteger(input.maxRuns) || input.maxRuns < 0) throw new StoreError("INVALID_ARGUMENT", "maxRuns must be a non-negative integer");
+    const now = this.#now();
+    return this.#tx(() => {
+      if (this.#db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(input.id)) return this.#requireTask(input.id);
+      this.#db
+        .prepare("INSERT INTO tasks (id, project, status, max_runs, version, ticket_hash, created_at, updated_at) VALUES (?, ?, 'INTAKE', ?, ?, ?, ?, ?)")
+        .run(input.id, input.project, input.maxRuns, input.version, input.ticketHash, now, now);
+      for (const e of input.events) {
+        this.#db.prepare("INSERT INTO events (task_id, run_id, type, payload, at) VALUES (?, NULL, ?, ?, ?)").run(input.id, e.type, JSON.stringify(e.payload ?? null), now);
+      }
+      return this.#requireTask(input.id);
+    });
+  }
+
   #requireTask(id: string): Task {
     const t = this.getTask(id);
     if (!t) throw new StoreError("TASK_NOT_FOUND", `task ${id} not found`, { taskId: id });
