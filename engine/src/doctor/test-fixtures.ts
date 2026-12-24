@@ -35,8 +35,8 @@ workspace:
   required_checks: [${checks}]
   writable_paths: [coverage]
 agents:
-  implement: { runtime: codex, model: codex-model-a }
-  evaluate: { runtime: claude, model: claude-model-b }
+  implement: { runtime: codex, model: gpt-5.1-codex }
+  evaluate: { runtime: claude, model: claude-sonnet-4-5 }
 `;
 }
 
@@ -81,7 +81,7 @@ export async function doctor(over: Partial<DoctorInput> & { routes?: Routes } = 
     token: TOKEN,
     client: fakeClient(routes ?? cleanRoutes()),
     localWorkflows: undefined,
-    requireToken: true,
+    requireToken: true, env: { ANTHROPIC_API_KEY: "k-0123456789" },
     ...rest,
   });
 }

@@ -82,7 +82,7 @@ const CODEX_PROJECT = `kiln: 1
 id: krun
 repo: { path: /x, base_branch: main }
 commands: { setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, verify: scripts/verify }
-agents: { implement: { runtime: codex, model: gpt-test } }
+agents: { implement: { runtime: codex, model: gpt-5.1-codex }, evaluate: { runtime: claude, model: claude-sonnet-4-5 } }
 `;
 
 test("a codex agent without prices is refused before anything is created; with prices it opens", async () => {
@@ -90,7 +90,7 @@ test("a codex agent without prices is refused before anything is created; with p
   const dir = mkdtempSync(join(tmpdir(), "kiln-codex-"));
   const taskFile = join(dir, "task.yaml");
   writeFileSync(taskFile, `task_id: "krun#1"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A\nverification:\n  required: [V1]\nreadiness: ready\n`);
-  const base = { taskFile, repo: fixture.project.engineGit, baseBranch: "main", home: join(dir, "home"), env: { OPENAI_API_KEY: "k-0123456789" } };
+  const base = { taskFile, repo: fixture.project.engineGit, baseBranch: "main", home: join(dir, "home"), env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" } };
   await assert.rejects(openRuntime(base), /--codex-pricing/);
   const rt = await openRuntime({ ...base, codexPricing: { inputPerMTok: 1, cachedInputPerMTok: 0.1, outputPerMTok: 2 } });
   assert.equal(rt.deps.cfg.project.agents.implement.runtime, "codex");
@@ -120,4 +120,16 @@ test("a week 1 task that was DONE (AWAIT_HUMAN) is still done and spawns nothing
   e.store.appendEvent({ taskId: TASK_ID, type: "task.completed", payload: { reason: "complete", detail: "x" } });
   const end = await runTask(e.deps);
   assert.deepEqual([end.status, e.calls.agent.length, e.evalCalls.length], ["done", 0, 0]);
+});
+
+test("a project without agents.evaluate is refused before anything is created, and the message says what to add", async () => {
+  const fixture = await buildFixture({ ".kiln/project.yaml": CODEX_PROJECT.replace(/, evaluate: \{[^}]*\}/, "") });
+  const dir = mkdtempSync(join(tmpdir(), "kiln-noeval-"));
+  const taskFile = join(dir, "task.yaml");
+  writeFileSync(taskFile, `task_id: "krun#1"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A\nverification:\n  required: [V1]\nreadiness: ready\n`);
+  const home = join(dir, "home");
+  await assert.rejects(
+    openRuntime({ taskFile, repo: fixture.project.engineGit, baseBranch: "main", home, env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" }, codexPricing: { inputPerMTok: 1, cachedInputPerMTok: 0.1, outputPerMTok: 2 } }),
+    /agents\.evaluate is missing.*evaluate: \{ runtime: claude, model:/,
+  );
 });

@@ -16,6 +16,7 @@ import type { TokenProvider } from "../publish/index.ts";
 import { Store } from "../store/index.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
+import { evaluatorProblems } from "./evaluator-config.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
 import type { RunConfig, RunDeps } from "./types.ts";
@@ -110,6 +111,9 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     const r = freezePlan(dossier, cfg.task, readFileSync(o.planFile), cfg.limits, cfg.stepsPerRun);
     if (!r.ok) throw new Error(`the plan was refused: ${r.rejections.map((x) => x.message).join(" ")}`);
   }
+  // Before any paid call: a task cannot be accepted without an evaluator, so nothing is spent on one that cannot finish.
+  const problems = evaluatorProblems(cfg.project, o.env);
+  if (problems.length > 0) throw new Error(problems.map((p) => p.message).join("; "));
   const runtime = cfg.project.agents.implement.runtime;
   // One runner, one HOME and one key serve both stages: the planner may use another model, not another runtime.
   if (cfg.project.agents.plan !== undefined && cfg.project.agents.plan.runtime !== runtime) {
