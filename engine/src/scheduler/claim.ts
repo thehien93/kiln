@@ -31,16 +31,16 @@ function claimContext(d: DispatchDeps, depsOk: boolean): DecideContext {
 
 /** The merge and revert events are read now, from the database, every time: nothing is carried over from the snapshot. */
 function depsOk(d: DispatchDeps, t: Task): boolean {
-  return depsWaitReason(d, t, listEventsOfTypes(d.store, [MERGED, REVERTED])) === undefined;
+  return depsWaitReason(d, t, () => listEventsOfTypes(d.store, [MERGED, REVERTED])) === undefined;
 }
 
 const CAP_REASON = "the list of reverts overflowed and nobody has looked: no dependency counts as satisfied";
 
 /** Why a task with `depends_on` must wait, if it must. At the cap of the reconciler's pending reverts a task WITH dependencies waits for a person; one without runs. */
-function depsWaitReason(d: DispatchDeps, t: Task, events: ReturnType<typeof listEventsOfTypes>): string | undefined {
+function depsWaitReason(d: DispatchDeps, t: Task, events: () => ReturnType<typeof listEventsOfTypes>): string | undefined {
   const deps = d.dependsOn(t);
   if (deps.length > 0 && pendingCapReached(d.store, t.project)) return CAP_REASON;
-  return depsSatisfied(deps, events) ? undefined : "dependencies not satisfied";
+  return depsSatisfied(deps, events()) ? undefined : "dependencies not satisfied";
 }
 
 /**
@@ -65,7 +65,7 @@ export function dispatchNext(d: DispatchDeps, worker: string): { claimed: Claime
     if ((counts.byProject.get(t.project) ?? 0) >= d.limits.perProject) { skipped.push({ taskId: t.id, reason: "limit-project" }); continue; }
     if (t.status === "QUEUED") {
       events ??= listEventsOfTypes(d.store, [MERGED, REVERTED]);
-      const wait = depsWaitReason(d, t, events);
+      const wait = depsWaitReason(d, t, () => events!);
       if (wait !== undefined) { skipped.push({ taskId: t.id, reason: "deps", ...(wait === CAP_REASON ? { detail: wait } : {}) }); continue; }
     }
     const verdict = d.mayDispatch(t);
