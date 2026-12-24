@@ -10,7 +10,3 @@ export { evaluateHead } from "./head.ts";
 export type { EvaluateHeadBrief, EvaluateHeadInput, EvaluateHeadResult } from "./head.ts";
 export { runEvaluator } from "./evaluator.ts";
 export type { EvaluatorRunInput, EvaluatorRunOutput } from "./evaluator.ts";
-export { reviewContract } from "./review.ts";
-export type { ContractReviewInput, ContractReviewResult } from "./review.ts";
-export { appSetupRunner } from "./app-setup-runner.ts";
-export type { AppSetupRunnerBase } from "./app-setup-runner.ts";

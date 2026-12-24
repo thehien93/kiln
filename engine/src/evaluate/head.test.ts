@@ -243,7 +243,7 @@ test("when docker fails while the app starts, the failure is infra (never a verd
 test("a docker removal that hangs is a failed removal: the sweep before the app stops the evaluation, and a teardown reports it", async () => {
   const hang = async (): Promise<World> => {
     const w = await world();
-    await writeFile(join(w.dir, "docker"), `#!/bin/sh\necho "$@" >> ${w.dir}/calls.txt\nexec sleep 30\n`);
+    await writeFile(join(w.dir, "docker"), `#!/bin/sh\necho "$@" >> ${w.dir}/calls.txt\nexec sleep 3\n`);
     return w;
   };
   const w = await hang();
@@ -257,7 +257,7 @@ test("a docker removal that hangs is a failed removal: the sweep before the app 
   const r = await run(w2, {
     dockerCallMs: 300,
     runEvaluator: evaluator(w2, async () => {
-      await writeFile(join(w2.dir, "docker"), `#!/bin/sh\nexec sleep 30\n`);
+      await writeFile(join(w2.dir, "docker"), `#!/bin/sh\nexec sleep 3\n`);
       return await accept(w2)();
     }),
   });
