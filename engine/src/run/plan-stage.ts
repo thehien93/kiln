@@ -15,7 +15,7 @@ import { block, label, prepareRun, reserve } from "./perform.ts";
 import { cycleStart, lastBlocker } from "./replan.ts";
 import { checkPlan } from "./plan.ts";
 import { reviewAndFreeze } from "./contract-review.ts";
-import { classifyFor, closeRun } from "./state.ts";
+import { classifyFor, closeRun, writeEvent } from "./state.ts";
 import { countInfra } from "./steps.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
@@ -104,7 +104,7 @@ async function execute(d: RunDeps, run: Run, startedAt: number): Promise<TaskEnd
 }
 
 const note = (d: RunDeps, type: string, payload: unknown, runId?: number): void => {
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, ...(runId === undefined ? {} : { runId }), type, payload });
+  writeEvent(d, { taskId: d.cfg.task.task_id, ...(runId === undefined ? {} : { runId }), type, payload });
 };
 
 /** Only a warning, so a check that fails (the planner can break the workspace's `.git`) is recorded and does not cost the plan. */

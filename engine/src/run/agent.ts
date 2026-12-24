@@ -1,4 +1,5 @@
 import { cleanFor } from "./clean.ts";
+import { writeEvent } from "./state.ts";
 import type { RunInput, RunResult } from "../adapters/agent/index.ts";
 import { AGENT_EVENT } from "../checkpoint/index.ts";
 import { tapExec } from "./agent-exec.ts";
@@ -27,7 +28,7 @@ function recorder(d: RunDeps, runId: number): (line: string) => void {
   return (line) => {
     if (line === "" || n >= MAX_EVENT_LINES) return;
     n++;
-    d.store.appendEvent({ taskId: d.cfg.task.task_id, runId, type: AGENT_EVENT, payload: cleanFor(d, line, MAX_LINE_CHARS) });
+    writeEvent(d, { taskId: d.cfg.task.task_id, runId, type: AGENT_EVENT, payload: cleanFor(d, line, MAX_LINE_CHARS) });
   };
 }
 

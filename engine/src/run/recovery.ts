@@ -1,5 +1,5 @@
 import { cleanFor, say, word } from "./clean.ts";
-import { classifyFor } from "./state.ts";
+import { classifyFor, writeEvent } from "./state.ts";
 import { countInfra } from "./steps.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
@@ -17,7 +17,7 @@ export async function recoverEngine(d: Pick<RunDeps, "startup" | "store" | "agen
   for (const o of report.outcomes) {
     if (d.store.getTask(o.taskId) === undefined) continue;
     const failed = o.action === "failed" ? classifyFor(d, o.error) : {};
-    d.store.appendEvent({ taskId: o.taskId, type: RECOVERED_EVENT, payload: { runId: o.runId, action: o.action, ...failed } });
+    writeEvent(d, { taskId: o.taskId, type: RECOVERED_EVENT, payload: { runId: o.runId, action: o.action, ...failed } });
   }
 }
 
@@ -31,7 +31,7 @@ export async function ownRecovery(d: RunDeps): Promise<TaskEnd | undefined> {
   const fresh = events.filter((e) => e.type === RECOVERED_EVENT).map((e) => e.payload as Recovered).filter((r) => !seen.has(r.runId));
   const bad: Recovered[] = [];
   for (const r of fresh) {
-    d.store.appendEvent({ taskId: id, type: RECOVERY_SEEN_EVENT, payload: { runId: r.runId } });
+    writeEvent(d, { taskId: id, type: RECOVERY_SEEN_EVENT, payload: { runId: r.runId } });
     if (r.action === "failed") bad.push(r);
     else if (["checkpointed", "already-checkpointed", "lost"].includes(r.action)) await countInfra(d, say`run ${r.runId} was recovered after an engine crash (${word(r.action)})`);
   }

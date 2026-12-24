@@ -9,7 +9,7 @@ import { checkpointFacts, VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import { runNumber, stepFloor } from "./replan.ts";
 import { blockSummary } from "./summary.ts";
-import { TASK_BLOCKED } from "./state.ts";
+import { TASK_BLOCKED, writeEvent } from "./state.ts";
 import { move } from "./transition.ts";
 import type { Transition } from "../state/index.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -37,7 +37,7 @@ export function noteBlocked(d: RunDeps, t: Transition, as?: string): TaskEnd | u
   if (t.to !== "BLOCKED") return undefined;
   const reason = as ?? CEILING_NAME[t.reason ?? ""] ?? "policy";
   const end: TaskEnd = { status: "blocked", reason, detail: blockSummary(d, reason) };
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: TASK_BLOCKED, payload: { reason, failure_class: t.failureClass, detail: end.detail } });
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: TASK_BLOCKED, payload: { reason, failure_class: t.failureClass, detail: end.detail } });
   return end;
 }
 
@@ -50,7 +50,7 @@ export async function countInfra(d: RunDeps, why: CleanText): Promise<void> {
   const id = d.cfg.task.task_id;
   const status = d.store.getTask(id)!.status;
   const t = move(d, status === "RUNNING" ? "crash" : "infra-error", {}, why);
-  d.store.appendEvent({ taskId: id, type: "run.infra", payload: { why: why.slice(0, 500), infra: t.infra } });
+  writeEvent(d, { taskId: id, type: "run.infra", payload: { why: why.slice(0, 500), infra: t.infra } });
   noteBlocked(d, t);
   await d.sleep(backoffMs(t.infra)); // also at the ceiling: week 1 slept before it blocked, and the tests pin that
 }
@@ -74,7 +74,7 @@ export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): P
   const r = await d.workspace.verify(sha, verifyIdFor(d, sha));
   const result = r.passed ? (r.evidence.state === "valid" ? r.evidence.result : null) : r.briefResult;
   const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: cleanFor(d, r.reason, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}) };
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });
   if (result !== null && r.passed) {
     try {
       storeVerifyResult(d.dossier, runLabel, JSON.stringify(result));

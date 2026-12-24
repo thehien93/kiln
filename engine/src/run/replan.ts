@@ -1,4 +1,5 @@
 import { contractVersion } from "../dossier/index.ts";
+import { writeEvent } from "./state.ts";
 import { cleanFor } from "./clean.ts";
 import type { RunDeps } from "./types.ts";
 
@@ -13,7 +14,7 @@ const eventsOf = (d: RunDeps, type: string) => d.store.listEvents(d.cfg.task.tas
 /** The `replan` handoff of the agent, kept as an event so the planner can read it and a restart still knows the re-plan is owed. */
 export function noteReplan(d: RunDeps, runLabel: string, blocker: string): void {
   const text = cleanFor(d, blocker, MAX_BLOCKER);
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: REPLAN_EVENT, payload: { run: runLabel, blocker: text } });
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: REPLAN_EVENT, payload: { run: runLabel, blocker: text } });
 }
 
 /** A re-plan is owed while there are more `replan` requests than contract versions after the first. */
@@ -32,7 +33,7 @@ export function lastBlocker(d: RunDeps): string | undefined {
 
 /** Written BEFORE the contract file: a crash between the two leaves an event for a version that does not exist yet, which `stepFloor` ignores. */
 export function noteVersion(d: RunDeps, version: number, afterRun: number): void {
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: VERSION_EVENT, payload: { version, afterRun } satisfies VersionPayload });
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: VERSION_EVENT, payload: { version, afterRun } satisfies VersionPayload });
 }
 
 /**

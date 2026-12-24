@@ -9,7 +9,7 @@ import type { AgentIdentity } from "../evaluate/index.ts";
 import { refTip } from "./facts.ts";
 import { COST_EVENT, runBudgetUsd } from "./limits.ts";
 import { label, reserve } from "./perform.ts";
-import { classifyFor, closeRun, recordEnd } from "./state.ts";
+import { classifyFor, closeRun, recordEnd, writeEvent } from "./state.ts";
 import { countInfra, noteBlocked } from "./steps.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
 import type { FindingsPayload } from "./summary.ts";
@@ -77,7 +77,7 @@ export async function evaluatorFailure(d: RunDeps, e: unknown): Promise<TaskEnd 
 async function failed(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
   if (e instanceof EvaluateFailure) {
     const cost = (e as { costUsd?: number }).costUsd;
-    if (cost !== undefined) d.store.appendEvent({ taskId: d.cfg.task.task_id, type: COST_EVENT, payload: { usd: cost } });
+    if (cost !== undefined) writeEvent(d, { taskId: d.cfg.task.task_id, type: COST_EVENT, payload: { usd: cost } });
     if (e.class === "infra") {
       await countInfra(d, say`evaluator ${word(e.code)}: ${cleanFor(d, e.message, 500)}`);
       return undefined;
@@ -118,16 +118,16 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
       const end = await classifyAppFailure(d, head, r.failure);
       return end?.status === "blocked" && d.store.getTask(id)!.status !== "BLOCKED" ? recordEnd(d, end) : end;
     }
-    if (r.cleanupFailed) d.store.appendEvent({ taskId: id, runId: run.id, type: "eval.cleanup_failed", payload: { headSha: head } });
-    if (r.costUsd !== undefined) d.store.appendEvent({ taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: r.costUsd } });
+    if (r.cleanupFailed) writeEvent(d, { taskId: id, runId: run.id, type: "eval.cleanup_failed", payload: { headSha: head } });
+    if (r.costUsd !== undefined) writeEvent(d, { taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: r.costUsd } });
     try {
       storeEvidence(d.dossier, runLabel, "verdict.json", `${JSON.stringify(r.verdict, null, 2)}\n`);
     } catch (e) {
       if ((e as { code?: string }).code !== "exists") throw e;
     }
     const text = r.verdict.decision === "reject" ? renderFindings(d, r.verdict) : cleanPlain("", 1);
-    d.store.appendEvent({ taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length } });
-    d.store.appendEvent({ taskId: id, runId: run.id, type: FINDINGS_EVENT, payload: { decision: r.verdict.decision, headSha: head, text } satisfies FindingsPayload });
+    writeEvent(d, { taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length } });
+    writeEvent(d, { taskId: id, runId: run.id, type: FINDINGS_EVENT, payload: { decision: r.verdict.decision, headSha: head, text } satisfies FindingsPayload });
     closeRun(d.store, run.id, r.verdict.decision);
     recorded = { decision: r.verdict.decision, headSha: head, text };
   } catch (e) {

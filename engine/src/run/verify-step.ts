@@ -2,7 +2,7 @@ import { refTip, verifiedBySha } from "./facts.ts";
 import { cleanPlain, say } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { ensurePushed, headPushed } from "./pushed.ts";
-import { classifyFor, recordEnd } from "./state.ts";
+import { classifyFor, recordEnd, writeEvent } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
 import { move } from "./transition.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -16,7 +16,7 @@ export function fixOwed(d: RunDeps, head: string): boolean {
 }
 
 export const noteFixOwed = (d: RunDeps, head: string, why: CleanText): void =>
-  void d.store.appendEvent({ taskId: d.cfg.task.task_id, type: FIX_OWED_EVENT, payload: { sha: head, why: cleanPlain(why, 300) } });
+  void writeEvent(d, { taskId: d.cfg.task.task_id, type: FIX_OWED_EVENT, payload: { sha: head, why: cleanPlain(why, 300) } });
 
 /**
  * VERIFYING (spec 4.2): the head is pushed first (a push failure costs no evaluator run), then graded. An infrastructure

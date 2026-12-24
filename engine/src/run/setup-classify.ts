@@ -1,4 +1,5 @@
 import { classifySetupFailure } from "../recovery/index.ts";
+import { writeEvent } from "./state.ts";
 import { cleanFor, cleanPlain, fenceClean, joinClean, redactorOf, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { backoffMs } from "./classify.ts";
@@ -42,7 +43,7 @@ export async function classifyPrepareFailure(d: RunDeps, head: string, detail: C
     await d.sleep(backoffMs(t.infra));
     return undefined;
   }
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: SETUP_AGENT_EVENT, payload: { sha: head, findings: cleanFor(d, cls.findings, 4000) } });
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: SETUP_AGENT_EVENT, payload: { sha: head, findings: cleanFor(d, cls.findings, 4000) } });
   return noteBlocked(d, move(d, "setup-fail-agent", {}, say`setup fails on head, passes on base`));
 }
 
@@ -71,7 +72,7 @@ export async function classifyAppFailure(d: RunDeps, head: string, f: { stage: s
     await d.sleep(backoffMs(t.infra));
     return undefined;
   }
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: FINDINGS_EVENT, payload: { decision: "reject", headSha: head, text: say`The app did not start on your head (${cleanFor(d, f.stage, 100)}), and it starts on the base commit:\n${cleanFor(d, cls.findings, 3000)}` } satisfies FindingsPayload });
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: FINDINGS_EVENT, payload: { decision: "reject", headSha: head, text: say`The app did not start on your head (${cleanFor(d, f.stage, 100)}), and it starts on the base commit:\n${cleanFor(d, cls.findings, 3000)}` } satisfies FindingsPayload });
   noteFixOwed(d, head, say`the app does not start`);
   return noteBlocked(d, move(d, "setup-fail-agent", {}, say`the app fails on head, starts on base`));
 }

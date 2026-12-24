@@ -15,7 +15,7 @@ import { runAgent } from "./agent.ts";
 import { briefFor } from "./brief.ts";
 import { actionFor } from "./classify.ts";
 import { COST_EVENT } from "./limits.ts";
-import { classifyFor, closeRun, recordEnd } from "./state.ts";
+import { classifyFor, closeRun, recordEnd, writeEvent, writeHandoff } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, pushOptions, verifyCommit } from "./steps.ts";
 import { move } from "./transition.ts";
 import { noteReplan } from "./replan.ts";
@@ -38,7 +38,7 @@ export const PREPARE_RETRY: TaskEnd = Object.freeze({ status: "paused", reason: 
 export async function prepareRun(d: RunDeps, head: string, role: "implement" | "plan" = "implement"): Promise<TaskEnd | undefined> {
   const { project } = d.cfg;
   const r = await d.workspace.prepare({ sha: head, base: project.repo.base_branch, role, runtime: project.agents.implement.runtime, setup: role === "plan" || setupFindingsFor(d, head) !== undefined ? undefined : project.commands.setup });
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
   if (!r.ok && r.kind === "setup_failed") {
     const end = await classifyPrepareFailure(d, head, cleanFor(d, r.detail, 1000));
     return end === undefined ? PREPARE_RETRY : block(d, end.reason, end.detail);
@@ -53,7 +53,7 @@ function keepHandoff(d: RunDeps, run: Run, runLabel: string, result: RunResult):
   if (text === undefined) return null;
   const stored = storeHandoff(d.dossier, text, { runId: runLabel });
   if (!stored.valid) return null;
-  d.store.recordHandoff({ taskId: d.cfg.task.task_id, number: stored.number, runId: run.id, path: stored.path, checksum: stored.checksum });
+  writeHandoff(d, { number: stored.number, runId: run.id, path: stored.path, checksum: stored.checksum });
   return stored.handoff;
 }
 
@@ -102,7 +102,7 @@ async function afterFinished(d: RunDeps, runLabel: string, prog: Progress, hando
 async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: Progress, result: RunResult): Promise<TaskEnd | undefined> {
   const id = d.cfg.task.task_id;
   const runLabel = a.runLabel;
-  if (result.costUsd !== undefined) d.store.appendEvent({ taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: result.costUsd } });
+  if (result.costUsd !== undefined) writeEvent(d, { taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: result.costUsd } });
   const decided = actionFor(result.exitReason);
   if (decided === "env") {
     closeRun(d.store, run.id, result.exitReason);
@@ -111,7 +111,7 @@ async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: P
   const handoff = keepHandoff(d, run, runLabel, result);
   // Finished, but no handoff the dossier accepts: output_invalid, one attempt, like the adapter's own reason.
   const action = decided === "finished" && handoff === null ? "attempt" : decided;
-  d.store.appendEvent({ taskId: id, runId: run.id, type: RESULT_EVENT, payload: { label: runLabel, exitReason: result.exitReason, handoffValid: handoff !== null } });
+  writeEvent(d, { taskId: id, runId: run.id, type: RESULT_EVENT, payload: { label: runLabel, exitReason: result.exitReason, handoffValid: handoff !== null } });
   const cp = await checkpoint(d, run, runLabel, head, handoff);
   const stop = pushProblem(cp.push);
   if (stop !== undefined) {
