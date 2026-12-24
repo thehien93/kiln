@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import { docker, quickLimit } from "./docker-cli.ts";
 import { closeSync } from "node:fs";
 import { ENV_FILE_FD_PATH, openEnvFd, secretsOf } from "./env.ts";
-import { InvalidSpecError } from "./errors.ts";
+import { DockerCommandError, InvalidSpecError } from "./errors.ts";
 
 export const RUNNER_UID = 10001;
 
@@ -141,15 +141,44 @@ export interface KillOptions {
   restart?: boolean;
 }
 
+/** Is the container running right now? A container that does not exist, or a docker that does not answer, is an error and never "no". */
+export async function isContainerRunning(c: ContainerHandle): Promise<boolean> {
+  const state = await docker(["inspect", "--format", "{{.State.Running}}", c.name], { bin: c.bin, secrets: c.secrets, timeoutMs: quickLimit(c) });
+  if (state !== "true" && state !== "false") throw new DockerCommandError("inspect", null, `unexpected State.Running: ${JSON.stringify(state.slice(0, 40))}`);
+  return state === "true";
+}
+
+// Calls for one container run one after the other: two callers (the kill of an exec and the freeze at the end of an evaluation) must not
+// both see "running", then both kill, nor interleave a kill between the other's kill and start. Other processes are covered by the re-inspect below.
+const queues = new Map<string, Promise<unknown>>();
+function serialised<T>(name: string, f: () => Promise<T>): Promise<T> {
+  const run = (queues.get(name) ?? Promise.resolve()).then(f, f);
+  const tail = run.catch(() => undefined);
+  queues.set(name, tail);
+  void tail.then(() => { if (queues.get(name) === tail) queues.delete(name); });
+  return run;
+}
+
 /**
  * Kill every process in the container, detached ones included, and keep the container and its volumes.
  * SIGKILL goes to the init process (PID 1) from outside; when PID 1 of a PID namespace dies the kernel
  * kills the rest of it, so `setsid` and double forks do not escape. Killing a `docker exec` client would not.
  * tmpfs mounts are emptied by the restart (spec 7.4 rule 2d).
+ * Calls for the same container are serialised in this process. When the kill fails (another process may have
+ * stopped the container between the inspect and the kill), the container is inspected again: only an answer
+ * "not running" makes it a success; any other answer, or no answer, keeps the error of the kill.
  */
-export async function killContainerProcesses(c: ContainerHandle, opts: KillOptions = {}): Promise<void> {
-  const o = { bin: c.bin, secrets: c.secrets, timeoutMs: quickLimit(c) };
-  const state = await docker(["inspect", "--format", "{{.State.Running}}", c.name], o);
-  if (state === "true") await docker(["kill", "--signal", "KILL", c.name], o);
-  if (opts.restart ?? true) await docker(["start", c.name], o);
+export function killContainerProcesses(c: ContainerHandle, opts: KillOptions = {}): Promise<void> {
+  return serialised(c.name, async () => {
+    const o = { bin: c.bin, secrets: c.secrets, timeoutMs: quickLimit(c) };
+    if (await isContainerRunning(c)) {
+      try {
+        await docker(["kill", "--signal", "KILL", c.name], o);
+      } catch (e) {
+        const running = await isContainerRunning(c).then((r) => r, () => undefined);
+        if (running !== false) throw e;
+      }
+    }
+    if (opts.restart ?? true) await docker(["start", c.name], o);
+  });
 }

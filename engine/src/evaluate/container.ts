@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createContainer, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
+import { createContainer, execInContainer, isContainerRunning, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Slot } from "../workspace/index.ts";
 import { dockerEnv, docker, runDocker } from "../workspace/docker-cli.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
@@ -154,6 +154,8 @@ export function containerExec(c: ContainerHandle): ExecFn {
 export async function freezeEval(box: EvalBox): Promise<void> {
   try {
     await killContainerProcesses(box.container, { restart: false });
+    // The proof that nothing can write any more: the container is stopped now, whoever killed it.
+    if (await isContainerRunning(box.container)) throw new Error("the eval container still runs after the kill");
   } catch (e) {
     throw new EvaluateFailure("checkout_unverifiable", `the eval container could not be stopped: ${String((e as Error).message).slice(0, 200)}`);
   }
