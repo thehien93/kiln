@@ -71,7 +71,7 @@ export async function reviewContract(i: ContractReviewInput): Promise<ContractRe
     }, {
       argv: buildEvaluatorArgv({ kit: i.kit, model: i.evaluator.model, budgetUsd: i.budgetUsd, systemPrompt: i.systemPrompt, schema: REVIEW_SCHEMA, noBrowser: true }),
       files: renderNoBrowserFiles(i.kit),
-      parse: (text) => parseReview(text),
+      parse: (text, redact) => parseReview(text, redact),
     });
   } catch (e) {
     error = e;

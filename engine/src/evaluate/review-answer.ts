@@ -29,9 +29,9 @@ const bad = (why: string): EvaluateFailure => new EvaluateFailure("verdict_inval
 /**
  * The text the reviewer wrote becomes `agree` or `object` only when it is exactly the schema. Anything else, an empty answer
  * included, is `verdict_invalid` (infra): it is never read as an agreement. Each objection is cleaned (sanitize, then cut) on one line.
- * `redact` has already been applied where the text entered the engine (L116).
+ * Order for each objection (L146): sanitize, then redact, then cut. `redact` was also applied where the whole text entered the engine (L116).
  */
-export function parseReview(text: string): ReviewAnswer {
+export function parseReview(text: string, redact: (t: string) => string = (t) => t): ReviewAnswer {
   if (text.length > MAX_ANSWER_CHARS) throw bad("the answer is too long");
   let value: unknown;
   try {
@@ -43,7 +43,7 @@ export function parseReview(text: string): ReviewAnswer {
   const a = value as ReviewAnswer;
   if (a.decision === "agree" && a.objections.length > 0) throw bad("an agreement with objections");
   if (a.decision === "object" && a.objections.length === 0) throw bad("an objection without a reason");
-  const objections = a.objections.map((o) => clip(sanitize(o).replace(/\s+/g, " ").trim(), MAX_OBJECTION_CHARS).text);
+  const objections = a.objections.map((o) => clip(redact(sanitize(o)).replace(/\s+/g, " ").trim(), MAX_OBJECTION_CHARS).text);
   if (a.decision === "object" && objections.some((o) => o === "")) throw bad("an objection with an empty reason");
   return { decision: a.decision, objections };
 }

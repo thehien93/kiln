@@ -7,9 +7,10 @@ import { EvaluateFailure } from "./errors.ts";
 import { BOX, VOL, world as makeWorld } from "./fake-world.ts";
 import type { World } from "./fake-world.ts";
 import type { IsolatedHow, IsolatedInput, IsolatedOutput } from "./isolated.ts";
-import { MAX_OBJECTIONS, MAX_OBJECTION_CHARS, REVIEW_SCHEMA, parseReview } from "./review-answer.ts";
+import { makeRedactor } from "../git/env.ts";
+import { REVIEW_SCHEMA, parseReview } from "./review-answer.ts";
 import type { ReviewAnswer } from "./review-answer.ts";
-import { MAX_CONTRACT_CHARS, buildReviewBrief } from "./review-brief.ts";
+import { buildReviewBrief } from "./review-brief.ts";
 import { reviewContract } from "./review.ts";
 import type { ContractReviewInput } from "./review.ts";
 import { TASK } from "./test-fixtures.ts";
@@ -54,9 +55,10 @@ test("the same model as the planner is refused (policy) before a brief, a sweep 
 
 test("a contract over the limit is refused (policy) before any container, and is not shortened", async () => {
   const w = await world();
-  const e = await failure(review(w, agree, { contractMd: "x".repeat(MAX_CONTRACT_CHARS + 1) }));
+  const e = await failure(review(w, agree, { contractMd: "x".repeat(200_001) }));
   assert.deepEqual([e.code, e.class], ["brief_over_budget", "policy"]);
   assert.deepEqual(await w.calls(), []);
+  assert.equal(buildReviewBrief({ task: TASK, contractMd: "x".repeat(200_000) }).includes("label=contract"), true, "exactly the limit is accepted");
 });
 
 test("agree and object come back clean; the box is checked out at the BASE sha, with no file list, and is gone afterwards", async () => {
@@ -134,12 +136,18 @@ test("the contract, the task and the ticket are fenced data: a contract that fak
   assert.ok(!buildReviewBrief({ task: TASK, contractMd: "x" }).includes("label=ticket"));
 });
 
-test("parseReview: bounds are exact, objections are cleaned to one line, and the limits are the schema's", () => {
+test("parseReview: the bounds are the literal 10 objections and 400 characters, objections are cleaned to one line, in the order sanitize, redact, cut", () => {
   const object = (objections: string[]): string => JSON.stringify({ decision: "object", objections });
-  assert.equal(parseReview(object(Array.from({ length: MAX_OBJECTIONS }, (_, n) => `o${n}`))).objections.length, MAX_OBJECTIONS);
-  assert.throws(() => parseReview(object(Array.from({ length: MAX_OBJECTIONS + 1 }, (_, n) => `o${n}`))), (e) => e instanceof EvaluateFailure && e.code === "verdict_invalid");
-  assert.equal(parseReview(object(["x".repeat(MAX_OBJECTION_CHARS)])).objections[0]!.length, MAX_OBJECTION_CHARS);
-  assert.throws(() => parseReview(object(["x".repeat(MAX_OBJECTION_CHARS + 1)])), (e) => e instanceof EvaluateFailure && e.code === "verdict_invalid");
+  const refused = (e: unknown): boolean => e instanceof EvaluateFailure && e.code === "verdict_invalid";
+  assert.equal(parseReview(object(Array.from({ length: 10 }, (_, n) => `o${n}`))).objections.length, 10);
+  assert.throws(() => parseReview(object(Array.from({ length: 11 }, (_, n) => `o${n}`))), refused);
+  assert.equal(parseReview(object(["x".repeat(400)])).objections[0]!.length, 400);
+  assert.throws(() => parseReview(object(["x".repeat(401)])), refused);
   assert.deepEqual(parseReview(object(["two\n\nlines \u001b[31mwith\u202e escapes"])).objections, ["two lines with escapes"]);
-  assert.throws(() => parseReview(JSON.stringify({ decision: "agree", objections: [] }) + " ".repeat(70_000)), (e) => e instanceof EvaluateFailure);
+  assert.throws(() => parseReview(JSON.stringify({ decision: "agree", objections: [] }) + " ".repeat(70_000)), refused);
+  const key = ["sk", "ant", "SECRETSECRETSECRET1234"].join("-");
+  const redact = makeRedactor({ ANTHROPIC_API_KEY: key });
+  const split = `${key.slice(0, 14)}\u200b${key.slice(14)}`;
+  const masked = parseReview(object([`the key is ${split}`]), redact).objections[0]!;
+  assert.ok(!masked.includes("SECRETSECRET"), `a key split by a zero-width character is masked: ${masked}`);
 });
