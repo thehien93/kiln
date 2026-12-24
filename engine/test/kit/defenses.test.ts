@@ -141,18 +141,34 @@ test("verify.json that does not read back as written is an error (overwritten, t
   }
 });
 
-test("a background process that holds stdout does not hang the tier and is killed", withProject((p) => {
+// The background process lives far longer than the hang guard below. A verify that waits for it cannot finish before the
+// guard stops it (status null, and the message says so); one that does not wait finishes whenever the machine gets to it,
+// so there is no wall-clock limit on a slow run.
+const BG_LIFETIME_MS = 600_000;
+const VERIFY_HANG_GUARD_MS = 120_000;
+
+test("a background process that holds stdout does not hang the tier and is killed", withProject(async (p) => {
   const pidFile = join(p.root, ".cache", "bg.pid");
   mkdirSync(join(p.root, ".cache"));
-  const spawnBg = `const { spawn } = require("child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ["ignore", "inherit", "inherit"] }); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(); process.exit(0)`;
+  const spawnBg = `const { spawn } = require("child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, ${BG_LIFETIME_MS})"], { stdio: ["ignore", "inherit", "inherit"] }); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(); process.exit(0)`;
   withV2(p, [node(spawnBg)]);
-  const started = Date.now();
-  const r = spawnSync(join(p.root, "scripts", "verify"), [], { cwd: p.root, env: cleanEnv(p), encoding: "utf8", timeout: 40000 });
-  assert.equal(r.status, 0, `verify did not finish (status ${r.status}, signal ${r.signal})`);
-  assert.ok(Date.now() - started < 20000, "the tier waited for the background process");
+  const r = spawnSync(join(p.root, "scripts", "verify"), [], { cwd: p.root, env: cleanEnv(p), encoding: "utf8", timeout: VERIFY_HANG_GUARD_MS });
+  assert.equal(r.status, 0, `verify did not finish (status ${r.status}, signal ${r.signal}): it waited for the background process (alive ${BG_LIFETIME_MS} ms) until the hang guard of ${VERIFY_HANG_GUARD_MS} ms stopped it\nstderr: ${r.stderr}`);
   const pid = Number(readFileSync(pidFile, "utf8"));
-  assert.throws(() => process.kill(pid, 0), "the background process is still running");
+  // Killed means gone soon, not at this very instant: wait on the condition, up to a deadline.
+  const deadline = Date.now() + 30_000;
+  while (processAlive(pid) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
+  assert.ok(!processAlive(pid), "the background process is still running");
 }));
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 test("each log is capped near 64 KiB and all logs share a 1 MiB budget", withProject((p) => {
   const noisy = node(`process.stdout.write("x".repeat(200 * 1024), () => process.exit(0))`);

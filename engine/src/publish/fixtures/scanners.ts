@@ -1,7 +1,7 @@
 // Scanner modules for the publish tests. Each export has the shape of the kit's
 // scanText(text, { path, allow? }). They run inside the scan worker.
 import { createHash } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { parentPort } from "node:worker_threads";
 
 // A made-up marker, not any real token shape.
@@ -39,6 +39,14 @@ export function catastrophicScan(text: string): unknown[] {
 
 export async function hangScan(): Promise<unknown[]> {
   return await new Promise<never>(() => {});
+}
+
+/** Answers only once the file `allow.latch` exists: a call that stays open until the test says so. */
+export async function latchScan(_text: string, options: { allow?: { latch?: string } }): Promise<unknown[]> {
+  const latch = options.allow?.latch;
+  if (latch === undefined) throw new Error("latchScan needs allow.latch");
+  while (!existsSync(latch)) await new Promise((r) => setTimeout(r, 10));
+  return [];
 }
 
 export function throwsScan(text: string): unknown[] {

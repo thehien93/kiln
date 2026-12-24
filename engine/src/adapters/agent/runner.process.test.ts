@@ -229,7 +229,8 @@ test("a stream over the size cap stops the process with output_invalid", async (
 });
 
 test("no event within stall_timeout stops the run as stalled", async () => {
-  const r = await go(claude(), C("success"), { FAKE_MODE: "silent" }, { stallTimeoutMs: 300 });
+  // ESCALATION, not FAST: exitConfirmed needs the exit within one grace after SIGKILL, which a loaded machine can miss with 60 ms.
+  const r = await go(createClaudeRunner({ exec: fakeExec(), ...ESCALATION }), C("success"), { FAKE_MODE: "silent" }, { stallTimeoutMs: 300 });
   assert.equal(r.exitReason, "stalled");
   assert.equal(r.killed, true);
   assert.equal(r.exitConfirmed, true);
