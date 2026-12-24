@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { buildBrief, fence, loadLessons, loadSkill } from "../context/index.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
 import type { FindingsPayload } from "./summary.ts";
-import { readAllHandoffs, storeBrief } from "../dossier/index.ts";
-import type { Progress } from "../dossier/index.ts";
+import { contractFiles, contractVersion, readAllHandoffs, storeBrief } from "../dossier/index.ts";
+import type { Dossier, Progress } from "../dossier/index.ts";
 import { lastFailedVerify } from "./facts.ts";
 import type { RunDeps } from "./types.ts";
 
@@ -20,9 +20,9 @@ function findingsSection(d: RunDeps): string | undefined {
 
 export type BriefRequest = { label: string; attempt: number; previousHandoffInvalid: boolean; stage?: "implement" | "plan"; feedback?: string };
 
-function contractMd(root: string): string | null {
+function contractMd(dossier: Dossier): string | null {
   try {
-    return readFileSync(join(root, "contract.md"), "utf8");
+    return readFileSync(join(dossier.root, contractFiles(Math.max(1, contractVersion(dossier))).md), "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -40,7 +40,7 @@ export async function briefFor(d: RunDeps, req: BriefRequest, progress: Progress
   const lessons = await loadLessons(d.baseReader, []);
   const r = buildBrief({
     stage: plan ? "plan" : "implement", runId: req.label, attempt: req.attempt, baseSha: d.cfg.baseSha, task: d.cfg.task,
-    contractMd: contractMd(d.dossier.root), progress, handoffs: readAllHandoffs(d.dossier),
+    contractMd: contractMd(d.dossier), progress, handoffs: readAllHandoffs(d.dossier),
     previousHandoffInvalid: req.previousHandoffInvalid, lastVerify: lastFailedVerify(d.store, d.dossier.taskId),
     skill: { path: skill.path, text: skill.text }, lessons, knowledgeIndex: d.cfg.project.knowledge?.index, stepsPerRun: plan ? undefined : d.cfg.stepsPerRun,
   });

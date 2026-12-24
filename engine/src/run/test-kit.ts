@@ -90,7 +90,7 @@ export function acceptingEvaluator(): EvaluatorPort {
   return {
     identity: { runtime: "codex", model: "gpt-5" },
     evaluate: async (req) => ({ kind: "verdict", verdict: verdictOf(req.headSha, "accept"), healthchecks: 1, cleanupFailed: false }),
-    reviewContract: async () => ({ decision: "agree", objections: [] }),
+    reviewContract: async () => ({ decision: "agree", objections: [], cleanupFailed: false }),
   };
 }
 
@@ -206,7 +206,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
     dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], prepareSetups: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
     prepareResult: undefined, setupFails: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
-    evalScript: (sha: string) => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1, cleanupFailed: false }), reviewScript: () => ({ decision: "agree", objections: [] }), evalCalls: [], reviewCalls: 0,
+    evalScript: (sha: string) => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1, cleanupFailed: false }), reviewScript: () => ({ decision: "agree", objections: [], cleanupFailed: false }), evalCalls: [], reviewCalls: 0,
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
   } as unknown as Env;

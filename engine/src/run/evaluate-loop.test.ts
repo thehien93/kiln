@@ -179,7 +179,7 @@ describe("the evaluator reviews the contract once at Plan (spec 6.1)", () => {
   test("one objection sends the planner back once with the objections in its brief; the second objection is BLOCKED", async () => {
     const e = await env({ frozen: false });
     e.script = planning();
-    e.reviewScript = () => ({ decision: "object", objections: ["AC 2 has no way to be checked"] });
+    e.reviewScript = () => ({ decision: "object", objections: ["AC 2 has no way to be checked"], cleanupFailed: false });
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "contract_objected"]);
     assert.equal(e.reviewCalls, 2);
@@ -192,7 +192,7 @@ describe("the evaluator reviews the contract once at Plan (spec 6.1)", () => {
   test("an objection then an agreement goes on to implement", async () => {
     const e = await env({ frozen: false });
     e.script = planning();
-    e.reviewScript = (n) => (n === 1 ? { decision: "object", objections: ["too coarse"] } : { decision: "agree", objections: [] });
+    e.reviewScript = (n) => (n === 1 ? { decision: "object", objections: ["too coarse"], cleanupFailed: false } : { decision: "agree", objections: [], cleanupFailed: false });
     assert.equal((await runTask(e.deps)).status, "done");
   });
 

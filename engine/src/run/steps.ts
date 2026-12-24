@@ -5,6 +5,7 @@ import type { Progress } from "../dossier/index.ts";
 import { backoffMs } from "./classify.ts";
 import { checkpointFacts, VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
+import { runNumber, stepFloor } from "./replan.ts";
 import { blockSummary } from "./summary.ts";
 import { TASK_BLOCKED } from "./state.ts";
 import { move } from "./transition.ts";
@@ -13,8 +14,9 @@ import type { RunDeps, TaskEnd } from "./types.ts";
 
 /** The progress of the task at `head`, recomputed from the branch and written to the dossier. */
 export async function progressAt(d: RunDeps, head: string): Promise<Progress> {
-  const facts = await checkpointFacts(d.git.engineGit, d.store, d.cfg.task.task_id, d.cfg.baseSha, head);
-  return writeProgress(d.dossier, facts);
+  const all = await checkpointFacts(d.git.engineGit, d.store, d.cfg.task.task_id, d.cfg.baseSha, head);
+  const floor = stepFloor(d);
+  return writeProgress(d.dossier, floor === 0 ? all : all.filter((f) => runNumber(f.run_id) > floor));
 }
 
 export function isComplete(p: Progress, head: string): boolean {
