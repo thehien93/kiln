@@ -13,6 +13,7 @@ import { countInfra, noteBlocked } from "./steps.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
 import type { FindingsPayload } from "./summary.ts";
 import { move } from "./transition.ts";
+import { classifyAppFailure } from "./setup-classify.ts";
 import { noteFixOwed } from "./verify-step.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
@@ -114,8 +115,8 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
     const r = await port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers });
     if (r.kind === "app_failed") {
       closeRun(d.store, run.id, "app_failed");
-      const f = r.failure;
-      return recordEnd(d, { status: "blocked", reason: "app_failed", detail: `the app of ${head.slice(0, 8)} did not start at ${f.stage} (${f.outcome}): ${f.reason}`.slice(0, 1000) });
+      const end = await classifyAppFailure(d, head, r.failure);
+      return end?.status === "blocked" && d.store.getTask(id)!.status !== "BLOCKED" ? recordEnd(d, end) : end;
     }
     if (r.cleanupFailed) d.store.appendEvent({ taskId: id, runId: run.id, type: "eval.cleanup_failed", payload: { headSha: head } });
     if (r.costUsd !== undefined) d.store.appendEvent({ taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: r.costUsd } });

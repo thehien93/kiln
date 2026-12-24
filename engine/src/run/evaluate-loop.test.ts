@@ -325,3 +325,41 @@ describe("a failing `setup` before a spawn is classified by re-running it on bas
     assert.deepEqual([task(e).attempts, task(e).infra], [0, 1]);
   });
 });
+
+describe("app_failed is classified by re-running the app sequence on base before anything blocks (spec 4.4)", () => {
+  const appFailed = { kind: "app_failed", failure: { stage: "start", outcome: "failed", reason: "exit 1", logTail: "boom", verifyId: "v", cleanupFailed: false } } as const;
+
+  test("it starts on base and not on the head: the agent's fault, back to implement with the log, attempts+1, never a reject verdict", async () => {
+    const e = await env({ steps: 3 });
+    e.script = finishAll as Script;
+    e.evalScript = (sha, n) => (n === 1 ? appFailed : { kind: "verdict", healthchecks: 1, cleanupFailed: false, verdict: verdictOf(sha, "accept") });
+    e.deps.appSetupRunner = async (req) => ({ passed: req.sha === e.base, logTail: "Error: port 3000 in use by the head" });
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "done", end.detail);
+    assert.deepEqual([task(e).attempts, task(e).infra], [1, 0]);
+    assert.match(e.calls.agent[1]!.brief, /port 3000 in use by the head/);
+    assert.equal(events(e, "eval.verdict").length, 1, "the failed start produced no verdict");
+  });
+
+  test("it does not start on base either: BLOCKED app_failed with class env, after the classification", async () => {
+    const e = await env({ steps: 3 });
+    e.script = finishAll as Script;
+    e.evalScript = () => appFailed;
+    let calls = 0;
+    e.deps.appSetupRunner = async () => { calls++; return { passed: false, logTail: "registry down" }; };
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason, task(e).attempts], ["blocked", "app_failed", 0]);
+    assert.ok(calls > 1, "base was retried inside setup_infra_retries before env");
+    assert.equal(blockedEvent(e).failure_class, "env");
+  });
+
+  test("it starts again on base and on the head: transient, infra+1, and the evaluation runs again", async () => {
+    const e = await env({ steps: 3 });
+    e.script = finishAll as Script;
+    e.evalScript = (sha, n) => (n === 1 ? appFailed : { kind: "verdict", healthchecks: 1, cleanupFailed: false, verdict: verdictOf(sha, "accept") });
+    e.deps.appSetupRunner = async () => ({ passed: true, logTail: "" });
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "done", end.detail);
+    assert.deepEqual([task(e).attempts, task(e).infra], [0, 1]);
+  });
+});
