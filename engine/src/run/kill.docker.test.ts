@@ -19,6 +19,8 @@ import { destroySlot } from "../workspace/index.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
+import { acceptingEvaluator } from "./test-kit.ts";
 import { openRuntime } from "./runtime.ts";
 
 const sh = promisify(execFile);
@@ -108,8 +110,10 @@ test("SIGKILL of the real engine process in the middle of a run: running again c
   const rt = await openRuntime({ ...options(), env: { ANTHROPIC_API_KEY: KEY } });
   try {
     rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: "/work/tools/agent.mjs" });
+    rt.deps.evaluator = acceptingEvaluator();
     // As if the recorder had missed it: the recovery of the real runtime must mask the key that it puts in the crash handoff.
     rt.deps.store.appendEvent({ taskId: "krun#1", runId: rt.deps.store.listOpenRuns()[0]!.id, type: AGENT_EVENT, payload: `leak ${KEY}` });
+    await recoverEngine(rt.deps);
     const end = await runTask(rt.deps);
     assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
     const runs = rt.deps.store.listRuns("krun#1");

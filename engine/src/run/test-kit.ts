@@ -17,7 +17,7 @@ import { Store } from "../store/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
 import type { Verdict } from "../contract/index.ts";
 import type { EvaluateHeadResult } from "../evaluate/index.ts";
-import type { ContractReview } from "./types.ts";
+import type { ContractReview, EvaluatorPort } from "./types.ts";
 import { move } from "./transition.ts";
 import type { PrepareResult, RunConfig, RunDeps, Workspace } from "./types.ts";
 import type { SwitchInfo } from "./switches.ts";
@@ -83,6 +83,15 @@ export function seedRunning(e: Env, maxRuns: number, stage: "plan" | "implement"
   move(e.deps, "claim", { depsSatisfied: true });
   move(e.deps, "setup-ok");
   if (stage === "implement") move(e.deps, "contract-agreed");
+}
+
+/** An evaluator that accepts every head and agrees to every contract, for tests that run the real workspace and have no model to ask. */
+export function acceptingEvaluator(): EvaluatorPort {
+  return {
+    identity: { runtime: "codex", model: "gpt-5" },
+    evaluate: async (req) => ({ kind: "verdict", verdict: verdictOf(req.headSha, "accept"), healthchecks: 1, cleanupFailed: false }),
+    reviewContract: async () => ({ decision: "agree", objections: [] }),
+  };
 }
 
 export type Script = (input: RunInput, n: number) => RunResult | Promise<RunResult>;

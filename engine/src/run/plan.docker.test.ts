@@ -18,6 +18,8 @@ import { docker } from "../workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
+import { acceptingEvaluator } from "./test-kit.ts";
 import { PLAN_CHANGED_EVENT } from "./plan-stage.ts";
 import { openRuntime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
@@ -81,6 +83,8 @@ test("no contract and no --plan: a planner run, then the implement run; the file
     env: { ANTHROPIC_API_KEY: KEY }, labels: t.labels, image: t.image, verifyImage, slotId,
   });
   rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: AGENT_PATH });
+  rt.deps.evaluator = acceptingEvaluator();
+  await recoverEngine(rt.deps);
   const end = await runTask(rt.deps);
   assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
   assert.equal(readPlan(rt.deps.dossier)?.steps.length, 3);
