@@ -54,6 +54,8 @@ export type RuntimeOptions = {
   notify?: (line: CleanText) => void;
   /** Scheduler: the fenced write of its lease (`RunContext.write`). Default: the lock of the task, taken here and released by `close`. */
   write?: WriteFn;
+  /** The scheduler's own handle: `write` runs a transaction on it, so the loop must write on the same connection (a second one is BUSY inside that transaction). Borrowed: `close` leaves it open. */
+  store?: Store;
   /** Test seam: the docker-backed functions of the evaluator. */
   evaluatorApi?: EvaluatorPortOptions["api"];
   /** Test seam: a fake evaluator CLI in the real eval container. */
@@ -121,6 +123,7 @@ async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof 
 
 /** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
 export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
+  if ((o.store === undefined) !== (o.write === undefined)) throw new Error("openRuntime: `store` and `write` go together: the fence of a scheduler runs on its own handle");
   const clock = o.clock ?? (() => new Date());
   const kitDir = o.kitDir ?? KIT_DIR;
   const { git, baseSha, baseReader, cfg, taskYaml } = await load(o);
@@ -146,7 +149,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   }
   const tmpDir = join(o.home, "tmp");
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-  const rawStore = Store.open(join(o.home, "kiln.sqlite"), { clock });
+  const rawStore = o.store ?? Store.open(join(o.home, "kiln.sqlite"), { clock });
   // `kiln run` has no scheduler: it holds the lock of the task and every write checks it. A scheduler passes its own `write` (the lease).
   let lock: TaskLock | undefined;
   if (o.write === undefined) lock = rawStore.acquireTaskLock(cfg.task.task_id);
@@ -190,7 +193,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     deps,
     close: () => {
       if (lock !== undefined) rawStore.releaseTaskLock(lock);
-      rawStore.close();
+      if (o.store === undefined) rawStore.close();
     },
   };
 }
