@@ -38,7 +38,7 @@ const finish = (c: RunContext): void => {
 
 function opts(over: Partial<WorkerOptions> & Pick<WorkerOptions, "runTask" | "signal">): WorkerOptions {
   return {
-    deps: makeDeps(store, clock.now), workerPrefix: "w", sleep: parkedSleep, every: () => () => {},
+    deps: makeDeps(store), workerPrefix: "w", sleep: parkedSleep, every: () => () => {},
     nowMs: clock.ms, onError: (e) => { throw e; }, ...over,
   };
 }
@@ -181,7 +181,7 @@ test("a worker whose lease was taken over cannot write through ctx.write, and it
   await until(() => c1 !== undefined);
   // the lease runs out and another process reaps and re-claims the task
   clock.advance(LEASE_MS + 1);
-  const other = makeDeps(store, clock.now);
+  const other = makeDeps(store);
   const { reapExpired, dispatchNext } = await import("./claim.ts");
   reapExpired(other);
   clock.advance(300_000);
@@ -198,7 +198,7 @@ test("a worker whose lease was taken over cannot write through ctx.write, and it
 
 test("a lease shorter than stall + heartbeat is refused at start", async () => {
   const ctl = new AbortController();
-  await assert.rejects(runWorkers(opts({ runTask: async () => {}, signal: ctl.signal, deps: makeDeps(store, clock.now, { leaseMs: 370_000 }) })), RangeError);
+  await assert.rejects(runWorkers(opts({ runTask: async () => {}, signal: ctl.signal, deps: makeDeps(store, { leaseMs: 370_000 }) })), RangeError);
   await assert.rejects(runWorkers(opts({ runTask: async () => {}, signal: ctl.signal, concurrency: 4 })), RangeError);
 });
 

@@ -20,6 +20,6 @@ export type { TransitionCommit, TransitionExpected, TransitionNext } from "./tra
 export { TASK_STATES, FAILURE_CLASSES, TRANSITION_EVENT_TYPE, TRANSITION_TEXT_MAX_BYTES, assertCleanText } from "./transition.ts";
 export type { TaskState, FailureClass } from "./transition.ts";
 export {
-  claimLease, clearQuarantine, listEventsOfTypes, listQuarantine, listTasks, releaseLease, reapLease, renewLease, saveQuarantine, withFence,
+  claimLease, clearQuarantine, listEventsOfTypes, listQuarantine, listTasks, releaseLease, reapLease, renewLease, saveQuarantine, storeNow, withFence,
 } from "./scheduler-store.ts";
 export type { StoredQuarantine } from "./scheduler-store.ts";

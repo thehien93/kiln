@@ -45,8 +45,8 @@ export function createManagedPool(o: ManagedPoolOptions): SlotPool {
 }
 
 /** `size - holders - quarantined > 0`, or the task already holds one: the `slotAvailable` of the dispatcher. */
-export function slotAvailability(pool: SlotPool, size: number): (task: { id: string }) => boolean {
-  return (task) => pool.holders().includes(task.id) || size - pool.holders().length - pool.quarantined().length > 0;
+export function slotAvailability(pool: SlotPool): (task: { id: string }) => boolean {
+  return (task) => pool.holders().includes(task.id) || pool.size - pool.holders().length - pool.quarantined().length > 0;
 }
 
 /** Release the slot of every holder whose task left the slot states. A quarantined release is an alert. */
@@ -78,14 +78,14 @@ export async function removeLeftoverSlots(o: {
   list: () => Promise<SlotInfo[]>;
   destroy: (projectId: string, slotId: string) => Promise<void>;
   report: (q: StoredQuarantine) => void | Promise<void>;
-  live?: ReadonlySet<string>;
+  live: ReadonlySet<string>;
   now?: () => Date;
 }): Promise<LeftoverResult> {
   const out: LeftoverResult = { destroyed: [], quarantined: [], known: [], foreign: [] };
   const stored = new Set(listQuarantine(o.store, o.projectId).map((q) => q.slotId));
   const reportErrors: unknown[] = [];
   for (const s of await o.list()) {
-    if (s.projectId !== o.projectId || o.live?.has(`${s.projectId}/${s.slotId}`)) continue;
+    if (s.projectId !== o.projectId || o.live.has(`${s.projectId}/${s.slotId}`)) continue;
     const index = /^s(\d+)$/.exec(s.slotId)?.[1];
     if (index === undefined) { out.foreign.push(s.slotId); continue; }
     if (stored.has(s.slotId)) { out.known.push(s.slotId); continue; }
@@ -106,20 +106,37 @@ export async function removeLeftoverSlots(o: {
   return out;
 }
 
+/** Proof that this engine holds the slot lock of a project. Only `lockProjectSlots` makes one. */
+export interface ProjectSlotsLock {
+  readonly projectId: string;
+  readonly lock: TaskLock;
+}
+
+const ISSUED = new WeakSet<object>();
+
 /**
  * Two engines must not own one project's slots: the engine takes this lock first (the store's task lock, fenced, with
  * liveness by pid on one host and expiry otherwise). A second engine gets LOCK_HELD until the first releases or dies.
+ * The engine keeps the proof for its whole life and renews it (`store.renewTaskLock(proof.lock)`).
  */
-export function lockProjectSlots(store: Store, projectId: string): TaskLock {
-  return store.acquireTaskLock(`slots:${projectId}`);
+export function lockProjectSlots(store: Store, projectId: string): ProjectSlotsLock {
+  const proof: ProjectSlotsLock = Object.freeze({ projectId, lock: store.acquireTaskLock(`slots:${projectId}`) });
+  ISSUED.add(proof);
+  return proof;
+}
+
+export function unlockProjectSlots(store: Store, proof: ProjectSlotsLock): boolean {
+  return store.releaseTaskLock(proof.lock);
 }
 
 export interface StartupSlotsDeps {
   store: Store;
   projectId: string;
+  /** The project's slot lock, from `lockProjectSlots`: without it another engine could be running these slots. */
+  lock: ProjectSlotsLock;
   report: (q: StoredQuarantine) => void | Promise<void>;
-  /** `project/slot` keys of slots that belong to a task that is really running. Empty at engine start. */
-  live?: ReadonlySet<string>;
+  /** `project/slot` keys of slots that belong to a task that is really running. Empty at engine start; no default. */
+  live: ReadonlySet<string>;
   /** docker binary, and extra label filters for `listSlots` (tests pass { "kiln.test": id }). */
   bin?: string;
   labels?: Readonly<Record<string, string>>;
@@ -130,10 +147,12 @@ export interface StartupSlotsDeps {
  * What the engine runs at start, after taking `lockProjectSlots`: the real `listSlots()` (by the `kiln.slot` label) and
  * `destroySlot()` over the project's leftover slots, see `removeLeftoverSlots`. Slots of other projects are never touched.
  */
-export function startupSlots(d: StartupSlotsDeps): Promise<LeftoverResult> {
+export async function startupSlots(d: StartupSlotsDeps): Promise<LeftoverResult> {
+  if (!ISSUED.has(d.lock) || d.lock.projectId !== d.projectId) throw new TypeError(`startupSlots needs the slot lock of project ${d.projectId} from lockProjectSlots`);
+  d.store.renewTaskLock(d.lock.lock); // LOCK_LOST when another engine has taken over
   const bin = d.bin === undefined ? {} : { bin: d.bin };
   return removeLeftoverSlots({
-    store: d.store, projectId: d.projectId, report: d.report, now: d.now, ...(d.live ? { live: d.live } : {}),
+    store: d.store, projectId: d.projectId, report: d.report, now: d.now, live: d.live,
     list: () => listSlots({ ...bin, ...(d.labels ? { labels: d.labels } : {}) }),
     destroy: (projectId, slotId) => destroySlot(projectId, slotId, bin),
   });

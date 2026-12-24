@@ -21,9 +21,9 @@ export function tempDb(prefix: string): { dir: string; path: string; cleanup: ()
 
 export const LIMITS = { maxAttempts: 3, maxInfra: 3, maxMergeLaps: 3 };
 
-export function makeDeps(store: Store, now: () => Date, over: Partial<DispatchDeps> = {}): DispatchDeps {
+export function makeDeps(store: Store, over: Partial<DispatchDeps> = {}): DispatchDeps {
   return {
-    store, now, dependsOn: () => [], isPaused: () => false, mayDispatch: () => ({ allow: true }),
+    store, dependsOn: () => [], slotAvailable: () => true, isPaused: () => false, mayDispatch: () => ({ allow: true }),
     limits: { global: 10, perProject: 10 }, decideLimits: LIMITS, redact: (t) => t, leaseMs: LEASE_MS, ...over,
   };
 }
@@ -50,3 +50,6 @@ export function makeRunning(store: Store, id: string, project = "p"): void {
   step(store, id, "claim", { depsSatisfied: true });
   step(store, id, "setup-ok", { skipsPlan: true });
 }
+
+/** What a task made by `makeRunning` looks like to a claim. */
+export const RUNNING_EXPECT = { status: "RUNNING", stage: "implement", version: 1 } as const;

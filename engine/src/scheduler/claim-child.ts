@@ -9,7 +9,7 @@ if (!dbPath || !worker || !nowMs || !mode) throw new Error("usage: claim-child <
 const now = () => new Date(Number(nowMs));
 const store = Store.open(dbPath, { clock: now, busyTimeoutMs: 30_000 });
 const deps = {
-  store, now, dependsOn: () => [], isPaused: () => false, mayDispatch: () => ({ allow: true as const }),
+  store, dependsOn: () => [], slotAvailable: () => true, isPaused: () => false, mayDispatch: () => ({ allow: true as const }),
   limits: { global: 1000, perProject: 1000 }, decideLimits: LIMITS, redact: (t: string) => t, leaseMs: LEASE_MS,
 };
 

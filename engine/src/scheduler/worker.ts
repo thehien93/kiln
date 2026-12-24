@@ -3,13 +3,17 @@ import { StoreError, type Task, releaseLease, renewLease, withFence } from "../s
 import type { Slot, SlotPool } from "../workspace/index.ts";
 import { abandonOwn, dispatchNext, isActive, reapExpired } from "./claim.ts";
 import { createHeartbeat } from "./heartbeat.ts";
-import { releaseLeft, type SlotAlert } from "./slots.ts";
+import { releaseLeft, slotAvailability, type SlotAlert } from "./slots.ts";
 import type { DispatchDeps } from "./types.ts";
 
 export const MAX_CONCURRENCY = 3;
 export const HEARTBEAT_MS = 60_000;
 export const STALL_MS = 5 * 60_000;
 export const STALL_CHECK_MS = 10_000;
+/** A task that finds the pool full waits this long (stored as not_before) instead of being claimed again at once. */
+export const SLOT_WAIT_MS = 10_000;
+/** After the lease is lost or a stall, a runner that has not returned this long loses its slot (its containers are removed). */
+export const ABORT_GRACE_MS = 30_000;
 
 /** What the injected `runTask` gets for one claimed task. */
 export interface RunContext {
@@ -43,6 +47,7 @@ export interface WorkerOptions {
   heartbeatMs?: number;
   stallMs?: number;
   stallCheckMs?: number;
+  abortGraceMs?: number;
   /** The slot pool of the project. Without it the workers hand out no slots. `alert` is told of a slot that could not be removed. */
   slots?: { pool: SlotPool; alert: (a: SlotAlert) => void | Promise<void> };
   /** Every failure of a worker or of a task. Required: nothing is swallowed. */
@@ -59,7 +64,10 @@ const realEvery = (ms: number, fn: () => void): (() => void) => {
  * `concurrency` (at most 3) workers over one database. A worker's failure is reported and does not stop the others.
  * Resolves when `signal` aborted and every worker finished its current task.
  */
-export async function runWorkers(o: WorkerOptions): Promise<void> {
+export async function runWorkers(input: WorkerOptions): Promise<void> {
+  // With a pool, dispatch asks the pool: a task is not claimed when no slot is free (quarantined slots do not count).
+  const own = input.deps.slotAvailable;
+  const o: WorkerOptions = input.slots ? { ...input, deps: { ...input.deps, slotAvailable: (t) => own(t) && slotAvailability(input.slots!.pool)(t) } } : input;
   const n = o.concurrency ?? MAX_CONCURRENCY;
   if (!Number.isInteger(n) || n < 1 || n > MAX_CONCURRENCY) throw new RangeError(`concurrency must be 1..${MAX_CONCURRENCY}`);
   const heartbeatMs = o.heartbeatMs ?? HEARTBEAT_MS;
@@ -102,7 +110,7 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
   let stalled = false;
   const hb = createHeartbeat({
     now: nowMs, heartbeatMs, stallMs,
-    renew: () => renewLease(deps.store, task.id, fence, new Date(deps.now().getTime() + deps.leaseMs).toISOString()),
+    renew: () => renewLease(deps.store, task.id, fence, deps.leaseMs),
     onRenewError: (err) => {
       o.onError(err, { worker, taskId: task.id });
       if (err instanceof StoreError && err.code === "LEASE_LOST") ctl.abort(err);
@@ -119,10 +127,10 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
     if (o.slots && !o.slots.pool.holders().includes(task.id)) {
       const got = await o.slots.pool.acquire(task.id);
       // Full is a wait, not a failure: give the lease back and let the task come again when a slot is free.
-      if (got.kind === "full") { releaseLease(deps.store, task.id, fence); return; }
+      if (got.kind === "full") { releaseLease(deps.store, task.id, fence, SLOT_WAIT_MS); return; }
       ctx.slot = got.slot;
     }
-    await o.runTask(ctx);
+    await runUntilKilled(o, ctl, ctx);
     if (stalled) abandonOwn(deps, task.id, fence, `stalled: no event for ${stallMs} ms`);
     else if (!o.signal.aborted && noProgress(deps, task)) abandonOwn(deps, task.id, fence, "runTask returned and the task did not move");
     else releaseLease(deps.store, task.id, fence);
@@ -133,6 +141,36 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
     stopWatch();
     if (o.slots) await releaseLeft({ store: deps.store, ...o.slots }).catch((err: unknown) => o.onError(err, { worker, taskId: task.id }));
   }
+}
+
+/**
+ * Runs the task. When the lease is lost or the run stalls, `ctx.signal` aborts; a runner that still has not returned after
+ * the grace period keeps spending money in its slot's containers, so the slot is removed (which stops them) and the worker
+ * stops waiting for it. Without a pool there is nothing to remove, so the worker keeps waiting for the runner.
+ */
+async function runUntilKilled(o: WorkerOptions, ctl: AbortController, ctx: RunContext): Promise<void> {
+  const run = o.runTask(ctx);
+  const slots = o.slots;
+  if (!slots) return run;
+  const grace = o.abortGraceMs ?? ABORT_GRACE_MS;
+  const info = { worker: ctx.worker, taskId: ctx.task.id };
+  let settled = false;
+  const guarded = run.finally(() => { settled = true; });
+  const killed = new Promise<void>((resolve) => {
+    ctl.signal.addEventListener("abort", () => {
+      void (o.sleep ?? realSleep)(grace, new AbortController().signal).then(async () => {
+        if (settled) return;
+        o.onError(new Error(`runTask ignored the abort for ${grace} ms: its slot is removed`), info);
+        try {
+          if ((await slots.pool.release(ctx.task.id)) === "quarantined") await slots.alert({ kind: "slot-quarantined", taskId: ctx.task.id });
+        } catch (err) {
+          o.onError(err, info);
+        }
+        resolve();
+      });
+    }, { once: true });
+  });
+  await Promise.race([guarded, killed]);
 }
 
 /**

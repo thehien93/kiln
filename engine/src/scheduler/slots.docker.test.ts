@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import { Store } from "../store/index.ts";
 import { createSlot, listSlots } from "../workspace/index.ts";
 import { setupTestEnv, type TestEnv } from "../../test/workspace/docker-helpers.ts";
-import { startupSlots } from "./slots.ts";
+import { lockProjectSlots, startupSlots } from "./slots.ts";
 
 let t: TestEnv;
 let project: string;
@@ -21,8 +21,9 @@ test("start: a leftover slot is removed, the slot of a live task is not touched"
   await make("s0");
   await make("s1");
   const store = Store.open(join(dir, "db.sqlite"), { clock: () => new Date() });
+  const lock = lockProjectSlots(store, project);
   const reported: string[] = [];
-  const res = await startupSlots({ store, projectId: project, labels: t.labels, live: new Set([`${project}/s1`]), report: (q) => { reported.push(q.slotId); } });
+  const res = await startupSlots({ store, projectId: project, lock, labels: t.labels, live: new Set([`${project}/s1`]), report: (q) => { reported.push(q.slotId); } });
   assert.deepEqual([res.destroyed, res.quarantined, reported], [["s0"], [], []]);
   const left = (await listSlots({ labels: t.labels })).map((s) => s.slotId);
   assert.deepEqual(left, ["s1"], "s0 is gone with all its resources; s1 is untouched");

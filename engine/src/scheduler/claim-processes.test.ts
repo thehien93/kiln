@@ -71,7 +71,7 @@ test("a worker process that dies holding a task: once its lease ran out the task
   assert.deepEqual(out!.claimed, ["T1"]);
   const clock = manualClock(T0);
   const s2 = Store.open(path, { clock: clock.now });
-  const d = makeDeps(s2, clock.now);
+  const d = makeDeps(s2);
   assert.equal(dispatchNext(d, "parent").claimed, null, "while the dead worker's lease is live nobody else gets it");
   clock.advance(LEASE_MS + 1);
   reapExpired(d);
