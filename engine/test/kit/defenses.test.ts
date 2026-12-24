@@ -85,16 +85,34 @@ const MIN_SAMPLE_MS = 20;
 const MIN_PAIRS = 5;
 const MAX_PAIRS = 15;
 
-/** CPU time of one scan, from a batch of at least MIN_SAMPLE_MS. */
-function batchedCpuMs(fn: () => void): number {
+// A batch ends by CPU time, but a CPU clock that does not move (cpuMs returns 0) would never end it. So it also ends at
+// a number of repetitions and at a wall time, and reaching either is a failure of the test, never "fast enough".
+const MAX_BATCH_REPS = 5000;
+const MAX_BATCH_WALL_MS = 10_000;
+
+/** CPU time of one scan, from a batch of at least MIN_SAMPLE_MS. The clocks are parameters so a test can stop them. */
+function batchedCpuMs(fn: () => void, cpu: (fn: () => void) => number = cpuMs, now: () => number = Date.now): number {
+  const started = now();
   let total = 0;
   let reps = 0;
   do {
-    total += cpuMs(fn);
+    total += cpu(fn);
     reps++;
+    if (total < MIN_SAMPLE_MS && (reps >= MAX_BATCH_REPS || now() - started > MAX_BATCH_WALL_MS)) {
+      throw new Error(`the CPU clock does not measure this scan: ${reps} repetitions in ${now() - started} ms of wall time added up to ${total} ms of CPU (need ${MIN_SAMPLE_MS} ms); the growth cannot be measured`);
+    }
   } while (total < MIN_SAMPLE_MS);
   return total / reps;
 }
+
+test("a CPU clock that stands still fails the batch within a second or two, with a message; it is never 'fast enough'", () => {
+  const t0 = Date.now();
+  assert.throws(() => batchedCpuMs(() => {}, () => 0), /the CPU clock does not measure this scan: 5000 repetitions/);
+  let wall = 0;
+  assert.throws(() => batchedCpuMs(() => {}, () => 0, () => (wall += 4000)), /the CPU clock does not measure this scan: 3 repetitions/);
+  assert.ok(Date.now() - t0 < 2000, "the test itself must not wait");
+  assert.equal(batchedCpuMs(() => {}, () => MIN_SAMPLE_MS), MIN_SAMPLE_MS, "a clock that moves ends the batch at once");
+});
 
 function growthOf(scan: (text: string) => void, small: string, large: string): { cpuSmall: number; cpuLarge: number; pairs: number } {
   scan(small); // not measured: compiles the rule's code
