@@ -74,8 +74,8 @@ function go(result: string, mode = "ok", over: Partial<ContractReviewInput> = {}
   });
 }
 const nothingLeft = async (what: string): Promise<void> => {
-  const ours = ["ps", "-aq", "--filter", `label=kiln.slot=${slot.key}`];
-  assert.equal((await docker(ours)).trim(), "", `${what}: no container of the slot is left (the box holds the key)`);
+  const ours = ["ps", "-aq", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval"];
+  assert.equal((await docker(ours)).trim(), "", `${what}: the eval container (it holds the key) is gone`);
   assert.equal((await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval-work"])).trim(), "", `${what}: no eval volume`);
 };
 

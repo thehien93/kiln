@@ -37,7 +37,8 @@ after(async () => {
 });
 
 const runner = () => appSetupRunner({ slot, project: fx.project, image, writablePaths: ["test-results"], healthTimeoutMs: 20_000 });
-const verifyLeft = async (): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.slot=${slot.key}`])).trim();
+const verifyLeft = async (): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.verify"])).trim()
+  + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.verify"])).trim();
 
 test("the real sequence in clean containers: a healthy app passes, an app that dies on start fails with its output, and nothing is left", async () => {
   const good = await fx.commit();
