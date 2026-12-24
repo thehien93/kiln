@@ -1,16 +1,15 @@
+import { FAILURE_CLASSES, TASK_STATES } from "../store/index.ts";
+import type { FailureClass } from "../store/index.ts";
 /**
  * The events the metrics read, validated one by one. An event payload is untrusted (an agent or a bug can write
  * anything into it): a payload that does not match is not used, and it is counted and listed as malformed so that
  * a metric never silently ignores data.
  */
-export const STATES = [
-  "INTAKE", "NEEDS_CLARIFICATION", "QUEUED", "PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "PR_OPEN",
-  "AWAIT_HUMAN", "MERGE_QUEUED", "MERGED", "LEARNING", "DONE", "BLOCKED", "CANCELLED", "REVERTED",
-] as const;
+export const STATES = TASK_STATES;
 const STATE_SET: ReadonlySet<string> = new Set(STATES);
 
-export const FAILURE_CLASSES = ["infra", "env", "verify", "evaluate", "spec", "conflict", "policy", "security"] as const;
-export type FailureClass = (typeof FAILURE_CLASSES)[number];
+export { FAILURE_CLASSES };
+export type { FailureClass };
 const CLASS_SET: ReadonlySet<string> = new Set(FAILURE_CLASSES);
 
 export const METRIC_EVENT_TYPES = [
@@ -31,7 +30,7 @@ export type ParsedEvent = Base & (
   | { type: "human.intervention"; kind: string }
   | { type: "eval.verdict"; decision: "accept" | "reject"; headSha: string }
   | { type: "task.blocked"; reason: string; detail: string; failureClass: FailureClass | undefined }
-  | { type: "task.transition"; from: string; to: string; reason: string | undefined; failureClass: FailureClass | undefined }
+  | { type: "task.transition"; from: string; to: string; reason: string | undefined; detail: string; failureClass: FailureClass | undefined }
 );
 export type Malformed = { kind: "event" | "task" | "run"; id: string; type: string; why: string };
 
@@ -61,11 +60,12 @@ function fields(type: string, p: Obj): { ok: true; rest: object } | { ok: false;
         ? { ok: true, rest: { reason: p["reason"], detail: p["detail"] ?? "", failureClass: p["failure_class"] } }
         : { ok: false, why: "reason must be a non-empty string, detail a string and failure_class one of the 8 classes" };
     case "task.transition": {
-      const reasonOk = p["reason"] === undefined || text(p["reason"]);
+      const reasonOk = (p["reason"] === undefined || text(p["reason"])) && (p["detail"] === undefined || text(p["detail"]));
       if (!text(p["from"]) || typeof p["to"] !== "string" || !STATE_SET.has(p["to"]) || !reasonOk || !classOk(p["failure_class"])) {
         return { ok: false, why: "from, to (a known state), reason and failure_class must be valid" };
       }
-      return { ok: true, rest: { from: p["from"], to: p["to"], reason: p["reason"], failureClass: p["failure_class"] } };
+      if ((p["to"] === "BLOCKED") !== (p["failure_class"] !== undefined)) return { ok: false, why: "failure_class is required exactly when the target is BLOCKED" };
+      return { ok: true, rest: { from: p["from"], to: p["to"], reason: p["reason"], detail: p["detail"] ?? "", failureClass: p["failure_class"] } };
     }
     default:
       return { ok: false, why: "unknown event type" };

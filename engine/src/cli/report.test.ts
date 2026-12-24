@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
+import { drive, TO_BLOCKED, TO_MERGED } from "../metrics/test-db.ts";
 import { Store } from "../store/index.ts";
 import { runCli } from "./commands.ts";
 
@@ -32,12 +33,14 @@ function sampleHome(): string {
   s.appendEvent({ taskId: "T-2", runId: r2.id, type: "run.cost", payload: { usd: 1.25 } });
   s.appendEvent({ taskId: "T-2", type: "run.verified", payload: verified(false) });
   at("2026-12-06T03:00:00Z");
+  drive(s, "T-1", TO_MERGED);
   s.appendEvent({ taskId: "T-1", type: "task.merged", payload: merged("engine") });
   s.appendEvent({ taskId: "T-2", type: "human.intervention", payload: { kind: "comment", by: "alice" } });
-  s.appendEvent({ taskId: "T-3", type: "task.blocked", payload: { reason: "criteria", detail: "no criteria", failure_class: "spec" } });
+  drive(s, "T-3", TO_BLOCKED);
   s.appendEvent({ taskId: "T-3", type: "run.cost", payload: { usd: "free" } });
   at("2026-12-06T05:00:00Z");
   s.appendEvent({ taskId: "T-2", type: "run.verified", payload: verified(true) });
+  drive(s, "T-2", TO_MERGED);
   s.appendEvent({ taskId: "T-2", type: "task.merged", payload: merged("engine") });
   return home;
 }
@@ -67,11 +70,11 @@ test("kiln report writes the daily markdown from a sample database", async () =>
     "| Time per merged task | 11h 00m 00s (2 tasks) | task.merged time minus tasks.created_at, per task |",
     "| Blocked-by-spec rate | 50.0% (1/2) | tasks created in the window that needed clarification or were blocked with failure_class spec |",
     "", "## Activity", "",
-    "- Tasks created: 2", "- Tasks merged: 2", "- Cost of runs in the window: $1.7500", "- Tasks blocked: 1", "  - T-3: criteria", "",
+    "- Tasks created: 2", "- Tasks merged: 2", "- Cost of runs in the window: $1.7500", "- Tasks blocked: 1", "  - T-3: agent-blocked", "",
     "## Data quality", "",
     "- Blocks with no failure_class: 0",
     "- Malformed records: 1 (not used in any number above)",
-    "  - event 8 (run.cost): usd must be a finite number \\>= 0", "",
+    "  - event 19 (run.cost): usd must be a finite number \\>= 0", "",
   ].join("\n"));
 });
 
@@ -97,6 +100,7 @@ test("text from a ticket cannot add markdown structure or terminal sequences to 
   cleanup.push(() => { s.close(); rmSync(home, { recursive: true, force: true }); });
   const id = "T|1\u001b[2J\n# Forged heading\u001b]0;x\u0007";
   s.createTask({ id, project: "p", maxRuns: 1 });
+  drive(s, id, TO_BLOCKED);
   s.appendEvent({ taskId: id, type: "task.blocked", payload: { reason: "|bad|\n## Heading <script>", detail: "" } });
   const r = await report(home, "--date", "2026-12-06");
   assert.equal(r.code, 0, r.err);

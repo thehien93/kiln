@@ -27,7 +27,7 @@ function blockReason(input: MetricInput, taskId: string): { reason: string; deta
   for (const e of input.events) {
     if (e.taskId !== taskId) continue;
     if (e.type === "task.blocked") found = { reason: e.reason, detail: e.detail, failureClass: e.failureClass ?? "none" };
-    else if (e.type === "task.transition" && e.to === "BLOCKED") found = { reason: e.reason ?? "unknown", detail: "", failureClass: e.failureClass ?? "none" };
+    else if (e.type === "task.transition" && e.to === "BLOCKED") found = { reason: e.reason ?? "unknown", detail: e.detail, failureClass: e.failureClass ?? "none" };
   }
   return found;
 }

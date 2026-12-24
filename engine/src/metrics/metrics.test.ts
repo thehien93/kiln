@@ -26,6 +26,7 @@ const verified = (id: string, at: string, passed: boolean) => ev(id, "run.verifi
  *  D also has a cost of 3.00 on run 6 but is never merged: that cost is not counted. C has a second run (5) with no run.cost event.
  *  F created 12-06 07:00, task.blocked with failure_class spec
  *  G created 12-06 08:00, task.blocked with reason text "spec" but failure_class policy (a look-alike: not a spec block)
+ *  J created 12-06 09:45, a transition from BLOCKED to BLOCKED (failure_class spec): not a new block
  *  H created 12-06 09:00, transition to BLOCKED with failure_class spec; I created 12-06 09:30, transition to BLOCKED reason "spec", failure_class infra
  */
 function sample(): RawRows {
@@ -51,6 +52,7 @@ function sample(): RawRows {
     ev("G", "task.blocked", "2026-12-06T08:30:00Z", { reason: "spec", detail: "", failure_class: "policy" }),
     ev("H", "task.transition", "2026-12-06T09:10:00Z", { from: "RUNNING", to: "BLOCKED", event: "blocked", attempts: 0, infra: 0, reason: "unclear", failure_class: "spec" }),
     ev("I", "task.transition", "2026-12-06T09:40:00Z", { from: "RUNNING", to: "BLOCKED", event: "blocked", attempts: 0, infra: 0, reason: "spec", failure_class: "infra" }),
+    ev("J", "task.transition", "2026-12-06T09:50:00Z", { from: "BLOCKED", to: "BLOCKED", event: "head-diverged", attempts: 0, infra: 0, reason: "head moved", failure_class: "spec" }),
     ev("A", "eval.verdict", "2026-12-06T00:20:00Z", { decision: "reject", headSha: "h1", findings: 2 }),
     ev("B", "eval.verdict", "2026-12-06T03:40:00Z", { decision: "reject", headSha: "h2", findings: 1 }),
     ev("C", "eval.verdict", "2026-12-06T03:55:00Z", { decision: "accept", headSha: "h3", findings: 0 }),
@@ -59,7 +61,7 @@ function sample(): RawRows {
   ];
   return {
     tasks: [task("A", "2026-12-05T10:00:00Z"), task("B", "2026-12-06T02:00:00Z"), task("C", "2026-12-06T03:00:00Z"), task("D", "2026-12-06T06:00:00Z"),
-      task("E", "2026-12-04T10:00:00Z"), task("F", "2026-12-06T07:00:00Z"), task("G", "2026-12-06T08:00:00Z"), task("H", "2026-12-06T09:00:00Z"), task("I", "2026-12-06T09:30:00Z")],
+      task("E", "2026-12-04T10:00:00Z"), task("F", "2026-12-06T07:00:00Z"), task("G", "2026-12-06T08:00:00Z"), task("H", "2026-12-06T09:00:00Z"), task("I", "2026-12-06T09:30:00Z"), task("J", "2026-12-06T09:45:00Z")],
     runs: [run(1, "A"), run(2, "A"), run(3, "B"), run(4, "C"), run(5, "C"), run(6, "D")], events, truncated: [],
   };
 }
@@ -95,8 +97,8 @@ test("every metric of spec section 9 on a hand-computed day (UTC)", () => {
   assert.deepEqual(cost.status === "value" ? cost.lowerBound : undefined, { unpricedRuns: 1, runs: 5 });
   // A 15 h, B 3 h, C 1 h: 19 h / 3
   assert.deepEqual(value(ms, "time_per_merged_task"), { value: (19 * 3_600_000) / 3, numerator: 19 * 3_600_000, denominator: 3 });
-  // created in the window: B, C, D, F, G, H, I; spec: D (needs clarification), F and H by failure_class; G and I only say "spec" in free text
-  assert.deepEqual(value(ms, "blocked_by_spec_rate"), { value: 3 / 7, numerator: 3, denominator: 7 });
+  // created in the window: B, C, D, F, G, H, I, J; spec: D (needs clarification), F and H by failure_class; G and I only say "spec" in free text; J is BLOCKED to BLOCKED
+  assert.deepEqual(value(ms, "blocked_by_spec_rate"), { value: 3 / 8, numerator: 3, denominator: 8 });
   // 3 verdicts in the window, no person's label yet: no data, with the number of rejects in the note
   const catchRate = get(ms, "evaluator_catch_rate");
   assert.equal(catchRate.status, "no_data");
@@ -198,10 +200,12 @@ test("an unknown failure_class and a verdict with a bad decision are malformed",
       ev("A", "task.blocked", "2026-12-06T01:00:00Z", { reason: "x", failure_class: "weird" }),
       ev("A", "task.transition", "2026-12-06T01:00:00Z", { from: "RUNNING", to: "BLOCKED", event: "e", failure_class: 3 }),
       ev("A", "eval.verdict", "2026-12-06T01:00:00Z", { decision: "maybe", headSha: "h", findings: 0 }),
+      ev("A", "task.transition", "2026-12-06T01:00:00Z", { from: "RUNNING", to: "BLOCKED", event: "blocked", attempts: 0, infra: 0, reason: "x" }),
+      ev("A", "task.transition", "2026-12-06T01:00:00Z", { from: "RUNNING", to: "VERIFYING", event: "done", attempts: 0, infra: 0, failure_class: "spec" }),
       ev("A", "task.blocked", "2026-12-06T01:00:00Z", { reason: "x" }), // old writers: no failure_class is accepted, and is not a spec block
     ],
   });
-  assert.deepEqual(input.malformed.map((m) => m.type), ["task.blocked", "task.transition", "eval.verdict"]);
+  assert.deepEqual(input.malformed.map((m) => m.type), ["task.blocked", "task.transition", "eval.verdict", "task.transition", "task.transition"]);
   assert.equal(input.events.length, 1);
 });
 

@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, test } from "node:test";
 import { buildSnapshot, dayWindow, loadStatus, loadWindow, openReadOnly, renderStatus } from "../metrics/index.ts";
 import { pause } from "../run/switches.ts";
+import { drive, TO_MERGED, TO_RUNNING, TO_BLOCKED } from "../metrics/test-db.ts";
 import { Store } from "../store/index.ts";
 import { runCli } from "./commands.ts";
 
@@ -37,13 +38,13 @@ function fixture(): Fixture {
 function populate(f: Fixture): void {
   const s = f.store;
   f.at("2026-12-05T10:00:00Z");
-  s.createTask({ id: "T-1", project: "alpha", maxRuns: 5, status: "RUNNING" });
-  s.createTask({ id: "T-2", project: "alpha", maxRuns: 5, status: "BLOCKED" });
-  s.createTask({ id: "T-3", project: "beta", maxRuns: 5, status: "MERGED" });
-  s.createTask({ id: "T-4", project: "beta", maxRuns: 5, status: "QUEUED" });
+  for (const [id, project] of [["T-1", "alpha"], ["T-2", "alpha"], ["T-3", "beta"], ["T-4", "beta"]] as const) s.createTask({ id, project, maxRuns: 5 });
+  drive(s, "T-1", TO_RUNNING);
+  drive(s, "T-2", [...TO_RUNNING, { event: "blocked", detail: "spent 5 of 5 USD" }]);
   f.at("2026-12-06T01:00:00Z");
   s.reserveRun("T-1", "implementer");
   const done = s.reserveRun("T-3", "implementer");
+  drive(s, "T-3", TO_MERGED);
   s.appendEvent({ taskId: "T-3", runId: done.id, type: "run.cost", payload: { usd: 1.5 } });
   s.appendEvent({ taskId: "T-3", type: "run.verified", payload: { sha: "a", passed: true, stage: "test", reason: "", result: null } });
   s.finishRun(done.id, "done");
@@ -52,8 +53,6 @@ function populate(f: Fixture): void {
   s.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 0.25 } });
   f.at("2026-12-05T20:00:00Z");
   s.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 9 } });
-  f.at("2026-12-06T03:00:00Z");
-  s.appendEvent({ taskId: "T-2", type: "task.blocked", payload: { reason: "budget", detail: "spent 5 of 5 USD" } });
 }
 
 test("kiln status shows tasks per state, runs in progress, blocked tasks with reason, kill switches and cost today", async () => {
@@ -64,9 +63,9 @@ test("kiln status shows tasks per state, runs in progress, blocked tasks with re
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, [
     "kiln status at 2026-12-06T12:00:00.000Z", "",
-    "Tasks per state:", "  BLOCKED: 1", "  MERGED: 1", "  QUEUED: 1", "  RUNNING: 1", "",
+    "Tasks per state:", "  BLOCKED: 1", "  INTAKE: 1", "  MERGED: 1", "  RUNNING: 1", "",
     "Runs in progress: 1", "  T-1 implementer since 2026-12-06T01:00:00.000Z", "",
-    "Blocked tasks: 1", "  T-2 [alpha]: budget (class none) (spent 5 of 5 USD)", "",
+    "Blocked tasks: 1", "  T-2 [alpha]: agent-blocked (class spec) (spent 5 of 5 USD)", "",
     "Active kill switches: 1", "  pause.alpha set by kiln pause at 2026-12-06T04:00:00.000Z", "",
     "Cost today (2026-12-06, UTC): $1.7500", "",
   ].join("\n"));
@@ -101,7 +100,7 @@ test("the read-only handle cannot write, and does not create a missing database"
   populate(f);
   const db = openReadOnly(join(f.home, "kiln.sqlite"));
   assert.throws(() => db.exec("INSERT INTO events (task_id, type, payload, at) VALUES ('T-1', 'x', '{}', 'now')"), /readonly|read-only|query_only/i);
-  assert.throws(() => db.exec("UPDATE tasks SET status = 'DONE'"), /readonly|read-only|query_only/i);
+  assert.throws(() => db.exec("DELETE FROM runs"), /readonly|read-only|query_only/i);
   assert.equal(loadWindow(db, dayWindow("2026-12-05", "UTC")).tasks.length, 4);
   db.close();
   assert.throws(() => openReadOnly(join(f.home, "missing.sqlite")), { code: "NO_DATABASE" });
@@ -140,7 +139,8 @@ test("text from tickets and agents is stripped of terminal control sequences", a
   const f = fixture();
   f.at("2026-12-06T01:00:00Z");
   const evil = "\u001b]0;pwned\u0007\u001b[2J\u001b[31mX\u001b[0m\u009b2J";
-  f.store.createTask({ id: `T${evil}`, project: `proj${evil}`, maxRuns: 1, status: "BLOCKED" });
+  f.store.createTask({ id: `T${evil}`, project: `proj${evil}`, maxRuns: 1 });
+  drive(f.store, `T${evil}`, TO_BLOCKED);
   f.store.reserveRun(`T${evil}`, `role${evil}`);
   f.store.appendEvent({ taskId: `T${evil}`, type: "task.blocked", payload: { reason: `why${evil}\nFORGED LINE`, detail: `detail${evil}` } });
   mkdirSync(join(f.home, "kill-switch"), { recursive: true });
@@ -155,6 +155,7 @@ test("text from tickets and agents is stripped of terminal control sequences", a
 test("malformed events are counted and shown, not skipped silently", async () => {
   const f = fixture();
   populate(f);
+  f.at("2026-12-06T06:00:00Z");
   f.store.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: "lots" } });
   f.store.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 1, pad: "x".repeat(70_000) } });
   const r = await f.run("status", "--home", f.home);
@@ -220,7 +221,11 @@ function loadStatusFull(home: string): ReturnType<typeof loadStatus> {
 test("more than the listed number of blocked tasks: the total is printed with the list cut", async () => {
   const f = fixture();
   f.at("2026-12-06T01:00:00Z");
-  for (let i = 0; i < 53; i++) f.store.createTask({ id: `B${String(i).padStart(2, "0")}`, project: "p", maxRuns: 1, status: "BLOCKED" });
+  for (let i = 0; i < 53; i++) {
+    const id = `B${String(i).padStart(2, "0")}`;
+    f.store.createTask({ id, project: "p", maxRuns: 1 });
+    drive(f.store, id, TO_BLOCKED);
+  }
   const r = await f.run("status", "--home", f.home);
   assert.match(r.out, /Blocked tasks: 53\n/);
   assert.match(r.out, /  B49 \[p\]/);

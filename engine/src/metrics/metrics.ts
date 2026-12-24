@@ -1,5 +1,6 @@
 import type { ParsedEvent } from "./events.ts";
 import type { MetricInput, TaskRow } from "./input.ts";
+import { asBlock } from "./blocks.ts";
 import { inWindow } from "./window.ts";
 import type { Window } from "./window.ts";
 
@@ -133,9 +134,8 @@ export function timePerMergedTask(input: MetricInput, w: Window): Metric {
 }
 
 function blockedBySpec(e: ParsedEvent): boolean {
-  if (e.type === "task.blocked") return e.failureClass === "spec";
-  if (e.type === "task.transition") return e.to === "NEEDS_CLARIFICATION" || (e.to === "BLOCKED" && e.failureClass === "spec");
-  return false;
+  if (e.type === "task.transition" && e.to === "NEEDS_CLARIFICATION") return true;
+  return asBlock(e)?.failureClass === "spec";
 }
 
 /**

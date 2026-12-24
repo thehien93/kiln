@@ -1,3 +1,4 @@
+export * from "./blocks.ts";
 export * from "./events.ts";
 export * from "./input.ts";
 export * from "./load.ts";
