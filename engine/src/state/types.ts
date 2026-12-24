@@ -1,4 +1,4 @@
-import { FAILURE_CLASSES, TASK_STATES, TRANSITION_EVENT_TYPE, type FailureClass, type TaskState } from "../store/index.ts";
+import { FAILURE_CLASSES, TASK_STATES, TRANSITION_EVENT_TYPE, TRANSITION_TEXT_MAX_BYTES, type FailureClass, type TaskState } from "../store/index.ts";
 
 // Types of the task state machine (spec 4.2). Only engine/src/state/ changes a task's state.
 
@@ -37,7 +37,7 @@ export interface EngineEvent {
 }
 
 /** Longest `detail` stored, in UTF-8 bytes. */
-export const MAX_DETAIL = 500;
+export const MAX_DETAIL = TRANSITION_TEXT_MAX_BYTES;
 
 /** Counters and position of a task, as decide() needs them. Built from the store with `taskView`. */
 export interface TaskView {

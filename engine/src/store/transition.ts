@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { sanitize } from "../context/fence.ts";
 import { StoreError } from "./errors.ts";
 import { requireText } from "./types.ts";
 
@@ -14,6 +15,20 @@ export const FAILURE_CLASSES = ["infra", "env", "verify", "evaluate", "spec", "c
 export type FailureClass = (typeof FAILURE_CLASSES)[number];
 
 export const TRANSITION_EVENT_TYPE = "task.transition";
+
+/** Longest `reason` or `detail` of a transition, in UTF-8 bytes. */
+export const TRANSITION_TEXT_MAX_BYTES = 500;
+
+/**
+ * The write does not clean free text, it refuses text that is not already clean (sanitized by `sanitize()`, redacted by
+ * the caller, cut to the byte limit), so that no caller can store what decide() would have removed.
+ */
+export function assertCleanText(name: string, value: unknown): void {
+  if (value === undefined) return;
+  if (typeof value !== "string") throw new StoreError("INVALID_ARGUMENT", `${name} must be a string`);
+  if (sanitize(value) !== value) throw new StoreError("INVALID_ARGUMENT", `${name} holds control or hidden characters; sanitize it first`);
+  if (Buffer.byteLength(value) > TRANSITION_TEXT_MAX_BYTES) throw new StoreError("INVALID_ARGUMENT", `${name} is longer than ${TRANSITION_TEXT_MAX_BYTES} bytes`);
+}
 
 /** What the caller saw when it decided. The write only happens if the row still looks like this. */
 export interface TransitionExpected {
@@ -69,6 +84,8 @@ export function checkTransition(commit: TransitionCommit): void {
   const blocked = commit.next.status === "BLOCKED";
   if (blocked !== (p.failure_class !== undefined)) throw bad(blocked ? "a transition to BLOCKED needs a failure_class" : "only a transition to BLOCKED has a failure_class");
   if (blocked && !(FAILURE_CLASSES as readonly unknown[]).includes(p.failure_class)) throw bad(`unknown failure_class ${JSON.stringify(p.failure_class)}`);
+  assertCleanText("reason", p.reason);
+  assertCleanText("detail", p.detail);
   if (blocked && (typeof p.reason !== "string" || p.reason.length === 0)) throw bad("a transition to BLOCKED needs a reason");
 }
 

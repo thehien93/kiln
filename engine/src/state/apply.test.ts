@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test } from "node:test";
 import { Store, StoreError } from "../store/index.ts";
-import { applyTransition } from "./apply.ts";
+import { applyTransition, assertTransition, transitionCommit } from "./apply.ts";
 import { baseContext, lastBlock, taskView } from "./context.ts";
 import { decide } from "./decide.ts";
 import { LIMITS, REDACT } from "./test-kit.ts";
@@ -186,10 +186,21 @@ test("a transition built by hand is refused before anything is written: unknown 
     ["an unknown event", { ...good, event: "teleport" }],
     ["RUNNING without a stage", { ...good, stage: null }],
     ["a negative counter", { ...good, attempts: -1 }],
+    ["an ESC in the reason", { ...blocked, reason: "pol\u001b[31micy" }],
+    ["a hidden bidi character in the detail", { ...good, detail: "a\u202eb" }],
+    ["a detail of 501 bytes", { ...good, detail: "x".repeat(501) }],
+    ["a detail of 5000 characters", { ...good, detail: "x".repeat(5000) }],
+    ["a detail of 167 three-byte characters (501 bytes)", { ...good, detail: "\u20ac".repeat(167) }],
+    ["a reason over the byte limit", { ...blocked, reason: "r".repeat(501) }],
+    ["a detail that is not text", { ...good, detail: 7 }],
   ];
   for (const [name, t] of cases) {
     assert.throws(() => applyTransition(store, "T1", view, t as Transition), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT", name);
+    // the check of the state module alone, so the store's own check cannot hide a missing one here
+    assert.throws(() => assertTransition(t as Transition), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT", `assertTransition: ${name}`);
   }
+  assertTransition(good);
+  assertTransition(blocked);
   assert.equal(store.listEvents("T1").length, 0);
   assert.equal(store.getTask("T1")?.status, "VERIFYING");
 });
@@ -199,17 +210,26 @@ test("Store.commitTransition checks the same itself, for a caller that skips app
   const next = { status: "BLOCKED", stage: null, resumeStage: null, attempts: 0, infra: 0, mergeLaps: 0, maxRuns: 10 };
   const payload = { from: "VERIFYING", to: "BLOCKED", event: "policy-violation", attempts: 0, infra: 0, reason: "policy", failure_class: "policy" };
   const refused = (c: object) => assert.throws(() => store.commitTransition({ ...base, next, payload, ...c } as never), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT");
-  refused({ next: { ...next, status: "BANANA" }, payload: { ...payload, to: "BANANA" } });
+  const { failure_class: _fc, reason: _r, ...open } = payload;
+  refused({ next: { ...next, status: "BANANA" }, payload: { ...open, to: "BANANA" } });
   refused({ payload: { ...payload, failure_class: undefined } });
   refused({ payload: { ...payload, failure_class: "sad" } });
   refused({ payload: { ...payload, reason: "" } });
   refused({ next: { ...next, status: "RUNNING", stage: "plan" }, payload: { ...payload, to: "RUNNING" } });
   refused({ eventType: "task.something" });
   refused({ payload: { ...payload, to: "QUEUED" } });
+  refused({ payload: { ...payload, reason: "p\u001b[2Jolicy" } });
+  refused({ payload: { ...payload, detail: "d".repeat(5000) } });
+  refused({ payload: { ...payload, detail: "\u20ac".repeat(167) } });
   assert.equal(store.listEvents("T1").length, 0);
   assert.equal(store.getTask("T1")?.status, "VERIFYING");
-  store.commitTransition({ ...base, next, payload } as never);
+  // exactly at the limit, in bytes, is accepted
+  store.commitTransition({ ...base, next, payload: { ...payload, detail: "\u20ac".repeat(166) + "xx" } } as never);
   assert.equal(store.getTask("T1")?.status, "BLOCKED");
+});
+
+test("a new task starts in INTAKE", () => {
+  assert.equal(store.createTask({ id: "T9", project: "p", maxRuns: 1 }).status, "INTAKE");
 });
 
 test("the database refuses a status that is not a state, on insert and on update", () => {
@@ -219,4 +239,18 @@ test("the database refuses a status that is not a state, on insert and on update
   raw.exec("UPDATE tasks SET status = 'BLOCKED' WHERE id = 'T1'");
   raw.close();
   assert.equal(store.getTask("T1")?.status, "BLOCKED");
+});
+
+test("transitionCommit builds the commit without writing; committing it is what applyTransition does", () => {
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const d = decide(taskView(seen), { name: "verify-fail" }, ctx());
+  assert.ok(d.kind === "transition");
+  const commit = transitionCommit("T1", taskView(seen), d);
+  assert.equal(store.listEvents("T1").length, 0);
+  assert.equal(store.getTask("T1")?.status, "VERIFYING");
+  assert.deepEqual([commit.taskId, commit.eventType, commit.next.status, commit.expected.status], ["T1", "task.transition", "RUNNING", "VERIFYING"]);
+  store.commitTransition(commit);
+  assert.deepEqual(store.listEvents("T1").map((e) => e.payload), [{ from: "VERIFYING", to: "RUNNING", event: "verify-fail", stage: "implement", attempts: 1, infra: 0 }]);
+  assert.throws(() => transitionCommit("T1", taskView(seen), { ...d, event: "teleport" } as Transition), (e) => e instanceof StoreError);
 });
