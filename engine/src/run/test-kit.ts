@@ -18,6 +18,7 @@ import type { VerifyReport } from "../verify/index.ts";
 import type { Verdict } from "../contract/index.ts";
 import type { EvaluateHeadResult } from "../evaluate/index.ts";
 import type { ContractReview } from "./types.ts";
+import { move } from "./transition.ts";
 import type { PrepareResult, RunConfig, RunDeps, Workspace } from "./types.ts";
 import type { SwitchInfo } from "./switches.ts";
 
@@ -73,6 +74,15 @@ export function verdictOf(headSha: string, decision: "accept" | "reject", findin
     criteria: { functional: pass ? "pass" : "fail", scope: "pass", tests: "pass", code_quality: "pass" },
     acceptance_criteria: [1, 2].map((i) => ({ ac_index: i, status: pass ? "pass" : "fail", evidence: "seen in the app" })), findings,
   } as Verdict;
+}
+
+/** A task that is already RUNNING at `stage`, reached through the transition table (a week 1 row is made by the migration test instead). */
+export function seedRunning(e: Env, maxRuns: number, stage: "plan" | "implement" = "implement"): void {
+  e.store.createTask({ id: TASK_ID, project: "proj", maxRuns });
+  move(e.deps, "readiness-ok");
+  move(e.deps, "claim", { depsSatisfied: true });
+  move(e.deps, "setup-ok");
+  if (stage === "implement") move(e.deps, "contract-agreed");
 }
 
 export type Script = (input: RunInput, n: number) => RunResult | Promise<RunResult>;
@@ -183,7 +193,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
     dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
     prepareResult: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
-    evalScript: (sha: string) => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1 }), reviewScript: () => ({ decision: "agree", objections: [] }), evalCalls: [], reviewCalls: 0,
+    evalScript: (sha: string) => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1, cleanupFailed: false }), reviewScript: () => ({ decision: "agree", objections: [] }), evalCalls: [], reviewCalls: 0,
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
   } as unknown as Env;

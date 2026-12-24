@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { readAllHandoffs } from "../dossier/index.ts";
+import { MIGRATIONS, Store } from "../store/index.ts";
 import { buildFixture } from "../verify/test-fixture.ts";
 import { runTask } from "./loop.ts";
 import { openRuntime } from "./runtime.ts";
 import { verifyId } from "./steps.ts";
-import { TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
+import { TASK_ID, handoffOf, makeEnv, seedRunning, resultOf } from "./test-kit.ts";
 import type { Env, Options } from "./test-kit.ts";
 
 const open: Env[] = [];
@@ -61,7 +62,7 @@ test("a run that finished without a handoff the dossier accepts counts one attem
 
 test("each run that recovery closed as crashed at start counts once as infra; a discarded one does not", async () => {
   const e = await env({ steps: 1 });
-  e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20, status: "RUNNING" });
+  seedRunning(e, 20);
   e.startupReport = () => ({
     outcomes: [
       { taskId: TASK_ID, runId: 1, action: "checkpointed" }, { taskId: TASK_ID, runId: 2, action: "lost" },
@@ -93,4 +94,28 @@ test("a codex agent without prices is refused before anything is created; with p
   assert.equal(rt.deps.cfg.project.agents.implement.runtime, "codex");
   rt.close();
   await fixture.cleanup();
+});
+
+test("a week 1 database (RUNNING without a stage, no transition events) keeps running after the migration", async () => {
+  const e = await env({ steps: 3 });
+  const path = join(e.dir, "week1.sqlite");
+  const old = Store.open(path, { clock: () => new Date("2026-12-06T10:00:00Z"), migrations: [MIGRATIONS[0]!] });
+  old.createTask({ id: TASK_ID, project: "proj", maxRuns: 20, status: "RUNNING" });
+  old.close();
+  e.store.close();
+  e.store = Store.open(path, { clock: () => new Date("2026-12-06T10:00:00Z") });
+  e.deps.store = e.store;
+  e.close = () => e.store.close();
+  assert.equal(task(e).stage, "implement");
+  e.script = (i) => resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) });
+  const end = await runTask(e.deps);
+  assert.equal(end.status, "done", end.detail);
+});
+
+test("a week 1 task that was DONE (AWAIT_HUMAN) is still done and spawns nothing", async () => {
+  const e = await env({ steps: 3 });
+  e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20, status: "AWAIT_HUMAN" });
+  e.store.appendEvent({ taskId: TASK_ID, type: "task.completed", payload: { reason: "complete", detail: "x" } });
+  const end = await runTask(e.deps);
+  assert.deepEqual([end.status, e.calls.agent.length, e.evalCalls.length], ["done", 0, 0]);
 });

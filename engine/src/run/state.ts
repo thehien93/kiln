@@ -2,7 +2,7 @@ import { AgentInputError } from "../adapters/agent/index.ts";
 import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
 import { StoreError } from "../store/index.ts";
-import { failureClassOf } from "./failure-class.ts";
+import { assertKnownReason } from "./failure-class.ts";
 import { TransitionRefused, tryMove } from "./transition.ts";
 import type { Facts } from "./transition.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -21,6 +21,12 @@ function blockEvent(reason: string, status: string, stage: string | null): { eve
   return { event: "policy-violation", facts: {} };
 }
 
+/** The failure_class of the last transition into BLOCKED (state/ guarantees it is there). */
+function lastBlockClass(d: RunDeps): string {
+  const e = d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === "task.transition" && (x.payload as { to?: string }).to === "BLOCKED").at(-1);
+  return (e?.payload as { failure_class?: string } | undefined)?.failure_class ?? "policy";
+}
+
 /**
  * Records the end of a task. `blocked` moves the task to BLOCKED through the table (a ceiling the table already hit has
  * moved it: only the event with the reason and the failure class is written); `done` only writes its event, because the
@@ -29,14 +35,16 @@ function blockEvent(reason: string, status: string, stage: string | null): { eve
 export function recordEnd(d: RunDeps, end: TaskEnd): TaskEnd {
   const taskId = d.cfg.task.task_id;
   if (end.status === "blocked") {
-    const failureClass = failureClassOf(end.reason);
+    assertKnownReason(end.reason);
     const t = d.store.getTask(taskId)!;
+    let failureClass = lastBlockClass(d);
     if (t.status !== "BLOCKED") {
       const { event, facts } = blockEvent(end.reason, t.status, t.stage);
       const detail = `${end.reason}: ${end.detail}`;
       let r = tryMove(d, event, facts, detail);
       if (r === undefined && event !== "policy-violation") r = tryMove(d, "policy-violation", {}, detail);
       if (r === undefined || r.to !== "BLOCKED") throw new TransitionRefused("not-blocked", `could not block the task from ${t.status}`);
+      failureClass = r.failureClass;
     }
     d.store.appendEvent({ taskId, type: TASK_BLOCKED, payload: { reason: end.reason, failure_class: failureClass, detail: end.detail } });
   } else if (end.status === "done") {

@@ -1,5 +1,6 @@
 import { makeRedactor } from "../adapters/agent/index.ts";
 import { clip, sanitize } from "../context/index.ts";
+import { limitEnd } from "./limits.ts";
 import { VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import type { RunDeps } from "./types.ts";
@@ -24,8 +25,7 @@ export function blockSummary(d: RunDeps, reason: string): string {
     if (e.type === FINDINGS_EVENT && (e.payload as FindingsPayload).decision === "reject") lines.push(`evaluator rejected ${(e.payload as FindingsPayload).headSha.slice(0, 8)}: ${(e.payload as FindingsPayload).text}`);
   }
   const free = lines.slice(-MAX_LINES).map((l) => clip(sanitize(redact(l)).replace(/\s+/g, " "), 400).text);
-  const lastInfra = events.filter((e) => e.type === "run.infra").at(-1);
-  if (reason === "max_infra_retries" && lastInfra !== undefined) free.push(`last infrastructure error: ${clip(sanitize(redact(String((lastInfra.payload as { why?: unknown }).why ?? "unknown"))).replace(/\s+/g, " "), 400).text}`);
-  const head = `Blocked (${reason}) after ${t.attempts} attempts, ${t.infra} infrastructure retries and ${t.runs} runs. A person must look.`;
+  const limit = limitEnd(d.store, d.cfg, t.id);
+  const head = `${limit === undefined ? "" : `${limit.detail}. `}Blocked (${reason}) after ${t.attempts} attempts, ${t.infra} infrastructure retries and ${t.runs} runs. A person must look.`;
   return [head, ...(free.length === 0 ? [] : ["Causes, oldest first (untrusted text):", ...free.map((l) => `- ${l}`)])].join("\n").slice(0, MAX_SUMMARY);
 }

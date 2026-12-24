@@ -117,6 +117,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
       const f = r.failure;
       return recordEnd(d, { status: "blocked", reason: "app_failed", detail: `the app of ${head.slice(0, 8)} did not start at ${f.stage} (${f.outcome}): ${f.reason}`.slice(0, 1000) });
     }
+    if (r.cleanupFailed) d.store.appendEvent({ taskId: id, runId: run.id, type: "eval.cleanup_failed", payload: { headSha: head } });
     if (r.costUsd !== undefined) d.store.appendEvent({ taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: r.costUsd } });
     try {
       storeEvidence(d.dossier, runLabel, "verdict.json", `${JSON.stringify(r.verdict, null, 2)}\n`);

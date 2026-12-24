@@ -10,7 +10,7 @@ import type { Handoff } from "../contract/index.ts";
 import { readAllHandoffs } from "../dossier/index.ts";
 import { runAgent } from "./agent.ts";
 import { runTask } from "./loop.ts";
-import { TASK_ID, handoffOf, makeEnv, planWith, resultOf } from "./test-kit.ts";
+import { TASK_ID, handoffOf, makeEnv, seedRunning, planWith, resultOf } from "./test-kit.ts";
 import type { Env } from "./test-kit.ts";
 
 // The model key is in the env of the agent, so the agent can print it. These tests follow it on each way out:
@@ -54,7 +54,7 @@ function printing(o: Out): ExecFn {
 /** One run of the real adapter and the real recorder over what the process prints. */
 async function runOver(o: Out, stage: "implement" | "plan" = "implement", key = KEY) {
   const e = await env(key);
-  e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20, status: "RUNNING" });
+  seedRunning(e, 20);
   const deps = { ...e.deps, makeAgent: (exec: ExecFn) => createClaudeRunner({ exec, killGraceMs: 60 }), workspace: { ...e.deps.workspace, agentExec: printing(o) } };
   const result = await runAgent(deps, { runId: e.store.reserveRun(TASK_ID, stage).id, label: "r-0001", brief: "b", startedAt: e.deps.now(), stage });
   const events = e.store.listEvents(TASK_ID).filter((x) => x.type === AGENT_EVENT).map((x) => String(x.payload));

@@ -11,7 +11,7 @@ import type { RunDeps, TaskEnd } from "./types.ts";
 
 function begin(d: RunDeps): TaskEnd | undefined {
   const id = d.cfg.task.task_id;
-  if (d.store.getTask(id) === undefined) d.store.createTask({ id, project: d.cfg.project.id, maxRuns: d.cfg.limits.max_runs, status: "QUEUED" });
+  if (d.store.getTask(id) === undefined) d.store.createTask({ id, project: d.cfg.project.id, maxRuns: d.cfg.limits.max_runs });
   return storedEnd(d.store, id);
 }
 
@@ -41,6 +41,8 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
   if (lim !== undefined) return recordEnd(d, lim);
   const t = d.store.getTask(id)!;
   switch (t.status) {
+    case "INTAKE":
+      return noteBlocked(d, move(d, "readiness-ok"));
     case "QUEUED":
       return noteBlocked(d, move(d, "claim", { depsSatisfied: true }));
     case "PREPARING":

@@ -6,7 +6,6 @@ import { backoffMs } from "./classify.ts";
 import { checkpointFacts, VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import { blockSummary } from "./summary.ts";
-import { failureClassOf } from "./failure-class.ts";
 import { TASK_BLOCKED } from "./state.ts";
 import { move } from "./transition.ts";
 import type { Transition } from "../state/index.ts";
@@ -34,7 +33,7 @@ export function noteBlocked(d: RunDeps, t: Transition, as?: string): TaskEnd | u
   if (t.to !== "BLOCKED") return undefined;
   const reason = as ?? CEILING_NAME[t.reason ?? ""] ?? "policy";
   const end: TaskEnd = { status: "blocked", reason, detail: blockSummary(d, reason) };
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: TASK_BLOCKED, payload: { reason, failure_class: failureClassOf(reason), detail: end.detail } });
+  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: TASK_BLOCKED, payload: { reason, failure_class: t.failureClass, detail: end.detail } });
   return end;
 }
 

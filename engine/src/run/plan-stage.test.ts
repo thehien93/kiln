@@ -6,7 +6,7 @@ import type { RunInput } from "../adapters/agent/index.ts";
 import { readPlan } from "../dossier/index.ts";
 import { runTask } from "./loop.ts";
 import { PLAN_CHANGED_EVENT, PLAN_REJECTED_EVENT } from "./plan-stage.ts";
-import { PLAN_SCHEMA, TASK, TASK_ID, handoffOf, makeEnv, planWith, resultOf } from "./test-kit.ts";
+import { PLAN_SCHEMA, TASK, TASK_ID, handoffOf, makeEnv, seedRunning, planWith, resultOf } from "./test-kit.ts";
 import type { Env, Options, Script } from "./test-kit.ts";
 
 const open: Env[] = [];
@@ -37,7 +37,7 @@ describe("a task without a frozen contract", () => {
     assert.match(readFileSync(join(e.deps.dossier.root, "contract.md"), "utf8"), /plan#3/);
     assert.deepEqual(e.calls.agent.map((i) => i.stage), ["plan", "implement"]);
     assert.deepEqual(e.calls.prepareRoles, ["plan", "implement"]);
-    assert.equal(task(e).runs, 2);
+    assert.equal(task(e).runs, 4, "planner, contract review, implement, evaluate"); // week 1: 2
     assert.equal(task(e).attempts, 0, "a plan run is not an attempt");
   });
 
@@ -62,7 +62,7 @@ describe("a task without a frozen contract", () => {
     e.script = planning(planOf(3));
     await runTask(e.deps);
     assert.equal(e.calls.checkpoints.length, 1);
-    assert.equal(e.calls.checkpoints[0]!.runId, "r-0002");
+    assert.equal(e.calls.checkpoints[0]!.runId, "r-0003", "r-0002 is the contract review");
     assert.equal(e.calls.checkpoints[0]!.assignedSha, e.base);
     assert.equal(e.calls.prepare[0], e.base);
   });
@@ -153,7 +153,7 @@ describe("a task without a frozen contract", () => {
   test("a crash after the second rejection was recorded but before the block: the restart blocks without a third planner", async () => {
     const e = await env({ limits: { max_attempts: 1, max_runs: 8 } });
     e.script = planning(planOf(3));
-    e.store.createTask({ id: TASK_ID, project: e.deps.cfg.project.id, maxRuns: 8, status: "RUNNING" });
+    seedRunning(e, 8, "plan");
     for (const label of ["r-0001", "r-0002"]) {
       e.store.appendEvent({ taskId: TASK_ID, type: PLAN_REJECTED_EVENT, payload: { label, codes: ["too_many_steps"], message: "The plan has 7 steps but at most 6 fit." } });
     }
