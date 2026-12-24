@@ -88,15 +88,15 @@ export async function runEvaluatorCli(exec: ExecFn, req: CliRequest): Promise<Cl
 }
 
 /** One literal code per outcome, so errors.test.ts sees each of them raised. */
-function failed(outcome: Exclude<Final["outcome"], "ok">, m: string): EvaluateFailure {
+function failed(outcome: Exclude<Final["outcome"], "ok">, m: string, c?: number): EvaluateFailure {
   switch (outcome) {
-    case "budget": return new EvaluateFailure("budget_exceeded", m);
-    case "rate_limited": return new EvaluateFailure("rate_limited", m);
-    case "api_error": return new EvaluateFailure("api_error", m);
-    case "output_invalid": return new EvaluateFailure("verdict_missing", m);
-    case "auth": return new EvaluateFailure("auth_failed", m);
-    case "config_error": return new EvaluateFailure("model_config", m);
-    case "context_exceeded": return new EvaluateFailure("context_exceeded", m);
+    case "budget": return new EvaluateFailure("budget_exceeded", m, c);
+    case "rate_limited": return new EvaluateFailure("rate_limited", m, c);
+    case "api_error": return new EvaluateFailure("api_error", m, c);
+    case "output_invalid": return new EvaluateFailure("verdict_missing", m, c);
+    case "auth": return new EvaluateFailure("auth_failed", m, c);
+    case "config_error": return new EvaluateFailure("model_config", m, c);
+    case "context_exceeded": return new EvaluateFailure("context_exceeded", m, c);
   }
 }
 
@@ -113,8 +113,8 @@ function result(final: { final: Final; costUsd?: number } | undefined, stopped: 
   if (exit.startError !== undefined) throw new EvaluateFailure("cli_not_started", `the CLI could not be started: ${oneLine(redact(exit.startError))}`);
   if (final !== undefined) {
     const f = final.final;
-    if (f.outcome !== "ok") throw failed(f.outcome, `the CLI ended with ${f.outcome}: ${oneLine(redact(f.message ?? ""))}`);
-    if (f.handoffText === undefined || f.handoffText.trim() === "") throw new EvaluateFailure("verdict_missing", "the final event has no structured output");
+    if (f.outcome !== "ok") throw failed(f.outcome, `the CLI ended with ${f.outcome}: ${oneLine(redact(f.message ?? ""))}`, final.costUsd);
+    if (f.handoffText === undefined || f.handoffText.trim() === "") throw new EvaluateFailure("verdict_missing", "the final event has no structured output", final.costUsd);
     // L116: masked where it enters the engine, before the verdict is parsed, valid or not.
     return { verdictText: redact(f.handoffText), ...(final.costUsd === undefined ? {} : { costUsd: final.costUsd }) };
   }
