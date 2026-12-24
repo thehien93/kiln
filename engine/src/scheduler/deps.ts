@@ -31,9 +31,12 @@ export function effectiveMerges(dep: string, events: readonly DepEvent[], revert
   const out: string[] = [];
   for (const e of events) {
     if (e.type !== MERGED || baseTaskId(e.taskId) !== baseTaskId(dep)) continue;
-    const p = e.payload as { mergeSha?: unknown; builtOn?: unknown } | null;
+    const p = e.payload as { mergeSha?: unknown; builtOn?: unknown; by?: unknown; acVerifiedPatchId?: unknown } | null;
     // An event that does not parse is not a merge: it can never satisfy a dependency.
     if (!p || !isSha(p.mergeSha) || !Array.isArray(p.builtOn) || !p.builtOn.every(isSha)) continue;
+    // Closed by default (spec 3): a person's merge counts; an engine merge counts only with the patch-id of its AC check.
+    // Comparing that id with the merge commit's own is left to the merge queue, which does not exist yet.
+    if (p.by !== "human" && !(p.by === "engine" && isSha(p.acVerifiedPatchId))) continue;
     if (reverted.has(p.mergeSha) || p.builtOn.some((s) => reverted.has(s))) continue;
     out.push(p.mergeSha);
   }

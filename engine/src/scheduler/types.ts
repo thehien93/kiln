@@ -15,13 +15,15 @@ export interface DispatchDeps {
   limits: { global: number; perProject: number };
   /** The state machine's ceilings. */
   decideLimits: Limits;
+  /** False when the task needs a slot and none is free: it waits, at no cost to its counters. Absent: no slot limit. */
+  slotAvailable?: (task: Task) => boolean;
   /** Removes secrets from the free text a crash carries (a thrown error message is untrusted). */
   redact: (text: string) => string;
   /** Lease length. Must be longer than the stall timeout plus the heartbeat period plus the stall check period, so a stall is noticed before the lease ends. */
   leaseMs: number;
 }
 
-export type SkipReason = "paused" | "deps" | "limit-project" | "limit-global" | "hook" | "lost-race" | "refused";
+export type SkipReason = "paused" | "deps" | "limit-project" | "limit-global" | "hook" | "lost-race" | "refused" | "backoff" | "slots-full";
 
 export interface Skip {
   taskId: string;

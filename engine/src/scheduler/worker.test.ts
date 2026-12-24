@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
+import { backoffMs } from "../recovery/index.ts";
 import { Store, StoreError } from "../store/index.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import { queued, LEASE_MS, LIMITS, makeDeps, manualClock, tempDb } from "./testkit.ts";
@@ -134,7 +135,7 @@ test("stall: no event for 5 minutes aborts the run, the task takes the crash row
       calls.push(c.signal.aborted ? 1 : 0);
     } else finish(c);
   };
-  const p = runWorkers(opts({ runTask, signal: ctl.signal, concurrency: 1, every: (_ms, fn) => { watch = fn; return () => {}; } }));
+  const p = runWorkers(opts({ runTask, signal: ctl.signal, concurrency: 1, sleep: advancingSleep, every: (_ms, fn) => { watch = fn; return () => {}; } }));
   await until(() => watch !== undefined);
   clock.advance(299_999); watch!();
   await tick(); await tick();
@@ -183,6 +184,7 @@ test("a worker whose lease was taken over cannot write through ctx.write, and it
   const other = makeDeps(store, clock.now);
   const { reapExpired, dispatchNext } = await import("./claim.ts");
   reapExpired(other);
+  clock.advance(300_000);
   assert.ok(dispatchNext(other, "other-process").claimed);
   assert.throws(() => c1!.write(() => store.appendEvent({ taskId: "T1", type: "late" })), (e) => e instanceof StoreError && e.code === "LEASE_LOST");
   assert.equal(store.listEvents("T1").some((e) => e.type === "late"), false);
@@ -198,4 +200,43 @@ test("a lease shorter than stall + heartbeat is refused at start", async () => {
   const ctl = new AbortController();
   await assert.rejects(runWorkers(opts({ runTask: async () => {}, signal: ctl.signal, deps: makeDeps(store, clock.now, { leaseMs: 370_000 }) })), RangeError);
   await assert.rejects(runWorkers(opts({ runTask: async () => {}, signal: ctl.signal, concurrency: 4 })), RangeError);
+});
+
+/** Time passes by sleeping: each poll moves the injected clock, so a backoff is crossed without waiting. */
+const advancingSleep = (ms: number, signal: AbortSignal): Promise<void> => {
+  if (signal.aborted) return Promise.resolve();
+  clock.advance(ms);
+  return new Promise((r) => setImmediate(r));
+};
+
+for (const how of ["returns without moving the task", "throws"] as const) {
+  test(`a runTask that ${how} is a failure of the runner: crash row with backoff, BLOCKED at the infra ceiling after exactly 3 calls`, async () => {
+    queued(store, { id: "T1", project: "p", maxRuns: 5 });
+    const ctl = new AbortController();
+    const calls: number[] = [];
+    const errors: string[] = [];
+    const runTask = async () => {
+      calls.push(clock.ms());
+      if (how === "throws") throw new Error("runner broke");
+    };
+    const p = runWorkers(opts({ runTask, signal: ctl.signal, concurrency: 1, sleep: advancingSleep, onError: (e) => errors.push((e as Error).message) }));
+    await until(() => store.getTask("T1")!.status === "BLOCKED");
+    ctl.abort();
+    await p;
+    const t = store.getTask("T1")!;
+    assert.deepEqual([calls.length, t.status, t.infra, t.leaseOwner], [3, "BLOCKED", 3, null]);
+    assert.ok(calls[1]! - calls[0]! >= backoffMs(1) && calls[2]! - calls[1]! >= backoffMs(2), `backoff between calls: ${calls.join(",")}`);
+    assert.equal(errors.length, how === "throws" ? 3 : 0);
+  });
+}
+
+test("a runner that stops on the shutdown signal without moving the task is not charged", async () => {
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
+  const ctl = new AbortController();
+  let started = false;
+  const p = runWorkers(opts({ signal: ctl.signal, concurrency: 1, runTask: async (c) => { started = true; await new Promise<void>((r) => c.signal.addEventListener("abort", () => r(), { once: true })); } }));
+  await until(() => started);
+  ctl.abort();
+  await p;
+  assert.equal(store.getTask("T1")!.infra, 0);
 });

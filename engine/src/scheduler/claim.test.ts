@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { StoreError, Store } from "../store/index.ts";
+import { backoffMs } from "../recovery/index.ts";
+import { StoreError, Store, claimLease, releaseLease } from "../store/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
 import { queued, step, LEASE_MS, makeDeps, makeRunning, manualClock, tempDb } from "./testkit.ts";
 
@@ -72,14 +73,14 @@ test("a task whose depends_on is not satisfied is skipped, a later one runs; a m
   assert.deepEqual(first.skipped, [{ taskId: "blocked", reason: "deps" }]);
   // the prerequisite task exists but has no merge event: its state is never read (spec 3)
   assert.equal(dispatchNext(d, "w2").claimed, null);
-  store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "engine" } });
+  store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "human" } });
   assert.equal(dispatchNext(d, "w2").claimed?.task.id, "blocked");
 });
 
 test("a revert of the prerequisite's merge makes the dependent wait again", () => {
   store.createTask({ id: "dep#1", project: "p", maxRuns: 5 });
   queued(store, { id: "T", project: "p", maxRuns: 5 });
-  store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "engine" } });
+  store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "human" } });
   store.appendEvent({ taskId: "dep#1", type: "task.reverted", payload: { sha: "a1" } });
   const d = makeDeps(store, clock.now, { dependsOn: (t) => (t.id === "T" ? ["dep#1"] : []) });
   assert.deepEqual(dispatchNext(d, "w1").skipped, [{ taskId: "T", reason: "deps" }]);
@@ -123,6 +124,10 @@ test("worker death: the lease runs out, the task takes the crash row (one infra 
   clock.advance(LEASE_MS + 1);
   assert.deepEqual(reapExpired(d), ["T1"]);
   const reaped = store.getTask("T1")!;
+  assert.equal(reaped.notBefore, new Date(clock.ms() + backoffMs(1)).toISOString(), "the backoff of the crash row is stored");
+  assert.deepEqual(dispatchNext(d, "early").skipped, [{ taskId: "T1", reason: "backoff", detail: reaped.notBefore }]);
+  assert.throws(() => claimLease(store, { taskId: "T1", worker: "early", leaseUntil: "2030-01-01T00:00:00.000Z" }), (e) => e instanceof StoreError && e.code === "NOT_BEFORE");
+  clock.advance(backoffMs(1));
   assert.deepEqual([reaped.status, reaped.stage, reaped.infra, reaped.leaseOwner, reaped.fence], ["RUNNING", "implement", 1, null, 2]);
   const second = dispatchNext(d, "alive").claimed!;
   assert.deepEqual([second.task.id, second.fence, second.task.leaseOwner], ["T1", 3, "alive"]);
@@ -137,6 +142,7 @@ test("an abandoned PREPARING task takes the infra-error row; repeated deaths hit
     assert.ok(dispatchNext(d, `w${i}`).claimed);
     clock.advance(LEASE_MS + 1);
     reapExpired(d);
+    clock.advance(300_000);
     assert.equal(store.getTask("T1")!.status, "PREPARING");
   }
   assert.equal(store.getTask("T1")!.infra, 2);
@@ -152,14 +158,14 @@ test("a task whose worker finished a step and released is dispatched again witho
   makeRunning(store, "T1");
   const d = makeDeps(store, clock.now);
   const c = dispatchNext(d, "w1").claimed!;
-  assert.equal(store.releaseLease("T1", c.fence), true);
+  assert.equal(releaseLease(store, "T1", c.fence), true);
   const again = dispatchNext(d, "w2").claimed!;
   assert.deepEqual([again.fence, store.getTask("T1")!.infra], [2, 0]);
 });
 
 test("claimLease refuses a live lease, and a QUEUED task without its transition", () => {
   queued(store, { id: "T1", project: "p", maxRuns: 5 });
-  assert.throws(() => store.claimLease({ taskId: "T1", worker: "w", leaseUntil: "2030-01-01T00:00:00.000Z" }), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT");
+  assert.throws(() => claimLease(store, { taskId: "T1", worker: "w", leaseUntil: "2030-01-01T00:00:00.000Z" }), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT");
 });
 
 test("the claim is one transaction: when its last write fails, the transition and the lease are rolled back too", () => {
@@ -177,8 +183,26 @@ test("claimLease on a task whose lease is live is refused even without a transit
   makeRunning(store, "T1");
   const c = dispatchNext(makeDeps(store, clock.now), "A").claimed!;
   const until = new Date(clock.ms() + LEASE_MS).toISOString();
-  assert.throws(() => store.claimLease({ taskId: "T1", worker: "B", leaseUntil: until }), (e) => e instanceof StoreError && e.code === "LEASE_HELD");
+  assert.throws(() => claimLease(store, { taskId: "T1", worker: "B", leaseUntil: until }), (e) => e instanceof StoreError && e.code === "LEASE_HELD");
   assert.deepEqual([store.getTask("T1")!.leaseOwner, store.getTask("T1")!.fence], ["A", c.fence]);
   clock.advance(LEASE_MS + 1);
-  assert.equal(store.claimLease({ taskId: "T1", worker: "B", leaseUntil: until }).fence, c.fence + 1);
+  assert.equal(claimLease(store, { taskId: "T1", worker: "B", leaseUntil: until }).fence, c.fence + 1);
+});
+
+test("the backoff is stored: a restarted engine (a new store on the same file) still waits", () => {
+  makeRunning(store, "T1");
+  const d = makeDeps(store, clock.now);
+  dispatchNext(d, "A");
+  clock.advance(LEASE_MS + 1);
+  reapExpired(d);
+  const until = store.getTask("T1")!.notBefore!;
+  store.close();
+  const restarted = Store.open(`${db.dir}/c-${n - 1}.sqlite`, { clock: clock.now });
+  const d2 = makeDeps(restarted, clock.now);
+  assert.equal(dispatchNext(d2, "B").claimed, null);
+  clock.advance(new Date(until).getTime() - clock.ms() - 1);
+  assert.equal(dispatchNext(d2, "B").claimed, null, "one millisecond early");
+  clock.advance(1);
+  assert.equal(dispatchNext(d2, "B").claimed?.task.id, "T1");
+  restarted.close();
 });
