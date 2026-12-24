@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { docker, runDocker } from "./docker-cli.ts";
@@ -17,11 +17,36 @@ export interface EnsureImageOptions {
   dir?: string;
 }
 
+/**
+ * A short hash of everything below `dir` that decides what an image is: for each file its relative path, its executable bit and its
+ * content; each empty directory by its path. Every field is prefixed with its byte length, so no two different trees give the same
+ * input (a file `a` holding "X\0b\0Y" is not a file `a` = "X" plus a file `b` = "Y"). Subdirectories count (the lockfile of an
+ * image is in `npm/`). A symlink or any other kind of entry is refused: docker would follow or drop it, and the hash could not say which.
+ */
 export async function hashDir(dir: string): Promise<string> {
   const h = createHash("sha256");
-  for (const name of (await readdir(dir)).sort()) {
-    h.update(name).update("\0").update(await readFile(join(dir, name))).update("\0");
-  }
+  const field = (v: string | Buffer): void => {
+    const b = typeof v === "string" ? Buffer.from(v) : v;
+    h.update(`${b.length}:`).update(b);
+  };
+  const walk = async (rel: string): Promise<void> => {
+    const entries = (await readdir(join(dir, rel), { withFileTypes: true })).sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+    if (entries.length === 0 && rel !== "") {
+      field("d");
+      field(rel);
+    }
+    for (const e of entries) {
+      const path = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) await walk(path);
+      else if (e.isFile()) {
+        field("f");
+        field(path);
+        field((await stat(join(dir, path))).mode & 0o111 ? "x" : "-");
+        field(await readFile(join(dir, path)));
+      } else throw new ImageBuildError(`the image directory has ${e.isSymbolicLink() ? "a symlink" : "an entry that is not a file or a directory"}: ${JSON.stringify(path.slice(0, 100))}`);
+    }
+  };
+  await walk("");
   return h.digest("hex").slice(0, 12);
 }
 

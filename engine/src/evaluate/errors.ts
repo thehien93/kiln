@@ -47,6 +47,8 @@ export const EVALUATE_CODES = {
   docker_failed: "infra",
   checkout_failed: "infra",
   cleanup_failed: "infra",
+  // The project config lacks what the app needs (the app port, `start`, `healthcheck`), or an argument is not valid: a person fixes it. Not a verdict.
+  app_not_configured: "config",
 } as const satisfies Record<string, EvaluateClass>;
 
 export type EvaluateCode = keyof typeof EVALUATE_CODES;
@@ -60,12 +62,30 @@ export function classifyEvaluate(code: EvaluateCode): EvaluateClass {
 /** A classified end of the run that is not a verdict. Thrown inside the module, returned to the caller. */
 export class EvaluateFailure extends Error {
   readonly code: EvaluateCode;
-  constructor(code: EvaluateCode, message: string) {
+  /** What the run cost before it failed, when the CLI reported it (the total of its result event). A timeout or a stall reports none: the caller then charges the budget it gave. */
+  readonly costUsd?: number;
+  /** True when something this evaluation created (a container, a volume, the app, a host dir) could not be removed. The caller quarantines the slot. Absent means all of it was removed. */
+  readonly cleanupFailed?: boolean;
+  constructor(code: EvaluateCode, message: string, costUsd?: number, cleanupFailed?: boolean) {
     super(message.slice(0, 1000));
     this.name = "EvaluateFailure";
     this.code = code;
+    if (costUsd !== undefined) this.costUsd = costUsd;
+    if (cleanupFailed === true) this.cleanupFailed = true;
   }
   get class(): EvaluateClass {
     return classifyEvaluate(this.code);
   }
+}
+
+/** The same failure with the cost of the paid run it came after, unless it already has one. Anything else is returned as it is. */
+export function withCost(e: unknown, costUsd: number | undefined): unknown {
+  if (!(e instanceof EvaluateFailure) || costUsd === undefined || e.costUsd !== undefined) return e;
+  return new EvaluateFailure(e.code, e.message, costUsd, e.cleanupFailed);
+}
+
+/** The same failure marked `cleanupFailed` when `failed` is true. A failed cleanup is never dropped: anything that is not an EvaluateFailure is returned as it is, and the caller must not have one. */
+export function withCleanup(e: unknown, failed: boolean): unknown {
+  if (!failed || !(e instanceof EvaluateFailure) || e.cleanupFailed === true) return e;
+  return new EvaluateFailure(e.code, e.message, e.costUsd, true);
 }

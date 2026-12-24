@@ -9,6 +9,7 @@ import { gitCmd } from "../transfer/runner.ts";
 import { EVAL_CHECKOUT } from "./config.ts";
 import { freezeEval, walkLimitEnv } from "./container.ts";
 import type { EvalBox, WalkLimits } from "./container.ts";
+import { DOCKER_CALL_MS } from "../verify/docker-run.ts";
 import { EvaluateFailure } from "./errors.ts";
 import { treeViolations } from "./integrity.ts";
 
@@ -57,7 +58,7 @@ async function withHelper<T>(box: EvalBox, image: string, fn: (c: ContainerHandl
     if (e instanceof EvaluateFailure) throw e;
     throw unverifiable(String((e as Error).message).slice(0, 160));
   } finally {
-    await docker(["rm", "-f", name]).catch(() => { throw new EvaluateFailure("cleanup_failed", `the helper container ${name} could not be removed`); });
+    await docker(["rm", "-f", name], { timeoutMs: DOCKER_CALL_MS }).catch(() => { throw new EvaluateFailure("cleanup_failed", `the helper container ${name} could not be removed`); });
   }
 }
 

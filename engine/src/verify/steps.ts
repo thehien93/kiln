@@ -1,23 +1,24 @@
 import { DB_ALIAS, RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Mount } from "../workspace/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
+import { PACKAGE_MANAGERS, rebuildProblem } from "../contract/rebuild.ts";
 import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { tarFailureIsContent } from "./tar-check.ts";
-import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
+import { DOCKER_CALL_MS, KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 
 /** One step of spec 7.4 each, so a later issue can add the grader tree, the guardrail mounts and the DB between them. */
 
-const USER = `${RUNNER_UID}:${RUNNER_UID}`;
+export const USER = `${RUNNER_UID}:${RUNNER_UID}`;
 const EVIDENCE_DIR = "/evidence";
 const EVIDENCE_SIZE_MB = 16;
-const BASE_ENV = {
+export const BASE_ENV = {
   HOME: "/home/kiln", TMPDIR: "/tmp", XDG_CACHE_HOME: "/home/kiln/.cache", npm_config_cache: "/home/kiln/.npm", CI: "true",
 };
-const TMPFS = [{ target: "/home/kiln", sizeMb: 256, uid: RUNNER_UID }, { target: "/tmp", sizeMb: 512, uid: RUNNER_UID }];
+export const TMPFS = [{ target: "/home/kiln", sizeMb: 256, uid: RUNNER_UID }, { target: "/tmp", sizeMb: 512, uid: RUNNER_UID }];
 
 /** `sh -c 'exec "$0" "$@"'`: a missing or non-executable command is exit 126 or 127 of a container that did start. */
-const execArgv = (argv: readonly string[]): string[] => ["sh", "-c", 'exec "$0" "$@"', ...argv];
+export const execArgv = (argv: readonly string[]): string[] => ["sh", "-c", 'exec "$0" "$@"', ...argv];
 
 export interface Volumes {
   checkout: string;
@@ -87,15 +88,27 @@ export async function runInstall(ctx: RunCtx, vols: Volumes, argv: readonly stri
   return await runInstallLike(ctx, vols, "install", argv, timeoutMs, { npm_config_ignore_scripts: "true", npm_config_ignore_pnpmfile: "true" });
 }
 
-/** Names of an npm package: the allowlist is a list of these and nothing else (it becomes arguments of `<pm> rebuild`). */
-const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
-export const PACKAGE_MANAGERS: readonly string[] = ["pnpm", "npm"];
+export { PACKAGE_MANAGERS };
 
+/** The allowlist becomes arguments of `<pm> rebuild`, so it is checked with the same rule as the project loader (contract/rebuild.ts). */
 export function rebuildArgv(manager: string, packages: readonly string[]): string[] {
-  if (!PACKAGE_MANAGERS.includes(manager)) throw new VerifyInputError(`rebuild manager must be one of ${PACKAGE_MANAGERS.join(", ")}`);
-  for (const p of packages) if (!PACKAGE_NAME.test(p) || p.length > 214) throw new VerifyInputError(`rebuild allowlist entry is not a package name: ${JSON.stringify(p.slice(0, 60))}`);
+  const problem = rebuildProblem(manager, packages);
+  if (problem !== undefined) throw new VerifyInputError(problem);
   return [manager, "rebuild", ...packages];
 }
+
+/**
+ * What the allowlist does and does not bind (L113). It is a list of NAMES: a task branch can change the version or the source of a listed
+ * package, or install another package under a listed name, and the scripts of the package then found under that name run. Which forms do,
+ * per manager, is probed against the real pnpm and npm in rebuild-forms.test.ts. The schema description and the template say the same
+ * words (pinned by rebuild.test.ts).
+ */
+export const REBUILD_IS_BY_NAME =
+  "The list names packages only: a task branch can change the version or the source of a listed package, or install another package under a listed name (npm refuses this), and the scripts of the package then found under that name run. " +
+  "They run in a disposable container with no secret and only the egress allowlist, the same reach the agent that wrote the branch already had.";
+
+/** npm selects by the name in node_modules, which an alias lets the head choose: the guard refuses that before npm starts (kiln-rebuild-guard.mjs). pnpm selects by the real name. */
+export const rebuildCommand = (argv: readonly string[]): string[] => (argv[0] === "npm" ? ["node", "/opt/kiln/kiln-rebuild-guard.mjs", "/checkout", ...argv] : [...argv]);
 
 /**
  * Spec 7.4 step (1), second part: build only the allowlisted packages (their install scripts run here, with the
@@ -104,7 +117,7 @@ export function rebuildArgv(manager: string, packages: readonly string[]): strin
 export async function runRebuild(ctx: RunCtx, vols: Volumes, argv: readonly string[], timeoutMs: number): Promise<MainResult> {
   // pnpm 10 builds a dependency only if the head's own `onlyBuiltDependencies` says so, a field the head controls. The
   // allowlist is the argument list of `pnpm rebuild <names>` (it builds exactly those and no other), so pnpm is told to allow any build.
-  return await runInstallLike(ctx, vols, "rebuild", argv, timeoutMs, { npm_config_ignore_pnpmfile: "true", npm_config_dangerously_allow_all_builds: "true" });
+  return await runInstallLike(ctx, vols, "rebuild", rebuildCommand(argv), timeoutMs, { npm_config_ignore_pnpmfile: "true", npm_config_dangerously_allow_all_builds: "true" });
 }
 
 async function runInstallLike(ctx: RunCtx, vols: Volumes, role: string, argv: readonly string[], timeoutMs: number, extra: Record<string, string>): Promise<MainResult> {
@@ -172,7 +185,7 @@ export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<strin
 
 /** The keeper holds the evidence tmpfs. If it is gone, so is the evidence: infrastructure, not a verdict. */
 export async function assertKeeperRunning(ctx: RunCtx, keeper: ContainerHandle): Promise<void> {
-  const state = await docker(["inspect", "--format", "{{.State.Running}}", keeper.id ?? keeper.name], { bin: ctx.bin });
+  const state = await docker(["inspect", "--format", "{{.State.Running}}", keeper.id ?? keeper.name], { bin: ctx.bin, timeoutMs: DOCKER_CALL_MS });
   if (state !== "true") throw new Error("the evidence keeper container is not running: the evidence volume is lost");
 }
 
@@ -185,17 +198,21 @@ export interface VerifyRun {
   databaseUrl?: string;
 }
 
+/** The checkout of a graded container: read-only except `writable_paths` (each mounted read-write from the same volume by subpath, so the owner stays the runner user), and each guardrail file read-only from `/grader`. */
+export function gradedMounts(vols: Volumes): Mount[] {
+  return [
+    { type: "volume", source: vols.checkout, target: "/checkout", readonly: true },
+    ...vols.writable.map((p): Mount => ({ type: "volume", source: vols.checkout, target: `/checkout/${p}`, subpath: p })),
+    ...guardMounts(vols),
+  ];
+}
+
 /**
  * Spec 7.4 step (5): the checkout read-only except `writable_paths` (each mounted read-write from the same volume by subpath, so the owner stays the runner user), the evidence
  * volume, no network by default. The result is the exit code of the top-level process, nothing else.
  */
 export async function runVerify(ctx: RunCtx, vols: Volumes, run: VerifyRun): Promise<MainResult> {
-  const mounts: Mount[] = [
-    { type: "volume", source: vols.checkout, target: "/checkout", readonly: true },
-    ...vols.writable.map((p): Mount => ({ type: "volume", source: vols.checkout, target: `/checkout/${p}`, subpath: p })),
-    ...guardMounts(vols),
-    { type: "volume", source: vols.evidence, target: EVIDENCE_DIR },
-  ];
+  const mounts: Mount[] = [...gradedMounts(vols), { type: "volume", source: vols.evidence, target: EVIDENCE_DIR }];
   const c = await makeContainer(ctx, "verify", {
     network: run.network || run.databaseUrl !== undefined ? ctx.slot.network : "none", user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts,
     env: { ...BASE_ENV, KILN_EVIDENCE_DIR: EVIDENCE_DIR, ...(run.network ? proxyEnv([DB_ALIAS]) : {}), ...(run.databaseUrl === undefined ? {} : { DATABASE_URL: run.databaseUrl }) }, command: execArgv(run.argv),

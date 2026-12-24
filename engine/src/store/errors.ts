@@ -3,6 +3,7 @@ export type StoreErrorCode =
   | "MIGRATION_FAILED"
   | "TASK_NOT_FOUND"
   | "TASK_EXISTS"
+  | "STALE_TRANSITION"
   | "RUN_NOT_FOUND"
   | "MAX_RUNS_EXCEEDED"
   | "HANDOFF_EXISTS"
@@ -10,6 +11,10 @@ export type StoreErrorCode =
   | "NO_PENDING_PUSH"
   | "LOCK_HELD"
   | "LOCK_LOST"
+  | "LEASE_HELD"
+  | "LEASE_LOST"
+  | "NOT_BEFORE"
+  | "CLAIM_REFUSED"
   | "BUSY"
   | "INVALID_ARGUMENT"
   | "SQLITE";

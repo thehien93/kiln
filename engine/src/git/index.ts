@@ -2,6 +2,7 @@ export { GitError } from "./errors.ts";
 export type { GitErrorCode } from "./errors.ts";
 export { runGit, runGitText } from "./run.ts";
 export type { RunGitOptions, RunGitResult } from "./run.ts";
+export { taskBranch } from "./task-branch.ts";
 export { withLock } from "./lock.ts";
 export type { LockOptions } from "./lock.ts";
 export {

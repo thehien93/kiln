@@ -3,12 +3,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeRunner, createCodexRunner, makeRedactor } from "../adapters/agent/index.ts";
 import type { AgentRunner, CodexPricing, ExecFn } from "../adapters/agent/index.ts";
+import { writeBudgetSnapshot } from "../budget/index.ts";
 import { recoverCrashedRuns } from "../checkpoint/index.ts";
 import { loadProject, loadTask, resolveLimits, schemaPath } from "../contract/index.ts";
 import type { Project } from "../contract/index.ts";
 import { DEFAULT_STEPS_PER_RUN, dirReader, gitBaseReader } from "../context/index.ts";
 import { initDossier } from "../dossier/index.ts";
-import { createProjectRepos, fetchBase } from "../git/index.ts";
+import { createProjectRepos, fetchBase, taskBranch } from "../git/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { createTokenProvider } from "../publish/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
@@ -76,8 +77,7 @@ async function config(o: RuntimeOptions, baseSha: string, reader: Awaited<Return
   const project = loadProject(text, { guardrailGlobs: await loadGuardrailPaths(o.kitDir ?? KIT_DIR) });
   if (project.repo.base_branch !== o.baseBranch) throw new Error(`project.yaml says base_branch ${project.repo.base_branch}, the run was given ${o.baseBranch}`);
   if (!task.task_id.startsWith(`${project.id}#`)) throw new Error(`task_id ${task.task_id} must start with the project id and #: ${project.id}#`);
-  const name = task.task_id.replace(/[^A-Za-z0-9._-]/g, "-");
-  return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/kiln/${name}`, remoteUrl: remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
+  return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/${taskBranch(task.task_id)}`, remoteUrl: remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
 }
 
 /** Repos, base SHA, and the project and task read at it. */
@@ -104,6 +104,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const kitDir = o.kitDir ?? KIT_DIR;
   const { git, baseSha, baseReader, cfg, taskYaml } = await load(o);
   const { dossier } = initDossier(o.home, cfg.project.id, taskYaml);
+  writeBudgetSnapshot(o.home, cfg.project.id, cfg.limits);
   if (o.planFile !== undefined) {
     const r = freezePlan(dossier, cfg.task, readFileSync(o.planFile), cfg.limits, cfg.stepsPerRun);
     if (!r.ok) throw new Error(`the plan was refused: ${r.rejections.map((x) => x.message).join(" ")}`);

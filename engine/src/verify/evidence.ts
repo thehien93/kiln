@@ -1,7 +1,7 @@
 import { ContractError, loadVerifyResult } from "../contract/index.ts";
 import type { VerifyResult } from "../contract/index.ts";
 import { docker, runDocker } from "../workspace/docker-cli.ts";
-import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } from "./docker-run.ts";
+import { DOCKER_CALL_MS, KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 
 export type Evidence =
@@ -42,7 +42,7 @@ export async function readEvidence(ctx: RunCtx, evidenceVolume: string, maxBytes
     // The file is the head's: a reader that is killed for memory on it is a fail (unusable evidence), not an infrastructure error (L88).
     // The reader holds at most maxBytes and counts while it reads; it walks no directory. The OOMKilled flag is not given on every
     // host, so exit 137 that nobody sent through docker counts the same (after KERNEL_KILL_ATTEMPTS tries, in the loop above).
-    const flagged = r.exitCode !== 0 && (await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin })) === "true";
+    const flagged = r.exitCode !== 0 && (await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin, timeoutMs: DOCKER_CALL_MS })) === "true";
     if (flagged || (await killedByKernel(ctx, helper, r.exitCode, 0))) return { state: "unusable", reason: "reading verify.json ran out of memory" };
     if (r.exitCode !== 0) {
       const reason = REASONS[r.exitCode ?? -1];

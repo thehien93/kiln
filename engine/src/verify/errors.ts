@@ -5,6 +5,8 @@ import { WorkspaceError, classifyWorkspaceError } from "../workspace/index.ts";
 /** Every error of the verify module has a stable `code`. */
 export class VerifyError extends Error {
   readonly code: string;
+  /** Set when resources of the run are still there after the error (see VerifyInfraError). */
+  cleanupFailed = false;
   constructor(code: string, message: string) {
     super(message);
     this.name = new.target.name;
@@ -39,7 +41,6 @@ export class ExportRejectedError extends VerifyError {
 export class VerifyInfraError extends VerifyError {
   readonly step: string;
   readonly verifyId: string;
-  cleanupFailed = false;
   constructor(step: string, verifyId: string, cause: unknown) {
     const text = cause instanceof Error ? cause.message : String(cause);
     super("VERIFY_INFRA", `verify infrastructure failed at ${step}: ${text.slice(0, 1000)}`);

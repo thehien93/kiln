@@ -10,7 +10,10 @@ import type { Io } from "../entry.ts";
 import { runTask } from "../run/loop.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
-import { pause, resume } from "../run/switches.ts";
+import { oneLine, pause, resume } from "../run/switches.ts";
+import { budgetLine, projectKnown } from "./budget-line.ts";
+import { reportCommand } from "./report.ts";
+import { statusCommand } from "./status.ts";
 import type { EndStatus } from "../run/types.ts";
 
 export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4 };
@@ -37,8 +40,11 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
       --allow <host:port>    extra egress allowlist entry (repeatable)
       --codex-pricing <file> JSON prices, to check the cost of a Codex run
       --home <dir>           KILN_HOME (default: $KILN_HOME or ~/.kiln)
-  pause [--project <id>]    Stop the next agent spawn (a flag file)
+  pause [--project <id>]    Stop the next agent spawn (a flag file). A project is known when this home has run it
+                            or ./.kiln/project.yaml has its id; shows the daily budget
   resume [--project <id>]   Remove the flags that "kiln pause" wrote, and only those
+  status [--home <dir>] [--tz <zone>]   Tasks per state, runs, blocked tasks, kill switches, cost today (read only)
+  report --date YYYY-MM-DD [--tz <zone>] [--home <dir>]   Daily metrics report in markdown (zone default: UTC)
 ${DOCTOR_USAGE}`;
 
 function homeOf(flag: string | undefined, ctx: CliContext): string {
@@ -84,12 +90,18 @@ function switchCommand(kind: "pause" | "resume", args: string[], io: Io, ctx: Cl
     return USAGE_ERROR;
   }
   const home = homeOf(values.home, ctx);
+  if (values.project !== undefined && !projectKnown(home, values.project, ctx.cwd)) {
+    io.stderr(`kiln ${kind}: unknown project ${JSON.stringify(values.project)}: no ${join(home, "projects", values.project)} (made by a first run) and no .kiln/project.yaml with that id in ${ctx.cwd}\n`);
+    return FAILED;
+  }
+  const budget = values.project === undefined ? "" : `${budgetLine(home, values.project, ctx.cwd, ctx.clock())}\n`;
   if (kind === "pause") {
-    io.stdout(`kiln: paused (${pause(home, values.project, ctx.clock())}): the next agent spawn is blocked\n`);
+    const by = oneLine(ctx.env["KILN_USER"] ?? ctx.env["USER"] ?? "unknown");
+    io.stdout(`kiln: paused (${pause(home, values.project, ctx.clock(), by)}) by ${by} at ${ctx.clock().toISOString()}: the next agent spawn${values.project === undefined ? "" : ` of project ${values.project}`} is blocked\n${budget}`);
     return 0;
   }
   const removed = resume(home, values.project);
-  io.stdout(removed.length === 0 ? "kiln: no pause flag was set\n" : `kiln: resumed (removed ${removed.join(", ")})\n`);
+  io.stdout(`${removed.length === 0 ? "kiln: no pause flag was set" : `kiln: resumed (removed ${removed.join(", ")})`}\n${budget}`);
   return 0;
 }
 
@@ -101,6 +113,8 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
     if (cmd === "install") return await installCommand(rest, io, ctx);
     if (cmd === "doctor") return await doctorCommand(rest, io, ctx);
     if (cmd === "pause" || cmd === "resume") return switchCommand(cmd, rest, io, ctx);
+    if (cmd === "status") return statusCommand(rest, io, ctx, join(homedir(), ".kiln"));
+    if (cmd === "report") return reportCommand(rest, io, ctx, join(homedir(), ".kiln"));
   } catch (e) {
     io.stderr(`kiln ${cmd}: ${e instanceof Error ? e.message : String(e)}\n`);
     return (e as { code?: string }).code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? USAGE_ERROR : FAILED;

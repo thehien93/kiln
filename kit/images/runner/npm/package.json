@@ -1,0 +1,11 @@
+{
+  "name": "kiln-runner-tools",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The npm tools of the runner image, with their whole dependency tree pinned by package-lock.json (installed with npm ci).",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.335",
+    "@openai/codex": "0.173.0",
+    "pnpm": "10.30.0"
+  }
+}

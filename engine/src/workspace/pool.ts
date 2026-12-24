@@ -27,6 +27,8 @@ export interface PoolOptions {
   create?: (opts: SlotOptions) => Promise<Slot>;
   destroy?: (projectId: string, slotId: string, opts: { bin?: string }) => Promise<void>;
   now?: () => Date;
+  /** Slots quarantined before this pool existed (read from storage after a restart): their numbers stay out of use. */
+  initialQuarantine?: readonly Quarantine[];
 }
 
 /**
@@ -46,6 +48,8 @@ export interface SlotPool {
   /** Try the removal of a quarantined slot again (after a human fixed the cause). Returns whether the slot is free again. */
   retryQuarantined: (slotId: string) => Promise<boolean>;
   quarantined: () => Quarantine[];
+  /** Number of slots (the project's concurrency). */
+  readonly size: number;
   /** Task ids that hold a slot (or are creating one). */
   holders: () => string[];
 }
@@ -68,6 +72,9 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
   /** Creates in flight by task; each promise settles (never rejects) after the create and, on a failure, its quarantine. */
   const creating = new Map<string, Promise<void>>();
   const bad = new Map<number, Quarantine>();
+  for (const q of opts.initialQuarantine ?? []) {
+    if (q.slotIndex >= 0 && q.slotIndex < opts.size) { bad.set(q.slotIndex, q); taken.add(q.slotIndex); }
+  }
   const slotId = (index: number): string => `s${index}`;
   const bin = opts.slot.bin;
 
@@ -144,5 +151,5 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     return true;
   }
 
-  return { acquire, release, retryQuarantined, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()] };
+  return { acquire, release, retryQuarantined, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()], size: opts.size };
 }
