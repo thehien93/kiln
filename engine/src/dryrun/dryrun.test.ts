@@ -153,6 +153,21 @@ for (const c of labels.cases) {
   });
 }
 
+for (const c of labels.cases) {
+  test(`${c.id}: the head tree is exactly the fixture plus what the patch touches, and the messages are the two fixed ones (allow-list)`, async () => {
+    const repo = await buildCaseRepo(c.id);
+    const files = async (sha: string): Promise<string[]> => (await exec("git", ["ls-tree", "-r", "--name-only", sha], repo.dir)).out.split("\n").filter(Boolean).sort();
+    const fixture = (await exec("git", ["ls-tree", "-r", "--name-only", repo.baseSha], repo.dir)).out.split("\n").filter(Boolean).sort();
+    const walk = async (d: string, pre = ""): Promise<string[]> => (await Promise.all((await readdir(d, { withFileTypes: true })).map(async (e) => (e.isDirectory() ? walk(join(d, e.name), `${pre}${e.name}/`) : [`${pre}${e.name}`])))).flat();
+    assert.deepEqual(fixture, (await walk(FIXTURE_DIR)).sort(), "base is exactly the fixture directory");
+    const patchPaths = new Set([...(await readFile(join(EVAL_SET_DIR, "cases", c.id, "change.patch"), "utf8")).matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1]!));
+    const allowed = new Set([...fixture, ...patchPaths]);
+    for (const f of await files(repo.headSha)) assert.ok(allowed.has(f), `unexpected file in the head: ${f}`);
+    const msgs = (await exec("git", ["log", "--format=%s%n%b", repo.headSha], repo.dir)).out.split("\n").filter(Boolean);
+    assert.deepEqual(msgs, ["change", "baseline"]);
+  });
+}
+
 // ---- parseLabels refuses a set of another shape ---------------------------------------------------------------
 
 const base = (): { status: string; cases: Record<string, unknown>[] } => JSON.parse(labelsText) as { status: string; cases: Record<string, unknown>[] };
