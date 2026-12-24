@@ -109,6 +109,13 @@ export interface ReconcilerDeps {
   base: RevertSource;
   control: RunControl;
   slots?: SlotDuty;
+  /** Without it an engine merge never carries `acVerifiedPatchId`, so it never satisfies `depends_on`. */
+  patchIds?: {
+    /** The patch-id the accepted evaluation of this task covered, if any. */
+    verified(task: Task): string | undefined;
+    /** The patch-id of the merge commit as it is on the base branch; null when unknown. */
+    ofMerge(mergeSha: string): Promise<string | null>;
+  };
   /** A slot with no holder is destroyed only after it was seen without one for this long. Default 60000. */
   orphanGraceMs?: number;
   signal: (s: Signal) => void | Promise<void>;

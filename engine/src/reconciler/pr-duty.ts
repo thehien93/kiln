@@ -40,6 +40,26 @@ function foreignDetail(d: ReconcilerDeps, task: Task, ref: string, head: string)
   return "own";
 }
 
+type MergePayload = Extract<SyncDecision, { kind: "merged" }>["event"]["payload"];
+
+/**
+ * Spec 3: an engine merge satisfies `depends_on` only when the patch-id of the merge commit equals the one the accepted
+ * evaluation covered. The scheduler does not compare them; the id is added to the record here, only on equality. No source,
+ * no id, a failed read or a different id: the record has none, and the dependency stays unmet (closed by default).
+ */
+async function withPatchId(d: ReconcilerDeps, task: Task, p: MergePayload, report: TickReport): Promise<MergePayload & { acVerifiedPatchId?: string }> {
+  if (p.by !== "engine" || d.patchIds === undefined) return p;
+  const expected = d.patchIds.verified(task);
+  if (expected === undefined) return p;
+  try {
+    const got = await d.patchIds.ofMerge(p.mergeSha);
+    return got !== null && got === expected ? { ...p, acVerifiedPatchId: got } : p;
+  } catch (e) {
+    emit(d, report, { taskId: task.id, phase: "pr", code: "unknown-evidence", detail: `patch-id of the merge not readable: ${e instanceof Error ? e.name : "error"}` });
+    return p;
+  }
+}
+
 async function applyDecision(d: ReconcilerDeps, task: Task, facts: TaskFacts, decision: SyncDecision, report: TickReport): Promise<boolean> {
   const sf = { limits: d.limits, redact: d.redact, facts };
   const record = (r: ReturnType<typeof step>, event: string): boolean => {
@@ -48,7 +68,7 @@ async function applyDecision(d: ReconcilerDeps, task: Task, facts: TaskFacts, de
     return r.kind === "applied";
   };
   if (decision.kind === "merged") {
-    const p = decision.event.payload;
+    const p = await withPatchId(d, task, decision.event.payload, report);
     if (!facts.merged.some((m) => m.mergeSha === p.mergeSha)) d.store.appendEvent({ taskId: task.id, type: decision.event.type, payload: p });
     if (decision.to === "CANCELLED") return true;
     return record(step(d.store, task, "merged-externally", { ...sf, hasOpenPr: true }), "merged-externally");

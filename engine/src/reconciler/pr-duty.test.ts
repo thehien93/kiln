@@ -135,3 +135,24 @@ test("a superseded v1 that a person merges stays CANCELLED and gets one event wi
 test("the repo constant of the fakes is the one the revert scan compares", () => {
   assert.equal(REPO, "acme/app");
 });
+
+test("an engine merge carries acVerifiedPatchId only when the merge commit's patch-id equals the verified one; a person's merge needs none", async () => {
+  const cases: { name: string; verified: string | undefined; ofMerge: () => Promise<string | null>; by: string; want: string | undefined }[] = [
+    { name: "equal", verified: sha(7), ofMerge: async () => sha(7), by: ENGINE, want: sha(7) },
+    { name: "different", verified: sha(7), ofMerge: async () => sha(8), by: ENGINE, want: undefined },
+    { name: "unknown on base", verified: sha(7), ofMerge: async () => null, by: ENGINE, want: undefined },
+    { name: "read throws", verified: sha(7), ofMerge: async () => { throw new Error("git down"); }, by: ENGINE, want: undefined },
+    { name: "nothing was verified", verified: undefined, ofMerge: async () => sha(7), by: ENGINE, want: undefined },
+    { name: "a person merged", verified: sha(7), ofMerge: async () => sha(7), by: "alice", want: undefined },
+  ];
+  for (const c of cases) {
+    const r = rig({ patchIds: { verified: () => c.verified, ofMerge: c.ofMerge } });
+    withPr(r, "proj#1", "AWAIT_HUMAN");
+    r.github.addPr({ headRef: BRANCH, ...merged, mergedBy: c.by });
+    await reconcileTick(r.deps);
+    const p = r.store.listEvents("proj#1").find((e) => e.type === "task.merged")?.payload as { acVerifiedPatchId?: string } | undefined;
+    assert.equal(p?.acVerifiedPatchId, c.want, c.name);
+    assert.equal(r.store.getTask("proj#1")?.status, "MERGED", `${c.name}: the state still moves`);
+    r.cleanup();
+  }
+});
