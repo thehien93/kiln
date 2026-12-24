@@ -5,7 +5,7 @@ import { EvaluateFailure } from "../evaluate/index.ts";
 import type { ContractReviewInput, EvaluateHeadInput, EvaluateHeadResult } from "../evaluate/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import type { DockerWorkspace } from "./docker-workspace.ts";
-import { createEvaluatorPort, QUARANTINE_EVENT } from "./evaluator-port.ts";
+import { createEvaluatorPort } from "./evaluator-port.ts";
 import { VERIFIED_EVENT } from "./facts.ts";
 import { listQuarantine } from "../store/index.ts";
 import { MIN_RESERVE_USD } from "../budget/index.ts";
@@ -68,12 +68,12 @@ test("an evaluation without a recorded verify result for the head is refused bef
   assert.equal(inputs.length, 0);
 });
 
-test("cleanupFailed on a verdict quarantines the slot, writes an event and tells a person once", async () => {
+test("cleanupFailed on a verdict quarantines the slot, records it in the store and tells a person once", async () => {
   const { e, port, req, told } = await setup((i) => verdict(i.headSha, true));
   const r = await port.evaluate(req);
   assert.equal(r.kind, "verdict", "the verdict itself is still delivered");
   assert.ok(listQuarantine(e.store, "proj").some((q) => q.slotId === "s1"));
-  assert.equal(e.store.listEvents(TASK_ID).filter((x) => x.type === QUARANTINE_EVENT).length, 1);
+  assert.equal(listQuarantine(e.store, "proj").length, 1, "one row in the store's list");
   assert.equal(told.length, 1);
   assert.match(told[0]!, /slot s1 is in quarantine/);
   assert.ok(!told[0]!.includes(KEY));

@@ -20,7 +20,6 @@ import { contractVersion } from "../dossier/index.ts";
 import { VERSION_EVENT } from "./replan.ts";
 import type { ContractReview, EvaluatorPort, RunConfig, SpendGrant } from "./types.ts";
 
-export const QUARANTINE_EVENT = "slot.quarantined";
 const MAX_SYSTEM_PROMPT_BYTES = 32 * 1024;
 const STALL_MS = 10 * 60_000;
 
@@ -100,7 +99,6 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
     const reason = sanitize(raw).replace(/\s+/g, " "); // engine text built from a failure message: one clean line before a person reads it
     const taskId = cfg.task.task_id;
     markQuarantined(o.store, { projectId: cfg.project.id, slotId: o.workspace.slot.slotId, slotIndex: o.workspace.slotIndex, taskId, reason, at: o.clock() });
-    o.store.appendEvent({ taskId, type: QUARANTINE_EVENT, payload: { slotId: o.workspace.slot.slotId, reason: reason.slice(0, 300) } });
     o.notify(`kiln: slot ${o.workspace.slot.slotId} is in quarantine after an evaluation left resources behind (${reason.slice(0, 200)}); remove them by label kiln.slot, then clear the quarantine of the slot in the store\n`);
   };
 
