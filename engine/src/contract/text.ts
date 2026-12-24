@@ -1,6 +1,6 @@
 import type { ContractIssue } from "./errors.ts";
 
-export const TASK_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*#(?![a-z0-9._-]*-v[0-9]+(@v[0-9]+)?$)[a-z0-9._-]+(@v[0-9]+)?$/;
+export const TASK_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*#[A-Za-z0-9._-]+(@v[0-9]+)?$/;
 export const STEP_ID_PATTERN = /^plan#[1-9][0-9]*$/;
 export const RUN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
