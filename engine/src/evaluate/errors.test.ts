@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { EVALUATE_CODES, EvaluateFailure, classifyEvaluate, withCost } from "./errors.ts";
+import { EVALUATE_CODES, EvaluateFailure, classifyEvaluate, withCleanup, withCost } from "./errors.ts";
 import type { EvaluateCode } from "./errors.ts";
 
 const dir = fileURLToPath(new URL(".", import.meta.url));
@@ -39,4 +39,13 @@ test("withCost adds the cost of the paid run once, keeps the code and the class,
   assert.equal(withCost(plain, undefined), plain);
   const other = new Error("y");
   assert.equal(withCost(other, 1), other);
+});
+
+test("withCleanup marks a failure once, keeps its code, class and cost, and does nothing when the cleanup went", () => {
+  const f = new EvaluateFailure("stalled", "silent", 0.2);
+  const marked = withCleanup(f, true) as EvaluateFailure;
+  assert.deepEqual([marked.code, marked.class, marked.costUsd, marked.cleanupFailed, marked.message], ["stalled", "infra", 0.2, true, "silent"]);
+  assert.equal(withCleanup(f, false), f);
+  assert.equal(f.cleanupFailed, undefined);
+  assert.equal((withCost(marked, 9) as EvaluateFailure).cleanupFailed, true, "adding a cost keeps the mark");
 });

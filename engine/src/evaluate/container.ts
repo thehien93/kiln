@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContainer, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Slot } from "../workspace/index.ts";
-import { dockerEnv, docker } from "../workspace/docker-cli.ts";
+import { dockerEnv, docker, runDocker } from "../workspace/docker-cli.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
 import type { ExecExit, ExecFn } from "../adapters/agent/index.ts";
 import type { ProjectGit } from "../git/index.ts";
@@ -30,6 +30,18 @@ export type EvalBox = { container: ContainerHandle; volume: string; slot: Slot; 
 const names = (slot: Slot): { container: string; volume: string } => ({ container: `kiln.${slot.key}.eval`, volume: `kiln.${slot.key}.eval-work` });
 
 /**
+ * Remove the eval container (it holds the API key in its tmpfs) and then its volume, by their names: this finds a box of an
+ * earlier run too. Never throws. Returns true only when both are gone (a missing one counts as gone).
+ */
+export async function removeEvalBox(slot: Slot): Promise<boolean> {
+  const n = names(slot);
+  const gone = (r: { exitCode: number | null; stderr: Buffer } | undefined, what: RegExp): boolean => r !== undefined && (r.exitCode === 0 || what.test(r.stderr.toString()));
+  const c = await runDocker(["rm", "-f", "--volumes", n.container], { bin: slot.runner.bin }).catch(() => undefined);
+  const v = await runDocker(["volume", "rm", "--force", n.volume], { bin: slot.runner.bin }).catch(() => undefined);
+  return gone(c, /No such container/i) && gone(v, /No such volume/i);
+}
+
+/**
  * The evaluator's own container (spec 7.4 container eval): its OWN volume, the mirror read-only, a tmpfs HOME and
  * /tmp, the slot network. No mount of the runner's volume, `$KILN_HOME`, engine.git, the host HOME or the docker
  * socket. Everything carries the slot labels, so `destroySlot` removes it on every path.
@@ -39,8 +51,7 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
   let listDir: string | undefined;
   try {
     // A box of an earlier run in this slot (same names) is removed first: every run starts from a new volume and a new container.
-    await docker(["rm", "-f", "--volumes", n.container]).catch(() => undefined);
-    await docker(["volume", "rm", "--force", n.volume]).catch(() => undefined);
+    if (!(await removeEvalBox(slot))) throw new Error("a box of an earlier run could not be removed");
     // The file list (names of the head) lives outside the checkout, on a read-only mount: the evaluator can read it and not change it.
     if (o.fileList !== undefined) {
       listDir = await mkdtemp(join(tmpdir(), "kiln-filelist-"));
@@ -48,9 +59,9 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
       await writeFile(join(listDir, "files.txt"), o.fileList!, { mode: 0o644 });
       await chmod(listDir, 0o755);
     }
-    await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume]);
+    await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume], { bin: slot.runner.bin });
     const container = await createContainer({
-      name: n.container, image: o.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,
+      bin: slot.runner.bin, name: n.container, image: o.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,
       ...(o.extraAlias === undefined ? {} : { networkAlias: o.extraAlias }),
       user: `${UID}:${UID}`, workdir: EVAL_CHECKOUT, env: EVAL_ENV, command: ["sleep", "infinity"],
       mounts: [

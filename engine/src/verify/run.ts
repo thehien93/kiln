@@ -279,7 +279,7 @@ async function openCtx(ctx: RunCtx, o: PrepareOptions, p: Plan): Promise<void> {
 async function abortRun(ctx: RunCtx, o: PrepareOptions, p: Plan, started: number, e: unknown): Promise<VerifyReport> {
   const cleaned = await cleanupCtx(ctx);
   if (e instanceof ExportRejectedError) return report(p, o, started, { outcome: "failed", stage: "export", reason: e.message, cleanupFailed: !cleaned });
-  if (e instanceof VerifyInfraError) e.cleanupFailed = !cleaned;
+  if (e instanceof VerifyError && !cleaned) e.cleanupFailed = true;
   throw e instanceof VerifyError ? e : toVerifyError("verify", p.id, e);
 }
 
