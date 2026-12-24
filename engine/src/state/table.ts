@@ -63,7 +63,7 @@ function row(id: string, from: readonly State[], event: EventName, to: State | "
   const keep = to === "same" ? { stageEffect: "keep", resumeEffect: "keep" } as const : {};
   const r = { ...base, ...keep, ...o };
   if (to === "BLOCKED") {
-    if (!r.failureClass && !r.ceilingOnly) throw new TypeError(`row ${id} ends in BLOCKED without a failure class`);
+    if (!r.ceilingOnly && (!r.failureClass || !r.reason)) throw new TypeError(`row ${id} ends in BLOCKED without a reason and a failure class`);
     r.resumeEffect = o.resumeEffect ?? "on-block";
   }
   return Object.freeze({ ...r, from: Object.freeze([...r.from]), when: Object.freeze([...r.when]), actions: Object.freeze([...r.actions]) });
@@ -76,7 +76,6 @@ const IMPL: readonly Stage[] = ["implement"];
 const REBASE: readonly Stage[] = ["rebase"];
 
 const RUN_IMPL = { stageEffect: "implement", spawns: true } as const;
-const SETUP = { ceilings: false } as const;
 
 export const TABLE: readonly Row[] = Object.freeze([
   row("intake-ready", ["INTAKE"], "readiness-ok", "QUEUED"),
@@ -87,15 +86,15 @@ export const TABLE: readonly Row[] = Object.freeze([
   row("setup-ok-resume", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", ["plan", "implement", "rebase"])], stageEffect: "from-resume", spawns: true }),
   row("setup-ok-plan", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", null), ctx("skipsPlan", false)], stageEffect: "plan", spawns: true }),
   row("setup-ok-implement", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", null), ctx("skipsPlan", true)], ...RUN_IMPL }),
-  // setup failures are classified by 4.4; ceilings do not pre-empt the classification
-  row("setup-fail-agent-preparing", ["PREPARING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, ...SETUP, attempts: "inc" }),
-  row("setup-fail-agent-running", ["RUNNING"], "setup-fail-agent", "RUNNING", { stage: IMPL, ...RUN_IMPL, ...SETUP, attempts: "inc" }),
-  row("setup-fail-agent-evaluating", ["EVALUATING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, ...SETUP, attempts: "inc" }),
-  row("setup-fail-infra-preparing", ["PREPARING"], "setup-fail-infra", "same", { ...SETUP, infra: "inc", actions: ["backoff"] }),
-  row("setup-fail-infra-running", ["RUNNING"], "setup-fail-infra", "same", { stage: IMPL, stageEffect: "keep", ...SETUP, infra: "inc", actions: ["backoff"] }),
-  row("setup-fail-infra-evaluating", ["EVALUATING"], "setup-fail-infra", "same", { ...SETUP, infra: "inc", actions: ["backoff"] }),
-  row("setup-fail-env-oops", SETUP_FAIL_FROM, "setup-fail-env", "same", { stage: IMPL, stageEffect: "keep", when: [ctx("oopsUsed", false)], ...SETUP, spawns: true, actions: ["run-oops"] }),
-  row("setup-fail-env-blocked", SETUP_FAIL_FROM, "setup-fail-env", "BLOCKED", { stage: IMPL, when: [ctx("oopsUsed", true)], ...SETUP, reason: "setup-env", failureClass: "env" }),
+  // setup failures arrive after 4.4 classified them; the ceilings apply (spec exempts only the time of the classification)
+  row("setup-fail-agent-preparing", ["PREPARING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, attempts: "inc" }),
+  row("setup-fail-agent-running", ["RUNNING"], "setup-fail-agent", "RUNNING", { stage: IMPL, ...RUN_IMPL, attempts: "inc" }),
+  row("setup-fail-agent-evaluating", ["EVALUATING"], "setup-fail-agent", "RUNNING", { ...RUN_IMPL, attempts: "inc" }),
+  row("setup-fail-infra-preparing", ["PREPARING"], "setup-fail-infra", "same", { infra: "inc", actions: ["backoff"] }),
+  row("setup-fail-infra-running", ["RUNNING"], "setup-fail-infra", "same", { stage: IMPL, stageEffect: "keep", infra: "inc", actions: ["backoff"] }),
+  row("setup-fail-infra-evaluating", ["EVALUATING"], "setup-fail-infra", "same", { infra: "inc", actions: ["backoff"] }),
+  row("setup-fail-env-oops", SETUP_FAIL_FROM, "setup-fail-env", "same", { stage: IMPL, stageEffect: "keep", when: [ctx("oopsUsed", false)], spawns: true, actions: ["run-oops"] }),
+  row("setup-fail-env-blocked", SETUP_FAIL_FROM, "setup-fail-env", "BLOCKED", { stage: IMPL, when: [ctx("oopsUsed", true)], reason: "setup-env", failureClass: "env" }),
   row("contract-agreed", ["RUNNING"], "contract-agreed", "RUNNING", { stage: ["plan"], ...RUN_IMPL }),
   row("contract-objected-once", ["RUNNING"], "contract-objected", "RUNNING", { stage: ["plan"], when: [ctx("contractObjectedBefore", false)], stageEffect: "plan", spawns: true }),
   row("contract-objected-twice", ["RUNNING"], "contract-objected", "BLOCKED", { stage: ["plan"], when: [ctx("contractObjectedBefore", true)], reason: "spec", failureClass: "spec" }),
@@ -145,6 +144,7 @@ export const TABLE: readonly Row[] = Object.freeze([
   row("ticket-edited-merged", ["MERGED", "LEARNING"], "ticket-edited", "same", { actions: ["comment-tracker", "signal"] }),
   row("abandon", ["BLOCKED"], "abandon", "CANCELLED"),
   row("ticket-cancelled", ["INTAKE", "NEEDS_CLARIFICATION", ...WITH_PR], "ticket-cancelled", "CANCELLED", { actions: ["stop-run"] }),
-  row("deps-unsatisfied-waiting", ["INTAKE", "NEEDS_CLARIFICATION", "QUEUED", "BLOCKED"], "deps-unsatisfied", "same", { actions: ["comment-tracker", "signal"] }),
+  row("deps-unsatisfied-waiting", ["INTAKE", "NEEDS_CLARIFICATION", "QUEUED"], "deps-unsatisfied", "same", { actions: ["comment-tracker", "signal"] }),
+  row("deps-unsatisfied-blocked", ["BLOCKED"], "deps-unsatisfied", "BLOCKED", { reason: "spec", failureClass: "spec", actions: ["comment-tracker", "signal"] }),
   row("deps-unsatisfied-blocks", ["PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "PR_OPEN", "AWAIT_HUMAN", "MERGE_QUEUED"], "deps-unsatisfied", "BLOCKED", { reason: "spec", failureClass: "spec", actions: ["comment-tracker"] }),
 ]);

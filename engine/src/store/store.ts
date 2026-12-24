@@ -97,7 +97,7 @@ export class Store {
       }
       this.#db
         .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "QUEUED", input.maxRuns, now, now);
+        .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
       return this.#requireTask(input.id);
     });
   }
@@ -117,7 +117,7 @@ export class Store {
 
   /**
    * Week 1 way to move a task: no table check, no event. engine/src/run/ still uses it until #27 rewires it to
-   * `applyTransition` (engine/src/state/); a ratchet test (engine/test/ratchet/set-task-status.test.ts) allows no new caller.
+   * `applyTransition` (engine/src/state/); a ratchet test (engine/test/ratchet/task-state-writes.test.ts) allows no new caller.
    */
   setTaskStatus(id: string, status: string): Task {
     requireText("status", status);

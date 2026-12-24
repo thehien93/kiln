@@ -1,3 +1,4 @@
+import { sanitize } from "../context/fence.ts";
 import { PRE_MERGE_RUNNING, TABLE, type Cond, type Row } from "./table.ts";
 import {
   EVENTS, MAX_DETAIL, RESUME_STAGES, STAGES, STATES,
@@ -23,6 +24,7 @@ function checkTask(t: TaskView): Refusal | null {
 const BOOLS = ["budgetExhausted", "everClaimed", "depsSatisfied", "skipsPlan", "newStepsDone", "oopsUsed", "contractObjectedBefore", "hasOpenPr", "closedByEngine", "hasMergedEvent"] as const;
 
 function checkContext(c: DecideContext): Refusal | null {
+  if (typeof c.redact !== "function") return refuse("invalid-context", "redact must be a function");
   for (const k of BOOLS) if (typeof c[k] !== "boolean") return refuse("invalid-context", `${k} must be a boolean`);
   for (const k of ["maxAttempts", "maxInfra", "maxMergeLaps"] as const) {
     if (!isNonNegInt(c.limits?.[k])) return refuse("invalid-context", `limits.${k} must be a non-negative integer`);
@@ -99,12 +101,33 @@ function cancelActions(from: State, to: State, actions: readonly Action[]): read
   return [...new Set<Action>([...actions, "withdraw-from-merge-queue", "close-open-pr"])];
 }
 
-/** The failure class (spec 4.4) of a ceiling: rebase work is `conflict`, an evaluator reject `evaluate`, a spent budget or run allowance `policy`. */
+/**
+ * The failure class (spec 4.4) of a ceiling. Budget and runs are `policy` ("vượt budget"), infra is `infra`, merge laps are
+ * `conflict`. An attempts ceiling takes the class of the event that reached it.
+ */
+const ATTEMPT_CLASS: Readonly<Record<string, FailureClass>> = {
+  "verify-fail": "verify", "verify-timeout": "verify", "setup-fail-agent": "verify", "reject": "evaluate",
+  "replan": "spec", "partial": "spec", "rebase-redo": "conflict", "rebase-conflict": "conflict",
+};
+
 function ceilingClass(hit: CeilingReason, event: string): FailureClass {
   if (hit === "max-infra") return "infra";
   if (hit === "budget" || hit === "max-runs") return "policy";
-  if (hit === "max-merge-laps" || event.startsWith("rebase-")) return "conflict";
-  return event === "reject" ? "evaluate" : "verify";
+  if (hit === "max-merge-laps") return "conflict";
+  return ATTEMPT_CLASS[event] ?? "verify";
+}
+
+/** Free text of an event: sanitize, then redact, then cut to `max` UTF-8 bytes at a character boundary. */
+export function cleanText(text: string, redact: (t: string) => string, max: number): string {
+  const out = redact(sanitize(text));
+  let bytes = 0;
+  let end = 0;
+  for (const ch of out) {
+    bytes += Buffer.byteLength(ch);
+    if (bytes > max) break;
+    end += ch.length;
+  }
+  return out.slice(0, end);
 }
 
 const NO_CEILING_TARGETS: readonly State[] = ["BLOCKED", "CANCELLED", "MERGED"];
@@ -135,16 +158,16 @@ export function decide(task: TaskView, event: EngineEvent, ctx: DecideContext): 
   }
   const blocked = to !== (row.to === "same" ? from : row.to);
   const asRow: Row = blocked ? { ...row, resumeEffect: "on-block", stageEffect: "clear", maxRunsBonus: false, actions: [] } : row;
-  const result: Transition = {
-    kind: "transition", rowId, from, to, event: event.name,
+  const base = {
+    kind: "transition" as const, rowId, from, event: event.name,
     stage: stageOf(asRow, task, to),
     resumeStage: resumeOf(asRow, task),
     ...next,
     maxRuns: row.maxRunsBonus && !blocked ? task.maxRuns + Math.ceil(task.maxRuns / 2) : task.maxRuns,
     actions: cancelActions(from, to, blocked ? [] : row.actions),
+    ...(typeof event.detail === "string" && event.detail.length > 0 ? { detail: cleanText(event.detail, ctx.redact, MAX_DETAIL) } : {}),
   };
-  if (to === "BLOCKED" && blockReason) result.reason = blockReason;
-  if (to === "BLOCKED" && failureClass) result.failureClass = failureClass;
-  if (typeof event.detail === "string" && event.detail.length > 0) result.detail = event.detail.slice(0, MAX_DETAIL);
-  return result;
+  if (to !== "BLOCKED") return { ...base, to };
+  if (!blockReason || !failureClass) throw new Error(`row ${row.id} reached BLOCKED without a reason and a failure class`);
+  return { ...base, to, reason: cleanText(blockReason, ctx.redact, MAX_DETAIL), failureClass };
 }

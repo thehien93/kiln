@@ -97,7 +97,8 @@ export const CASES: readonly Case[] = [
   ...each(["MERGED", "LEARNING"], (s): Case => ({ row: "ticket-edited-merged", from: task(s), event: "ticket-edited", to: s, actions: ["comment-tracker", "signal"] })),
   { row: "abandon", from: task("BLOCKED"), event: "abandon", to: "CANCELLED", actions: CANCEL },
   ...each(["INTAKE", "NEEDS_CLARIFICATION", ...WITH_PR], (s): Case => ({ row: "ticket-cancelled", from: pos(s), event: "ticket-cancelled", to: "CANCELLED", actions: ["stop-run", ...CANCEL] })),
-  ...each(["INTAKE", "NEEDS_CLARIFICATION", "QUEUED", "BLOCKED"], (s): Case => ({ row: "deps-unsatisfied-waiting", from: task(s), event: "deps-unsatisfied", to: s, actions: ["comment-tracker", "signal"] })),
+  ...each(["INTAKE", "NEEDS_CLARIFICATION", "QUEUED"], (s): Case => ({ row: "deps-unsatisfied-waiting", from: task(s), event: "deps-unsatisfied", to: s, actions: ["comment-tracker", "signal"] })),
+  { row: "deps-unsatisfied-blocked", from: task("BLOCKED", { resumeStage: "plan" }), event: "deps-unsatisfied", to: "BLOCKED", resume: "plan", reason: "spec", fc: "spec", actions: ["comment-tracker", "signal"] },
   ...each(["PREPARING", "VERIFYING", "EVALUATING", "PR_OPEN", "AWAIT_HUMAN", "MERGE_QUEUED"], (s): Case => ({ row: "deps-unsatisfied-blocks", from: task(s), event: "deps-unsatisfied", to: "BLOCKED", reason: "spec", fc: "spec", resume: s === "VERIFYING" || s === "EVALUATING" ? "verify" : null, actions: ["comment-tracker"] })),
   { row: "deps-unsatisfied-blocks", from: task("RUNNING", { stage: "rebase" }), event: "deps-unsatisfied", to: "BLOCKED", reason: "spec", fc: "spec", resume: "rebase", actions: ["comment-tracker"] },
 ];
