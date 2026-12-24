@@ -70,7 +70,8 @@ describe("the fenced store", () => {
     for (const k of methods) {
       if (READ_METHODS.has(k)) continue;
       writes = 0;
-      assert.throws(() => (fenced as unknown as Record<string, (...a: unknown[]) => unknown>)[k]!(), lost, `${k} is not fenced`);
+      const method = (fenced as unknown as Record<string, unknown>)[k] as () => unknown;
+      assert.throws(() => method.call(fenced), lost, `${k} is not fenced`);
       assert.equal(writes, 1, `${k} did not go through write`);
     }
   });
