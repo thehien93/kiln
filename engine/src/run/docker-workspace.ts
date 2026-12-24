@@ -110,7 +110,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
       const { commands, workspace } = cfg.project;
       return await api.verifyHead({
         slot: await ensure(), project: git, sha, verifyId, commands: { setupInstall: commands.setup_install, verify: commands.verify },
-        writablePaths: workspace?.writable_paths ?? [], ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
+        writablePaths: workspace?.writable_paths ?? [], ...(workspace?.rebuild === undefined ? {} : { rebuild: workspace.rebuild }), ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
         ...(o.labels === undefined ? {} : { labels: o.labels }),
       });
     },

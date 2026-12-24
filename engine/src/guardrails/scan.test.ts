@@ -57,21 +57,54 @@ test("both sources: a clean tree has no violations", async () => {
   });
 });
 
-test("both sources: a guarded path that is a symlink is a violation, whatever it points at", async () => {
+test("both sources: a guarded symlink is a violation unless the shared rule binds it (it ends at guarded files of the tree)", async () => {
   await withBoth({
     "AGENTS.md": "# map",
     "docs/arch.md": "plain",
     "CLAUDE.md": { symlink: "docs/arch.md" },
     ".claude/settings.json": { symlink: "../docs/arch.md" },
     "pkg/AGENTS.override.md": { symlink: "../AGENTS.md" },
+    "pkg/CLAUDE.md": { symlink: "AGENTS.override.md" },
+    ".claude/rules/abs.md": { symlink: "/etc/passwd" },
+    ".claude/rules/up.md": { symlink: "../../../x" },
+    ".claude/rules/l1.md": { symlink: "l2.md" },
+    ".claude/rules/l2.md": { symlink: "l1.md" },
+    ".claude/rules/missing.md": { symlink: "nothing.md" },
+    ".claude/real/f.md": "x",
+    ".claude/dir": { symlink: "real" },
+    ".claude/srcdir": { symlink: "../docs" },
     "docs/ok-link.md": { symlink: "arch.md" },
   }, {}, async (name, s) => {
     assert.deepEqual(await summary(s), [
+      ".claude/rules/abs.md:(symlink):symlink",
+      ".claude/rules/l1.md:(symlink):symlink",
+      ".claude/rules/l2.md:(symlink):symlink",
+      ".claude/rules/missing.md:(symlink):symlink",
+      ".claude/rules/up.md:(symlink):symlink",
       ".claude/settings.json:(symlink):symlink",
+      ".claude/srcdir:(symlink):symlink",
       "CLAUDE.md:(symlink):symlink",
-      "pkg/AGENTS.override.md:(symlink):symlink",
     ], name);
   });
+});
+
+test("git source: a link target of exactly 4096 bytes is read (and refused by the rule: it ends nowhere), one byte more is a violation too_large; an empty, NUL or non-UTF-8 target is unreadable", async () => {
+  const gitDir = await initBare(join(await tmp(), "engine.git"));
+  try {
+    const at = (t: string | Buffer): Promise<string[]> => commitFiles(gitDir, { "AGENTS.md": "x", "CLAUDE.md": entry("120000", t) }).then((sha) => summary(gitTreeSource(gitDir, sha)));
+    assert.deepEqual(await at("a".repeat(4096)), ["CLAUDE.md:(symlink):symlink"]);
+    assert.deepEqual(await at("a".repeat(4097)), ["CLAUDE.md:(link target too large):too_large"]);
+    assert.deepEqual(await at(Buffer.from([0x41, 0xff])), ["CLAUDE.md:(unreadable):unreadable"]);
+    assert.deepEqual(await at("AG\0ENTS.md"), ["CLAUDE.md:(unreadable):unreadable"]);
+    assert.deepEqual(await at("AGENTS.md"), []);
+  } finally {
+    await cleanup(dirname(gitDir));
+  }
+});
+
+test("a source that cannot show link targets reports every guarded link, as before", async () => {
+  const src: TreeSource = { list: async () => [{ path: "AGENTS.md", kind: "file" }, { path: "CLAUDE.md", kind: "symlink" }], read: async () => Buffer.from("x") };
+  assert.deepEqual(await summary(src), ["CLAUDE.md:(symlink):symlink"]);
 });
 
 test("both sources: a guarded Markdown file over the size limit is a violation, not a pass", async () => {
