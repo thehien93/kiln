@@ -1,18 +1,18 @@
 import { refTip, verifiedBySha } from "./facts.ts";
 import { limitEnd } from "./limits.ts";
-import { performRun, pushProblem } from "./perform.ts";
+import { performRun } from "./perform.ts";
 import { hasPlan, planStage } from "./plan-stage.ts";
 import { classifyError, recordEnd, storedEnd } from "./state.ts";
-import { countInfra, isComplete, progressAt, pushOptions, verifyCommit } from "./steps.ts";
-import type { CheckpointRequest } from "../checkpoint/index.ts";
+import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
+import { evaluateStep } from "./evaluate-step.ts";
+import { move } from "./transition.ts";
+import { fixOwed, verifyStep } from "./verify-step.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 function begin(d: RunDeps): TaskEnd | undefined {
   const id = d.cfg.task.task_id;
-  if (d.store.getTask(id) === undefined) d.store.createTask({ id, project: d.cfg.project.id, maxRuns: d.cfg.limits.max_runs, status: "RUNNING" });
-  const stored = storedEnd(d.store, id);
-  if (stored !== undefined) return stored;
-  return undefined;
+  if (d.store.getTask(id) === undefined) d.store.createTask({ id, project: d.cfg.project.id, maxRuns: d.cfg.limits.max_runs, status: "QUEUED" });
+  return storedEnd(d.store, id);
 }
 
 async function startup(d: RunDeps): Promise<TaskEnd | undefined> {
@@ -30,63 +30,56 @@ async function startup(d: RunDeps): Promise<TaskEnd | undefined> {
   return { status: "blocked", reason, detail: `recovery of crashed runs failed, a person must look: ${what}`.slice(0, 1000) };
 }
 
+/** One turn of the loop: the persisted state decides the step (spec 4.2); the dossier and the store tell what is already done. */
 async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
   const id = d.cfg.task.task_id;
+  const stored = storedEnd(d.store, id);
+  if (stored !== undefined) return stored;
   const sw = d.activeSwitch();
   if (sw !== undefined) return { status: "paused", reason: "kill_switch", detail: `${sw.name} set by ${sw.source} at ${sw.at}` };
   const lim = limitEnd(d.store, d.cfg, id);
-  if (lim !== undefined) return recordEnd(d.store, id, lim);
+  if (lim !== undefined) return recordEnd(d, lim);
+  const t = d.store.getTask(id)!;
+  switch (t.status) {
+    case "QUEUED":
+      return noteBlocked(d, move(d, "claim", { depsSatisfied: true }));
+    case "PREPARING":
+      return noteBlocked(d, move(d, "setup-ok", { skipsPlan: false }));
+    case "RUNNING":
+      return t.stage === "plan" ? await planTurn(d) : t.stage === "implement" ? await implementTurn(d) : { status: "blocked", reason: "policy", detail: `stage ${String(t.stage)} is not run by this loop` };
+    case "VERIFYING":
+      return await verifyStep(d);
+    case "EVALUATING":
+      return await evaluateStep(d);
+    default:
+      return recordEnd(d, { status: "blocked", reason: "policy", detail: `the task is in ${t.status}, which this loop does not run` });
+  }
+}
+
+async function planTurn(d: RunDeps): Promise<TaskEnd | undefined> {
   if (!hasPlan(d)) return await planStage(d);
+  // A contract is frozen (reviewed and agreed, or given by a person with --plan): go on to implement.
+  return noteBlocked(d, move(d, "contract-agreed"));
+}
+
+async function implementTurn(d: RunDeps): Promise<TaskEnd | undefined> {
+  const id = d.cfg.task.task_id;
+  // A week 1 row is RUNNING[implement] by migration, also when no contract exists yet: back to plan (the table's `replan`, one attempt).
+  if (!hasPlan(d)) return noteBlocked(d, move(d, "replan", {}, "no contract is frozen yet"));
   const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
   if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id).has(head)) {
     return await guarded(d, async () => verifyCommit(d, head, "r-0000"));
   }
   const prog = await progressAt(d, head);
-  if (isComplete(prog, head)) return await pushedEnd(d, head);
+  if (isComplete(prog, head) && !fixOwed(d, head)) return noteBlocked(d, move(d, "done"));
   return await performRun(d, head, prog);
-}
-
-const headPushed = (d: RunDeps, head: string): boolean => d.store.getPushState(d.cfg.project.id, d.cfg.ref).lastPushedSha === head;
-
-/** Push a head that engine.git holds but the remote does not: the checkpoint's own push failed, or the engine died before it ran. */
-async function pushPending(d: RunDeps, head: string): Promise<TaskEnd | undefined> {
-  const req: CheckpointRequest = {
-    project: d.cfg.project.id, taskId: d.cfg.task.task_id, runId: "r-push", role: "implement", assignedSha: head, ref: d.cfg.ref, handoff: null, push: pushOptions(d),
-  };
-  const push = await d.workspace.push(req, head);
-  const stop = pushProblem(push);
-  if (stop !== undefined) return { status: "blocked", reason: `push_${push.status}`, detail: stop };
-  return undefined;
-}
-
-/**
- * A task is done only when the push of this head succeeded, whatever path led here (#80). A head that is
- * checkpointed but not pushed is pushed again (#82): a transient failure goes through the infra count, so it
- * is bounded by `max_infra_retries`; policy and config errors block at once. (head == base cannot get here: a
- * complete plan needs a checkpoint commit above the base.)
- */
-async function pushedEnd(d: RunDeps, head: string): Promise<TaskEnd | undefined> {
-  const id = d.cfg.task.task_id;
-  if (!headPushed(d, head)) {
-    try {
-      const stop = await pushPending(d, head);
-      if (stop !== undefined) return recordEnd(d.store, id, stop);
-    } catch (e) {
-      return await failureEnd(d, e);
-    }
-  }
-  if (!headPushed(d, head)) {
-    const pushed = d.store.getPushState(d.cfg.project.id, d.cfg.ref).lastPushedSha;
-    return recordEnd(d.store, id, { status: "blocked", reason: "head_not_pushed", detail: `${head.slice(0, 8)} passed verify but is not on the remote (last pushed: ${pushed?.slice(0, 8) ?? "nothing"}): a person must look` });
-  }
-  return recordEnd(d.store, id, { status: "done", reason: "complete", detail: `every plan step is done and ${head.slice(0, 8)} passed verify` });
 }
 
 /** A failure outside a run: policy and config block, infrastructure is counted (undefined: go round again), a bug propagates. */
 async function failureEnd(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
   const f = classifyError(e);
   if (f.kind === "bug") throw e;
-  if (f.kind === "policy" || f.kind === "config") return recordEnd(d.store, d.cfg.task.task_id, { status: "blocked", reason: f.kind, detail: f.message });
+  if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
   await countInfra(d, f.message);
   return undefined;
 }
@@ -95,7 +88,7 @@ async function failureEnd(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> 
 async function guarded(d: RunDeps, fn: () => Promise<TaskEnd | undefined>): Promise<TaskEnd | undefined> {
   try {
     const end = await fn();
-    return end === undefined ? undefined : recordEnd(d.store, d.cfg.task.task_id, end);
+    return end === undefined ? undefined : recordEnd(d, end);
   } catch (e) {
     return await failureEnd(d, e);
   }

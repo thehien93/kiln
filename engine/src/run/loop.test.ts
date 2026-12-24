@@ -30,8 +30,8 @@ describe("a task over several runs", () => {
     e.script = doing(["plan#1", "plan#2", "plan#3"], ["plan#4", "plan#5"]);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["done", "complete"]);
-    assert.equal(task(e).status, "AWAIT_HUMAN");
-    assert.equal(task(e).runs, 2);
+    assert.equal(task(e).status, "PR_OPEN"); // spec 4.2: the evaluator accepts, then PR_OPEN (week 1 stopped at AWAIT_HUMAN)
+    assert.equal(task(e).runs, 3); // two implement runs and one evaluate run
     assert.equal(e.calls.agent.length, 2);
     const h1 = e.calls.checkpoints[0]!;
     assert.equal(h1.assignedSha, e.base);

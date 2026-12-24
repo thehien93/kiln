@@ -2,31 +2,62 @@ import { AgentInputError } from "../adapters/agent/index.ts";
 import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
 import { StoreError } from "../store/index.ts";
-import type { TaskEnd } from "./types.ts";
+import { failureClassOf } from "./failure-class.ts";
+import { TransitionRefused, tryMove } from "./transition.ts";
+import type { Facts } from "./transition.ts";
+import type { RunDeps, TaskEnd } from "./types.ts";
 
 export const TASK_BLOCKED = "task.blocked";
 export const TASK_COMPLETED = "task.completed";
 
-/** Records the end of a task in the store: BLOCKED or AWAIT_HUMAN, with the reason as an event. `paused` changes nothing. */
-export function recordEnd(store: Store, taskId: string, end: TaskEnd): TaskEnd {
+const CEILING_REASONS = new Set(["max_attempts", "max_runs", "max_infra_retries", "budget"]);
+
+/** The table event that blocks the task for a run/ reason. Reasons without a row of their own go through `policy-violation` with the real cause in the detail. */
+function blockEvent(reason: string, status: string, stage: string | null): { event: string; facts: Facts } {
+  if (CEILING_REASONS.has(reason)) return { event: "limit-check", facts: {} };
+  if (reason === "handoff_blocked" && status === "RUNNING") return { event: "blocked", facts: {} };
+  if (reason === "setup_failed" && (status === "PREPARING" || status === "EVALUATING" || stage === "implement")) return { event: "setup-fail-env", facts: { oopsUsed: true } };
+  if (reason === "evaluator_tampered") return { event: "evaluator-tampered", facts: {} };
+  return { event: "policy-violation", facts: {} };
+}
+
+/**
+ * Records the end of a task. `blocked` moves the task to BLOCKED through the table (a ceiling the table already hit has
+ * moved it: only the event with the reason and the failure class is written); `done` only writes its event, because the
+ * state (PR_OPEN) was set by the `accept` transition. `paused` changes nothing.
+ */
+export function recordEnd(d: RunDeps, end: TaskEnd): TaskEnd {
+  const taskId = d.cfg.task.task_id;
   if (end.status === "blocked") {
-    store.setTaskStatus(taskId, "BLOCKED");
-    store.appendEvent({ taskId, type: TASK_BLOCKED, payload: { reason: end.reason, detail: end.detail } });
+    const failureClass = failureClassOf(end.reason);
+    const t = d.store.getTask(taskId)!;
+    if (t.status !== "BLOCKED") {
+      const { event, facts } = blockEvent(end.reason, t.status, t.stage);
+      const detail = `${end.reason}: ${end.detail}`;
+      let r = tryMove(d, event, facts, detail);
+      if (r === undefined && event !== "policy-violation") r = tryMove(d, "policy-violation", {}, detail);
+      if (r === undefined || r.to !== "BLOCKED") throw new TransitionRefused("not-blocked", `could not block the task from ${t.status}`);
+    }
+    d.store.appendEvent({ taskId, type: TASK_BLOCKED, payload: { reason: end.reason, failure_class: failureClass, detail: end.detail } });
   } else if (end.status === "done") {
-    store.setTaskStatus(taskId, "AWAIT_HUMAN");
-    store.appendEvent({ taskId, type: TASK_COMPLETED, payload: { reason: end.reason, detail: end.detail } });
+    d.store.appendEvent({ taskId, type: TASK_COMPLETED, payload: { reason: end.reason, detail: end.detail } });
   }
   return end;
 }
 
-/** The end a task already has in the store, so running it again does not spawn anything. */
+/** The end a task already has in the store, so running it again does not spawn anything. Reads the transition event when `task.blocked` was not written (a crash between the two). */
 export function storedEnd(store: Pick<Store, "getTask" | "listEvents">, taskId: string): TaskEnd | undefined {
   const status = store.getTask(taskId)?.status;
-  if (status !== "BLOCKED" && status !== "AWAIT_HUMAN") return undefined;
-  const type = status === "BLOCKED" ? TASK_BLOCKED : TASK_COMPLETED;
-  const e = store.listEvents(taskId).filter((x) => x.type === type).at(-1);
+  const done = status === "PR_OPEN" || status === "AWAIT_HUMAN";
+  if (status !== "BLOCKED" && !done) return undefined;
+  const events = store.listEvents(taskId);
+  const e = events.filter((x) => x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
+  if (e === undefined && !done) {
+    const t = events.filter((x) => x.type === "task.transition" && (x.payload as { to?: string }).to === "BLOCKED").at(-1)?.payload as { reason?: string; detail?: string } | undefined;
+    return { status: "blocked", reason: t?.reason ?? "unknown", detail: t?.detail ?? "" };
+  }
   const p = (e?.payload ?? {}) as { reason?: string; detail?: string };
-  return { status: status === "BLOCKED" ? "blocked" : "done", reason: p.reason ?? "unknown", detail: p.detail ?? "" };
+  return { status: done ? "done" : "blocked", reason: p.reason ?? "unknown", detail: p.detail ?? "" };
 }
 
 /** Finish a run unless it is already finished (an error path can arrive here after the normal one). */

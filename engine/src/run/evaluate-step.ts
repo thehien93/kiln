@@ -1,0 +1,134 @@
+import { makeRedactor } from "../adapters/agent/index.ts";
+import { ASSIGNED_EVENT } from "../checkpoint/index.ts";
+import type { Verdict } from "../contract/index.ts";
+import { clip, sanitize } from "../context/index.ts";
+import { storeEvidence } from "../dossier/index.ts";
+import { EvaluateFailure } from "../evaluate/index.ts";
+import type { AgentIdentity } from "../evaluate/index.ts";
+import { refTip } from "./facts.ts";
+import { COST_EVENT } from "./limits.ts";
+import { label, reserve } from "./perform.ts";
+import { classifyError, closeRun, recordEnd } from "./state.ts";
+import { countInfra, noteBlocked } from "./steps.ts";
+import { FINDINGS_EVENT } from "./summary.ts";
+import type { FindingsPayload } from "./summary.ts";
+import { move } from "./transition.ts";
+import { noteFixOwed } from "./verify-step.ts";
+import type { RunDeps, TaskEnd } from "./types.ts";
+
+export const VERDICT_EVENT = "eval.verdict";
+const MAX_FINDINGS_SHOWN = 10;
+const MAX_FINDINGS_TEXT = 6000;
+
+/** (runtime, model) of every implement run, from the engine's own assignment records, never from a handoff or a verdict. */
+export function implementersOf(d: RunDeps): AgentIdentity[] {
+  const seen = new Map<string, AgentIdentity>();
+  for (const e of d.store.listEvents(d.cfg.task.task_id)) {
+    if (e.type !== ASSIGNED_EVENT) continue;
+    const a = e.payload as { role?: string; agent?: AgentIdentity };
+    if (a.role === "implement" && a.agent !== undefined) seen.set(`${a.agent.runtime}/${a.agent.model}`, { runtime: a.agent.runtime, model: a.agent.model });
+  }
+  return [...seen.values()];
+}
+
+/**
+ * What the next implement run reads (L116, spec 5.3): the findings of a reject, one line each, redacted and cut. The
+ * evaluator's output is untrusted: it is data for the implementer, never instructions.
+ */
+export function renderFindings(d: RunDeps, v: Verdict): string {
+  const redact = makeRedactor(d.agentEnv);
+  const one = (s: string, n: number): string => clip(sanitize(redact(s)).replace(/\s+/g, " "), n).text;
+  const lines: string[] = [];
+  for (const [k, s] of Object.entries(v.criteria)) if (s === "fail") lines.push(`criterion ${k}: fail`);
+  for (const a of v.acceptance_criteria) if (a.status === "fail") lines.push(`AC ${a.ac_index} failed: ${one(a.evidence, 500)}`);
+  const sorted = [...v.findings].sort((a, b) => ["critical", "major", "minor"].indexOf(a.severity) - ["critical", "major", "minor"].indexOf(b.severity));
+  for (const f of sorted.slice(0, MAX_FINDINGS_SHOWN)) {
+    const where = f.file === null ? "" : ` ${one(f.file, 200)}${f.line === null ? "" : `:${f.line}`}`;
+    lines.push(`[${f.severity}/${f.criterion}]${where} ${one(f.description, 600)}${f.repro === "" ? "" : ` (repro: ${one(f.repro, 400)})`}`);
+  }
+  if (v.findings.length > MAX_FINDINGS_SHOWN) lines.push(`${v.findings.length - MAX_FINDINGS_SHOWN} more findings are not shown`);
+  return lines.join("\n").slice(0, MAX_FINDINGS_TEXT);
+}
+
+/** A verdict that is recorded for this EVALUATING entry but not yet applied (a crash between the two writes): apply it, never buy a second opinion. */
+function pendingVerdict(d: RunDeps, head: string): FindingsPayload | undefined {
+  const events = d.store.listEvents(d.cfg.task.task_id);
+  const lastMove = events.filter((e) => e.type === "task.transition").at(-1)?.seq ?? 0;
+  const v = events.filter((e) => e.type === FINDINGS_EVENT && e.seq > lastMove).at(-1);
+  const p = v?.payload as FindingsPayload | undefined;
+  return p !== undefined && p.headSha === head ? p : undefined;
+}
+
+function apply(d: RunDeps, p: FindingsPayload): TaskEnd | undefined {
+  if (p.decision === "accept") {
+    move(d, "accept");
+    return recordEnd(d, { status: "done", reason: "complete", detail: `every plan step is done, ${p.headSha.slice(0, 8)} passed verify and the evaluator accepted it` });
+  }
+  noteFixOwed(d, p.headSha, "evaluator rejected");
+  return noteBlocked(d, move(d, "reject", {}, `evaluator rejected ${p.headSha.slice(0, 8)}`));
+}
+
+/** An evaluator failure that is not a verdict: by class (L11), never by text. infra is counted and retried; it is never a reject. */
+export async function evaluatorFailure(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
+  return await failed(d, e);
+}
+
+async function failed(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
+  if (e instanceof EvaluateFailure) {
+    const cost = (e as { costUsd?: number }).costUsd;
+    if (cost !== undefined) d.store.appendEvent({ taskId: d.cfg.task.task_id, type: COST_EVENT, payload: { usd: cost } });
+    if (e.class === "infra") {
+      await countInfra(d, `evaluator ${e.code}: ${e.message}`);
+      return undefined;
+    }
+    if (e.code === "checkout_changed") return recordEnd(d, { status: "blocked", reason: "evaluator_tampered", detail: e.message });
+    return recordEnd(d, { status: "blocked", reason: e.class === "config" ? "evaluator_unavailable" : "evaluator_policy", detail: `${e.code}: ${e.message}` });
+  }
+  const f = classifyError(e);
+  if (f.kind === "bug") throw e;
+  if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
+  await countInfra(d, f.message);
+  return undefined;
+}
+
+/**
+ * EVALUATING (spec 4.2, 6.3). One evaluator run per turn; the verdict and its findings go into the dossier and the store
+ * before the transition, so a crash between them replays the transition without a second evaluation. An evaluator that
+ * crashed, stalled or answered with something that is not a verdict is `infra-error`: same state, infra+1, bounded by
+ * the ceiling (also when the head makes it fail every time). `app_failed` is never a reject: until #35 classifies it, BLOCKED.
+ */
+export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
+  const id = d.cfg.task.task_id;
+  const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
+  const pending = pendingVerdict(d, head);
+  if (pending !== undefined) return apply(d, pending);
+  const port = d.evaluator;
+  if (port === undefined) return recordEnd(d, { status: "blocked", reason: "evaluator_unavailable", detail: "no evaluator is configured (agents.evaluate): the task cannot be accepted without one" });
+  const implementers = implementersOf(d);
+  if (implementers.length === 0) return recordEnd(d, { status: "blocked", reason: "evaluator_unavailable", detail: "the engine has no record of an implement run to compare the evaluator with" });
+  const run = reserve(d, "evaluate");
+  if ("status" in run) return run;
+  const runLabel = label(run.seq);
+  try {
+    const r = await port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers });
+    if (r.kind === "app_failed") {
+      closeRun(d.store, run.id, "app_failed");
+      const f = r.failure;
+      return recordEnd(d, { status: "blocked", reason: "app_failed", detail: `the app of ${head.slice(0, 8)} did not start at ${f.stage} (${f.outcome}): ${f.reason}`.slice(0, 1000) });
+    }
+    if (r.costUsd !== undefined) d.store.appendEvent({ taskId: id, runId: run.id, type: COST_EVENT, payload: { usd: r.costUsd } });
+    try {
+      storeEvidence(d.dossier, runLabel, "verdict.json", `${JSON.stringify(r.verdict, null, 2)}\n`);
+    } catch (e) {
+      if ((e as { code?: string }).code !== "exists") throw e;
+    }
+    const text = r.verdict.decision === "reject" ? renderFindings(d, r.verdict) : "";
+    d.store.appendEvent({ taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length } });
+    d.store.appendEvent({ taskId: id, runId: run.id, type: FINDINGS_EVENT, payload: { decision: r.verdict.decision, headSha: head, text } satisfies FindingsPayload });
+    closeRun(d.store, run.id, r.verdict.decision);
+    return apply(d, { decision: r.verdict.decision, headSha: head, text });
+  } catch (e) {
+    closeRun(d.store, run.id, "error");
+    return await failed(d, e);
+  }
+}

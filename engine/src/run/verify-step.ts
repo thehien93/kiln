@@ -1,0 +1,48 @@
+import { refTip, verifiedBySha } from "./facts.ts";
+import { ensurePushed, headPushed } from "./pushed.ts";
+import { classifyError, recordEnd } from "./state.ts";
+import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
+import { move } from "./transition.ts";
+import type { RunDeps, TaskEnd } from "./types.ts";
+
+export const FIX_OWED_EVENT = "task.fix_owed";
+
+/** True when the head has a verify or evaluate failure that no later commit answered: the loop must spawn a fix run, not move on. */
+export function fixOwed(d: RunDeps, head: string): boolean {
+  const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === FIX_OWED_EVENT).at(-1);
+  return last !== undefined && (last.payload as { sha: string }).sha === head;
+}
+
+export const noteFixOwed = (d: RunDeps, head: string, why: string): void =>
+  void d.store.appendEvent({ taskId: d.cfg.task.task_id, type: FIX_OWED_EVENT, payload: { sha: head, why: why.slice(0, 300) } });
+
+/**
+ * VERIFYING (spec 4.2): the head is pushed first (a push failure costs no evaluator run), then graded. An infrastructure
+ * failure of the grader is `infra-error` (same state, infra+1, bounded by the ceiling, also when the head causes it every
+ * time) and never a fail. A fail, or a pass with plan steps not done, goes back to implement and counts one attempt.
+ */
+export async function verifyStep(d: RunDeps): Promise<TaskEnd | undefined> {
+  const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
+  const stop = await ensurePushed(d, head);
+  if (stop !== undefined) return stop;
+  if (!headPushed(d, head)) return undefined;
+  let v = verifiedBySha(d.store, d.cfg.task.task_id).get(head);
+  if (v === undefined) {
+    try {
+      const end = await verifyCommit(d, head, `verify-${head.slice(0, 12)}`);
+      if (end !== undefined) return recordEnd(d, end);
+    } catch (e) {
+      const f = classifyError(e);
+      if (f.kind === "bug") throw e;
+      if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
+      await countInfra(d, f.message);
+      return undefined;
+    }
+    v = verifiedBySha(d.store, d.cfg.task.task_id).get(head);
+  }
+  const prog = await progressAt(d, head);
+  if (v?.passed === true && isComplete(prog, head)) return noteBlocked(d, move(d, "verify-pass"));
+  const why = v?.passed === true ? "verify passed but plan steps are not all done" : `verify failed: ${v?.reason ?? "no result"}`;
+  noteFixOwed(d, head, why);
+  return noteBlocked(d, move(d, "verify-fail", {}, why));
+}

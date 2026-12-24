@@ -13,12 +13,13 @@ import { briefFor } from "./brief.ts";
 import { actionFor } from "./classify.ts";
 import { COST_EVENT } from "./limits.ts";
 import { classifyError, closeRun, recordEnd } from "./state.ts";
-import { countInfra, isComplete, progressAt, pushOptions, verifyCommit } from "./steps.ts";
+import { countInfra, isComplete, noteBlocked, progressAt, pushOptions, verifyCommit } from "./steps.ts";
+import { move } from "./transition.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 const RESULT_EVENT = "run.result";
 export const label = (seq: number): string => `r-${String(seq).padStart(4, "0")}`;
-export const block = (d: RunDeps, reason: string, detail: string): TaskEnd => recordEnd(d.store, d.cfg.task.task_id, { status: "blocked", reason, detail: detail.slice(0, 1000) });
+export const block = (d: RunDeps, reason: string, detail: string): TaskEnd => recordEnd(d, { status: "blocked", reason, detail: detail.slice(0, 1000) });
 
 function previousHandoffInvalid(d: RunDeps): boolean {
   const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === RESULT_EVENT).at(-1);
@@ -75,11 +76,12 @@ async function afterFinished(d: RunDeps, runLabel: string, prog: Progress, hando
   if (handoff.status === "blocked") return block(d, "handoff_blocked", handoff.blocker ?? handoff.summary);
   if (handoff.status === "replan") return block(d, "replan", `the agent asks for a new plan: ${handoff.blocker ?? handoff.summary}`);
   const end = await verifyCommit(d, head, runLabel);
-  if (end !== undefined) return recordEnd(d.store, d.cfg.task.task_id, end);
+  if (end !== undefined) return recordEnd(d, end);
   const next = await progressAt(d, head);
   // Spec 4.2: a partial run with no new done step is an attempt. So is a "done" the engine cannot confirm.
-  if (!isComplete(next, head) && newlyDone(prog, next).length === 0) d.store.incrementCounter(d.cfg.task.task_id, "attempts");
-  return undefined;
+  // A complete plan with a verified head needs no more runs: the loop moves to VERIFYING on its next turn (`done`).
+  if (isComplete(next, head)) return undefined;
+  return noteBlocked(d, move(d, "partial", { newStepsDone: newlyDone(prog, next).length > 0 }));
 }
 
 async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: Progress, result: RunResult): Promise<TaskEnd | undefined> {
@@ -105,7 +107,7 @@ async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: P
   if (handoff === null) await crashHandoff(d, run, a, result, cp);
   closeRun(d.store, run.id, result.exitReason);
   if (action === "infra") return void (await countInfra(d, `agent run ${runLabel}: ${result.exitReason}`));
-  if (action === "attempt") return void d.store.incrementCounter(id, "attempts");
+  if (action === "attempt") return noteBlocked(d, move(d, "partial", { newStepsDone: false }));
   if (action === "policy") return block(d, "budget", `${result.exitReason}: ${result.detail ?? ""}`);
   return await afterFinished(d, runLabel, prog, handoff!, cp.head);
 }
@@ -123,7 +125,7 @@ async function execute(d: RunDeps, run: Run, head: string, prog: Progress, start
   return await settle(d, run, a, head, prog, result);
 }
 
-export function reserve(d: RunDeps, role: "implement" | "plan" = "implement"): Run | TaskEnd {
+export function reserve(d: RunDeps, role: "implement" | "plan" | "evaluate" = "implement"): Run | TaskEnd {
   try {
     return d.store.reserveRun(d.cfg.task.task_id, role);
   } catch (e) {

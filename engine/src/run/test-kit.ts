@@ -15,6 +15,9 @@ import type { ProjectGit } from "../git/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
 import { Store } from "../store/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
+import type { Verdict } from "../contract/index.ts";
+import type { EvaluateHeadResult } from "../evaluate/index.ts";
+import type { ContractReview } from "./types.ts";
 import type { PrepareResult, RunConfig, RunDeps, Workspace } from "./types.ts";
 import type { SwitchInfo } from "./switches.ts";
 
@@ -63,6 +66,15 @@ export function resultOf(over: Partial<RunResult> & { handoff?: Handoff } = {}):
   };
 }
 
+export function verdictOf(headSha: string, decision: "accept" | "reject", findings: Verdict["findings"] = []): Verdict {
+  const pass = decision === "accept";
+  return {
+    task_id: TASK_ID, head_sha: headSha, agent: { runtime: "codex", model: "gpt-5" }, decision,
+    criteria: { functional: pass ? "pass" : "fail", scope: "pass", tests: "pass", code_quality: "pass" },
+    acceptance_criteria: [1, 2].map((i) => ({ ac_index: i, status: pass ? "pass" : "fail", evidence: "seen in the app" })), findings,
+  } as Verdict;
+}
+
 export type Script = (input: RunInput, n: number) => RunResult | Promise<RunResult>;
 
 export type Env = {
@@ -77,6 +89,12 @@ export type Env = {
   changedError: Error | undefined;
   verifyScript: (sha: string, n: number) => VerifyReport | Promise<VerifyReport>;
   script: Script;
+  /** What the fake evaluator does on each call (n counts from 1). Default: accept. */
+  evalScript: (headSha: string, n: number) => EvaluateHeadResult | Promise<EvaluateHeadResult>;
+  /** What the fake contract reviewer answers (n counts from 1). Default: agree. */
+  reviewScript: (n: number) => ContractReview | Promise<ContractReview>;
+  evalCalls: { headSha: string; implementers: readonly { runtime: string; model: string }[] }[];
+  reviewCalls: number;
   /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
   onPrepare: (() => void) | undefined;
   pushStatus: "pushed" | "foreign";
@@ -96,7 +114,7 @@ function project(o: Options): Project {
   return {
     kiln: 1, id: "proj", repo: { path: "/x", base_branch: "main" },
     commands: { setup: o.setup, setup_install: "make setup-install", setup_generate: "make setup-generate", verify: "scripts/verify" } as Project["commands"],
-    agents: { implement: { runtime: o.runtime ?? "claude", model: "model-x" } }, ...(o.limits === undefined ? {} : { limits: o.limits }),
+    agents: { implement: { runtime: o.runtime ?? "claude", model: "model-x" }, evaluate: { runtime: "codex", model: "gpt-5" }, plan: { runtime: "claude", model: "claude-sonnet-4-5" } }, ...(o.limits === undefined ? {} : { limits: o.limits }),
   };
 }
 
@@ -165,6 +183,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
     dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
     prepareResult: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
+    evalScript: (sha: string) => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1 }), reviewScript: () => ({ decision: "agree", objections: [] }), evalCalls: [], reviewCalls: 0,
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
   } as unknown as Env;
@@ -175,6 +194,11 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
     baseReader: async () => undefined, kitReader: dirReader(join(KIT, "skills")), scanner: { modulePath: "/kit/scan.mjs", exportName: "scanText" },
     activeSwitch: () => env.sw, sleep: async (ms) => { e.calls.sleeps.push(ms); }, now: () => 1_000_000, clock: () => NOW,
     startup: async () => { e.calls.startup++; return e.startupReport(); }, tmpDir: join(dir, "tmp"),
+    evaluator: {
+      identity: { runtime: "codex", model: "gpt-5" },
+      evaluate: async (req) => { e.evalCalls.push({ headSha: req.headSha, implementers: req.implementers }); return await e.evalScript(req.headSha, e.evalCalls.length); },
+      reviewContract: async () => await e.reviewScript(++e.reviewCalls),
+    },
   };
   return e;
 }

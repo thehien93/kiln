@@ -8,7 +8,8 @@ import { briefFor } from "./brief.ts";
 import { actionFor } from "./classify.ts";
 import { COST_EVENT } from "./limits.ts";
 import { block, label, prepareRun, reserve } from "./perform.ts";
-import { freezePlan } from "./plan.ts";
+import { checkPlan } from "./plan.ts";
+import { reviewAndFreeze } from "./contract-review.ts";
 import { classifyError, closeRun } from "./state.ts";
 import { countInfra } from "./steps.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -117,8 +118,8 @@ async function settle(d: RunDeps, run: Run, runLabel: string, result: RunResult)
     d.store.incrementCounter(d.cfg.task.task_id, "attempts");
     return undefined;
   }
-  const frozen = freezePlan(d.dossier, d.cfg.task, JSON.stringify(result.plan), d.cfg.limits, d.cfg.stepsPerRun);
-  if (frozen.ok) return undefined;
+  const frozen = checkPlan(d.cfg.task, JSON.stringify(result.plan), d.cfg.limits, d.cfg.stepsPerRun);
+  if (frozen.ok) return await reviewAndFreeze(d, runLabel, frozen.plan, frozen.markdown);
   storeEvidence(d.dossier, runLabel, "plan-rejected.json", `${JSON.stringify(result.plan, null, 2)}\n`);
   const message = frozen.rejections.map((r) => r.message).join(" ");
   note(d, PLAN_REJECTED_EVENT, { label: runLabel, codes: frozen.rejections.map((r) => r.code), message });
