@@ -88,23 +88,23 @@ describe("a task without a frozen contract", () => {
     assert.equal(events(e, PLAN_CHANGED_EVENT).length, 0);
   });
 
-  test("output that is not a valid plan is output_invalid: one attempt, and the next brief says why", async () => {
+  test("output that is not a valid plan is output_invalid: one infra retry (the crash row), no attempt, and the next brief says why", async () => {
     const e = await env();
     e.script = planning(resultOf({ exitReason: "output_invalid", detail: "plan invalid: /steps must have at least 1 items", rawPlan: "{}" }), planOf(3));
     const end = await runTask(e.deps);
     assert.equal(end.status, "done", end.detail);
-    assert.equal(task(e).attempts, 1);
+    assert.deepEqual([task(e).attempts, task(e).infra], [0, 1]);
     assert.match(e.calls.agent[1]!.brief, /not a valid plan/);
     assert.match(e.calls.agent[1]!.brief, /at least 1 items/);
     assert.doesNotMatch(e.calls.agent[0]!.brief, /Engine feedback/);
   });
 
-  test("a planner that never returns a valid plan ends at max_attempts, with no contract", async () => {
-    const e = await env({ limits: { max_attempts: 2, max_runs: 12 } });
+  test("a planner that never returns a valid plan ends at max_infra_retries, with no contract", async () => {
+    const e = await env({ limits: { max_infra_retries: 2, max_runs: 12 } });
     e.script = planning(resultOf({ exitReason: "output_invalid", detail: "plan invalid: nope" }));
     const end = await runTask(e.deps);
-    assert.deepEqual([end.status, end.reason], ["blocked", "max_attempts"]);
-    assert.equal(task(e).attempts, 2);
+    assert.deepEqual([end.status, end.reason], ["blocked", "max_infra_retries"]);
+    assert.deepEqual([task(e).attempts, task(e).infra], [0, 2]);
     assert.equal(readPlan(e.deps.dossier), undefined);
     assert.equal(e.calls.checkpoints.length, 0);
   });

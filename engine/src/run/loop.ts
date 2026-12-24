@@ -1,5 +1,6 @@
 import { refTip, verifiedBySha } from "./facts.ts";
 import { limitEnd } from "./limits.ts";
+import { ownRecovery } from "./recovery.ts";
 import { performRun } from "./perform.ts";
 import { hasPlan, planStage } from "./plan-stage.ts";
 import { classifyError, recordEnd, storedEnd } from "./state.ts";
@@ -13,21 +14,6 @@ function begin(d: RunDeps): TaskEnd | undefined {
   const id = d.cfg.task.task_id;
   if (d.store.getTask(id) === undefined) d.store.createTask({ id, project: d.cfg.project.id, maxRuns: d.cfg.limits.max_runs });
   return storedEnd(d.store, id);
-}
-
-async function startup(d: RunDeps): Promise<TaskEnd | undefined> {
-  const report = await d.startup();
-  // Spec 4.2: a crash while RUNNING is infra+1. Each run that recovery closed as crashed counts once.
-  for (const o of report.outcomes) {
-    if (o.taskId !== d.cfg.task.task_id || !["checkpointed", "already-checkpointed", "lost"].includes(o.action)) continue;
-    if (d.store.getTask(o.taskId) !== undefined) await countInfra(d, `run ${o.runId} was recovered after an engine crash (${o.action})`);
-  }
-  const bad = report.outcomes.filter((o) => o.action === "failed");
-  if (bad.length === 0) return undefined;
-  const what = bad.map((o) => `${o.taskId} run ${o.runId}: ${classifyError(o.error).message}`).join("; ");
-  const kinds = bad.map((o) => classifyError(o.error).kind);
-  const reason = kinds.every((k) => k === "policy") ? "policy" : kinds.every((k) => k === "config") ? "config" : "recovery_failed";
-  return { status: "blocked", reason, detail: `recovery of crashed runs failed, a person must look: ${what}`.slice(0, 1000) };
 }
 
 /** One turn of the loop: the persisted state decides the step (spec 4.2); the dossier and the store tell what is already done. */
@@ -96,13 +82,14 @@ async function guarded(d: RunDeps, fn: () => Promise<TaskEnd | undefined>): Prom
   }
 }
 
+/** One task to done, blocked or paused. No module state; engine-wide recovery is `recoverEngine`, called once by the process before this. */
 /** `kiln run`: take the task from its current state to done, blocked or paused. */
 export async function runTask(d: RunDeps): Promise<TaskEnd> {
   try {
-    const failed = await startup(d);
-    if (failed !== undefined) return failed;
     const early = begin(d);
     if (early !== undefined) return early;
+    const failed = await ownRecovery(d);
+    if (failed !== undefined) return recordEnd(d, failed);
     for (;;) {
       const end = await iterate(d);
       if (end !== undefined) return end;

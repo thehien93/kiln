@@ -7,6 +7,7 @@ import { readAllHandoffs } from "../dossier/index.ts";
 import { MIGRATIONS, Store } from "../store/index.ts";
 import { buildFixture } from "../verify/test-fixture.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
 import { openRuntime } from "./runtime.ts";
 import { verifyId } from "./steps.ts";
 import { TASK_ID, handoffOf, makeEnv, seedRunning, resultOf } from "./test-kit.ts";
@@ -71,6 +72,7 @@ test("each run that recovery closed as crashed at start counts once as infra; a 
     orphanSlots: [],
   });
   e.script = (input) => resultOf({ handoff: handoffOf(input, { completed_steps: ["plan#1"], status: "done" }) });
+  await recoverEngine(e.deps);
   await runTask(e.deps);
   assert.equal(task(e).infra, 2);
   assert.deepEqual(e.calls.sleeps, [10_000, 20_000]);

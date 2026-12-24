@@ -8,6 +8,7 @@ import type { InstallHooks } from "../doctor/install.ts";
 import { run as entryRun } from "../entry.ts";
 import type { Io } from "../entry.ts";
 import { runTask } from "../run/loop.ts";
+import { recoverEngine } from "../run/recovery.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import { pause, resume } from "../run/switches.ts";
@@ -69,6 +70,7 @@ async function runCommand(args: string[], io: Io, ctx: CliContext): Promise<numb
   };
   const rt = await (ctx.open ?? openRuntime)(options);
   try {
+    await recoverEngine(rt.deps);
     const end = await runTask(rt.deps);
     io.stdout(`kiln: ${end.status}: ${end.reason}${end.detail === "" ? "" : `: ${end.detail}`}\n`);
     return EXIT[end.status];

@@ -6,7 +6,8 @@ import { runGit } from "../git/index.ts";
 import { PublishError } from "../publish/index.ts";
 import { COST_EVENT } from "./limits.ts";
 import { runTask } from "./loop.ts";
-import { FAIL, REF, TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
+import { recoverEngine } from "./recovery.ts";
+import { FAIL, REF, TASK_ID, handoffOf, makeEnv, resultOf, seedRunning } from "./test-kit.ts";
 import type { Env, Options, Script } from "./test-kit.ts";
 
 const open: Env[] = [];
@@ -304,6 +305,8 @@ describe("a push the publish guard blocked (#80)", () => {
   test("a recovery that failed on a policy error blocks with the policy reason", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("SECRET_FOUND", "push blocked: 1 possible secret") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "policy"]);
     assert.equal(e.calls.prepare.length, 0);
@@ -339,6 +342,8 @@ describe("a push the engine configured wrongly (#82)", () => {
   test("a recovery that failed on a config error blocks with reason config", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("TOKEN_CONFIG", "no key") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "config"]);
     assert.equal(e.calls.prepare.length, 0);
@@ -347,6 +352,8 @@ describe("a push the engine configured wrongly (#82)", () => {
   test("a recovery that failed on a transient error stays recovery_failed", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("RATE_LIMITED", "slow") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "recovery_failed"]);
   });
@@ -442,15 +449,18 @@ describe("pause and restart", () => {
     const h1 = await tip(e);
     assert.equal(e.calls.prepare[1], h1);
     e.script = (input) => resultOf({ handoff: handoffOf(input, { completed_steps: ["plan#3", "plan#4", "plan#5"], status: "done" }) });
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.equal(end.status, "done");
     assert.equal(e.calls.prepare[2], h1, "the next run starts at the checkpoint, not at the base");
-    assert.equal(e.calls.startup, 2, "recovery runs at every start");
+    assert.equal(e.calls.startup, 1, "recovery runs at engine start, never inside runTask");
   });
 
   test("a failed recovery stops the loop with a visible reason", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new Error("docker down") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "recovery_failed"]);
     assert.match(end.detail, /docker down/);

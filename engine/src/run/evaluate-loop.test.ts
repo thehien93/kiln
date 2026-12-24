@@ -6,6 +6,7 @@ import type { RunInput } from "../adapters/agent/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import type { EvaluateCode } from "../evaluate/index.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
 import { BLOCK_REASONS, assertKnownReason } from "./failure-class.ts";
 import { FAIL, PASS, TASK_ID, handoffOf, makeEnv, planWith, resultOf, verdictOf } from "./test-kit.ts";
 import type { Env, Options, Script } from "./test-kit.ts";
@@ -242,5 +243,27 @@ describe("restart and crash (L1)", () => {
     assert.equal(task(e).attempts, 0);
     assert.equal((await runTask(e.deps)).status, "done");
     assert.deepEqual([task(e).attempts, e.evalCalls.length], [1, 2]);
+  });
+});
+
+describe("two tasks in one process (a scheduler calls recoverEngine once, then runTask per task)", () => {
+  test("a task that starts late does not disturb the one that runs: runTask never runs engine-wide recovery", async () => {
+    const a = await env({ steps: 3 });
+    const b = await env({ steps: 3 });
+    let releaseA!: () => void;
+    const holdA = new Promise<void>((r) => { releaseA = r; });
+    let aInRun!: () => void;
+    const aStarted = new Promise<void>((r) => { aInRun = r; });
+    a.script = async (i) => { aInRun(); await holdA; return finishAll(i); };
+    b.script = finishAll as Script;
+    await recoverEngine(a.deps);
+    const runA = runTask(a.deps);
+    await aStarted;
+    const endB = await runTask(b.deps); // starts while A's agent is running
+    releaseA();
+    const endA = await runA;
+    assert.deepEqual([endA.status, endB.status], ["done", "done"]);
+    assert.deepEqual([a.calls.startup, b.calls.startup], [1, 0], "recovery ran once, for the engine, and not for the late task");
+    assert.equal(a.calls.agent.length, 1, "A's run was not treated as crashed");
   });
 });
