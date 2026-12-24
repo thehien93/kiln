@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test } from "node:test";
 import { Store, StoreError } from "../store/index.ts";
-import { applyTransition, assertTransition } from "./apply.ts";
+import { applyTransition, assertTransition, transitionCommit } from "./apply.ts";
 import { baseContext, lastBlock, taskView } from "./context.ts";
 import { decide } from "./decide.ts";
 import { LIMITS, REDACT } from "./test-kit.ts";
@@ -239,4 +239,18 @@ test("the database refuses a status that is not a state, on insert and on update
   raw.exec("UPDATE tasks SET status = 'BLOCKED' WHERE id = 'T1'");
   raw.close();
   assert.equal(store.getTask("T1")?.status, "BLOCKED");
+});
+
+test("transitionCommit builds the commit without writing; committing it is what applyTransition does", () => {
+  const seen = store.getTask("T1");
+  assert.ok(seen);
+  const d = decide(taskView(seen), { name: "verify-fail" }, ctx());
+  assert.ok(d.kind === "transition");
+  const commit = transitionCommit("T1", taskView(seen), d);
+  assert.equal(store.listEvents("T1").length, 0);
+  assert.equal(store.getTask("T1")?.status, "VERIFYING");
+  assert.deepEqual([commit.taskId, commit.eventType, commit.next.status, commit.expected.status], ["T1", "task.transition", "RUNNING", "VERIFYING"]);
+  store.commitTransition(commit);
+  assert.deepEqual(store.listEvents("T1").map((e) => e.payload), [{ from: "VERIFYING", to: "RUNNING", event: "verify-fail", stage: "implement", attempts: 1, infra: 0 }]);
+  assert.throws(() => transitionCommit("T1", taskView(seen), { ...d, event: "teleport" } as Transition), (e) => e instanceof StoreError);
 });
