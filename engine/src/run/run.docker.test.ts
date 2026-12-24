@@ -108,7 +108,7 @@ async function start(): Promise<Runtime> {
     const agent = createClaudeRunner({ exec, binary: AGENT_PATH });
     return { runtime: "claude", run: async (input) => {
       const r = await agent.run(input);
-      if (input.runId === "r-0001") pause(home, undefined, new Date()); // `kiln pause` between run 1 and run 2
+      if (input.runId === "r-0001") pause(home, undefined, new Date(), "ann"); // `kiln pause` between run 1 and run 2
       return r;
     } };
   };

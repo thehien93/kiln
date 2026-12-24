@@ -19,7 +19,7 @@ export class TransitionRefused extends Error {
 
 /**
  * The only way run/ changes the state of its task (spec 4.2): decide from the table, then write state, counters and
- * the `task.transition` event in one transaction. The task is read here, after the last reserveRun, so the
+ * the `task.transition` event in one transaction. The task is read here, after the last run reservation, so the
  * decision is made on the row that is written. Ceilings are applied by the table: the result may be BLOCKED.
  */
 export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: string): Transition {

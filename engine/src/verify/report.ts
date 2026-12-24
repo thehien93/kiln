@@ -89,10 +89,17 @@ export function describe(stage: VerifyStage, r: MainResult): { outcome: VerifyOu
   return { outcome: "failed", reason: `${stage} exited ${r.exitCode}${oom}${stage === "install" ? pnpmfileHint(r.logTail) : ""}` };
 }
 
-/** Advice only, never a decision (L11): the verdict is the exit code. The engine installs without the head's pnpmfile (spec 7.4 step 1). */
+/**
+ * Advice only, never a decision (L11): the verdict is the exit code. The engine installs with the pnpmfile off (spec 7.4 step 1), and a
+ * project that merely HAS a `.pnpmfile.cjs` has `pnpmfileChecksum` in its lockfile, so its frozen install can never match (pnpm 10.30:
+ * ERR_PNPM_LOCKFILE_CONFIG_MISMATCH, checked on the real pnpm in pnpmfile.test.ts). Kiln does not support such a project.
+ */
 const PNPMFILE_MISMATCH = /ERR_PNPM_LOCKFILE_CONFIG_MISMATCH|pnpmfileChecksum/;
 const pnpmfileHint = (tail: string): string =>
-  PNPMFILE_MISMATCH.test(tail) ? "; the lockfile was made with a pnpmfile but the engine installs without one (ignore-pnpmfile): regenerate the lockfile without the pnpmfile, or drop it" : "";
+  PNPMFILE_MISMATCH.test(tail)
+    ? "; the lockfile was made with a pnpmfile but the engine installs without one (ignore-pnpmfile): " +
+      "Kiln does not run a project's .pnpmfile.cjs, so a project that has one cannot be graded. Remove the pnpmfile and regenerate the lockfile (pnpm install)"
+    : "";
 
 export type Verdict = { outcome: VerifyOutcome; reason: string };
 
