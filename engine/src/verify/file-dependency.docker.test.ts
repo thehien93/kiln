@@ -54,10 +54,16 @@ describe("a file: dependency and hard links", () => {
     assert.equal(r.outcome, "passed", `${r.stage}: ${r.reason}\n${r.logTail}`);
   });
 
-  test("the same setup with a real hard link to a guarded file is refused too (the rule is not loosened)", async () => {
-    const r = await grade("mkdir -p node_modules && ln tsconfig.json node_modules/alias.json\n", { "tsconfig.json": "{}\n" });
+  test("the same setup with a real hard link to a guarded manifest (compared, not mounted) is refused too (the rule is not loosened)", async () => {
+    const r = await grade("mkdir -p node_modules && ln package.json node_modules/alias.json\n", { "package.json": '{"name":"fx"}\n' });
     assert.equal(r.outcome, "failed");
     assert.equal(r.stage, "integrity");
-    assert.match(problems(r), /tsconfig\.json.*: nlink/);
+    assert.match(problems(r), /package\.json.*: nlink/);
+  });
+
+  test("a hard link to a guardrail file that is mounted read-only cannot even be made: the install fails", async () => {
+    const r = await grade("mkdir -p node_modules && ln tsconfig.json node_modules/alias.json\n", { "tsconfig.json": "{}\n" });
+    assert.equal(r.outcome, "failed");
+    assert.equal(r.stage, "install");
   });
 });
