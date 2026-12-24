@@ -1,3 +1,5 @@
+import type { CleanText } from "./clean.ts";
+import { cleanFor, say, word } from "./clean.ts";
 import { createHash } from "node:crypto";
 import type { CheckpointRequest } from "../checkpoint/index.ts";
 import { storeVerifyResult, writeProgress } from "../dossier/index.ts";
@@ -44,7 +46,7 @@ export function noteBlocked(d: RunDeps, t: Transition, as?: string): TaskEnd | u
  * waits the backoff of spec 4.3. Never an attempt. The table blocks at `max_infra_retries`: a BLOCKED task is read by the
  * loop at its next turn.
  */
-export async function countInfra(d: RunDeps, why: string): Promise<void> {
+export async function countInfra(d: RunDeps, why: CleanText): Promise<void> {
   const id = d.cfg.task.task_id;
   const status = d.store.getTask(id)!.status;
   const t = move(d, status === "RUNNING" ? "crash" : "infra-error", {}, why);
@@ -71,7 +73,7 @@ function verifyIdFor(d: RunDeps, sha: string): string {
 export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): Promise<TaskEnd | undefined> {
   const r = await d.workspace.verify(sha, verifyIdFor(d, sha));
   const result = r.passed ? (r.evidence.state === "valid" ? r.evidence.result : null) : r.briefResult;
-  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: r.reason.slice(0, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}) };
+  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: cleanFor(d, r.reason, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}) };
   d.store.appendEvent({ taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });
   if (result !== null && r.passed) {
     try {
@@ -81,7 +83,7 @@ export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): P
     }
   }
   if (!r.passed && r.stage === "install") {
-    return { status: "blocked", reason: "setup_failed", detail: `install failed at ${sha.slice(0, 8)}: ${r.reason}` };
+    return { status: "blocked", reason: "setup_failed", detail: say`install failed at ${word(sha.slice(0, 8))}: ${cleanFor(d, r.reason, 500)}` };
   }
   return undefined;
 }

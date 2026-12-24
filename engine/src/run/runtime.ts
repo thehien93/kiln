@@ -1,7 +1,9 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import { redactorOf } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createClaudeRunner, createCodexRunner, makeRedactor } from "../adapters/agent/index.ts";
+import { createClaudeRunner, createCodexRunner } from "../adapters/agent/index.ts";
 import type { AgentRunner, CodexPricing, ExecFn } from "../adapters/agent/index.ts";
 import { writeBudgetSnapshot } from "../budget/index.ts";
 import { recoverCrashedRuns } from "../checkpoint/index.ts";
@@ -46,7 +48,7 @@ export type RuntimeOptions = {
   kitDir?: string;
   clock?: () => Date;
   /** Where a person is told something that needs them (a slot in quarantine). Default: stderr. */
-  notify?: (line: string) => void;
+  notify?: (line: CleanText) => void;
   /** Test seam: the docker-backed functions of the evaluator. */
   evaluatorApi?: EvaluatorPortOptions["api"];
   /** Test seam: a fake evaluator CLI in the real eval container. */
@@ -169,7 +171,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     startup: async () => {
       await sweepQuarantine(git, { tmpDir });
       return await recoverCrashedRuns({
-        project: git, store, clock, tmpDir, home: o.home, redact: makeRedactor(agentEnv),
+        project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
         pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
         ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
       });

@@ -1,10 +1,11 @@
 import { refTip, verifiedBySha } from "./facts.ts";
+import { cleanPlain, say, word } from "./clean.ts";
 import { limitEnd } from "./limits.ts";
 import { ownRecovery } from "./recovery.ts";
 import { performRun } from "./perform.ts";
 import { replanPending } from "./replan.ts";
 import { hasPlan, planStage } from "./plan-stage.ts";
-import { classifyError, recordEnd, storedEnd } from "./state.ts";
+import { classifyFor, recordEnd, storedEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
 import { evaluateStep } from "./evaluate-step.ts";
 import { move } from "./transition.ts";
@@ -23,7 +24,7 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
   const stored = storedEnd(d.store, id);
   if (stored !== undefined) return stored;
   const sw = d.activeSwitch();
-  if (sw !== undefined) return { status: "paused", reason: "kill_switch", detail: `${sw.name} set by ${sw.source} at ${sw.at}` };
+  if (sw !== undefined) return { status: "paused", reason: "kill_switch", detail: say`${cleanPlain(sw.name, 100)} set by ${cleanPlain(sw.source, 100)} at ${cleanPlain(sw.at, 100)}` };
   const lim = limitEnd(d.store, d.cfg, id);
   if (lim !== undefined) return recordEnd(d, lim);
   const t = d.store.getTask(id)!;
@@ -35,13 +36,13 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
     case "PREPARING":
       return noteBlocked(d, move(d, "setup-ok", { skipsPlan: false }));
     case "RUNNING":
-      return t.stage === "plan" ? await planTurn(d) : t.stage === "implement" ? await implementTurn(d) : { status: "blocked", reason: "policy", detail: `stage ${String(t.stage)} is not run by this loop` };
+      return t.stage === "plan" ? await planTurn(d) : t.stage === "implement" ? await implementTurn(d) : { status: "blocked", reason: "policy", detail: say`stage ${word(String(t.stage))} is not run by this loop` };
     case "VERIFYING":
       return await verifyStep(d);
     case "EVALUATING":
       return await evaluateStep(d);
     default:
-      return recordEnd(d, { status: "blocked", reason: "policy", detail: `the task is in ${t.status}, which this loop does not run` });
+      return recordEnd(d, { status: "blocked", reason: "policy", detail: say`the task is in ${word(t.status)}, which this loop does not run` });
   }
 }
 
@@ -54,9 +55,9 @@ async function planTurn(d: RunDeps): Promise<TaskEnd | undefined> {
 async function implementTurn(d: RunDeps): Promise<TaskEnd | undefined> {
   const id = d.cfg.task.task_id;
   // A week 1 row is RUNNING[implement] by migration, also when no contract exists yet: back to plan (the table's `replan`, one attempt).
-  if (!hasPlan(d)) return noteBlocked(d, move(d, "replan", {}, "no contract is frozen yet"));
+  if (!hasPlan(d)) return noteBlocked(d, move(d, "replan", {}, say`no contract is frozen yet`));
   // The agent asked for a re-plan and the engine stopped before the move: finish it (the request is the event, the move is the second write).
-  if (replanPending(d)) return noteBlocked(d, move(d, "replan", {}, "the agent asks for a new plan"));
+  if (replanPending(d)) return noteBlocked(d, move(d, "replan", {}, say`the agent asks for a new plan`));
   const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
   if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id).has(head)) {
     return await guarded(d, async () => verifyCommit(d, head, "r-0000"));
@@ -68,7 +69,7 @@ async function implementTurn(d: RunDeps): Promise<TaskEnd | undefined> {
 
 /** A failure outside a run: policy and config block, infrastructure is counted (undefined: go round again), a bug propagates. */
 async function failureEnd(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
-  const f = classifyError(e);
+  const f = classifyFor(d, e);
   if (f.kind === "bug") throw e;
   if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
   await countInfra(d, f.message);

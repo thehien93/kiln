@@ -1,5 +1,7 @@
 import { reserveWithBudget } from "../budget/index.ts";
-import { makeRedactor } from "../adapters/agent/index.ts";
+import { redactorOf } from "./clean.ts";
+import { cleanFor, cleanPlain, say, word } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import type { RunResult } from "../adapters/agent/index.ts";
 import { buildCrashHandoff, diffStat, eventTail, journalTail, recordAssignment, storeCrashHandoff } from "../checkpoint/index.ts";
 import type { Assignment, CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
@@ -13,7 +15,7 @@ import { runAgent } from "./agent.ts";
 import { briefFor } from "./brief.ts";
 import { actionFor } from "./classify.ts";
 import { COST_EVENT } from "./limits.ts";
-import { classifyError, closeRun, recordEnd } from "./state.ts";
+import { classifyFor, closeRun, recordEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, pushOptions, verifyCommit } from "./steps.ts";
 import { move } from "./transition.ts";
 import { noteReplan } from "./replan.ts";
@@ -22,7 +24,7 @@ import type { RunDeps, TaskEnd } from "./types.ts";
 
 const RESULT_EVENT = "run.result";
 export const label = (seq: number): string => `r-${String(seq).padStart(4, "0")}`;
-export const block = (d: RunDeps, reason: string, detail: string): TaskEnd => recordEnd(d, { status: "blocked", reason, detail: detail.slice(0, 1000) });
+export const block = (d: RunDeps, reason: string, detail: CleanText): TaskEnd => recordEnd(d, { status: "blocked", reason, detail: cleanPlain(detail, 1000) });
 
 function previousHandoffInvalid(d: RunDeps): boolean {
   const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === RESULT_EVENT).at(-1);
@@ -38,12 +40,12 @@ export async function prepareRun(d: RunDeps, head: string, role: "implement" | "
   const r = await d.workspace.prepare({ sha: head, base: project.repo.base_branch, role, runtime: project.agents.implement.runtime, setup: role === "plan" || setupFindingsFor(d, head) !== undefined ? undefined : project.commands.setup });
   d.store.appendEvent({ taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
   if (!r.ok && r.kind === "setup_failed") {
-    const end = await classifyPrepareFailure(d, head, r.detail);
+    const end = await classifyPrepareFailure(d, head, cleanFor(d, r.detail, 1000));
     return end === undefined ? PREPARE_RETRY : block(d, end.reason, end.detail);
   }
-  if (!r.ok) return block(d, "policy", r.detail);
+  if (!r.ok) return block(d, "policy", cleanFor(d, r.detail, 1000));
   const sw = d.activeSwitch();
-  return sw === undefined ? undefined : { status: "paused", reason: "kill_switch", detail: `${sw.name} set by ${sw.source} at ${sw.at}` };
+  return sw === undefined ? undefined : { status: "paused", reason: "kill_switch", detail: say`${cleanPlain(sw.name, 100)} set by ${cleanPlain(sw.source, 100)} at ${cleanPlain(sw.at, 100)}` };
 }
 
 function keepHandoff(d: RunDeps, run: Run, runLabel: string, result: RunResult): Handoff | null {
@@ -55,9 +57,9 @@ function keepHandoff(d: RunDeps, run: Run, runLabel: string, result: RunResult):
   return stored.handoff;
 }
 
-export function pushProblem(push: PushResult): string | undefined {
+export function pushProblem(push: PushResult): CleanText | undefined {
   return push.status === "foreign" || push.status === "missing" || push.status === "lease_failed"
-    ? `the push of the task branch ended as ${push.status}: someone else moved the branch, a person must decide`
+    ? say`the push of the task branch ended as ${word(push.status)}: someone else moved the branch, a person must decide`
     : undefined;
 }
 
@@ -76,17 +78,17 @@ async function crashHandoff(d: RunDeps, run: Run, a: Assignment, result: RunResu
   const facts = {
     taskId: d.cfg.task.task_id, assignment: a, reason, diffStat: await diffStat(d.git.engineGit, a.assignedSha, cp.head), changed: cp.changed,
     journal: journalTail(d.dossier), verify: null, eventTail: eventTail(d.store, d.cfg.task.task_id, run.id), restores: cp.restores,
-    redact: makeRedactor(d.agentEnv),
+    redact: redactorOf(d.agentEnv),
   };
   storeCrashHandoff(d.store, d.dossier, buildCrashHandoff(facts), run.id);
 }
 
 /** After a finished run: blocked stops the task; replan goes back to the Plan stage with a new contract version; done and partial are checked by verify and progress. */
 async function afterFinished(d: RunDeps, runLabel: string, prog: Progress, handoff: Handoff, head: string): Promise<TaskEnd | undefined> {
-  if (handoff.status === "blocked") return block(d, "handoff_blocked", handoff.blocker ?? handoff.summary);
+  if (handoff.status === "blocked") return block(d, "handoff_blocked", cleanFor(d, handoff.blocker ?? handoff.summary, 1000));
   if (handoff.status === "replan") {
     noteReplan(d, runLabel, handoff.blocker ?? handoff.summary);
-    return noteBlocked(d, move(d, "replan", {}, "the agent asks for a new plan"));
+    return noteBlocked(d, move(d, "replan", {}, say`the agent asks for a new plan`));
   }
   const end = await verifyCommit(d, head, runLabel);
   if (end !== undefined) return recordEnd(d, end);
@@ -104,7 +106,7 @@ async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: P
   const decided = actionFor(result.exitReason);
   if (decided === "env") {
     closeRun(d.store, run.id, result.exitReason);
-    return block(d, "env_error", `${result.exitReason}: ${result.detail ?? ""} (not retried: fix the environment)`);
+    return block(d, "env_error", say`${word(result.exitReason)}: ${cleanFor(d, result.detail ?? "", 500)} (not retried: fix the environment)`);
   }
   const handoff = keepHandoff(d, run, runLabel, result);
   // Finished, but no handoff the dossier accepts: output_invalid, one attempt, like the adapter's own reason.
@@ -119,13 +121,13 @@ async function settle(d: RunDeps, run: Run, a: Assignment, head: string, prog: P
   if (cp.restores.length > 0) storeEvidence(d.dossier, runLabel, "h8a-restores.json", `${JSON.stringify(cp.restores, null, 2)}\n`);
   if (handoff === null) await crashHandoff(d, run, a, result, cp);
   closeRun(d.store, run.id, result.exitReason);
-  if (action === "infra") return void (await countInfra(d, `agent run ${runLabel}: ${result.exitReason}`));
+  if (action === "infra") return void (await countInfra(d, say`agent run ${word(runLabel)}: ${word(result.exitReason)}`));
   if (action === "attempt") return noteBlocked(d, move(d, "partial", { newStepsDone: false }));
-  if (action === "policy") return block(d, "budget", `${result.exitReason}: ${result.detail ?? ""}`);
+  if (action === "policy") return block(d, "budget", say`${word(result.exitReason)}: ${cleanFor(d, result.detail ?? "", 500)}`);
   return await afterFinished(d, runLabel, prog, handoff!, cp.head);
 }
 
-function feedbackOf(d: RunDeps, head: string): { feedback?: string } {
+function feedbackOf(d: RunDeps, head: string): { feedback?: CleanText } {
   const f = setupFindingsFor(d, head);
   return f === undefined ? {} : { feedback: setupFindingsBrief(f) };
 }
@@ -152,10 +154,10 @@ export function reserve(d: RunDeps, role: "implement" | "plan" | "evaluate" = "i
   try {
     const r = reserveWithBudget({ store: d.store, limits: d.cfg.limits, project: d.cfg.project.id, taskId: d.cfg.task.task_id, role, now: d.clock(), activeSwitch: d.activeSwitch });
     if (r.allowed) return r.run;
-    if (r.reason === "task_budget") return block(d, "budget", r.detail);
-    return { status: "paused", reason: r.reason, detail: r.detail };
+    if (r.reason === "task_budget") return block(d, "budget", cleanPlain(r.detail, 1000));
+    return { status: "paused", reason: r.reason, detail: cleanPlain(r.detail, 1000) };
   } catch (e) {
-    if (e instanceof StoreError && e.code === "MAX_RUNS_EXCEEDED") return block(d, "max_runs", e.message);
+    if (e instanceof StoreError && e.code === "MAX_RUNS_EXCEEDED") return block(d, "max_runs", cleanFor(d, e.message, 500));
     throw e;
   }
 }
@@ -173,7 +175,7 @@ export async function performRun(d: RunDeps, head: string, prog: Progress): Prom
     run = reserved;
     return await execute(d, run, head, prog, startedAt);
   } catch (e) {
-    const f = classifyError(e);
+    const f = classifyFor(d, e);
     if (run !== undefined) closeRun(d.store, run.id, `error-${f.kind}`);
     if (f.kind === "bug") throw e;
     if (f.kind === "policy" || f.kind === "config") return block(d, f.kind, f.message);

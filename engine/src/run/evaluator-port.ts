@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { VerifyResult } from "../contract/index.ts";
 import { loadSkill } from "../context/index.ts";
-import { cleanPlain } from "./clean.ts";
+import { cleanFor, cleanPlain, say, word } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { Dossier } from "../dossier/index.ts";
 import { EvaluateFailure, evaluateHead, loadEvaluatorKit } from "../evaluate/index.ts";
@@ -41,7 +42,7 @@ export type EvaluatorPortOptions = {
   labels?: Readonly<Record<string, string>>;
   verifyImage?: string;
   /** Tells a person (stderr of the CLI). Called once per quarantine, after it is recorded. */
-  notify: (line: string) => void;
+  notify: (line: CleanText) => void;
   /** Test seam: a fake evaluator CLI inside the real eval container (evaluateHead's `forTests`). Production passes nothing. */
   forTests?: EvaluateHeadInput["forTests"];
   /** Test seam: the docker-backed functions. */
@@ -98,11 +99,11 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
   const kit = loadEvaluatorKit(cfg.kitDir);
 
   const quarantine = (raw: string): void => {
-    const reason = cleanPlain(raw, 400).replace(/\s+/g, " "); // engine text built from a failure message: one clean line before a person reads it
+    const reason = cleanFor({ agentEnv: { EVALUATOR_KEY: o.key } }, raw, 400, true);
     const taskId = cfg.task.task_id;
     const file = markQuarantined(o.home, cfg.project.id, o.workspace.slot.slotId, { taskId, reason, at: o.clock() });
-    o.store.appendEvent({ taskId, type: QUARANTINE_EVENT, payload: { slotId: o.workspace.slot.slotId, reason: reason.slice(0, 300) } });
-    o.notify(`kiln: slot ${o.workspace.slot.slotId} is in quarantine after an evaluation left resources behind (${reason.slice(0, 200)}); remove them by label kiln.slot, then delete ${file}\n`);
+    o.store.appendEvent({ taskId, type: QUARANTINE_EVENT, payload: { slotId: o.workspace.slot.slotId, reason: cleanPlain(reason, 300) } });
+    o.notify(say`kiln: slot ${word(o.workspace.slot.slotId)} is in quarantine after an evaluation left resources behind (${cleanPlain(reason, 200)}); remove them by label kiln.slot, then delete ${cleanPlain(file, 500)}\n`);
   };
 
   return {

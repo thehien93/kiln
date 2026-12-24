@@ -1,7 +1,8 @@
 import type { CheckpointRequest } from "../checkpoint/index.ts";
+import { say, word } from "./clean.ts";
 import { pushProblem } from "./perform.ts";
 import { countInfra, pushOptions } from "./steps.ts";
-import { classifyError, recordEnd } from "./state.ts";
+import { classifyFor, recordEnd } from "./state.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 export const headPushed = (d: RunDeps, head: string): boolean => d.store.getPushState(d.cfg.project.id, d.cfg.ref).lastPushedSha === head;
@@ -27,7 +28,7 @@ export async function ensurePushed(d: RunDeps, head: string): Promise<TaskEnd | 
     const stop = await pushPending(d, head);
     if (stop !== undefined) return recordEnd(d, stop);
   } catch (e) {
-    const f = classifyError(e);
+    const f = classifyFor(d, e);
     if (f.kind === "bug") throw e;
     if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
     await countInfra(d, f.message);
@@ -35,5 +36,5 @@ export async function ensurePushed(d: RunDeps, head: string): Promise<TaskEnd | 
   }
   if (headPushed(d, head)) return undefined;
   const pushed = d.store.getPushState(d.cfg.project.id, d.cfg.ref).lastPushedSha;
-  return recordEnd(d, { status: "blocked", reason: "head_not_pushed", detail: `${head.slice(0, 8)} passed verify but is not on the remote (last pushed: ${pushed?.slice(0, 8) ?? "nothing"}): a person must look` });
+  return recordEnd(d, { status: "blocked", reason: "head_not_pushed", detail: say`${word(head.slice(0, 8))} passed verify but is not on the remote (last pushed: ${word(pushed?.slice(0, 8) ?? "nothing")}): a person must look` });
 }

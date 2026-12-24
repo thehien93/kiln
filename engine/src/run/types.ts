@@ -1,3 +1,4 @@
+import type { CleanText } from "../state/clean.ts";
 import type { AgentRunner, ExecFn } from "../adapters/agent/index.ts";
 import type { CheckpointRequest, CheckpointResult, RecoveryReport } from "../checkpoint/index.ts";
 import type { ResolvedLimits, Project, Task } from "../contract/index.ts";
@@ -41,7 +42,7 @@ export type TaskEnd = {
   status: EndStatus;
   /** Stable machine reason: `max_runs`, `max_attempts`, `max_infra_retries`, `budget`, `env_error`, `policy`, ... */
   reason: string;
-  detail: string;
+  detail: CleanText;
 };
 
 export type RunConfig = {

@@ -1,4 +1,5 @@
-import { makeRedactor } from "../adapters/agent/index.ts";
+import type { CleanText } from "./clean.ts";
+import { redactorOf } from "./clean.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import type { DecideContext, Transition } from "../state/index.ts";
 import { spentUsd } from "./limits.ts";
@@ -22,13 +23,13 @@ export class TransitionRefused extends Error {
  * the `task.transition` event in one transaction. The task is read here, after the last run reservation, so the
  * decision is made on the row that is written. Ceilings are applied by the table: the result may be BLOCKED.
  */
-export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: string): Transition {
+export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition {
   const id = d.cfg.task.task_id;
   const task = d.store.getTask(id);
   if (task === undefined) throw new TransitionRefused("no-task", `task ${id} is not in the store`);
   const l = d.cfg.limits;
   const ctx: DecideContext = {
-    ...baseContext({ maxAttempts: l.max_attempts, maxInfra: l.max_infra_retries, maxMergeLaps: l.max_merge_laps }, makeRedactor(d.agentEnv)),
+    ...baseContext({ maxAttempts: l.max_attempts, maxInfra: l.max_infra_retries, maxMergeLaps: l.max_merge_laps }, redactorOf(d.agentEnv)),
     budgetExhausted: spentUsd(d.store, d.cfg, id) >= l.task_budget_usd, ...facts,
   };
   const seen = taskView(task);
@@ -39,7 +40,7 @@ export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: stri
 }
 
 /** Try an event; undefined when the table has no such row for the current position (used where the position may differ, e.g. a week 1 row). */
-export function tryMove(d: RunDeps, event: string, facts: Facts = {}, detail?: string): Transition | undefined {
+export function tryMove(d: RunDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition | undefined {
   try {
     return move(d, event, facts, detail);
   } catch (e) {

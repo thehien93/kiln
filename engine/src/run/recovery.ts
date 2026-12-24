@@ -1,5 +1,5 @@
-import { cleanFor } from "./clean.ts";
-import { classifyError } from "./state.ts";
+import { cleanFor, say, word } from "./clean.ts";
+import { classifyFor } from "./state.ts";
 import { countInfra } from "./steps.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
@@ -16,7 +16,7 @@ export async function recoverEngine(d: Pick<RunDeps, "startup" | "store" | "agen
   const report = await d.startup();
   for (const o of report.outcomes) {
     if (d.store.getTask(o.taskId) === undefined) continue;
-    const failed = o.action === "failed" ? { kind: classifyError(o.error).kind, message: cleanFor(d, classifyError(o.error).message, 300) } : {};
+    const failed = o.action === "failed" ? classifyFor(d, o.error) : {};
     d.store.appendEvent({ taskId: o.taskId, type: RECOVERED_EVENT, payload: { runId: o.runId, action: o.action, ...failed } });
   }
 }
@@ -33,11 +33,11 @@ export async function ownRecovery(d: RunDeps): Promise<TaskEnd | undefined> {
   for (const r of fresh) {
     d.store.appendEvent({ taskId: id, type: RECOVERY_SEEN_EVENT, payload: { runId: r.runId } });
     if (r.action === "failed") bad.push(r);
-    else if (["checkpointed", "already-checkpointed", "lost"].includes(r.action)) await countInfra(d, `run ${r.runId} was recovered after an engine crash (${r.action})`);
+    else if (["checkpointed", "already-checkpointed", "lost"].includes(r.action)) await countInfra(d, say`run ${r.runId} was recovered after an engine crash (${word(r.action)})`);
   }
   if (bad.length === 0) return undefined;
   const what = bad.map((r) => `${id} run ${r.runId}: ${r.message ?? ""}`).join("; ");
   const kinds = bad.map((r) => r.kind);
   const reason = kinds.every((k) => k === "policy") ? "policy" : kinds.every((k) => k === "config") ? "config" : "recovery_failed";
-  return { status: "blocked", reason, detail: `recovery of crashed runs failed, a person must look: ${what}`.slice(0, 1000) };
+  return { status: "blocked", reason, detail: say`recovery of crashed runs failed, a person must look: ${cleanFor(d, what, 800)}` };
 }

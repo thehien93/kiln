@@ -1,4 +1,6 @@
 import { ASSIGNED_EVENT } from "../checkpoint/index.ts";
+import { cleanPlain, say, word } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import type { Verdict } from "../contract/index.ts";
 import { cleanFor } from "./clean.ts";
 import { storeEvidence } from "../dossier/index.ts";
@@ -7,7 +9,7 @@ import type { AgentIdentity } from "../evaluate/index.ts";
 import { refTip } from "./facts.ts";
 import { COST_EVENT, runBudgetUsd } from "./limits.ts";
 import { label, reserve } from "./perform.ts";
-import { classifyError, closeRun, recordEnd } from "./state.ts";
+import { classifyFor, closeRun, recordEnd } from "./state.ts";
 import { countInfra, noteBlocked } from "./steps.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
 import type { FindingsPayload } from "./summary.ts";
@@ -35,7 +37,7 @@ export function implementersOf(d: RunDeps): AgentIdentity[] {
  * What the next implement run reads (L116, spec 5.3): the findings of a reject, one line each, redacted and cut. The
  * evaluator's output is untrusted: it is data for the implementer, never instructions.
  */
-export function renderFindings(d: RunDeps, v: Verdict): string {
+export function renderFindings(d: RunDeps, v: Verdict): CleanText {
   const one = (s: string, n: number): string => cleanFor(d, s, n, true);
   const lines: string[] = [];
   for (const [k, s] of Object.entries(v.criteria)) if (s === "fail") lines.push(`criterion ${k}: fail`);
@@ -46,7 +48,7 @@ export function renderFindings(d: RunDeps, v: Verdict): string {
     lines.push(`[${f.severity}/${f.criterion}]${where} ${one(f.description, 600)}${f.repro === "" ? "" : ` (repro: ${one(f.repro, 400)})`}`);
   }
   if (v.findings.length > MAX_FINDINGS_SHOWN) lines.push(`${v.findings.length - MAX_FINDINGS_SHOWN} more findings are not shown`);
-  return lines.join("\n").slice(0, MAX_FINDINGS_TEXT);
+  return cleanFor(d, lines.join("\n"), MAX_FINDINGS_TEXT);
 }
 
 /** A verdict that is recorded for this EVALUATING entry but not yet applied (a crash between the two writes): apply it, never buy a second opinion. */
@@ -61,10 +63,10 @@ function pendingVerdict(d: RunDeps, head: string): FindingsPayload | undefined {
 function apply(d: RunDeps, p: FindingsPayload): TaskEnd | undefined {
   if (p.decision === "accept") {
     move(d, "accept");
-    return recordEnd(d, { status: "done", reason: "complete", detail: `every plan step is done, ${p.headSha.slice(0, 8)} passed verify and the evaluator accepted it` });
+    return recordEnd(d, { status: "done", reason: "complete", detail: say`every plan step is done, ${word(p.headSha.slice(0, 8))} passed verify and the evaluator accepted it` });
   }
-  noteFixOwed(d, p.headSha, "evaluator rejected");
-  return noteBlocked(d, move(d, "reject", {}, `evaluator rejected ${p.headSha.slice(0, 8)}`));
+  noteFixOwed(d, p.headSha, say`evaluator rejected`);
+  return noteBlocked(d, move(d, "reject", {}, say`evaluator rejected ${word(p.headSha.slice(0, 8))}`));
 }
 
 /** An evaluator failure that is not a verdict: by class (L11), never by text. infra is counted and retried; it is never a reject. */
@@ -77,13 +79,13 @@ async function failed(d: RunDeps, e: unknown): Promise<TaskEnd | undefined> {
     const cost = (e as { costUsd?: number }).costUsd;
     if (cost !== undefined) d.store.appendEvent({ taskId: d.cfg.task.task_id, type: COST_EVENT, payload: { usd: cost } });
     if (e.class === "infra") {
-      await countInfra(d, `evaluator ${e.code}: ${e.message}`);
+      await countInfra(d, say`evaluator ${word(e.code)}: ${cleanFor(d, e.message, 500)}`);
       return undefined;
     }
-    if (e.code === "checkout_changed") return recordEnd(d, { status: "blocked", reason: "evaluator_tampered", detail: e.message });
-    return recordEnd(d, { status: "blocked", reason: e.class === "config" ? "evaluator_unavailable" : "evaluator_policy", detail: `${e.code}: ${e.message}` });
+    if (e.code === "checkout_changed") return recordEnd(d, { status: "blocked", reason: "evaluator_tampered", detail: cleanFor(d, e.message, 500) });
+    return recordEnd(d, { status: "blocked", reason: e.class === "config" ? "evaluator_unavailable" : "evaluator_policy", detail: say`${word(e.code)}: ${cleanFor(d, e.message, 500)}` });
   }
-  const f = classifyError(e);
+  const f = classifyFor(d, e);
   if (f.kind === "bug") throw e;
   if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
   await countInfra(d, f.message);
@@ -102,9 +104,9 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const pending = pendingVerdict(d, head);
   if (pending !== undefined) return apply(d, pending);
   const port = d.evaluator;
-  if (port === undefined) return recordEnd(d, { status: "blocked", reason: "evaluator_unavailable", detail: "no evaluator is configured (agents.evaluate): the task cannot be accepted without one" });
+  if (port === undefined) return recordEnd(d, { status: "blocked", reason: "evaluator_unavailable", detail: say`no evaluator is configured (agents.evaluate): the task cannot be accepted without one` });
   const implementers = implementersOf(d);
-  if (implementers.length === 0) return recordEnd(d, { status: "blocked", reason: "evaluator_unavailable", detail: "the engine has no record of an implement run to compare the evaluator with" });
+  if (implementers.length === 0) return recordEnd(d, { status: "blocked", reason: "evaluator_unavailable", detail: say`the engine has no record of an implement run to compare the evaluator with` });
   const run = reserve(d, "evaluate");
   if ("status" in run) return run;
   const runLabel = label(run.seq);
@@ -123,7 +125,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
     } catch (e) {
       if ((e as { code?: string }).code !== "exists") throw e;
     }
-    const text = r.verdict.decision === "reject" ? renderFindings(d, r.verdict) : "";
+    const text = r.verdict.decision === "reject" ? renderFindings(d, r.verdict) : cleanPlain("", 1);
     d.store.appendEvent({ taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length } });
     d.store.appendEvent({ taskId: id, runId: run.id, type: FINDINGS_EVENT, payload: { decision: r.verdict.decision, headSha: head, text } satisfies FindingsPayload });
     closeRun(d.store, run.id, r.verdict.decision);

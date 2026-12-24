@@ -1,4 +1,6 @@
 import { AgentInputError } from "../adapters/agent/index.ts";
+import { cleanFor, cleanPlain, say, word } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
 import { StoreError } from "../store/index.ts";
@@ -41,7 +43,7 @@ export function recordEnd(d: RunDeps, end: TaskEnd): TaskEnd {
     let failureClass = lastBlockClass(d);
     if (t.status !== "BLOCKED") {
       const { event, facts } = blockEvent(end.reason, t.status, t.stage);
-      const detail = `${end.reason}: ${end.detail}`;
+      const detail = say`${word(end.reason)}: ${end.detail}`;
       let r = tryMove(d, event, facts, detail);
       if (r === undefined && event !== "policy-violation") r = tryMove(d, "policy-violation", {}, detail);
       if (r === undefined || r.to !== "BLOCKED") throw new TransitionRefused("not-blocked", `could not block the task from ${t.status}`);
@@ -63,10 +65,10 @@ export function storedEnd(store: Pick<Store, "getTask" | "listEvents">, taskId: 
   const e = events.filter((x) => x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
   if (e === undefined && !done) {
     const t = events.filter((x) => x.type === "task.transition" && (x.payload as { to?: string }).to === "BLOCKED").at(-1)?.payload as { reason?: string; detail?: string } | undefined;
-    return { status: "blocked", reason: t?.reason ?? "unknown", detail: t?.detail ?? "" };
+    return { status: "blocked", reason: t?.reason ?? "unknown", detail: cleanPlain(t?.detail ?? "", 2000) };
   }
   const p = (e?.payload ?? {}) as { reason?: string; detail?: string };
-  return { status: done ? "done" : "blocked", reason: p.reason ?? "unknown", detail: p.detail ?? "" };
+  return { status: done ? "done" : "blocked", reason: p.reason ?? "unknown", detail: cleanPlain(p.detail ?? "", 2000) };
 }
 
 /** Finish a run unless it is already finished (an error path can arrive here after the normal one). */
@@ -84,6 +86,12 @@ export type Failure = { kind: "policy" | "config" | "infra" | "bug"; message: st
  * (docker, git, disk, verify infrastructure, a push that failed) is infrastructure: retried with backoff, and
  * bounded by `max_infra_retries`, so an agent that fakes such an error cannot make the loop retry forever.
  */
+/** `classifyError` with the message cleaned (sanitize, redact, cut): the only form that may be stored, shown or counted. */
+export function classifyFor(d: Pick<RunDeps, "agentEnv">, e: unknown): { kind: Failure["kind"]; message: CleanText } {
+  const f = classifyError(e);
+  return { kind: f.kind, message: cleanFor(d, f.message, 500) };
+}
+
 export function classifyError(e: unknown): Failure {
   const message = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 500) : String(e).slice(0, 500);
   if (isPolicyError(e)) return { kind: "policy", message };

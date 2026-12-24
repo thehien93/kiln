@@ -1,11 +1,12 @@
 import { cleanFor } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import { limitEnd } from "./limits.ts";
 import { VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import type { RunDeps } from "./types.ts";
 
 export const FINDINGS_EVENT = "eval.findings";
-export type FindingsPayload = { decision: "accept" | "reject"; headSha: string; text: string };
+export type FindingsPayload = { decision: "accept" | "reject"; headSha: string; text: CleanText };
 const MAX_SUMMARY = 3000;
 const MAX_LINES = 8;
 
@@ -14,7 +15,7 @@ const MAX_LINES = 8;
  * failed verify and each reject, newest last. All of it is untrusted text (verify output, evaluator findings): one line
  * each, redacted, cut. The engine's own words come first and are never cut (L106).
  */
-export function blockSummary(d: RunDeps, reason: string): string {
+export function blockSummary(d: RunDeps, reason: string): CleanText {
   const t = d.store.getTask(d.cfg.task.task_id)!;
   const events = d.store.listEvents(t.id);
   const lines: string[] = [];
@@ -25,5 +26,5 @@ export function blockSummary(d: RunDeps, reason: string): string {
   const free = lines.slice(-MAX_LINES).map((l) => cleanFor(d, l, 400, true));
   const limit = limitEnd(d.store, d.cfg, t.id);
   const head = `${limit === undefined ? "" : `${limit.detail}. `}Blocked (${reason}) after ${t.attempts} attempts, ${t.infra} infrastructure retries and ${t.runs} runs. A person must look.`;
-  return [head, ...(free.length === 0 ? [] : ["Causes, oldest first (untrusted text):", ...free.map((l) => `- ${l}`)])].join("\n").slice(0, MAX_SUMMARY);
+  return cleanFor(d, [head, ...(free.length === 0 ? [] : ["Causes, oldest first (untrusted text):", ...free.map((l) => `- ${l}`)])].join("\n"), MAX_SUMMARY);
 }

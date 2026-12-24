@@ -1,6 +1,8 @@
 import { refTip, verifiedBySha } from "./facts.ts";
+import { cleanPlain, say } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import { ensurePushed, headPushed } from "./pushed.ts";
-import { classifyError, recordEnd } from "./state.ts";
+import { classifyFor, recordEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
 import { move } from "./transition.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -13,8 +15,8 @@ export function fixOwed(d: RunDeps, head: string): boolean {
   return last !== undefined && (last.payload as { sha: string }).sha === head;
 }
 
-export const noteFixOwed = (d: RunDeps, head: string, why: string): void =>
-  void d.store.appendEvent({ taskId: d.cfg.task.task_id, type: FIX_OWED_EVENT, payload: { sha: head, why: why.slice(0, 300) } });
+export const noteFixOwed = (d: RunDeps, head: string, why: CleanText): void =>
+  void d.store.appendEvent({ taskId: d.cfg.task.task_id, type: FIX_OWED_EVENT, payload: { sha: head, why: cleanPlain(why, 300) } });
 
 /**
  * VERIFYING (spec 4.2): the head is pushed first (a push failure costs no evaluator run), then graded. An infrastructure
@@ -32,7 +34,7 @@ export async function verifyStep(d: RunDeps): Promise<TaskEnd | undefined> {
       const end = await verifyCommit(d, head, `verify-${head.slice(0, 12)}`);
       if (end !== undefined) return recordEnd(d, end);
     } catch (e) {
-      const f = classifyError(e);
+      const f = classifyFor(d, e);
       if (f.kind === "bug") throw e;
       if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
       await countInfra(d, f.message);
@@ -43,10 +45,10 @@ export async function verifyStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const prog = await progressAt(d, head);
   if (v?.passed === true && isComplete(prog, head)) return noteBlocked(d, move(d, "verify-pass"));
   if (v?.timedOut === true) {
-    noteFixOwed(d, head, "verify timed out");
-    return noteBlocked(d, move(d, "verify-timeout", {}, "timeout: verify ran past the stage timeout and was killed"));
+    noteFixOwed(d, head, say`verify timed out`);
+    return noteBlocked(d, move(d, "verify-timeout", {}, say`timeout: verify ran past the stage timeout and was killed`));
   }
-  const why = v?.passed === true ? "verify passed but plan steps are not all done" : `verify failed: ${v?.reason ?? "no result"}`;
+  const why = v?.passed === true ? say`verify passed but plan steps are not all done` : say`verify failed: ${cleanPlain(v?.reason ?? "no result", 300)}`;
   noteFixOwed(d, head, why);
   return noteBlocked(d, move(d, "verify-fail", {}, why));
 }
