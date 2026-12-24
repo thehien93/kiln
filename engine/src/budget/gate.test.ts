@@ -296,3 +296,35 @@ test("a run that never ended counts in every later day, and the stop message nam
   assert.ok(!same.allowed && !same.detail.includes("never ended"), "closed today: it overlaps today, still counted, but the note is gone");
   assert.equal(ask(store, l, "p#1", "p", new Date("2026-12-25T00:00:00Z")).allowed, true, "the next day it no longer overlaps");
 });
+
+test("day bounds: a run that ended exactly at the start of the day counts (safe side); one reserved exactly at the end of the day does not", () => {
+  const l = limits({ run_budget_usd: 3, task_budget_usd: 50, daily_budget_usd: 5 });
+  const left = (store: ReturnType<typeof openStore>["store"]): number => {
+    const d = maySpawn({ store, limits: l, project: "p", taskId: "p#1", now: new Date("2026-12-24T12:00:00Z"), activeSwitch: none });
+    assert.ok(d.allowed);
+    return d.dayLeftUsd;
+  };
+  const endsAtStart = openStore(new Date("2026-12-23T22:00:00Z"));
+  endsAtStart.store.createTask({ id: "p#1", project: "p", maxRuns: 20 });
+  const a = endsAtStart.store.reserveRun("p#1", "implement"); // no cost: counts at the 3 USD it may spend
+  endsAtStart.at("2026-12-24T00:00:00.000Z");
+  endsAtStart.store.finishRun(a.id, "done");
+  assert.equal(left(endsAtStart.store), 2, "ended at 00:00:00.000 exactly: it overlaps the day");
+
+  const endsBefore = openStore(new Date("2026-12-23T22:00:00Z"));
+  endsBefore.store.createTask({ id: "p#1", project: "p", maxRuns: 20 });
+  const b = endsBefore.store.reserveRun("p#1", "implement");
+  endsBefore.at("2026-12-23T23:59:59.999Z");
+  endsBefore.store.finishRun(b.id, "done");
+  assert.equal(left(endsBefore.store), 5, "ended one millisecond before the day: it does not");
+
+  const startsAtEnd = openStore(new Date("2026-12-25T00:00:00.000Z"));
+  startsAtEnd.store.createTask({ id: "p#1", project: "p", maxRuns: 20 });
+  startsAtEnd.store.reserveRun("p#1", "implement");
+  assert.equal(left(startsAtEnd.store), 5, "reserved at 00:00:00.000 of the next day: not this day");
+
+  const startsBefore = openStore(new Date("2026-12-24T23:59:59.999Z"));
+  startsBefore.store.createTask({ id: "p#1", project: "p", maxRuns: 20 });
+  startsBefore.store.reserveRun("p#1", "implement");
+  assert.equal(left(startsBefore.store), 2, "reserved one millisecond before the day ends: it counts");
+});
