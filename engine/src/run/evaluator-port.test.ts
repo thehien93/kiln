@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { afterEach, test } from "node:test";
 import { EvaluateFailure } from "../evaluate/index.ts";
-import type { EvaluateHeadInput, EvaluateHeadResult } from "../evaluate/index.ts";
+import type { ContractReviewInput, EvaluateHeadInput, EvaluateHeadResult } from "../evaluate/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import type { DockerWorkspace } from "./docker-workspace.ts";
 import { createEvaluatorPort, QUARANTINE_EVENT } from "./evaluator-port.ts";
@@ -86,7 +86,24 @@ test("cleanupFailed on a failed app and on a thrown failure quarantine the slot 
   assert.deepEqual(clean.told, []);
 });
 
-test("without a contract reviewer the review fails closed", async () => {
-  const { port } = await setup((i) => verdict(i.headSha));
-  await assert.rejects(port.reviewContract({ label: "r-0002", contractMd: "x", plan: {} as never }), (e: unknown) => e instanceof EvaluateFailure && e.class === "config");
+test("the contract review runs at base with the planner's identity, and its cleanupFailed quarantines the slot", async () => {
+  const e = await makeEnv();
+  envs.push(e);
+  const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, agents: { ...e.deps.cfg.project.agents, evaluate: { runtime: "claude", model: "claude-opus-4-5" } } } } as typeof e.deps.cfg;
+  const seen: ContractReviewInput[] = [];
+  const told: string[] = [];
+  const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotHandle: async () => ({}) as Slot } as unknown as DockerWorkspace;
+  const port = createEvaluatorPort({
+    cfg, git: e.git, store: e.store, dossier: e.deps.dossier, home: e.home, clock: e.deps.clock, workspace, baseReader: e.deps.baseReader, kitReader: e.deps.kitReader,
+    key: KEY, notify: (l) => void told.push(l),
+    api: { ensureEvalImage: async () => "img", reviewContract: async (i) => { seen.push(i); return { decision: "object", objections: ["too vague"], costUsd: 0.2, cleanupFailed: true }; } },
+  });
+  e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
+  const r = await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: {} as never });
+  assert.deepEqual(r, { decision: "object", objections: ["too vague"], costUsd: 0.2 });
+  assert.equal(seen[0]!.baseSha, e.base);
+  assert.deepEqual(seen[0]!.planner, { runtime: "claude", model: "claude-sonnet-4-5" });
+  assert.equal(seen[0]!.apiKey, KEY);
+  assert.ok(existsSync(quarantineFile(e.home, "proj", "s1")));
+  assert.equal(told.length, 1);
 });

@@ -5,6 +5,7 @@ import { loadSkill } from "../context/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { Dossier } from "../dossier/index.ts";
 import { EvaluateFailure, evaluateHead, loadEvaluatorKit } from "../evaluate/index.ts";
+import { reviewContract } from "../evaluate/review.ts";
 import { ensureEvalImage } from "../evaluate/image.ts";
 import type { EvaluateHeadInput, EvaluateHeadResult } from "../evaluate/index.ts";
 import type { ProjectGit } from "../git/index.ts";
@@ -37,10 +38,8 @@ export type EvaluatorPortOptions = {
   verifyImage?: string;
   /** Tells a person (stderr of the CLI). Called once per quarantine, after it is recorded. */
   notify: (line: string) => void;
-  /** The contract reviewer (spec 6.1 Plan gate). Absent: the review fails closed as `evaluator_unavailable`. */
-  reviewContract?: (req: ContractReviewRequest) => Promise<ContractReview>;
   /** Test seam: the docker-backed functions. */
-  api?: Partial<{ evaluateHead: (i: EvaluateHeadInput) => Promise<EvaluateHeadResult>; ensureEvalImage: typeof ensureEvalImage }>;
+  api?: Partial<{ evaluateHead: (i: EvaluateHeadInput) => Promise<EvaluateHeadResult>; ensureEvalImage: typeof ensureEvalImage; reviewContract: typeof reviewContract }>;
 };
 
 async function systemPromptAt(base: BaseReader): Promise<string> {
@@ -65,7 +64,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
   const spec = cfg.project.agents.evaluate;
   if (spec === undefined) throw new Error("agents.evaluate is missing");
   const identity = { runtime: spec.runtime, model: spec.model };
-  const api = { evaluateHead, ensureEvalImage, ...o.api };
+  const api = { evaluateHead, ensureEvalImage, reviewContract, ...o.api };
   let image: Promise<string> | undefined;
   const kit = loadEvaluatorKit(cfg.kitDir);
 
@@ -108,8 +107,22 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
       return r;
     },
     async reviewContract(req) {
-      if (o.reviewContract === undefined) throw new EvaluateFailure("model_config", "the contract review is not wired in this engine");
-      return await o.reviewContract(req);
+      image ??= api.ensureEvalImage({ ...(o.labels === undefined ? {} : { labels: o.labels }) });
+      const timeoutMs = cfg.limits.stage_timeout_min * 60_000;
+      const planner = cfg.project.agents.plan ?? cfg.project.agents.implement;
+      let r: Awaited<ReturnType<typeof reviewContract>>;
+      try {
+        r = await api.reviewContract({
+          project: o.git, slot: await o.workspace.slotHandle(), image: await image, baseBranch: cfg.project.repo.base_branch, baseSha: cfg.baseSha, task: cfg.task,
+          contractMd: req.contractMd, evaluator: identity, planner: { runtime: planner.runtime, model: planner.model }, kit,
+          systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: cfg.limits.run_budget_usd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
+        });
+      } catch (e) {
+        if (e instanceof EvaluateFailure && e.cleanupFailed === true) quarantine(`${e.code}: ${e.message}`);
+        throw e;
+      }
+      if (r.cleanupFailed) quarantine("the contract review left its container, volume or files behind");
+      return { decision: r.decision, objections: r.objections, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) };
     },
   };
 }
