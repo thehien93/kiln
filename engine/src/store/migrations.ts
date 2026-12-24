@@ -172,6 +172,32 @@ CREATE TABLE revert_pending (
 ) STRICT;
 `,
   },
+  {
+    version: 7,
+    // #168: where the reconciler has read the base branch to (one row per project, moved only by `setBaseCursor`), and what
+    // it wants a person to see. A notice has no task, so it cannot be an `events` row; it is keyed, so a repeat only counts.
+    sql: `
+CREATE TABLE base_cursor (
+  project    TEXT PRIMARY KEY,
+  sha        TEXT NOT NULL CHECK (length(sha) = 40 AND sha NOT GLOB '*[^0-9a-f]*'),
+  updated_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE human_notices (
+  seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  key     TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  task_id TEXT,
+  text    TEXT NOT NULL,
+  first_at TEXT NOT NULL,
+  last_at TEXT NOT NULL,
+  count   INTEGER NOT NULL CHECK (count >= 1),
+  dropped INTEGER NOT NULL DEFAULT 0 CHECK (dropped >= 0),
+  UNIQUE (project, key)
+) STRICT;
+CREATE INDEX human_notices_kind ON human_notices(project, kind, seq);
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {
