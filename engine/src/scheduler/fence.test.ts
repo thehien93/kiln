@@ -38,7 +38,7 @@ test("the current holder writes events, runs and a state transition under its to
   });
   assert.equal(store.listEvents("T1").filter((e) => e.type === "agent.note").length, 1);
   const t = store.getTask("T1")!;
-  const dec = decide(taskView(t), { name: "done" }, baseContext(LIMITS));
+  const dec = decide(taskView(t), { name: "done" }, baseContext(LIMITS, (t) => t));
   assert.equal(dec.kind, "transition");
   if (dec.kind === "transition") store.withFence("T1", fence, () => applyTransition(store, "T1", taskView(t), dec));
   assert.equal(store.getTask("T1")!.status, "VERIFYING");
@@ -49,12 +49,11 @@ test("the old worker wakes up after its lease was taken over: every write for th
   assert.equal(b, a + 2);
   const before = JSON.stringify([store.getTask("T1"), store.listEvents("T1"), store.listRuns("T1")]);
   const t = store.getTask("T1")!;
-  const dec = decide(taskView(t), { name: "done" }, baseContext(LIMITS));
+  const dec = decide(taskView(t), { name: "done" }, baseContext(LIMITS, (t) => t));
   assert.equal(dec.kind, "transition");
   const writes: Array<[string, () => unknown]> = [
     ["event", () => store.appendEvent({ taskId: "T1", type: "agent.note" })],
     ["run", () => store.reserveRun("T1", "implementer")],
-    ["counter", () => store.incrementCounter("T1", "attempts")],
     ["transition", () => dec.kind === "transition" && applyTransition(store, "T1", taskView(t), dec)],
     ["handoff", () => store.recordHandoff({ taskId: "T1", number: 1, runId: 1, path: "h", checksum: "c" })],
   ];

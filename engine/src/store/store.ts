@@ -99,9 +99,16 @@ export class Store {
       if (this.#db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(input.id)) {
         throw new StoreError("TASK_EXISTS", `task ${input.id} already exists`, { taskId: input.id });
       }
-      this.#db
-        .prepare("INSERT INTO tasks (id, project, status, max_runs, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, input.priority ?? 0, now, now);
+      // `priority` exists from migration 3 on: a database still at an older version (migration tests) is written without it.
+      if (input.priority === undefined) {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
+      } else {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, input.priority, now, now);
+      }
       return this.#requireTask(input.id);
     });
   }

@@ -15,6 +15,8 @@ export interface DispatchDeps {
   limits: { global: number; perProject: number };
   /** The state machine's ceilings. */
   decideLimits: Limits;
+  /** Removes secrets from the free text a crash carries (a thrown error message is untrusted). */
+  redact: (text: string) => string;
   /** Lease length. Must be longer than the stall timeout plus the heartbeat period plus the stall check period, so a stall is noticed before the lease ends. */
   leaseMs: number;
 }

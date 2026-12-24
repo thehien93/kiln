@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { Store } from "../store/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
-import { LEASE_MS, T0, makeDeps, manualClock, tempDb } from "./testkit.ts";
+import { queued, LEASE_MS, T0, makeDeps, manualClock, tempDb } from "./testkit.ts";
 
 const child = join(dirname(fileURLToPath(import.meta.url)), "claim-child.ts");
 const db = tempDb("procs");
@@ -39,7 +39,7 @@ async function race(path: string, modes: string[], nowMs: number): Promise<Out[]
 test("six real processes race for one task: exactly one gets it, one task.claimed event, one lease", async () => {
   const path = `${db.dir}/one.sqlite`;
   const s = Store.open(path, { clock: () => new Date(T0) });
-  s.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(s, { id: "T1", project: "p", maxRuns: 5 });
   const outs = await race(path, Array(6).fill("once"), T0);
   const winners = outs.filter((o) => o.claimed.length > 0);
   assert.equal(winners.length, 1, JSON.stringify(outs));
@@ -47,7 +47,7 @@ test("six real processes race for one task: exactly one gets it, one task.claime
   const t = s.getTask("T1")!;
   assert.deepEqual([t.status, t.leaseOwner, t.fence], ["PREPARING", winners[0]!.worker, 1]);
   assert.equal(s.listEvents("T1").filter((e) => e.type === "task.claimed").length, 1);
-  assert.equal(s.listEvents("T1").filter((e) => e.type === "task.transition").length, 1);
+  assert.equal(s.listEvents("T1").filter((e) => e.type === "task.transition" && (e.payload as { event: string }).event === "claim").length, 1);
   s.close();
 });
 
@@ -55,7 +55,7 @@ test("six processes drain 24 tasks: every task is claimed by exactly one process
   const path = `${db.dir}/many.sqlite`;
   const s = Store.open(path, { clock: () => new Date(T0) });
   const ids = Array.from({ length: 24 }, (_, i) => `T${i}`);
-  for (const id of ids) s.createTask({ id, project: "p", maxRuns: 5, status: "QUEUED" });
+  for (const id of ids) queued(s, { id, project: "p", maxRuns: 5 });
   const outs = await race(path, Array(6).fill("drain"), T0);
   const all = outs.flatMap((o) => o.claimed).sort();
   assert.deepEqual(all, [...ids].sort());
@@ -66,7 +66,7 @@ test("six processes drain 24 tasks: every task is claimed by exactly one process
 test("a worker process that dies holding a task: once its lease ran out the task runs again, with the next token", async () => {
   const path = `${db.dir}/die.sqlite`;
   const s = Store.open(path, { clock: () => new Date(T0) });
-  s.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(s, { id: "T1", project: "p", maxRuns: 5 });
   const [out] = await race(path, ["die"], T0);
   assert.deepEqual(out!.claimed, ["T1"]);
   const clock = manualClock(T0);

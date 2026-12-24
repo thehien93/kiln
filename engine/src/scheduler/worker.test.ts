@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import { Store, StoreError } from "../store/index.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
-import { LEASE_MS, LIMITS, makeDeps, manualClock, tempDb } from "./testkit.ts";
+import { queued, LEASE_MS, LIMITS, makeDeps, manualClock, tempDb } from "./testkit.ts";
 import { runWorkers, type RunContext, type WorkerOptions } from "./worker.ts";
 
 const db = tempDb("worker");
@@ -29,7 +29,7 @@ const parkedSleep = (_ms: number, signal: AbortSignal): Promise<void> =>
 const finish = (c: RunContext): void => {
   c.write(() => {
     const t = store.getTask(c.task.id)!;
-    const d = decide(taskView(t), { name: "deps-unsatisfied" }, baseContext(LIMITS));
+    const d = decide(taskView(t), { name: "deps-unsatisfied" }, baseContext(LIMITS, (t) => t));
     if (d.kind !== "transition") throw new Error(d.message);
     applyTransition(store, t.id, taskView(t), d);
   });
@@ -43,7 +43,7 @@ function opts(over: Partial<WorkerOptions> & Pick<WorkerOptions, "runTask" | "si
 }
 
 test("max_concurrency 3: with five tasks never more than three run at once, and all five finish", async () => {
-  for (let i = 0; i < 5; i++) store.createTask({ id: `T${i}`, project: "p", maxRuns: 5, status: "QUEUED" });
+  for (let i = 0; i < 5; i++) queued(store, { id: `T${i}`, project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   let running = 0;
   let peak = 0;
@@ -70,7 +70,7 @@ test("max_concurrency 3: with five tasks never more than three run at once, and 
 });
 
 test("one worker's failure does not stop the others: the failing task takes the crash row, the rest finish", async () => {
-  for (const id of ["bad", "g1", "g2"]) { store.createTask({ id, project: "p", maxRuns: 5, status: "QUEUED" }); }
+  for (const id of ["bad", "g1", "g2"]) { queued(store, { id, project: "p", maxRuns: 5 }); }
   const ctl = new AbortController();
   const errors: string[] = [];
   const finished: string[] = [];
@@ -91,7 +91,7 @@ test("one worker's failure does not stop the others: the failing task takes the 
 });
 
 test("signal: running tasks are told to stop through ctx.signal, awaited, their leases released, and the loop resolves", async () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   let seen: AbortSignal | undefined;
   let sawAbort = false;
@@ -112,7 +112,7 @@ test("signal: running tasks are told to stop through ctx.signal, awaited, their 
 });
 
 test("a signal before start runs nothing", async () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   ctl.abort();
   let ran = false;
@@ -122,7 +122,7 @@ test("a signal before start runs nothing", async () => {
 });
 
 test("stall: no event for 5 minutes aborts the run, the task takes the crash row at once, and it is run again", async () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   let watch: (() => void) | undefined;
   const calls: number[] = [];
@@ -150,7 +150,7 @@ test("stall: no event for 5 minutes aborts the run, the task takes the crash row
 });
 
 test("heartbeat through ctx.event keeps a long run alive and extends the lease in the store", async () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   let leaseAtStart = "";
   let c1: RunContext | undefined;
@@ -168,7 +168,7 @@ test("heartbeat through ctx.event keeps a long run alive and extends the lease i
 });
 
 test("a worker whose lease was taken over cannot write through ctx.write, and its run is aborted at the next heartbeat", async () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   const errs: unknown[] = [];
   let c1: RunContext | undefined;

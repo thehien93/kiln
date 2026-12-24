@@ -10,7 +10,7 @@ const now = () => new Date(Number(nowMs));
 const store = Store.open(dbPath, { clock: now, busyTimeoutMs: 30_000 });
 const deps = {
   store, now, dependsOn: () => [], isPaused: () => false, mayDispatch: () => ({ allow: true as const }),
-  limits: { global: 1000, perProject: 1000 }, decideLimits: LIMITS, leaseMs: LEASE_MS,
+  limits: { global: 1000, perProject: 1000 }, decideLimits: LIMITS, redact: (t: string) => t, leaseMs: LEASE_MS,
 };
 
 // Wait for the parent's "go", so that all children start together.

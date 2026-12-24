@@ -3,7 +3,7 @@ import { after, beforeEach, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { StoreError, Store } from "../store/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
-import { LEASE_MS, makeDeps, makeRunning, manualClock, tempDb } from "./testkit.ts";
+import { queued, step, LEASE_MS, makeDeps, makeRunning, manualClock, tempDb } from "./testkit.ts";
 
 const db = tempDb("claim");
 after(() => db.cleanup());
@@ -18,19 +18,19 @@ beforeEach(() => {
 const events = (id: string, type: string) => store.listEvents(id).filter((e) => e.type === type);
 
 test("claim writes the lease, the fencing token, task.claimed and the QUEUED -> PREPARING transition together", () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const { claimed } = dispatchNext(makeDeps(store, clock.now), "w1");
   assert.ok(claimed);
   const t = store.getTask("T1")!;
   assert.deepEqual([t.status, t.leaseOwner, t.fence, t.leaseUntil], ["PREPARING", "w1", 1, new Date(clock.ms() + LEASE_MS).toISOString()]);
   assert.deepEqual(events("T1", "task.claimed").map((e) => e.payload), [{ worker: "w1", leaseUntil: t.leaseUntil }]);
-  const tr = events("T1", "task.transition");
+  const tr = events("T1", "task.transition").filter((e) => (e.payload as { event: string }).event === "claim");
   assert.equal(tr.length, 1);
   assert.deepEqual(tr[0]!.payload, { from: "QUEUED", to: "PREPARING", event: "claim", attempts: 0, infra: 0 });
 });
 
 test("a second dispatch does not hand out a task that is already leased", () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const d = makeDeps(store, clock.now);
   assert.ok(dispatchNext(d, "w1").claimed);
   assert.equal(dispatchNext(d, "w2").claimed, null);
@@ -38,47 +38,47 @@ test("a second dispatch does not hand out a task that is already leased", () => 
 });
 
 test("a claim built on a stale view writes nothing: no lease, no event (rolled back as a whole)", () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const d = makeDeps(store, clock.now);
   // Another writer moves the task between the read and the claim.
-  const racing = { ...d, mayDispatch: () => { store.incrementCounter("T1", "attempts"); return { allow: true } as const; } };
+  const racing = { ...d, mayDispatch: () => { step(store, "T1", "ticket-edited"); return { allow: true } as const; } };
   const res = dispatchNext(racing, "w1");
   assert.equal(res.claimed, null);
   assert.deepEqual(res.skipped.map((s) => s.reason), ["lost-race"]);
   const t = store.getTask("T1")!;
-  assert.deepEqual([t.status, t.leaseOwner, t.fence, t.attempts], ["QUEUED", null, 0, 1]);
+  assert.deepEqual([t.status, t.leaseOwner, t.fence, t.attempts], ["INTAKE", null, 0, 0]);
   assert.equal(events("T1", "task.claimed").length, 0);
 });
 
 test("order: priority first, then oldest", () => {
-  store.createTask({ id: "old-low", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "old-low", project: "p", maxRuns: 5 });
   clock.advance(1000);
-  store.createTask({ id: "new-high", project: "p", maxRuns: 5, priority: 5, status: "QUEUED" });
+  queued(store, { id: "new-high", project: "p", maxRuns: 5, priority: 5 });
   clock.advance(1000);
-  store.createTask({ id: "new-low", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "new-low", project: "p", maxRuns: 5 });
   const d = makeDeps(store, clock.now);
   const order = [1, 2, 3].map((i) => dispatchNext(d, `w${i}`).claimed?.task.id);
   assert.deepEqual(order, ["new-high", "old-low", "new-low"]);
 });
 
 test("a task whose depends_on is not satisfied is skipped, a later one runs; a merge event releases it", () => {
-  store.createTask({ id: "dep#1", project: "p", maxRuns: 5, status: "MERGED" });
-  store.createTask({ id: "blocked", project: "p", maxRuns: 5, priority: 9, status: "QUEUED" });
+  store.createTask({ id: "dep#1", project: "p", maxRuns: 5 });
+  queued(store, { id: "blocked", project: "p", maxRuns: 5, priority: 9 });
   clock.advance(1000);
-  store.createTask({ id: "free", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "free", project: "p", maxRuns: 5 });
   const d = makeDeps(store, clock.now, { dependsOn: (t) => (t.id === "blocked" ? ["dep#1"] : []) });
   const first = dispatchNext(d, "w1");
   assert.equal(first.claimed?.task.id, "free");
   assert.deepEqual(first.skipped, [{ taskId: "blocked", reason: "deps" }]);
-  // the state MERGED alone does not satisfy it (spec 3: by merge SHA, never by state)
+  // the prerequisite task exists but has no merge event: its state is never read (spec 3)
   assert.equal(dispatchNext(d, "w2").claimed, null);
   store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "engine" } });
   assert.equal(dispatchNext(d, "w2").claimed?.task.id, "blocked");
 });
 
 test("a revert of the prerequisite's merge makes the dependent wait again", () => {
-  store.createTask({ id: "dep#1", project: "p", maxRuns: 5, status: "REVERTED" });
-  store.createTask({ id: "T", project: "p", maxRuns: 5, status: "QUEUED" });
+  store.createTask({ id: "dep#1", project: "p", maxRuns: 5 });
+  queued(store, { id: "T", project: "p", maxRuns: 5 });
   store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "engine" } });
   store.appendEvent({ taskId: "dep#1", type: "task.reverted", payload: { sha: "a1" } });
   const d = makeDeps(store, clock.now, { dependsOn: (t) => (t.id === "T" ? ["dep#1"] : []) });
@@ -86,9 +86,9 @@ test("a revert of the prerequisite's merge makes the dependent wait again", () =
 });
 
 test("paused project is skipped; the hook can refuse with a reason and is asked only about tasks that would run", () => {
-  store.createTask({ id: "paused", project: "stopped", maxRuns: 5, priority: 9, status: "QUEUED" });
-  store.createTask({ id: "refused", project: "p", maxRuns: 5, priority: 5, status: "QUEUED" });
-  store.createTask({ id: "ok", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "paused", project: "stopped", maxRuns: 5, priority: 9 });
+  queued(store, { id: "refused", project: "p", maxRuns: 5, priority: 5 });
+  queued(store, { id: "ok", project: "p", maxRuns: 5 });
   const asked: string[] = [];
   const d = makeDeps(store, clock.now, {
     isPaused: (p) => p === "stopped",
@@ -101,8 +101,8 @@ test("paused project is skipped; the hook can refuse with a reason and is asked 
 });
 
 test("limits: per project and global count live leases", () => {
-  for (const id of ["a1", "a2", "a3"]) store.createTask({ id, project: "A", maxRuns: 5, status: "QUEUED" });
-  for (const id of ["b1", "b2"]) store.createTask({ id, project: "B", maxRuns: 5, status: "QUEUED" });
+  for (const id of ["a1", "a2", "a3"]) queued(store, { id, project: "A", maxRuns: 5 });
+  for (const id of ["b1", "b2"]) queued(store, { id, project: "B", maxRuns: 5 });
   const d = makeDeps(store, clock.now, { limits: { global: 3, perProject: 2 } });
   const got = [1, 2, 3, 4].map((i) => dispatchNext(d, `w${i}`));
   assert.deepEqual(got.map((g) => g.claimed?.task.id ?? null), ["a1", "a2", "b1", null]);
@@ -131,7 +131,7 @@ test("worker death: the lease runs out, the task takes the crash row (one infra 
 });
 
 test("an abandoned PREPARING task takes the infra-error row; repeated deaths hit the infra ceiling and BLOCK", () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 9, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 9 });
   const d = makeDeps(store, clock.now);
   for (let i = 0; i < 2; i++) {
     assert.ok(dispatchNext(d, `w${i}`).claimed);
@@ -158,19 +158,19 @@ test("a task whose worker finished a step and released is dispatched again witho
 });
 
 test("claimLease refuses a live lease, and a QUEUED task without its transition", () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   assert.throws(() => store.claimLease({ taskId: "T1", worker: "w", leaseUntil: "2030-01-01T00:00:00.000Z" }), (e) => e instanceof StoreError && e.code === "INVALID_ARGUMENT");
 });
 
 test("the claim is one transaction: when its last write fails, the transition and the lease are rolled back too", () => {
-  store.createTask({ id: "T1", project: "p", maxRuns: 5, status: "QUEUED" });
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const raw = new DatabaseSync(`${db.dir}/c-${n - 1}.sqlite`);
   raw.exec("CREATE TRIGGER fail_claimed BEFORE INSERT ON events WHEN NEW.type = 'task.claimed' BEGIN SELECT RAISE(ABORT, 'boom'); END");
   raw.close();
   assert.throws(() => dispatchNext(makeDeps(store, clock.now), "w1"));
   const t = store.getTask("T1")!;
   assert.deepEqual([t.status, t.leaseOwner, t.fence], ["QUEUED", null, 0]);
-  assert.equal(events("T1", "task.transition").length, 0);
+  assert.equal(events("T1", "task.transition").filter((e) => (e.payload as { event: string }).event === "claim").length, 0);
 });
 
 test("claimLease on a task whose lease is live is refused even without a transition; once it ran out it is granted", () => {

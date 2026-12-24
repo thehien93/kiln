@@ -26,7 +26,7 @@ function liveCounts(tasks: readonly Task[], nowIso: string): { total: number; by
 }
 
 function claimContext(d: DispatchDeps): DecideContext {
-  return { ...baseContext(d.decideLimits), depsSatisfied: true };
+  return { ...baseContext(d.decideLimits, d.redact), depsSatisfied: true };
 }
 
 /**
@@ -89,7 +89,7 @@ function crashTransition(d: DispatchDeps, t: Task, detail: string): { transition
   const name = crashEvent(t.status);
   if (name === null) return null;
   const view = taskView(t);
-  const decision = decide(view, { name, detail }, baseContext(d.decideLimits));
+  const decision = decide(view, { name, detail }, baseContext(d.decideLimits, d.redact));
   return decision.kind === "transition" ? { transition: decision, view } : null;
 }
 
