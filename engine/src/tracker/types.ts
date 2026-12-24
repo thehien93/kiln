@@ -1,0 +1,96 @@
+/** A ticket as the engine sees it, whichever tracker it came from. Everything in it is untrusted text. */
+export type TrackerTicket = {
+  /** The tracker's own id of the ticket inside the project, for GitHub the issue number as text. */
+  ref: string;
+  /** Canonical and globally unique: also the `ticket` key of the `ticket.closed_by_engine` event and `source.url` of the task. */
+  url: string;
+  title: string;
+  body: string;
+  labels: readonly string[];
+  open: boolean;
+  /** Why the ticket was closed; null for an open ticket or when the tracker did not say. Any value but `completed` is not a completion. */
+  stateReason: string | null;
+  /** The tracker's own time of the last close, exactly as the tracker wrote it; null while open. */
+  closedAt: string | null;
+  updatedAt: string;
+};
+
+export type ListReadyResult = {
+  tickets: readonly TrackerTicket[];
+  /** True when the page bound was reached with more tickets possibly left: the next tick sees the rest. Never silent. */
+  truncated: boolean;
+};
+
+/** Where a ticket stands for the people who read the tracker. `done` closes it as completed. */
+export type TicketPhase = "claimed" | "review" | "blocked" | "needs-clarification" | "done";
+
+/** `ticket.closed_by_engine` payload (frozen contract): the engine's own record of a close it made. */
+export type EngineClosure = { ticket: string; at: string };
+
+export type TransitionReceipt = {
+  phase: TicketPhase;
+  /** Set only when THIS call closed the ticket. A ticket that was already closed gives none: that close is not ours. */
+  engineClosure?: EngineClosure;
+  /** True when the phase was `done` and the ticket was already closed, by anyone, before the call. */
+  alreadyClosed?: boolean;
+};
+
+export type CommentReceipt = { id: number; at: string };
+
+/** What a closed ticket tells us about its close. Who closed it is not here on purpose: the actor is never evidence (spec 7.2). */
+export type TicketClosure =
+  | { open: true }
+  | {
+      open: false;
+      closedAt: string;
+      stateReason: string | null;
+      /** The latest `closed` event of the ticket carries a commit: the close came from a "Closes #N" in a merged PR or a commit. */
+      viaCommit: boolean;
+    };
+
+export interface TrackerAdapter {
+  readonly kind: string;
+  listReady(): Promise<ListReadyResult>;
+  get(ref: string): Promise<TrackerTicket>;
+  transition(ref: string, to: TicketPhase): Promise<TransitionReceipt>;
+  comment(ref: string, text: string): Promise<CommentReceipt>;
+  /** Tells the ticket about the PR in a comment. Never edits the body: that would change the content hash (spec 3). */
+  linkPr(ref: string, prUrl: string): Promise<CommentReceipt>;
+  closure(ref: string): Promise<TicketClosure>;
+}
+
+export type TrackerErrorCode =
+  | "INVALID_CONFIG"
+  | "INVALID_REQUEST"
+  | "NOT_FOUND"
+  | "UPSTREAM"
+  | "UNEXPECTED_STATUS"
+  | "BAD_ANSWER"
+  | "TRUNCATED";
+
+/** policy: a request the engine must not make. config: a person fixes the setup or the ticket's address. infra: retry later. */
+export type TrackerErrorClass = "policy" | "config" | "infra";
+
+/** Every code is classified here, by name. The Record type fails typecheck for a code left out; tracker.test.ts compares it with the union. */
+export const TRACKER_ERROR_CLASS: Readonly<Record<TrackerErrorCode, TrackerErrorClass>> = Object.freeze({
+  INVALID_CONFIG: "config",
+  INVALID_REQUEST: "policy",
+  NOT_FOUND: "config",
+  UPSTREAM: "infra",
+  UNEXPECTED_STATUS: "infra",
+  BAD_ANSWER: "infra",
+  TRUNCATED: "infra",
+});
+
+/** The only error this module throws. Messages are fixed text: no answer body, no header, no token. */
+export class TrackerError extends Error {
+  readonly code: TrackerErrorCode;
+  constructor(code: TrackerErrorCode, message: string) {
+    super(message);
+    this.name = "TrackerError";
+    this.code = code;
+  }
+  get errorClass(): TrackerErrorClass {
+    return TRACKER_ERROR_CLASS[this.code];
+  }
+}
