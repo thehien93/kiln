@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
 import { assertTimeZone, buildSnapshot, dateOf, dayWindow, loadStatus, openReadOnly, renderStatus } from "../metrics/index.ts";
+import { budgetLines } from "./status-budget.ts";
 import { listSwitches } from "../run/switches.ts";
 
 export type ReadContext = { env: Readonly<Record<string, string | undefined>>; clock: () => Date };
@@ -40,7 +41,8 @@ export function statusCommand(args: string[], io: Io, ctx: ReadContext, defaultH
   const db = openReadOnly(join(home, "kiln.sqlite"));
   try {
     const now = ctx.clock();
-    io.stdout(renderStatus(buildSnapshot(loadStatus(db, dayWindow(dateOf(now, tz), tz)), listSwitches(home), now, tz), now));
+    const text = renderStatus(buildSnapshot(loadStatus(db, dayWindow(dateOf(now, tz), tz)), listSwitches(home), now, tz), now);
+    io.stdout(`${text.trimEnd()}\n${budgetLines(db, home, now).join("\n")}\n`);
   } finally {
     db.close();
   }

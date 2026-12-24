@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, test } from "node:test";
 import { buildSnapshot, dayWindow, loadStatus, loadWindow, openReadOnly, renderStatus } from "../metrics/index.ts";
+import { writeBudgetSnapshot } from "../budget/index.ts";
 import { pause } from "../run/switches.ts";
+import { budgetLines } from "./status-budget.ts";
 import { drive, TO_MERGED, TO_RUNNING, TO_BLOCKED } from "../metrics/test-db.ts";
 import { Store } from "../store/index.ts";
 import { runCli } from "./commands.ts";
@@ -15,6 +17,7 @@ const cleanup: (() => void)[] = [];
 afterEach(() => { for (const c of cleanup.splice(0)) c(); });
 
 const NOW = new Date("2026-12-06T12:00:00Z");
+const LIMITS_ALPHA = { daily_budget_usd: 2, budget_time_zone: "UTC", run_budget_usd: 1, budget_defaulted: { daily_budget_usd: false, budget_time_zone: true } };
 
 type Fixture = { home: string; store: Store; at: (iso: string) => void; run: (...a: string[]) => Promise<{ code: number; out: string; err: string }> };
 
@@ -58,7 +61,8 @@ function populate(f: Fixture): void {
 test("kiln status shows tasks per state, runs in progress, blocked tasks with reason, kill switches and cost today", async () => {
   const f = fixture();
   populate(f);
-  pause(f.home, "alpha", new Date("2026-12-06T04:00:00Z"));
+  pause(f.home, "alpha", new Date("2026-12-06T04:00:00Z"), "tester");
+  writeBudgetSnapshot(f.home, "alpha", LIMITS_ALPHA);
   const r = await f.run("status", "--home", f.home);
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, [
@@ -68,6 +72,10 @@ test("kiln status shows tasks per state, runs in progress, blocked tasks with re
     "Blocked tasks: 1", "  T-2 [alpha]: agent-blocked (class spec) (spent 5 of 5 USD)", "",
     "Active kill switches: 1", "  pause.alpha set by kiln pause at 2026-12-06T04:00:00.000Z", "",
     "Cost today (2026-12-06, UTC): $1.7500", "",
+    "Daily budget:",
+    "  alpha: ok; spawning is paused by pause.alpha",
+    "    daily budget: 1.2500 USD spent or reserved of 2 USD for the day 2026-12-06T00:00:00.000Z to 2026-12-07T00:00:00.000Z, time zone UTC (default)",
+    "  beta: limit not known (no run has kept it yet)", "",
   ].join("\n"));
 });
 
@@ -231,4 +239,32 @@ test("more than the listed number of blocked tasks: the total is printed with th
   assert.match(r.out, /  B49 \[p\]/);
   assert.doesNotMatch(r.out, /  B50 \[p\]/);
   assert.match(r.out, /\.\.\. and 3 more/);
+});
+
+function budgetOf(f: Fixture, over: Partial<typeof LIMITS_ALPHA>, scanLimit?: number): string {
+  writeBudgetSnapshot(f.home, "alpha", { ...LIMITS_ALPHA, ...over });
+  const db = openReadOnly(join(f.home, "kiln.sqlite"));
+  try {
+    return budgetLines(db, f.home, NOW, scanLimit).join("\n");
+  } finally {
+    db.close();
+  }
+}
+
+test("kiln status shows the daily budget through budget/: ok, stopped with the reason, stopped and incomplete", () => {
+  const f = fixture();
+  populate(f);
+  // alpha today: T-1's run has no cost, so it counts at the per-run limit (1.0); plus the 0.25 cost event of T-1 without a run
+  const ok = budgetOf(f, {});
+  assert.match(ok, /alpha: ok\n    daily budget: 1\.2500 USD spent or reserved of 2 USD for the day 2026-12-06T00:00:00\.000Z to 2026-12-07T00:00:00\.000Z, time zone UTC \(default\)/);
+  assert.match(ok, /beta: limit not known/);
+  assert.match(budgetOf(f, { daily_budget_usd: 1.25 }), /alpha: stopped: the daily budget is used up/);
+  assert.match(budgetOf(f, { daily_budget_usd: 1.25 }), /of 1\.25 USD/);
+  f.at("2026-12-06T07:00:00Z");
+  f.store.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 0.5 } });
+  const cut = budgetOf(f, {}, 1);
+  assert.match(cut, /alpha: stopped, incomplete: too many runs to add up/);
+  assert.doesNotMatch(cut, /alpha: ok/);
+  assert.match(cut, /spent or reserved of 2 USD/);
+  assert.match(cut, /\d\.\d{4}\+ USD/);
 });

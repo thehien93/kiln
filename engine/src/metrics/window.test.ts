@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dayWindow as budgetDay } from "../budget/window.ts";
 import { assertTimeZone, dateOf, dayWindow, inWindow, parseDate } from "./window.ts";
 
 const iso = (w: { from: Date; to: Date }): [string, string] => [w.from.toISOString(), w.to.toISOString()];
@@ -47,4 +48,19 @@ test("a zone east of UTC whose daylight saving change falls between UTC midnight
   assert.deepEqual(iso(dayWindow("2026-10-04", "Australia/Sydney")), ["2026-10-03T14:00:00.000Z", "2026-10-04T13:00:00.000Z"]);
   // It falls back at 2026-04-04T16:00Z: UTC midnight of 04-05 is after it (+10), local midnight (04-04T13:00Z) before it (+11).
   assert.deepEqual(iso(dayWindow("2026-04-05", "Australia/Sydney")), ["2026-04-04T13:00:00.000Z", "2026-04-05T14:00:00.000Z"]);
+});
+
+test("a zone whose clocks skip midnight: the day starts at the jump, the day before ends there, and the budget cuts the same day", () => {
+  // Havana springs forward at local 00:00 on 2026-03-08 (05:00Z): 00:00 does not exist.
+  const day = dayWindow("2026-03-08", "America/Havana");
+  const before = dayWindow("2026-03-07", "America/Havana");
+  assert.equal(day.from.toISOString(), "2026-03-08T05:00:00.000Z");
+  assert.equal(before.to.toISOString(), day.from.toISOString());
+  assert.equal(day.to.toISOString(), "2026-03-09T04:00:00.000Z");
+  // the budget module's day for an instant inside that date is the same window, for these zones and dates
+  for (const [date, tz] of [["2026-03-08", "America/Havana"], ["2026-10-04", "Australia/Sydney"], ["2026-11-01", "America/New_York"], ["2026-12-06", "Asia/Ho_Chi_Minh"]] as const) {
+    const w = dayWindow(date, tz);
+    const b = budgetDay(new Date(w.from.getTime() + 3_600_000), tz);
+    assert.deepEqual([w.from.toISOString(), w.to.toISOString()], [b.startIso, b.endIso], `${date} ${tz}`);
+  }
 });

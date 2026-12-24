@@ -1,3 +1,4 @@
+import { localMidnight } from "../budget/window.ts";
 /** A half-open time window [from, to) and the zone its calendar day was cut in. */
 export type Window = { from: Date; to: Date; tz: string };
 
@@ -29,27 +30,15 @@ function parts(tz: string, ms: number): Record<string, number> {
   return out;
 }
 
-/** Offset of the zone from UTC at an instant, in ms (positive east of Greenwich). */
-function offsetMs(tz: string, ms: number): number {
-  const p = parts(tz, ms);
-  const wall = Date.UTC(p["year"]!, p["month"]! - 1, p["day"]!, p["hour"]!, p["minute"]!, p["second"]!);
-  return wall - Math.floor(ms / 1000) * 1000;
-}
-
-/** The instant at which the calendar day y-m-d starts in the zone (daylight saving shifts included). */
-function localMidnight({ y, m, d }: Ymd, tz: string): Date {
-  const wall = Date.UTC(y, m - 1, d);
-  let t = wall - offsetMs(tz, wall);
-  t = wall - offsetMs(tz, t);
-  return new Date(t);
-}
-
-/** The calendar day `date` in `tz`: from its midnight to the next midnight (23 or 25 hours on a daylight saving change). */
+/**
+ * The calendar day `date` in `tz`: from its first instant to the first instant of the next day (23 or 25 hours on a daylight
+ * saving change). The instants come from `localMidnight` of the budget module, so the report and the daily budget cut the
+ * day in one place, including a zone whose clocks skip midnight (the day then starts at the jump).
+ */
 export function dayWindow(date: string, tz: string): Window {
   assertTimeZone(tz);
   const { y, m, d } = parseDate(date);
-  const next = new Date(Date.UTC(y, m - 1, d + 1));
-  return { from: localMidnight({ y, m, d }, tz), to: localMidnight({ y: next.getUTCFullYear(), m: next.getUTCMonth() + 1, d: next.getUTCDate() }, tz), tz };
+  return { from: localMidnight(tz, y, m, d), to: localMidnight(tz, y, m, d + 1), tz };
 }
 
 /** The calendar date of an instant in the zone, as YYYY-MM-DD. */
