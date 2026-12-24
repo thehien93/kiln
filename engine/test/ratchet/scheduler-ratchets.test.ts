@@ -27,7 +27,7 @@ const decode = (t: string): string => t.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a
 /** Leftover slots are removed in one place, `startupSlots` (scheduler/slots.ts), which holds the project's slot lock. */
 export const NAMES_SLOT_CLEANUP = (t: string): boolean => ["destroySlot", "listSlots", "removeLeftoverSlots"].some((n) => WORD(n).test(decode(t)));
 const SLOT_CLEANUP_ALLOWED: readonly string[] = [
-  "engine/src/checkpoint/recover.ts", "engine/src/evaluate/container.ts", "engine/src/evaluate/docker-fixture.ts", "engine/src/evaluate/index.ts",
+  "engine/src/checkpoint/recover.ts", "engine/src/evaluate/container.ts", "engine/src/evaluate/docker-fixture.ts", "engine/src/evaluate/evaluator.ts",
   "engine/src/run/docker-workspace.ts", "engine/src/scheduler/slots.ts", "engine/src/verify/docker-run.ts", "engine/src/verify/errors.ts",
   "engine/src/verify/report.ts", "engine/src/verify/test-docker.ts", "engine/src/workspace/index.ts", "engine/src/workspace/pool.ts", "engine/src/workspace/slot.ts",
 ];
