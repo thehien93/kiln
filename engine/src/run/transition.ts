@@ -29,7 +29,7 @@ export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: stri
   const l = d.cfg.limits;
   const ctx: DecideContext = {
     ...baseContext({ maxAttempts: l.max_attempts, maxInfra: l.max_infra_retries, maxMergeLaps: l.max_merge_laps }, makeRedactor(d.agentEnv)),
-    budgetExhausted: spentUsd(d.store, id) >= l.task_budget_usd, ...facts,
+    budgetExhausted: spentUsd(d.store, d.cfg, id) >= l.task_budget_usd, ...facts,
   };
   const seen = taskView(task);
   const r = decide(seen, { name: event, ...(detail === undefined ? {} : { detail }) }, ctx);

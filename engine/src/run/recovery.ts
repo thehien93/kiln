@@ -1,4 +1,4 @@
-import { clip, sanitize } from "../context/index.ts";
+import { cleanFor } from "./clean.ts";
 import { classifyError } from "./state.ts";
 import { countInfra } from "./steps.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -12,11 +12,11 @@ export const RECOVERY_SEEN_EVENT = "run.recovery_seen";
  * run it finds is written as an event of its task, which that task's `runTask` reads once (`run.recovered`).
  * Two functions for a scheduler: `recoverEngine(deps)` once at start, then `runTask(deps)` per task.
  */
-export async function recoverEngine(d: Pick<RunDeps, "startup" | "store">): Promise<void> {
+export async function recoverEngine(d: Pick<RunDeps, "startup" | "store" | "agentEnv">): Promise<void> {
   const report = await d.startup();
   for (const o of report.outcomes) {
     if (d.store.getTask(o.taskId) === undefined) continue;
-    const failed = o.action === "failed" ? { kind: classifyError(o.error).kind, message: clip(sanitize(classifyError(o.error).message), 300).text } : {};
+    const failed = o.action === "failed" ? { kind: classifyError(o.error).kind, message: cleanFor(d, classifyError(o.error).message, 300) } : {};
     d.store.appendEvent({ taskId: o.taskId, type: RECOVERED_EVENT, payload: { runId: o.runId, action: o.action, ...failed } });
   }
 }

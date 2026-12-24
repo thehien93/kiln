@@ -1,7 +1,6 @@
-import { makeRedactor } from "../adapters/agent/index.ts";
 import { ASSIGNED_EVENT } from "../checkpoint/index.ts";
 import type { Verdict } from "../contract/index.ts";
-import { clip, sanitize } from "../context/index.ts";
+import { cleanFor } from "./clean.ts";
 import { storeEvidence } from "../dossier/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import type { AgentIdentity } from "../evaluate/index.ts";
@@ -37,8 +36,7 @@ export function implementersOf(d: RunDeps): AgentIdentity[] {
  * evaluator's output is untrusted: it is data for the implementer, never instructions.
  */
 export function renderFindings(d: RunDeps, v: Verdict): string {
-  const redact = makeRedactor(d.agentEnv);
-  const one = (s: string, n: number): string => clip(sanitize(redact(s)).replace(/\s+/g, " "), n).text;
+  const one = (s: string, n: number): string => cleanFor(d, s, n, true);
   const lines: string[] = [];
   for (const [k, s] of Object.entries(v.criteria)) if (s === "fail") lines.push(`criterion ${k}: fail`);
   for (const a of v.acceptance_criteria) if (a.status === "fail") lines.push(`AC ${a.ac_index} failed: ${one(a.evidence, 500)}`);

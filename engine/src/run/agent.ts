@@ -1,4 +1,4 @@
-import { makeRedactor } from "../adapters/agent/index.ts";
+import { cleanFor } from "./clean.ts";
 import type { RunInput, RunResult } from "../adapters/agent/index.ts";
 import { AGENT_EVENT } from "../checkpoint/index.ts";
 import { tapExec } from "./agent-exec.ts";
@@ -23,12 +23,11 @@ export function remainingMs(stageTimeoutMin: number, startedAt: number, now: num
 }
 
 function recorder(d: RunDeps, runId: number): (line: string) => void {
-  const redact = makeRedactor(d.agentEnv);
   let n = 0;
   return (line) => {
     if (line === "" || n >= MAX_EVENT_LINES) return;
     n++;
-    d.store.appendEvent({ taskId: d.cfg.task.task_id, runId, type: AGENT_EVENT, payload: redact(line).slice(0, MAX_LINE_CHARS) });
+    d.store.appendEvent({ taskId: d.cfg.task.task_id, runId, type: AGENT_EVENT, payload: cleanFor(d, line, MAX_LINE_CHARS) });
   };
 }
 

@@ -1,6 +1,5 @@
-import { makeRedactor } from "../adapters/agent/index.ts";
-import { clip, sanitize } from "../context/index.ts";
 import { contractVersion } from "../dossier/index.ts";
+import { cleanFor } from "./clean.ts";
 import type { RunDeps } from "./types.ts";
 
 export const REPLAN_EVENT = "contract.replan";
@@ -13,7 +12,7 @@ const eventsOf = (d: RunDeps, type: string) => d.store.listEvents(d.cfg.task.tas
 
 /** The `replan` handoff of the agent, kept as an event so the planner can read it and a restart still knows the re-plan is owed. */
 export function noteReplan(d: RunDeps, runLabel: string, blocker: string): void {
-  const text = clip(sanitize(makeRedactor(d.agentEnv)(blocker)), MAX_BLOCKER).text;
+  const text = cleanFor(d, blocker, MAX_BLOCKER);
   d.store.appendEvent({ taskId: d.cfg.task.task_id, type: REPLAN_EVENT, payload: { run: runLabel, blocker: text } });
 }
 

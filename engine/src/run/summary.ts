@@ -1,5 +1,4 @@
-import { makeRedactor } from "../adapters/agent/index.ts";
-import { clip, sanitize } from "../context/index.ts";
+import { cleanFor } from "./clean.ts";
 import { limitEnd } from "./limits.ts";
 import { VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
@@ -17,14 +16,13 @@ const MAX_LINES = 8;
  */
 export function blockSummary(d: RunDeps, reason: string): string {
   const t = d.store.getTask(d.cfg.task.task_id)!;
-  const redact = makeRedactor(d.agentEnv);
   const events = d.store.listEvents(t.id);
   const lines: string[] = [];
   for (const e of events) {
     if (e.type === VERIFIED_EVENT && (e.payload as VerifiedPayload).passed === false) lines.push(`verify failed at ${(e.payload as VerifiedPayload).sha.slice(0, 8)}: ${(e.payload as VerifiedPayload).reason}`);
     if (e.type === FINDINGS_EVENT && (e.payload as FindingsPayload).decision === "reject") lines.push(`evaluator rejected ${(e.payload as FindingsPayload).headSha.slice(0, 8)}: ${(e.payload as FindingsPayload).text}`);
   }
-  const free = lines.slice(-MAX_LINES).map((l) => clip(sanitize(redact(l)).replace(/\s+/g, " "), 400).text);
+  const free = lines.slice(-MAX_LINES).map((l) => cleanFor(d, l, 400, true));
   const limit = limitEnd(d.store, d.cfg, t.id);
   const head = `${limit === undefined ? "" : `${limit.detail}. `}Blocked (${reason}) after ${t.attempts} attempts, ${t.infra} infrastructure retries and ${t.runs} runs. A person must look.`;
   return [head, ...(free.length === 0 ? [] : ["Causes, oldest first (untrusted text):", ...free.map((l) => `- ${l}`)])].join("\n").slice(0, MAX_SUMMARY);

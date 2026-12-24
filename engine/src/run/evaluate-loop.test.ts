@@ -6,6 +6,7 @@ import type { RunInput } from "../adapters/agent/index.ts";
 import { runDirName } from "../dossier/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import type { EvaluateCode } from "../evaluate/index.ts";
+import { spentUsd } from "./limits.ts";
 import { runTask } from "./loop.ts";
 import { recoverEngine } from "./recovery.ts";
 import { BLOCK_REASONS, assertKnownReason } from "./failure-class.ts";
@@ -53,6 +54,17 @@ describe("reject and verify fail go back to implement (spec 6.2)", () => {
     const read = (label: string) => JSON.parse(readFileSync(join(e.deps.dossier.root, "evidence", runDirName(label), "verdict.json"), "utf8")) as { decision: string };
     assert.equal(read("r-0002").decision, "reject");
     assert.equal(read("r-0004").decision, "accept");
+  });
+
+  test("a run and an evaluation that end without a cost count at what was reserved for them, so the next spawn of the task is out of budget", async () => {
+    const e = await env({ steps: 3, limits: { run_budget_usd: 3, task_budget_usd: 4 } });
+    e.script = finishAll as Script; // finishAll reports no cost
+    e.evalScript = (sha) => reject(sha); // no cost either
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "budget"], end.detail);
+    assert.equal(e.calls.agent.length, 1, "the fix run was never spawned");
+    assert.equal(events(e, "run.cost").length, 0, "no cost event: the cost is unknown, not 0");
+    assert.equal(spentUsd(e.store, e.deps.cfg, TASK_ID), 4, "3 reserved for the implement run and the 1 left for the evaluation");
   });
 
   test("a failed verify goes back to implement with its findings and costs one attempt, never infra", async () => {
