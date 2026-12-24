@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { drive, TO_BLOCKED, TO_MERGED } from "../metrics/test-db.ts";
+import { drive, reserve, TO_BLOCKED, TO_MERGED } from "../metrics/test-db.ts";
 import { Store } from "../store/index.ts";
 import { runCli } from "./commands.ts";
 
@@ -25,9 +25,9 @@ function sampleHome(): string {
   s.createTask({ id: "T-2", project: "p", maxRuns: 5 });
   s.createTask({ id: "T-3", project: "p", maxRuns: 5 });
   at("2026-12-06T02:00:00Z");
-  const r1 = s.reserveRun("T-1", "implementer");
-  const r2 = s.reserveRun("T-2", "implementer");
-  s.reserveRun("T-2", "implementer"); // a run for which no cost was recorded
+  const r1 = reserve(s, "T-1", "implementer", now);
+  const r2 = reserve(s, "T-2", "implementer", now);
+  reserve(s, "T-2", "implementer", now); // a run for which no cost was recorded
   s.appendEvent({ taskId: "T-1", runId: r1.id, type: "run.cost", payload: { usd: 0.5 } });
   s.appendEvent({ taskId: "T-1", type: "run.verified", payload: verified(true) });
   s.appendEvent({ taskId: "T-2", runId: r2.id, type: "run.cost", payload: { usd: 1.25 } });
@@ -74,7 +74,7 @@ test("kiln report writes the daily markdown from a sample database", async () =>
     "## Data quality", "",
     "- Blocks with no failure_class: 0",
     "- Malformed records: 1 (not used in any number above)",
-    "  - event 19 (run.cost): usd must be a finite number \\>= 0", "",
+    "  - event 22 (run.cost): usd must be a finite number \\>= 0", "",
   ].join("\n"));
 });
 

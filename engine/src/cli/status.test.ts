@@ -9,7 +9,7 @@ import { buildSnapshot, dayWindow, loadStatus, loadWindow, openReadOnly, renderS
 import { writeBudgetSnapshot } from "../budget/index.ts";
 import { pause } from "../run/switches.ts";
 import { budgetLines } from "./status-budget.ts";
-import { drive, TO_MERGED, TO_RUNNING, TO_BLOCKED } from "../metrics/test-db.ts";
+import { drive, reserve, TO_MERGED, TO_RUNNING, TO_BLOCKED } from "../metrics/test-db.ts";
 import { Store } from "../store/index.ts";
 import { runCli } from "./commands.ts";
 
@@ -45,8 +45,8 @@ function populate(f: Fixture): void {
   drive(s, "T-1", TO_RUNNING);
   drive(s, "T-2", [...TO_RUNNING, { event: "blocked", detail: "spent 5 of 5 USD" }]);
   f.at("2026-12-06T01:00:00Z");
-  s.reserveRun("T-1", "implementer");
-  const done = s.reserveRun("T-3", "implementer");
+  reserve(s, "T-1", "implementer", NOW);
+  const done = reserve(s, "T-3", "implementer", NOW);
   drive(s, "T-3", TO_MERGED);
   s.appendEvent({ taskId: "T-3", runId: done.id, type: "run.cost", payload: { usd: 1.5 } });
   s.appendEvent({ taskId: "T-3", type: "run.verified", payload: { sha: "a", passed: true, stage: "test", reason: "", result: null } });
@@ -149,7 +149,7 @@ test("text from tickets and agents is stripped of terminal control sequences", a
   const evil = "\u001b]0;pwned\u0007\u001b[2J\u001b[31mX\u001b[0m";
   f.store.createTask({ id: `T${evil}`, project: `proj${evil}`, maxRuns: 1 });
   drive(f.store, `T${evil}`, TO_BLOCKED);
-  f.store.reserveRun(`T${evil}`, `role${evil}`);
+  reserve(f.store, `T${evil}`, `role${evil}`, NOW);
   f.store.appendEvent({ taskId: `T${evil}`, type: "task.blocked", payload: { reason: `why${evil}\nFORGED LINE`, detail: `detail${evil}` } });
   mkdirSync(join(f.home, "kill-switch"), { recursive: true });
   writeFileSync(join(f.home, "kill-switch", "breaker"), JSON.stringify({ source: `src${evil}`, at: `t${evil}` }));
