@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { compileGlobSet, importTokens, loadGuardrailPaths, matchGuardrail, scanTreeImports } from "./index.ts";
 import type { TreeEntry, TreeSource } from "./index.ts";
 import { ScanLimitError } from "./index.ts";
+import { MAX_LINKED_FILES } from "./link-content.ts";
 
 const set = compileGlobSet(await loadGuardrailPaths());
 type Spec = Record<string, string | { link: string }>;
@@ -102,4 +103,14 @@ test("differential: a tree with a guarded link that the scan accepts has every i
     walk(t, [...new Set([...dirsOf(l), ...dirsOf(t)])]);
   }
   assert.ok(accepted > 20 && rejected > 20, `both outcomes are exercised (${accepted} accepted, ${rejected} rejected)`);
+});
+
+test("the cap is exactly 256 files behind one link: 256 are scanned, 257 are refused, for a directory link and for a chain of imports", async () => {
+  assert.equal(MAX_LINKED_FILES, 256);
+  const dir = (n: number): Spec => ({ ...Object.fromEntries(Array.from({ length: n }, (_, i) => [`.claude/real/f${i}.txt`, "plain"])), ".claude/dir": { link: "real" } });
+  const chain = (n: number): Spec => ({ ...Object.fromEntries(Array.from({ length: n }, (_, i) => [`.claude/c${i}.txt`, i === n - 1 ? "end" : `@c${i + 1}.txt`])), "CLAUDE.md": { link: ".claude/c0.txt" } });
+  assert.deepEqual(await run(dir(256)), []);
+  assert.deepEqual(await run(dir(257)), [".claude/dir:(too many files behind the link):too_large"]);
+  assert.deepEqual(await run(chain(256)), []);
+  assert.deepEqual(await run(chain(257)), ["CLAUDE.md:(too many files behind the link):too_large"]);
 });
