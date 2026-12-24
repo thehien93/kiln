@@ -6,6 +6,7 @@ import type { ProjectGit } from "../git/index.ts";
 import { DB_ALIAS, createRunDatabase, gradingEnv, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Limits, Slot } from "../workspace/index.ts";
 import { docker, runDocker } from "../workspace/docker-cli.ts";
+import { sanitize } from "../context/fence.ts";
 import { EVAL_APP_ALIAS } from "./config.ts";
 import { EvaluateFailure } from "./errors.ts";
 import { waitHealthy } from "./app-health.ts";
@@ -122,6 +123,11 @@ function words(command: string, what: string): string[] {
  * success the caller calls `stop` when the evaluator is done.
  */
 export async function startEvalApp(o: AppStartOptions, time: AppTiming = REAL_TIME): Promise<AppResult> {
+  const r = await startRaw(o, time);
+  return r.ok ? r : { ok: false, failure: { ...r.failure, reason: sanitize(r.failure.reason), logTail: sanitize(r.failure.logTail) } };
+}
+
+async function startRaw(o: AppStartOptions, time: AppTiming): Promise<AppResult> {
   const port = appPort(o);
   const argv = { generate: words(o.commands.setupGenerate, "setup_generate"), start: words(o.commands.start, "start"), health: words(o.commands.healthcheck, "healthcheck") };
   const prepared = await prepareHead({

@@ -119,10 +119,11 @@ test("with a database: the app gets its own fresh DATABASE_URL, and the database
 });
 
 test("a start that exits is stage `start` (failed) with its output; a healthcheck that never passes is stage `healthcheck` (timed_out); both leave nothing", async () => {
-  const dies = await start({ "scripts/app.mjs": 'console.error("BOOM-start-failed"); process.exit(3);\n' });
+  const dies = await start({ "scripts/app.mjs": 'console.error("BOOM-start-failed \\x1b[31mRED\\u202eEVIL"); process.exit(3);\n' });
   const f1 = mustFail(dies.r);
   assert.deepEqual([f1.stage, f1.outcome, f1.cleanupFailed], ["start", "failed", false]);
   assert.match(f1.logTail, /BOOM-start-failed/);
+  assert.ok(!/\u001b|\u202e/.test(f1.logTail), "terminal escapes and bidi marks of the app's output are removed (sanitize)");
   assert.equal(await left(dies.id), "");
   const deaf = await start({ "scripts/health.mjs": "process.exit(1);\n" }, { healthTimeoutMs: 3_000 });
   const f2 = mustFail(deaf.r);
