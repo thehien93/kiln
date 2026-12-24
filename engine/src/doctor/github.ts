@@ -8,21 +8,36 @@ export interface GithubClient {
 
 export type GithubResponse = { status: number; body: unknown };
 
+export type GithubMethod = "POST" | "PATCH" | "PUT" | "DELETE";
+
+/** The client with write calls (pull requests). `get` stays the only thing the doctor uses. */
+export interface GithubWriteClient extends GithubClient {
+  /**
+   * Sends a write. Never retried here. A GithubError with `outcomeUnknown` set means the request may have been
+   * applied (no answer, a cut-off answer): the caller reads the state back before it does anything else.
+   */
+  send(method: GithubMethod, path: string, body: unknown): Promise<GithubResponse>;
+}
+
 export type GithubErrorCode = "TIMEOUT" | "NETWORK" | "TOO_LARGE" | "NOT_JSON" | "BAD_REQUEST";
 
 /** All of these are infrastructure: GitHub gave no usable answer, which is never read as "nothing there". Messages are fixed text. */
 export class GithubError extends Error {
   readonly code: GithubErrorCode;
-  constructor(code: GithubErrorCode, message: string) {
+  /** True only for a write that was sent and has no usable answer: it may or may not have been applied. */
+  readonly outcomeUnknown: boolean;
+  constructor(code: GithubErrorCode, message: string, outcomeUnknown = false) {
     super(message);
     this.name = "GithubError";
     this.code = code;
+    this.outcomeUnknown = outcomeUnknown;
   }
 }
 
 export const MAX_GITHUB_BODY_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_API = "https://api.github.com";
+export const MAX_GITHUB_REQUEST_BYTES = 256 * 1024;
 const PATH_RE = /^\/[A-Za-z0-9._~\-/%:=?&,]*$/;
 
 export interface GithubClientOptions {
@@ -32,6 +47,7 @@ export interface GithubClientOptions {
   apiBaseUrl?: string;
   timeoutMs?: number;
   maxBodyBytes?: number;
+  userAgent?: string;
 }
 
 /** Reads at most `max` bytes, counted as bytes while streaming, and decodes them strictly. */
@@ -57,46 +73,59 @@ async function readBody(res: Response, max: number): Promise<string> {
   }
 }
 
-export function createGithubClient(opts: GithubClientOptions): GithubClient {
+export function createGithubClient(opts: GithubClientOptions): GithubWriteClient {
   const base = assertApiBase(opts.apiBaseUrl ?? DEFAULT_API);
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const max = opts.maxBodyBytes ?? MAX_GITHUB_BODY_BYTES;
+  const userAgent = opts.userAgent ?? "kiln-doctor";
+
+  async function request(method: "GET" | GithubMethod, path: string, payload?: string): Promise<GithubResponse> {
+    if (!PATH_RE.test(path) || path.includes("..") || path.includes("//")) throw new GithubError("BAD_REQUEST", "the request path is not valid");
+    // Once a write is on its way, every failure below leaves its result unknown.
+    const unknown = method !== "GET";
+    let res: Response;
+    try {
+      res = await doFetch(`${base}${path}`, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Authorization: `Bearer ${opts.token}`,
+          Accept: "application/vnd.github+json",
+          "User-Agent": userAgent,
+          "X-GitHub-Api-Version": "2022-11-28",
+          ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(payload === undefined ? {} : { body: payload }),
+      });
+    } catch (e) {
+      const name = (e as { name?: string } | null)?.name;
+      if (name === "TimeoutError" || name === "AbortError") throw new GithubError("TIMEOUT", `no answer from GitHub within ${timeoutMs} ms`, unknown);
+      // A fetch error can carry the request, headers included: none of it is kept.
+      throw new GithubError("NETWORK", "could not reach GitHub", unknown);
+    }
+    let text: string;
+    try {
+      text = await readBody(res, max);
+    } catch (e) {
+      if (e instanceof GithubError) throw new GithubError(e.code, e.message, unknown);
+      throw new GithubError("NETWORK", "the answer from GitHub was cut off", unknown);
+    }
+    if (text.trim() === "") return { status: res.status, body: undefined };
+    try {
+      return { status: res.status, body: JSON.parse(text) as unknown };
+    } catch {
+      throw new GithubError("NOT_JSON", "the answer from GitHub is not JSON", unknown);
+    }
+  }
+
   return {
-    async get(path: string): Promise<GithubResponse> {
-      if (!PATH_RE.test(path) || path.includes("..") || path.includes("//")) throw new GithubError("BAD_REQUEST", "the request path is not valid");
-      let res: Response;
-      try {
-        res = await doFetch(`${base}${path}`, {
-          method: "GET",
-          redirect: "error",
-          signal: AbortSignal.timeout(timeoutMs),
-          headers: {
-            Authorization: `Bearer ${opts.token}`,
-            Accept: "application/vnd.github+json",
-            "User-Agent": "kiln-doctor",
-            "X-GitHub-Api-Version": "2022-11-28",
-          },
-        });
-      } catch (e) {
-        const name = (e as { name?: string } | null)?.name;
-        if (name === "TimeoutError" || name === "AbortError") throw new GithubError("TIMEOUT", `no answer from GitHub within ${timeoutMs} ms`);
-        // A fetch error can carry the request, headers included: none of it is kept.
-        throw new GithubError("NETWORK", "could not reach GitHub");
-      }
-      let text: string;
-      try {
-        text = await readBody(res, max);
-      } catch (e) {
-        if (e instanceof GithubError) throw e;
-        throw new GithubError("NETWORK", "the answer from GitHub was cut off");
-      }
-      if (text.trim() === "") return { status: res.status, body: undefined };
-      try {
-        return { status: res.status, body: JSON.parse(text) as unknown };
-      } catch {
-        throw new GithubError("NOT_JSON", "the answer from GitHub is not JSON");
-      }
+    get: (path) => request("GET", path),
+    async send(method, path, body) {
+      const payload = JSON.stringify(body);
+      if (Buffer.byteLength(payload) > MAX_GITHUB_REQUEST_BYTES) throw new GithubError("TOO_LARGE", `the request is over ${MAX_GITHUB_REQUEST_BYTES} bytes`);
+      return request(method, path, payload);
     },
   };
 }

@@ -96,6 +96,8 @@
         "stage_timeout_min": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440 },
         "run_budget_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
         "task_budget_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "daily_budget_usd": { "type": "number", "exclusiveMinimum": 0, "maximum": 100000 },
+        "budget_time_zone": { "type": "string", "minLength": 1, "maxLength": 64 },
         "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 32 },
         "max_merge_laps": { "type": "integer", "minimum": 1, "maximum": 50 },
         "setup_infra_retries": { "type": "integer", "minimum": 0, "maximum": 50 }

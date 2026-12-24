@@ -40,6 +40,8 @@ export type Project = {
     stage_timeout_min?: number;
     run_budget_usd?: number;
     task_budget_usd?: number;
+    daily_budget_usd?: number;
+    budget_time_zone?: string;
     max_concurrency?: number;
     max_merge_laps?: number;
     setup_infra_retries?: number;
