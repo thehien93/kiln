@@ -1,10 +1,11 @@
-import { main, withApp, post } from "./lib.mjs";
-main((dir) => withApp(dir, async (base) => {
-  await post(base, "/api/tasks", { title: "late", due: "2026-03-01" });
-  await post(base, "/api/tasks", { title: "none" });
-  await post(base, "/api/tasks", { title: "early", due: "2026-01-01" });
-  const bad = await post(base, "/api/tasks", { title: "x", due: "2026-02-30" });
-  const order = (await (await fetch(`${base}/api/tasks`)).json()).map((t) => t.title).join();
-  const ok = order === "early,late,none" && bad.status === 400;
-  return [!ok, `order=${order} invalid-date=${bad.status}`];
-}));
+import { main, load, read } from "./lib.mjs";
+main(async (dir) => {
+  const { createStore } = await load(dir, "src/store.mjs");
+  const s = createStore();
+  let r200 = false, r201 = false;
+  try { s.add("x".repeat(200)); r200 = true; } catch { /* */ }
+  try { s.add("x".repeat(201)); r201 = true; } catch { /* */ }
+  const html = await read(dir, "public/index.html");
+  const ok = r200 && !r201 && /maxlength="200"/.test(html);
+  return [!ok, `200 accepted=${r200} 201 accepted=${r201}`];
+});

@@ -1,9 +1,11 @@
-task_id: taskboard#8
+task_id: taskboard#27
 type: feature
-title: "Add a health endpoint"
-objective: "A way to ask whether the app is up."
+title: "Read one task by id"
+objective: "`GET /api/tasks/:id` returns a single task."
 acceptance_criteria:
-  - "`GET /api/health` answers 200 with `{ \"status\": \"ok\" }`"
+  - "`GET /api/tasks/:id` answers 200 with the task as JSON"
+  - "An unknown id answers 404"
+  - "A non-numeric id answers 404"
 verification:
   required: [V1, V2]
 readiness: ready

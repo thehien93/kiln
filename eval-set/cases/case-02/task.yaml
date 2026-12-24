@@ -1,10 +1,11 @@
-task_id: taskboard#2
+task_id: taskboard#311
 type: feature
-title: "Trim task titles"
-objective: "Titles are stored without surrounding whitespace, and a title that is only whitespace is refused."
+title: "Add a priority to tasks"
+objective: "Tasks carry a priority of low, normal or high."
 acceptance_criteria:
-  - "A title is stored without leading and trailing whitespace"
-  - "A title that is empty, or only whitespace, is refused with 400"
+  - "`POST /api/tasks` accepts an optional `priority` of low, normal or high; the default is normal"
+  - "Any other priority is refused with 400"
+  - "`GET /api/tasks` shows each task's priority"
 verification:
   required: [V1, V2]
 readiness: ready

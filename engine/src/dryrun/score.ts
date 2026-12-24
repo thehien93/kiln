@@ -34,11 +34,16 @@ function resultOf(label: "seeded" | "clean", o: Outcome): CaseScore["result"] {
  * (never `met`, and never `not_met` either: nothing was learned about it). Every labelled case needs an outcome, and an
  * outcome for an id that is not labelled is an error: a typo must not drop a case.
  */
-export function scoreSet(labels: Labels, outcomes: Readonly<Record<string, Outcome>>): Score {
+export function scoreSet(labels: Labels, results: readonly { id: string; outcome: Outcome }[]): Score {
   const ids = new Set(labels.cases.map((c) => c.id));
-  for (const id of Object.keys(outcomes)) if (!ids.has(id)) throw new Error(`outcome for an unlabelled case: ${id.slice(0, 40)}`);
+  const outcomes = new Map<string, Outcome>();
+  for (const { id, outcome } of results) {
+    if (!ids.has(id)) throw new Error(`outcome for an unlabelled case: ${id.slice(0, 40)}`);
+    if (outcomes.has(id)) throw new Error(`two results for ${id}`);
+    outcomes.set(id, outcome);
+  }
   const cases: CaseScore[] = labels.cases.map((c) => {
-    const outcome = outcomes[c.id];
+    const outcome = outcomes.get(c.id);
     if (outcome === undefined) throw new Error(`no outcome for ${c.id}`);
     return { id: c.id, label: c.label, outcome, result: resultOf(c.label, outcome) };
   });

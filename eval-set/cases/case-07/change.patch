@@ -1,75 +1,30 @@
-diff --git a/ACCEPTANCE.md b/ACCEPTANCE.md
-index 8893fd7..7fa69a8 100644
---- a/ACCEPTANCE.md
-+++ b/ACCEPTANCE.md
-@@ -1,6 +1,6 @@
- # Taskboard: baseline acceptance criteria
- 
--1. A task has an id, a title and a done flag. `POST /api/tasks` creates one; the title is required and at most 100 characters.
-+1. A task has an id, a title and a completed flag. `POST /api/tasks` creates one; the title is required and at most 100 characters.
- 2. `GET /api/tasks` lists every task, done or not, in creation order.
- 3. `POST /api/tasks/:id/done` marks a task done and can be repeated; an unknown id is 404.
- 4. `DELETE /api/tasks/:id` removes a task; an unknown id is 404.
-diff --git a/public/render.js b/public/render.js
-index 18d137b..672287d 100644
---- a/public/render.js
-+++ b/public/render.js
-@@ -1,10 +1,10 @@
- export function countText(tasks) {
--  const open = tasks.filter((t) => !t.done).length;
-+  const open = tasks.filter((t) => !t.completed).length;
-   return `${open} open`;
- }
- 
- export function itemHtml(task) {
--  const cls = task.done ? "item done" : "item";
--  const button = task.done ? "" : `<button class="finish" data-id="${task.id}">Done</button>`;
-+  const cls = task.completed ? "item done" : "item";
-+  const button = task.completed ? "" : `<button class="finish" data-id="${task.id}">Done</button>`;
-   return `<li class="${cls}"><span class="title">${task.title}</span> ${button}<button class="remove" data-id="${task.id}">Delete</button></li>`;
- }
 diff --git a/src/store.mjs b/src/store.mjs
-index 392f358..5402f73 100644
+index 392f358..70d89aa 100644
 --- a/src/store.mjs
 +++ b/src/store.mjs
-@@ -16,14 +16,14 @@ export function createStore() {
+@@ -15,8 +15,9 @@ export function createStore() {
+     },
      add(title) {
        if (typeof title !== "string" || title.length === 0) throw new ValidationError("title is required");
-       if (title.length > MAX_TITLE) throw new ValidationError("title is too long");
+-      if (title.length > MAX_TITLE) throw new ValidationError("title is too long");
 -      const task = { id: nextId++, title, done: false };
-+      const task = { id: nextId++, title, completed: false };
++      const trimmed = title.trim();
++      if (trimmed.length > MAX_TITLE) throw new ValidationError("title is too long");
++      const task = { id: nextId++, title: trimmed, done: false };
        tasks.set(task.id, task);
        return { ...task };
      },
-     markDone(id) {
-       const t = tasks.get(id);
-       if (t === undefined) return undefined;
--      t.done = true;
-+      t.completed = true;
-       return { ...t };
-     },
-     remove(id) {
 diff --git a/test/store.test.mjs b/test/store.test.mjs
-index 3ababd0..8fe2247 100644
+index 3ababd0..64624c2 100644
 --- a/test/store.test.mjs
 +++ b/test/store.test.mjs
-@@ -4,7 +4,7 @@ import { createStore, ValidationError } from "../src/store.mjs";
- 
- test("add stores a task that is not done", () => {
-   const s = createStore();
--  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", done: false });
-+  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", completed: false });
-   assert.equal(s.list().length, 1);
+@@ -29,3 +29,9 @@ test("remove tells whether a task existed", () => {
+   assert.equal(s.remove(id), true);
+   assert.equal(s.remove(id), false);
  });
- 
-@@ -18,8 +18,8 @@ test("add refuses an empty title and a title over 100 characters", () => {
- test("markDone is idempotent and unknown ids give undefined", () => {
-   const s = createStore();
-   const { id } = s.add("a");
--  assert.equal(s.markDone(id).done, true);
--  assert.equal(s.markDone(id).done, true);
-+  assert.equal(s.markDone(id).completed, true);
-+  assert.equal(s.markDone(id).completed, true);
-   assert.equal(s.markDone(99), undefined);
- });
- 
++
++test("add stores the title without surrounding whitespace", () => {
++  const s = createStore();
++  assert.equal(s.add("  write docs \n").title, "write docs");
++  assert.throws(() => s.add(""), ValidationError);
++});

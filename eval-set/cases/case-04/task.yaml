@@ -1,10 +1,10 @@
-task_id: taskboard#4
+task_id: taskboard#203
 type: feature
-title: "Show completed tasks struck through"
-objective: "A completed task is easy to tell from an open one in the page."
+title: "Record when a task was completed"
+objective: "Done tasks carry the time they were completed."
 acceptance_criteria:
-  - "In the page, the title of a completed task is shown struck through"
-  - "The title of an open task is not struck through"
+  - "A completed task has `completedAt`, an ISO timestamp; an open task has `completedAt: null`"
+  - "Marking a done task done again keeps it done and keeps the first `completedAt`"
 verification:
   required: [V1, V2]
 readiness: ready

@@ -1,11 +1,9 @@
-task_id: taskboard#5
+task_id: taskboard#94
 type: feature
-title: "Add a priority to tasks"
-objective: "Tasks carry a priority of low, normal or high."
+title: "Add a health endpoint"
+objective: "A way to ask whether the app is up."
 acceptance_criteria:
-  - "`POST /api/tasks` accepts an optional `priority` of low, normal or high; the default is normal"
-  - "Any other priority is refused with 400"
-  - "`GET /api/tasks` shows each task's priority"
+  - "`GET /api/health` answers 200 with `{ \"status\": \"ok\" }`"
 verification:
   required: [V1, V2]
 readiness: ready

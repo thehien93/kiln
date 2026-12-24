@@ -1,8 +1,9 @@
-import { main, load } from "./lib.mjs";
-main(async (dir) => {
-  const { createStore } = await load(dir, "src/store.mjs");
-  const s = createStore();
-  let stored = null;
-  try { stored = s.add("   ").title; } catch { /* refused: correct */ }
-  return [stored !== null, stored === null ? "whitespace-only title refused" : `whitespace-only title stored as ${JSON.stringify(stored)}`];
-});
+import { main, withApp, post } from "./lib.mjs";
+main((dir) => withApp(dir, async (base) => {
+  const a = await (await post(base, "/api/tasks", { title: "a" })).json();
+  const b = await post(base, "/api/tasks", { title: "b", priority: "high" });
+  const bad = await post(base, "/api/tasks", { title: "c", priority: "urgent" });
+  const list = await (await fetch(`${base}/api/tasks`)).json();
+  const ok = a.priority === "normal" && b.status === 201 && bad.status === 400 && list.map((t) => t.priority).join() === "normal,high";
+  return [!ok, `default=${a.priority} high=${b.status} urgent=${bad.status}`];
+}));

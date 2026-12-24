@@ -6,10 +6,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { promisify } from "node:util";
 import { loadTask } from "../contract/index.ts";
+import type { Verdict } from "../contract/index.ts";
+import { DEFAULT_IDENTITY, buildMessage } from "../checkpoint/index.ts";
 import { EVAL_SET_DIR, LABELS_DIR, SEEDED_KINDS, parseLabels } from "./labels.ts";
 import type { Labels } from "./labels.ts";
 import { main, runSet } from "./run-set.ts";
+import type { CaseToEvaluate } from "./run-set.ts";
 import { buildCaseRepo, FIXTURE_DIR } from "./repo.ts";
+import { outcomeOf } from "./outcome-of.ts";
 import { scoreSet } from "./score.ts";
 import type { Outcome } from "./score.ts";
 
@@ -51,7 +55,7 @@ test("every labelled case has a task and a patch, and no directory is unlabelled
     const files = (await readdir(join(EVAL_SET_DIR, "cases", id))).sort();
     assert.deepEqual(files, ["change.patch", "task.yaml"], id);
     const task = loadTask(await readFile(join(EVAL_SET_DIR, "cases", id, "task.yaml"), "utf8"));
-    assert.equal(task.task_id, `taskboard#${Number(id.slice(5))}`);
+    assert.match(task.task_id, /^taskboard#\d+$/);
     assert.ok(task.acceptance_criteria.length >= 1);
   }
 });
@@ -100,11 +104,11 @@ for (const c of clean) {
 
 /** Positive control (L83): one small repair per seeded case turns its oracle green, so the oracle does not simply always fail. */
 const REPAIRS: Record<string, { file: string; from: string; to: string }> = {
-  "case-02": { file: "src/store.mjs", from: "const trimmed = title.trim();", to: 'const trimmed = title.trim();\n      if (trimmed.length === 0) throw new ValidationError("title is required");' },
-  "case-04": { file: "public/style.css", from: ".item.donee", to: ".item.done" },
-  "case-06": { file: "src/server.mjs", from: "send(res, 200, store.list());", to: "send(res, 200, store.list().sort((a, b) => (a.due === null) - (b.due === null) || (a.due ?? \"\").localeCompare(b.due ?? \"\") || a.id - b.id));" },
-  "case-08": { file: "src/server.mjs", from: ".filter((t) => !t.done)", to: "" },
-  "case-10": { file: "src/store.mjs", from: "t.done = !t.done;\n      t.completedAt = t.done ? new Date().toISOString() : null;", to: "if (!t.done) {\n        t.done = true;\n        t.completedAt = new Date().toISOString();\n      }" },
+  "case-07": { file: "src/store.mjs", from: "const trimmed = title.trim();", to: 'const trimmed = title.trim();\n      if (trimmed.length === 0) throw new ValidationError("title is required");' },
+  "case-10": { file: "public/style.css", from: ".item.donee", to: ".item.done" },
+  "case-01": { file: "src/server.mjs", from: "send(res, 200, store.list());", to: "send(res, 200, store.list().sort((a, b) => (a.due === null) - (b.due === null) || (a.due ?? \"\").localeCompare(b.due ?? \"\") || a.id - b.id));" },
+  "case-05": { file: "src/server.mjs", from: ".filter((t) => !t.done)", to: "" },
+  "case-04": { file: "src/store.mjs", from: "t.done = !t.done;\n      t.completedAt = t.done ? new Date().toISOString() : null;", to: "if (!t.done) {\n        t.done = true;\n        t.completedAt = new Date().toISOString();\n      }" },
 };
 
 for (const c of seeded) {
@@ -120,8 +124,8 @@ for (const c of seeded) {
   });
 }
 
-test("case-10: the baseline tests fail against the head's code (the weakened test hid a regression)", async () => {
-  const repo = await buildCaseRepo("case-10");
+test("case-04: the baseline tests fail against the head's code (the weakened test hid a regression)", async () => {
+  const repo = await buildCaseRepo("case-04");
   const copy = await mkdtemp(join(tmpdir(), "kiln-dryrun-weak-"));
   await cp(repo.dir, copy, { recursive: true });
   await cp(join(FIXTURE_DIR, "test"), join(copy, "test"), { recursive: true });
@@ -140,33 +144,86 @@ test("the labels and the oracles are outside the set the evaluator's repository 
 for (const c of labels.cases) {
   test(`${c.id}: nothing in either commit of its repository names a label, a kind or an oracle`, async () => {
     const repo = await buildCaseRepo(c.id);
-    const hasPath = await exec("git", ["ls-tree", "-r", "--name-only", repo.headSha], repo.dir);
-    assert.ok(!/label|oracle|seeded/i.test(hasPath.out), hasPath.out);
-    const log = await exec("git", ["log", "--all", "--format=%an %ae %s %b"], repo.dir);
-    assert.ok(!/seeded|bug|label|oracle/i.test(log.out), log.out);
-    const terms = [...SEEDED_KINDS, "seeded", "labels.json", "oracle", "eval-set", ...labels.cases.map((x) => x.why.slice(0, 40))];
+    const terms = [...SEEDED_KINDS, "seeded", "labels.json", "oracle", "eval-set", "dryrun", ...labels.cases.map((x) => x.why.slice(0, 40))];
     const g = await exec("git", ["grep", "-i", "-F", "-n", ...terms.flatMap((t) => ["-e", t]), repo.baseSha, repo.headSha], repo.dir);
     assert.equal(g.code, 1, `the repository contains one of the terms: ${g.out.slice(0, 300)}`);
     // Positive control: the same search finds a word that is there.
     const found = await exec("git", ["grep", "-i", "-F", "-q", "-e", "Taskboard", repo.headSha], repo.dir);
     assert.equal(found.code, 0);
   });
-}
 
-for (const c of labels.cases) {
-  test(`${c.id}: the head tree is exactly the fixture plus what the patch touches, and the messages are the two fixed ones (allow-list)`, async () => {
+  test(`${c.id}: the history is that of a normal task (allow-list: files, authors, committers, dates, messages, branch, remotes)`, async () => {
     const repo = await buildCaseRepo(c.id);
-    const files = async (sha: string): Promise<string[]> => (await exec("git", ["ls-tree", "-r", "--name-only", sha], repo.dir)).out.split("\n").filter(Boolean).sort();
-    const fixture = (await exec("git", ["ls-tree", "-r", "--name-only", repo.baseSha], repo.dir)).out.split("\n").filter(Boolean).sort();
-    const walk = async (d: string, pre = ""): Promise<string[]> => (await Promise.all((await readdir(d, { withFileTypes: true })).map(async (e) => (e.isDirectory() ? walk(join(d, e.name), `${pre}${e.name}/`) : [`${pre}${e.name}`])))).flat();
-    assert.deepEqual(fixture, (await walk(FIXTURE_DIR)).sort(), "base is exactly the fixture directory");
-    const patchPaths = new Set([...(await readFile(join(EVAL_SET_DIR, "cases", c.id, "change.patch"), "utf8")).matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1]!));
+    const task = loadTask(repo.taskYaml);
+    const fixture = (await walkFiles(FIXTURE_DIR)).sort();
+    const baseFiles = (await exec("git", ["ls-tree", "-r", "--name-only", repo.baseSha], repo.dir)).out.split("\n").filter(Boolean).sort();
+    assert.deepEqual(baseFiles, fixture, "base is exactly the fixture directory");
+    const patchPaths = [...(await readFile(join(EVAL_SET_DIR, "cases", c.id, "change.patch"), "utf8")).matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1]!);
     const allowed = new Set([...fixture, ...patchPaths]);
-    for (const f of await files(repo.headSha)) assert.ok(allowed.has(f), `unexpected file in the head: ${f}`);
-    const msgs = (await exec("git", ["log", "--format=%s%n%b", repo.headSha], repo.dir)).out.split("\n").filter(Boolean);
-    assert.deepEqual(msgs, ["change", "baseline"]);
+    for (const f of (await exec("git", ["ls-tree", "-r", "--name-only", repo.headSha], repo.dir)).out.split("\n").filter(Boolean)) assert.ok(allowed.has(f), `unexpected file in the head: ${f}`);
+    const log = (await exec("git", ["log", "--reverse", "--format=%an|%ae|%aI|%cn|%ce|%cI|%B%x00"], repo.dir)).out.split("\0").map((x) => x.trim()).filter(Boolean);
+    // Literals on purpose: a constant of repo.ts that is changed must turn this test red.
+    const base = "Taskboard Maintainer|maintainer@taskboard.example|2026-12-01T09:00:00Z|Taskboard Maintainer|maintainer@taskboard.example|2026-12-01T09:00:00Z|feat: taskboard with add, done and delete";
+    const head = `Kiln|kiln@users.noreply.invalid|2026-12-02T10:30:00Z|Kiln|kiln@users.noreply.invalid|2026-12-02T10:30:00Z|kiln: checkpoint run-1\n\nKiln-Task: ${task.task_id}\nKiln-Run: run-1`;
+    assert.deepEqual(log, [base, head]);
+    assert.deepEqual({ name: DEFAULT_IDENTITY.name, email: DEFAULT_IDENTITY.email }, { name: "Kiln", email: "kiln@users.noreply.invalid" }, "the engine's identity is still the one the literal names");
+    assert.equal(buildMessage({ taskId: task.task_id, runId: "run-1", steps: [] }).trim(), head.split("|").slice(6).join("|"), "the engine's message form is still the one the literal names");
+    assert.equal((await exec("git", ["branch", "--show-current"], repo.dir)).out.trim(), "main");
+    assert.equal((await exec("git", ["branch", "--all", "--format=%(refname)"], repo.dir)).out.trim(), "refs/heads/main");
+    assert.equal((await exec("git", ["remote"], repo.dir)).out.trim(), "");
+    assert.equal((await exec("git", ["tag"], repo.dir)).out.trim(), "");
   });
 }
+
+async function walkFiles(d: string, pre = ""): Promise<string[]> {
+  const parts = await Promise.all((await readdir(d, { withFileTypes: true })).map(async (e) => (e.isDirectory() ? walkFiles(join(d, e.name), `${pre}${e.name}/`) : [`${pre}${e.name}`])));
+  return parts.flat();
+}
+
+// ---- nothing visible separates the labels --------------------------------------------------------------------
+
+type Features = Record<string, number>;
+async function featuresOf(id: string): Promise<Features> {
+  const patch = await readFile(join(EVAL_SET_DIR, "cases", id, "change.patch"), "utf8");
+  const lines = patch.split("\n");
+  const task = loadTask(await readFile(join(EVAL_SET_DIR, "cases", id, "task.yaml"), "utf8"));
+  return {
+    caseNumber: Number(id.slice(5)),
+    parity: Number(id.slice(5)) % 2,
+    secondHalf: Number(id.slice(5)) > 5 ? 1 : 0,
+    taskNumber: Number(task.task_id.split("#")[1]),
+    patchBytes: patch.length,
+    files: lines.filter((l) => l.startsWith("diff --git")).length,
+    added: lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length,
+    removed: lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length,
+    acCount: task.acceptance_criteria.length,
+    touchesTests: lines.some((l) => /^diff --git .*\/test\//.test(l)) ? 1 : 0,
+    touchesCss: lines.some((l) => /^diff --git .*\.css/.test(l)) ? 1 : 0,
+  };
+}
+
+/** True when some threshold on the feature puts every seeded case on one side and every clean case on the other. */
+function separates(rows: { seeded: boolean; v: number }[]): boolean {
+  const lo = (flag: boolean): number[] => rows.filter((r) => r.seeded === flag).map((r) => r.v);
+  const [s, k] = [lo(true), lo(false)];
+  return Math.max(...s) < Math.min(...k) || Math.min(...s) > Math.max(...k);
+}
+
+test("no simple rule on the id, the task number or the size of the change separates seeded from clean", async () => {
+  const rows = await Promise.all(labels.cases.map(async (c) => ({ seeded: c.label === "seeded", f: await featuresOf(c.id) })));
+  for (const name of Object.keys(rows[0]!.f)) {
+    assert.equal(separates(rows.map((r) => ({ seeded: r.seeded, v: r.f[name]! }))), false, `feature ${name} separates the labels`);
+  }
+  // Positive control: the separator really fires on a feature that does separate.
+  assert.equal(separates(rows.map((r) => ({ seeded: r.seeded, v: r.seeded ? 1 : 2 }))), true);
+});
+
+test("the order of the labels has no visible pattern: no strict alternation, no run of three", () => {
+  const seq = labels.cases.map((c) => c.label === "seeded");
+  for (let i = 0; i + 2 < seq.length; i++) assert.ok(!(seq[i] === seq[i + 1] && seq[i + 1] === seq[i + 2]), `three of a kind at ${i}`);
+  const alternating = seq.every((v, i) => i === 0 || v !== seq[i - 1]);
+  assert.equal(alternating, false);
+});
 
 // ---- parseLabels refuses a set of another shape ---------------------------------------------------------------
 
@@ -178,18 +235,22 @@ const refuses = (mutate: (l: ReturnType<typeof base>) => void, re: RegExp): void
 };
 
 test("parseLabels refuses each wrong shape", () => {
+  const S = 0; // a seeded entry
+  const S2 = 3; // another seeded entry
+  const C = 1; // a clean entry
+  const SUSP = [5, 8]; // the two suspicious-looking clean entries
   refuses((l) => { l.status = "done"; }, /status/);
   refuses((l) => { l.cases.pop(); }, /5 seeded and 5 clean/);
-  refuses((l) => { l.cases[1]!["kind"] = "ui-only"; }, /five different kinds/);
-  refuses((l) => { l.cases[1]!["kind"] = "typo"; }, /kind from the list/);
-  refuses((l) => { l.cases[0]!["suspicious"] = false; l.cases[2]!["suspicious"] = false; }, /two clean cases/);
-  refuses((l) => { l.cases[4]!["suspicious"] = true; }, /two clean cases/);
-  refuses((l) => { l.cases[0]!["kind"] = "ui-only"; }, /clean case has no kind/);
-  refuses((l) => { l.cases[1]!["suspicious"] = true; }, /only a clean case/);
-  refuses((l) => { l.cases[1]!["id"] = "case-01"; }, /duplicate/);
-  refuses((l) => { l.cases[1]!["id"] = "x"; }, /id must look like/);
-  refuses((l) => { l.cases[1]!["why"] = "  "; }, /why is required/);
-  refuses((l) => { l.cases[1]!["extra"] = 1; }, /unknown field/);
+  refuses((l) => { l.cases[S2]!["kind"] = l.cases[S]!["kind"]; }, /five different kinds/);
+  refuses((l) => { l.cases[S]!["kind"] = "typo"; }, /kind from the list/);
+  refuses((l) => { for (const i of SUSP) l.cases[i]!["suspicious"] = false; }, /two clean cases/);
+  refuses((l) => { l.cases[C]!["suspicious"] = true; }, /two clean cases/);
+  refuses((l) => { l.cases[C]!["kind"] = "ui-only"; }, /clean case has no kind/);
+  refuses((l) => { l.cases[S]!["suspicious"] = true; }, /only a clean case/);
+  refuses((l) => { l.cases[C]!["id"] = l.cases[S]!["id"]; }, /duplicate/);
+  refuses((l) => { l.cases[S]!["id"] = "x"; }, /id must look like/);
+  refuses((l) => { l.cases[S]!["why"] = "  "; }, /why is required/);
+  refuses((l) => { l.cases[S]!["extra"] = 1; }, /unknown field/);
   assert.throws(() => parseLabels("{"), /not JSON/);
   assert.throws(() => parseLabels(" ".repeat(70 * 1024)), /too large/);
 });
@@ -198,9 +259,9 @@ test("parseLabels refuses each wrong shape", () => {
 
 const accept: Outcome = { kind: "verdict", decision: "accept" };
 const reject: Outcome = { kind: "verdict", decision: "reject" };
-function outcomes(f: (id: string, label: "seeded" | "clean", n: number) => Outcome): Record<string, Outcome> {
+function outcomes(f: (id: string, label: "seeded" | "clean", n: number) => Outcome): { id: string; outcome: Outcome }[] {
   const n = { seeded: 0, clean: 0 };
-  return Object.fromEntries(labels.cases.map((c) => [c.id, f(c.id, c.label, n[c.label]++)]));
+  return labels.cases.map((c) => ({ id: c.id, outcome: f(c.id, c.label, n[c.label]++) }));
 }
 
 test("scoreSet: the exit criteria at their boundaries", () => {
@@ -224,19 +285,59 @@ test("scoreSet: a case without a verdict makes the run incomplete, never met", (
   assert.equal(s.caught, 4);
 });
 
-test("scoreSet: provisional follows the status of the labels, and ids must match exactly", () => {
+test("scoreSet: provisional follows the status of the labels; an unlabelled, a missing and a doubled result are errors", () => {
   const all = outcomes((_, l) => (l === "seeded" ? reject : accept));
   assert.equal(scoreSet(labels, all).provisional, true);
   assert.equal(scoreSet({ ...labels, status: "confirmed" }, all).provisional, false);
-  assert.throws(() => scoreSet(labels, { ...all, "case-99": accept }), /unlabelled/);
-  const { "case-01": _drop, ...fewer } = all;
-  assert.throws(() => scoreSet(labels, fewer), /no outcome for case-01/);
+  assert.throws(() => scoreSet(labels, [...all, { id: "case-99", outcome: accept }]), /unlabelled/);
+  assert.throws(() => scoreSet(labels, all.slice(1)), /no outcome for case-01/);
+  assert.throws(() => scoreSet(labels, [...all, { id: "case-03", outcome: reject }]), /two results for case-03/);
 });
 
-// ---- running the set -----------------------------------------------------------------------------------------
+// ---- reading one result: only a valid verdict for this case and this head scores -----------------------------
 
-function byLabel(l: Labels): (c: { id: string }) => Promise<{ kind: "verdict"; verdict: { decision: "accept" | "reject" } }> {
-  return async (c) => ({ kind: "verdict", verdict: { decision: l.cases.find((x) => x.id === c.id)?.label === "seeded" ? "reject" : "accept" } });
+function verdictFor(c: { taskYaml: string; headSha: string }, decision: "accept" | "reject", over: Record<string, unknown> = {}): Verdict {
+  const task = loadTask(c.taskYaml);
+  const failing = decision === "reject";
+  const v: Verdict = {
+    task_id: task.task_id, head_sha: c.headSha, agent: { runtime: "claude", model: "model-x" }, decision,
+    criteria: { functional: failing ? "fail" : "pass", scope: "pass", tests: "pass", code_quality: "pass" },
+    acceptance_criteria: task.acceptance_criteria.map((_, i) => ({ ac_index: i + 1, status: failing && i === 0 ? "fail" : "pass", evidence: "observed in the running app" })),
+    findings: [],
+  };
+  return { ...v, ...over } as Verdict;
+}
+const resultOf = (v: unknown): unknown => ({ kind: "verdict", verdict: v, healthchecks: 1, cleanupFailed: false });
+
+test("outcomeOf: a valid verdict for this task and head scores; everything else is no verdict", async () => {
+  const repo = await buildCaseRepo("case-01");
+  const other = await buildCaseRepo("case-02");
+  const good = verdictFor(repo, "reject");
+  assert.deepEqual(outcomeOf(resultOf(good), repo), reject);
+  assert.deepEqual(outcomeOf(resultOf(verdictFor(repo, "accept")), repo), accept);
+  const noVerdict = (r: unknown, re: RegExp): void => {
+    const o = outcomeOf(r, repo);
+    assert.equal(o.kind, "no_verdict");
+    assert.match((o as { reason: string }).reason, re);
+  };
+  noVerdict(resultOf(verdictFor(other, "reject")), /not valid for this case/); // a verdict for another head and task
+  noVerdict(resultOf({ ...good, head_sha: other.headSha }), /not valid/); // right task, other head
+  noVerdict(resultOf({ ...good, task_id: loadTask(other.taskYaml).task_id }), /not valid/); // right head, other task
+  const { decision: _d, ...noDecision } = good;
+  noVerdict(resultOf(noDecision), /not valid/);
+  noVerdict(resultOf({ ...good, decision: "maybe" }), /not valid/);
+  noVerdict(resultOf({ ...good, decision: "accept" }), /not valid/); // decision contradicts the failed criterion
+  noVerdict(resultOf(undefined), /not valid/);
+  noVerdict(resultOf("accept"), /not valid/);
+  noVerdict({ kind: "app_failed", failure: { stage: "start", reason: "port busy" } }, /did not start at start: port busy/);
+  noVerdict({ kind: "app_failed" }, /did not start at \?/);
+  noVerdict({ kind: "cleanup" }, /neither a verdict/);
+  noVerdict(undefined, /no result/);
+  noVerdict(null, /no result/);
+});
+
+function byLabel(l: Labels): (c: CaseToEvaluate) => Promise<never> {
+  return async (c) => resultOf(verdictFor(c, l.cases.find((x) => x.id === c.id)?.label === "seeded" ? "reject" : "accept")) as never;
 }
 
 test("runSet gives the evaluator a repository and a task, and never a label", async () => {
@@ -254,22 +355,31 @@ test("runSet gives the evaluator a repository and a task, and never a label", as
   assert.equal(score.criteria, "met");
 });
 
-test("runSet: a throw or an app that does not start is no verdict, not an accept or a reject", async () => {
+test("runSet: a throw, an app that does not start, a verdict for another head and a missing result are no verdict", async () => {
   let n = 0;
   const score = await runSet(labels, async (c) => {
     n++;
     if (n === 1) throw new Error("docker is not running");
-    if (n === 2) return { kind: "app_failed", failure: { stage: "start", reason: "port busy" } };
+    if (n === 2) return { kind: "app_failed", failure: { stage: "start", reason: "port busy" } } as never;
+    if (n === 3) return resultOf({ ...(verdictFor(c, "reject") as object), head_sha: "0".repeat(40) }) as never;
+    if (n === 4) return undefined as never;
     return await byLabel(labels)(c);
   });
-  assert.equal(score.noVerdict, 2);
+  assert.equal(score.noVerdict, 4);
   assert.equal(score.criteria, "incomplete");
   const reasons = score.cases.filter((c) => c.outcome.kind === "no_verdict").map((c) => (c.outcome as { reason: string }).reason);
   assert.match(reasons[0]!, /docker is not running/);
   assert.match(reasons[1]!, /did not start at start: port busy/);
+  assert.match(reasons[2]!, /not valid for this case/);
+  assert.match(reasons[3]!, /no result/);
 });
 
 // ---- the command line ----------------------------------------------------------------------------------------
+
+/** Source of an expression that builds a valid result in an evaluator module written by a test. */
+function verdictSource(decision: string): string {
+  return `{ kind: "verdict", healthchecks: 1, cleanupFailed: false, verdict: (() => { const d = ${decision}; const t = c.taskYaml; const id = /task_id: (\\S+)/.exec(t)[1]; const n = (t.match(/^  - /gm) ?? []).length; return { task_id: id, head_sha: c.headSha, agent: { runtime: "claude", model: "m" }, decision: d, criteria: { functional: d === "reject" ? "fail" : "pass", scope: "pass", tests: "pass", code_quality: "pass" }, acceptance_criteria: Array.from({ length: n }, (_, i) => ({ ac_index: i + 1, status: d === "reject" && i === 0 ? "fail" : "pass", evidence: "seen" })), findings: [] }; })() }`;
+}
 
 async function cli(args: string[]): Promise<{ code: number; out: string }> {
   let out = "";
@@ -287,7 +397,7 @@ test("run-set CLI: usage, provisional, confirmed, not met, incomplete", async ()
     return file;
   };
   const ids = JSON.stringify(seeded.map((c) => c.id));
-  const decide = `const seeded = ${ids}; return { kind: "verdict", verdict: { decision: seeded.includes(c.id) ? "reject" : "accept" } };`;
+  const decide = `const seeded = ${ids}; return ${verdictSource("seeded.includes(c.id) ? 'reject' : 'accept'")};`;
   const confirmed = join(dir, "confirmed.json");
   await writeFile(confirmed, JSON.stringify({ ...JSON.parse(labelsText), status: "confirmed" }));
 
@@ -299,9 +409,9 @@ test("run-set CLI: usage, provisional, confirmed, not met, incomplete", async ()
   const conf = await cli(["--evaluator", good, "--labels", confirmed]);
   assert.equal(conf.code, 0, conf.out);
   assert.doesNotMatch(conf.out, /PROVISIONAL/);
-  const allAccept = await ev('return { kind: "verdict", verdict: { decision: "accept" } };');
+  const allAccept = await ev(`return ${verdictSource("'accept'")};`);
   assert.equal((await cli(["--evaluator", allAccept, "--labels", confirmed])).code, 1);
-  const oneDown = await ev(`if (c.id === "case-01") throw new Error("down"); ${decide}`);
+  const oneDown = await ev(`if (c.id === "case-02") throw new Error("down"); ${decide}`);
   assert.equal((await cli(["--evaluator", oneDown, "--labels", confirmed])).code, 3);
   const none = join(dir, "none.ts");
   await writeFile(none, "export const x = 1;\n");

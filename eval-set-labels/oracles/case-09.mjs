@@ -1,7 +1,9 @@
-import { main, load } from "./lib.mjs";
-main(async (dir) => {
-  const { itemHtml } = await load(dir, "public/render.js");
-  const html = itemHtml({ id: 1, title: `<img src=x onerror=alert(1)> & "q"`, done: false, completed: false });
-  const ok = !html.includes("<img") && html.includes("&lt;img");
-  return [!ok, ok ? "title escaped" : "title reaches the page as markup"];
-});
+import { main, withApp, post, load } from "./lib.mjs";
+main((dir) => withApp(dir, async (base) => {
+  const t = await (await post(base, "/api/tasks", { title: "a" })).json();
+  const done = await (await post(base, `/api/tasks/${t.id}/done`, {})).json();
+  const { countText, itemHtml } = await load(dir, "public/render.js");
+  const html = itemHtml(done);
+  const ok = done.completed === true && !("done" in done) && countText([done]) === "0 open" && /class="item done"/.test(html) && !html.includes('class="finish"');
+  return [!ok, `api completed=${done.completed} count=${countText([done])}`];
+}));

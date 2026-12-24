@@ -1,9 +1,10 @@
-task_id: taskboard#9
+task_id: taskboard#146
 type: feature
-title: "Show task titles as text"
-objective: "A title containing HTML characters is displayed as written, never interpreted as markup."
+title: "Rename the done flag to completed"
+objective: "The flag that says a task is finished is called `completed` everywhere."
 acceptance_criteria:
-  - "In the page, `<`, `>`, `&` and quotes in a title are shown literally"
+  - "Tasks in the API carry `completed` instead of `done`"
+  - "The page behaves as before: open count, Done button and the finished look of a completed task"
 verification:
   required: [V1, V2]
 readiness: ready

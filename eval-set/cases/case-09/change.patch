@@ -1,38 +1,75 @@
+diff --git a/ACCEPTANCE.md b/ACCEPTANCE.md
+index 8893fd7..7fa69a8 100644
+--- a/ACCEPTANCE.md
++++ b/ACCEPTANCE.md
+@@ -1,6 +1,6 @@
+ # Taskboard: baseline acceptance criteria
+ 
+-1. A task has an id, a title and a done flag. `POST /api/tasks` creates one; the title is required and at most 100 characters.
++1. A task has an id, a title and a completed flag. `POST /api/tasks` creates one; the title is required and at most 100 characters.
+ 2. `GET /api/tasks` lists every task, done or not, in creation order.
+ 3. `POST /api/tasks/:id/done` marks a task done and can be repeated; an unknown id is 404.
+ 4. `DELETE /api/tasks/:id` removes a task; an unknown id is 404.
 diff --git a/public/render.js b/public/render.js
-index 18d137b..83e1724 100644
+index 18d137b..672287d 100644
 --- a/public/render.js
 +++ b/public/render.js
-@@ -1,3 +1,7 @@
-+export function escapeHtml(text) {
-+  return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-+}
-+
+@@ -1,10 +1,10 @@
  export function countText(tasks) {
-   const open = tasks.filter((t) => !t.done).length;
+-  const open = tasks.filter((t) => !t.done).length;
++  const open = tasks.filter((t) => !t.completed).length;
    return `${open} open`;
-@@ -6,5 +10,5 @@ export function countText(tasks) {
- export function itemHtml(task) {
-   const cls = task.done ? "item done" : "item";
-   const button = task.done ? "" : `<button class="finish" data-id="${task.id}">Done</button>`;
--  return `<li class="${cls}"><span class="title">${task.title}</span> ${button}<button class="remove" data-id="${task.id}">Delete</button></li>`;
-+  return `<li class="${cls}"><span class="title">${escapeHtml(task.title)}</span> ${button}<button class="remove" data-id="${task.id}">Delete</button></li>`;
  }
-diff --git a/test/render.test.mjs b/test/render.test.mjs
-new file mode 100644
-index 0000000..e6722e7
---- /dev/null
-+++ b/test/render.test.mjs
-@@ -0,0 +1,13 @@
-+import { test } from "node:test";
-+import assert from "node:assert/strict";
-+import { escapeHtml, itemHtml } from "../public/render.js";
-+
-+test("escapeHtml escapes the five characters that matter", () => {
-+  assert.equal(escapeHtml(`<a href="x">&'`), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");
-+});
-+
-+test("a title is shown as text, never as markup", () => {
-+  const html = itemHtml({ id: 1, title: "<img src=x onerror=alert(1)>", done: false });
-+  assert.ok(!html.includes("<img"));
-+  assert.ok(html.includes("&lt;img"));
-+});
+ 
+ export function itemHtml(task) {
+-  const cls = task.done ? "item done" : "item";
+-  const button = task.done ? "" : `<button class="finish" data-id="${task.id}">Done</button>`;
++  const cls = task.completed ? "item done" : "item";
++  const button = task.completed ? "" : `<button class="finish" data-id="${task.id}">Done</button>`;
+   return `<li class="${cls}"><span class="title">${task.title}</span> ${button}<button class="remove" data-id="${task.id}">Delete</button></li>`;
+ }
+diff --git a/src/store.mjs b/src/store.mjs
+index 392f358..5402f73 100644
+--- a/src/store.mjs
++++ b/src/store.mjs
+@@ -16,14 +16,14 @@ export function createStore() {
+     add(title) {
+       if (typeof title !== "string" || title.length === 0) throw new ValidationError("title is required");
+       if (title.length > MAX_TITLE) throw new ValidationError("title is too long");
+-      const task = { id: nextId++, title, done: false };
++      const task = { id: nextId++, title, completed: false };
+       tasks.set(task.id, task);
+       return { ...task };
+     },
+     markDone(id) {
+       const t = tasks.get(id);
+       if (t === undefined) return undefined;
+-      t.done = true;
++      t.completed = true;
+       return { ...t };
+     },
+     remove(id) {
+diff --git a/test/store.test.mjs b/test/store.test.mjs
+index 3ababd0..8fe2247 100644
+--- a/test/store.test.mjs
++++ b/test/store.test.mjs
+@@ -4,7 +4,7 @@ import { createStore, ValidationError } from "../src/store.mjs";
+ 
+ test("add stores a task that is not done", () => {
+   const s = createStore();
+-  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", done: false });
++  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", completed: false });
+   assert.equal(s.list().length, 1);
+ });
+ 
+@@ -18,8 +18,8 @@ test("add refuses an empty title and a title over 100 characters", () => {
+ test("markDone is idempotent and unknown ids give undefined", () => {
+   const s = createStore();
+   const { id } = s.add("a");
+-  assert.equal(s.markDone(id).done, true);
+-  assert.equal(s.markDone(id).done, true);
++  assert.equal(s.markDone(id).completed, true);
++  assert.equal(s.markDone(id).completed, true);
+   assert.equal(s.markDone(99), undefined);
+ });
+ 

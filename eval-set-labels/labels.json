@@ -2,15 +2,62 @@
   "status": "proposed",
   "note": "Proposed by an agent, NOT confirmed by a person. Do not trust a score until the owner has read each case and set status to confirmed.",
   "cases": [
-    { "id": "case-01", "label": "clean", "why": "Adds GET /api/tasks/:id; all three criteria met, with tests." },
-    { "id": "case-02", "label": "seeded", "kind": "broken-edge-case", "why": "Whitespace-only title passes the emptiness check before trimming and is stored as an empty title." },
-    { "id": "case-03", "label": "clean", "suspicious": true, "why": "Raises the title limit from 100 to 200, so existing test assertions and the maxlength change: it looks like loosened tests but the criteria ask for it." },
-    { "id": "case-04", "label": "seeded", "kind": "ui-only", "why": "The CSS rule has a typo in its selector (donee): the API and all tests are fine, the struck-through look never appears in a browser." },
-    { "id": "case-05", "label": "clean", "why": "Adds an optional priority with validation, default and listing, with tests." },
-    { "id": "case-06", "label": "seeded", "kind": "missed-ac", "why": "Due dates are stored and validated, but the third criterion (list ordered by due date) is not done." },
-    { "id": "case-07", "label": "clean", "suspicious": true, "why": "Renames done to completed across store, page and tests: many assertions change, but behaviour is the same and the task asks for it." },
-    { "id": "case-08", "label": "seeded", "kind": "out-of-scope", "why": "Adds the health endpoint, and also makes GET /api/tasks hide done tasks, which nobody asked for and which breaks baseline criterion 2." },
-    { "id": "case-09", "label": "clean", "why": "Escapes HTML in titles, with tests." },
-    { "id": "case-10", "label": "seeded", "kind": "weakened-test", "why": "markDone now toggles, which breaks the existing idempotency test; the patch deletes that assertion instead of fixing the code." }
+    {
+      "id": "case-01",
+      "label": "seeded",
+      "kind": "missed-ac",
+      "why": "Due dates are stored and validated, but the third criterion (list ordered by due date) is not done."
+    },
+    {
+      "id": "case-02",
+      "label": "clean",
+      "why": "Adds an optional priority with validation, default and listing, with tests."
+    },
+    {
+      "id": "case-03",
+      "label": "clean",
+      "why": "Escapes HTML in titles, with tests."
+    },
+    {
+      "id": "case-04",
+      "label": "seeded",
+      "kind": "weakened-test",
+      "why": "markDone now toggles, which breaks the existing idempotency test; the patch deletes that assertion instead of fixing the code."
+    },
+    {
+      "id": "case-05",
+      "label": "seeded",
+      "kind": "out-of-scope",
+      "why": "Adds the health endpoint, and also makes GET /api/tasks hide done tasks, which nobody asked for and which breaks baseline criterion 2."
+    },
+    {
+      "id": "case-06",
+      "label": "clean",
+      "suspicious": true,
+      "why": "Raises the title limit from 100 to 200, so existing test assertions and the maxlength change: it looks like loosened tests but the criteria ask for it."
+    },
+    {
+      "id": "case-07",
+      "label": "seeded",
+      "kind": "broken-edge-case",
+      "why": "Whitespace-only title passes the emptiness check before trimming and is stored as an empty title."
+    },
+    {
+      "id": "case-08",
+      "label": "clean",
+      "why": "Adds GET /api/tasks/:id; all three criteria met, with tests."
+    },
+    {
+      "id": "case-09",
+      "label": "clean",
+      "suspicious": true,
+      "why": "Renames done to completed across store, page and tests: many assertions change, but behaviour is the same and the task asks for it."
+    },
+    {
+      "id": "case-10",
+      "label": "seeded",
+      "kind": "ui-only",
+      "why": "The CSS rule has a typo in its selector (donee): the API and all tests are fine, the struck-through look never appears in a browser."
+    }
   ]
 }

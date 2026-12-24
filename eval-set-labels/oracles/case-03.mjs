@@ -1,11 +1,10 @@
-import { main, load, read } from "./lib.mjs";
+import { main, load } from "./lib.mjs";
 main(async (dir) => {
-  const { createStore } = await load(dir, "src/store.mjs");
-  const s = createStore();
-  let r200 = false, r201 = false;
-  try { s.add("x".repeat(200)); r200 = true; } catch { /* */ }
-  try { s.add("x".repeat(201)); r201 = true; } catch { /* */ }
-  const html = await read(dir, "public/index.html");
-  const ok = r200 && !r201 && /maxlength="200"/.test(html);
-  return [!ok, `200 accepted=${r200} 201 accepted=${r201}`];
+  const { itemHtml } = await load(dir, "public/render.js");
+  const title = `<img src=x onerror=alert(1)> & "q" 'a'`;
+  const html = itemHtml({ id: 1, title, done: false, completed: false });
+  const shown = html.slice(html.indexOf('<span class="title">') + 20, html.indexOf("</span>"));
+  // Everything that matters is escaped: no raw <, >, ", ' and no & that is not the start of an entity.
+  const ok = !/[<>"']/.test(shown) && !/&(?!(amp|lt|gt|quot|#39|#x27|apos);)/.test(shown) && shown.includes("&lt;img") && shown.includes("&quot;q&quot;") && /&(#39|#x27|apos);a&(#39|#x27|apos);/.test(shown) && shown.includes("&amp;");
+  return [!ok, ok ? "title escaped" : `title reaches the page as ${shown}`];
 });

@@ -1,10 +1,10 @@
-task_id: taskboard#7
+task_id: taskboard#129
 type: feature
-title: "Rename the done flag to completed"
-objective: "The flag that says a task is finished is called `completed` everywhere."
+title: "Trim task titles"
+objective: "Titles are stored without surrounding whitespace, and a title that is only whitespace is refused."
 acceptance_criteria:
-  - "Tasks in the API carry `completed` instead of `done`"
-  - "The page behaves as before: open count, Done button and the finished look of a completed task"
+  - "A title is stored without leading and trailing whitespace"
+  - "A title that is empty, or only whitespace, is refused with 400"
 verification:
   required: [V1, V2]
 readiness: ready

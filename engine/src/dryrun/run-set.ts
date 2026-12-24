@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { LABELS_DIR, parseLabels } from "./labels.ts";
 import type { Labels } from "./labels.ts";
 import { outcomeOf } from "./outcome-of.ts";
-import type { EvaluateResultLike } from "./outcome-of.ts";
+import type { EvaluateResult } from "./outcome-of.ts";
 import { buildCaseRepo } from "./repo.ts";
 import type { CaseRepo } from "./repo.ts";
 import { formatScore, scoreSet } from "./score.ts";
@@ -13,7 +13,7 @@ import type { Outcome, Score } from "./score.ts";
 
 /** What the caller gets for one case: a repository of two commits, and the task. It never gets the label. */
 export type CaseToEvaluate = CaseRepo & { id: string };
-export type EvaluateCase = (c: CaseToEvaluate) => Promise<EvaluateResultLike>;
+export type EvaluateCase = (c: CaseToEvaluate) => Promise<EvaluateResult>;
 
 /**
  * Runs every case one after the other (each one starts containers) and scores the set. The evaluate function is
@@ -21,13 +21,16 @@ export type EvaluateCase = (c: CaseToEvaluate) => Promise<EvaluateResultLike>;
  * its message, never as an accept or a reject.
  */
 export async function runSet(labels: Labels, evaluate: EvaluateCase, tmp?: string): Promise<Score> {
-  const outcomes: Record<string, Outcome> = {};
+  const outcomes: { id: string; outcome: Outcome }[] = [];
   for (const entry of labels.cases) {
+    let outcome: Outcome;
     try {
-      outcomes[entry.id] = outcomeOf(await evaluate({ id: entry.id, ...(await buildCaseRepo(entry.id, tmp)) }));
+      const repo = await buildCaseRepo(entry.id, tmp);
+      outcome = outcomeOf(await evaluate({ id: entry.id, ...repo }), repo);
     } catch (e) {
-      outcomes[entry.id] = { kind: "no_verdict", reason: `evaluation failed: ${e instanceof Error ? e.message : "unknown error"}` };
+      outcome = { kind: "no_verdict", reason: `evaluation failed: ${e instanceof Error ? e.message : "unknown error"}` };
     }
+    outcomes.push({ id: entry.id, outcome });
   }
   return scoreSet(labels, outcomes);
 }

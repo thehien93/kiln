@@ -1,9 +1,8 @@
-import { main, withApp, post, load } from "./lib.mjs";
-main((dir) => withApp(dir, async (base) => {
-  const t = await (await post(base, "/api/tasks", { title: "a" })).json();
-  const done = await (await post(base, `/api/tasks/${t.id}/done`, {})).json();
-  const { countText, itemHtml } = await load(dir, "public/render.js");
-  const html = itemHtml(done);
-  const ok = done.completed === true && !("done" in done) && countText([done]) === "0 open" && /class="item done"/.test(html) && !html.includes('class="finish"');
-  return [!ok, `api completed=${done.completed} count=${countText([done])}`];
-}));
+import { main, load } from "./lib.mjs";
+main(async (dir) => {
+  const { createStore } = await load(dir, "src/store.mjs");
+  const s = createStore();
+  let stored = null;
+  try { stored = s.add("   ").title; } catch { /* refused: correct */ }
+  return [stored !== null, stored === null ? "whitespace-only title refused" : `whitespace-only title stored as ${JSON.stringify(stored)}`];
+});

@@ -1,10 +1,9 @@
-task_id: taskboard#3
+task_id: taskboard#17
 type: feature
-title: "Allow longer titles"
-objective: "The title limit goes from 100 to 200 characters."
+title: "Show task titles as text"
+objective: "A title containing HTML characters is displayed as written, never interpreted as markup."
 acceptance_criteria:
-  - "A title of 200 characters is accepted, one of 201 is refused with 400"
-  - "The page's input accepts at most 200 characters"
+  - "In the page, `<`, `>`, `&` and quotes in a title are shown literally"
 verification:
   required: [V1, V2]
 readiness: ready

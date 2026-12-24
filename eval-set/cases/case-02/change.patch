@@ -1,30 +1,62 @@
+diff --git a/src/server.mjs b/src/server.mjs
+index 12cb8e3..9ae744d 100644
+--- a/src/server.mjs
++++ b/src/server.mjs
+@@ -46,7 +46,7 @@ export function createApp(store = createStore()) {
+       if (parts.length === 2 && req.method === "GET") return send(res, 200, store.list());
+       if (parts.length === 2 && req.method === "POST") {
+         const body = await readJson(req);
+-        return send(res, 201, store.add(body.title));
++        return send(res, 201, store.add(body.title, body.priority ?? undefined));
+       }
+       const id = Number(parts[2]);
+       if (!Number.isInteger(id)) return send(res, 404, { error: "not found" });
 diff --git a/src/store.mjs b/src/store.mjs
-index 392f358..70d89aa 100644
+index 392f358..c752f7a 100644
 --- a/src/store.mjs
 +++ b/src/store.mjs
-@@ -15,8 +15,9 @@ export function createStore() {
+@@ -1,4 +1,5 @@
+ const MAX_TITLE = 100;
++const PRIORITIES = ["low", "normal", "high"];
+ 
+ export class ValidationError extends Error {}
+ 
+@@ -13,10 +14,11 @@ export function createStore() {
+       const t = tasks.get(id);
+       return t === undefined ? undefined : { ...t };
      },
-     add(title) {
+-    add(title) {
++    add(title, priority = "normal") {
        if (typeof title !== "string" || title.length === 0) throw new ValidationError("title is required");
--      if (title.length > MAX_TITLE) throw new ValidationError("title is too long");
+       if (title.length > MAX_TITLE) throw new ValidationError("title is too long");
 -      const task = { id: nextId++, title, done: false };
-+      const trimmed = title.trim();
-+      if (trimmed.length > MAX_TITLE) throw new ValidationError("title is too long");
-+      const task = { id: nextId++, title: trimmed, done: false };
++      if (!PRIORITIES.includes(priority)) throw new ValidationError("priority must be low, normal or high");
++      const task = { id: nextId++, title, done: false, priority };
        tasks.set(task.id, task);
        return { ...task };
      },
 diff --git a/test/store.test.mjs b/test/store.test.mjs
-index 3ababd0..64624c2 100644
+index 3ababd0..c66a06b 100644
 --- a/test/store.test.mjs
 +++ b/test/store.test.mjs
-@@ -29,3 +29,9 @@ test("remove tells whether a task existed", () => {
+@@ -4,7 +4,7 @@ import { createStore, ValidationError } from "../src/store.mjs";
+ 
+ test("add stores a task that is not done", () => {
+   const s = createStore();
+-  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", done: false });
++  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", done: false, priority: "normal" });
+   assert.equal(s.list().length, 1);
+ });
+ 
+@@ -29,3 +29,11 @@ test("remove tells whether a task existed", () => {
    assert.equal(s.remove(id), true);
    assert.equal(s.remove(id), false);
  });
 +
-+test("add stores the title without surrounding whitespace", () => {
++test("add takes an optional priority and refuses an unknown one", () => {
 +  const s = createStore();
-+  assert.equal(s.add("  write docs \n").title, "write docs");
-+  assert.throws(() => s.add(""), ValidationError);
++  assert.equal(s.add("a", "high").priority, "high");
++  assert.equal(s.add("b").priority, "normal");
++  assert.throws(() => s.add("c", "urgent"), ValidationError);
++  assert.throws(() => s.add("d", null), ValidationError);
 +});
