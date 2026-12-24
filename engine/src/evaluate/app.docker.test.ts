@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { promisify } from "node:util";
 import { buildFixture } from "../verify/test-fixture.ts";
 import type { Fixture, FixtureFiles } from "../verify/test-fixture.ts";
 import { ensureVerifyImage } from "../verify/image.ts";
@@ -60,10 +65,20 @@ after(async () => {
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
 
-const start = async (files: FixtureFiles = {}, over: Partial<AppPlan> = {}): Promise<{ r: AppResult; id: string }> => {
+/** A docker that writes its arguments to a log and then runs the real one. */
+async function loggingDocker(): Promise<{ bin: string; log: () => Promise<string[]> }> {
+  const real = (await promisify(execFile)("sh", ["-c", "command -v docker"])).stdout.trim();
+  const dir = await mkdtemp(join(tmpdir(), `kiln-dockerlog-${t.id}-`));
+  const bin = join(dir, "docker");
+  await writeFile(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${dir}/log.txt\nexec ${real} "$@"\n`);
+  await chmod(bin, 0o755);
+  return { bin, log: async () => (await readFile(join(dir, "log.txt"), "utf8")).split("\n").filter(Boolean) };
+}
+
+const start = async (files: FixtureFiles = {}, over: Partial<AppPlan> = {}, using: Slot = slot): Promise<{ r: AppResult; id: string }> => {
   const sha = await fx.commit(files);
   const id = `app${t.id}${n++}`;
-  return { r: await startEvalApp({ ...PLAN, ...over, slot, project: fx.project, sha, image, verifyId: id }), id };
+  return { r: await startEvalApp({ ...PLAN, ...over, slot: using, project: fx.project, sha, image, verifyId: id }), id };
 };
 const get = async (path: string): Promise<string> => {
   const code = `fetch("http://${EVAL_APP_ALIAS}:${PORT}${path}").then((r) => r.text()).then((x) => process.stdout.write(x), (e) => { process.stderr.write(String(e)); process.exit(1); })`;
@@ -149,4 +164,19 @@ test("an install that touches a guardrail file is an integrity failure, not an a
   const f = mustFail(r);
   assert.equal(f.stage, "integrity");
   assert.equal(await left(id), "");
+});
+
+test("the healthcheck runs under `timeout -k 2 10` inside the app container, and an exit of 124 (timed out) or 137 (killed) is `not healthy yet`, never an infrastructure error", async () => {
+  const d = await loggingDocker();
+  const using: Slot = { ...slot, runner: { ...slot.runner, bin: d.bin } };
+  const hang = await start({ "scripts/health.mjs": "await new Promise(() => setTimeout(() => {}, 120000));\n" }, { healthTimeoutMs: 3_000 }, using);
+  const f1 = mustFail(hang.r);
+  assert.deepEqual([f1.stage, f1.outcome], ["healthcheck", "timed_out"], "exit 124 is a failed try, not an exception");
+  const killed = await start({ "scripts/health.mjs": 'process.kill(process.pid, "SIGKILL");\n' }, { healthTimeoutMs: 3_000 }, using);
+  const f2 = mustFail(killed.r);
+  assert.deepEqual([f2.stage, f2.outcome], ["healthcheck", "timed_out"], "exit 137 is a failed try, not an exception");
+  const execs = (await d.log()).filter((l) => / exec /.test(` ${l}`) && l.includes("health.mjs"));
+  assert.ok(execs.length >= 2, execs.join(" | "));
+  for (const l of execs) assert.match(l, /^exec kiln\.\S+\.v-\S+\.app timeout -k 2 10 node scripts\/health\.mjs$/, "the exact argv");
+  assert.equal(await left(hang.id) + (await left(killed.id)), "");
 });

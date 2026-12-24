@@ -14,6 +14,7 @@ import type { EvaluatorRunInput, EvaluatorRunOutput } from "./evaluator.ts";
 import { settleRun } from "./evaluator.ts";
 import { SHA, TASK, acceptVerdict, resultLine } from "./test-fixtures.ts";
 import { startEvalApp } from "./app.ts";
+import { removeEvalBox } from "./container.ts";
 import { evaluateHead } from "./head.ts";
 import type { EvaluateHeadInput } from "./head.ts";
 
@@ -237,4 +238,39 @@ test("when docker fails while the app starts, the failure is infra (never a verd
   assert.equal(e.code, "docker_failed");
   assert.equal(e.class, "infra");
   assert.ok((await calls()).every((l) => !l.includes(".eval")));
+});
+
+test("a docker removal that hangs is a failed removal: the sweep before the app stops the evaluation, and a teardown reports it", async () => {
+  const hang = async (): Promise<World> => {
+    const w = await world();
+    await writeFile(join(w.dir, "docker"), `#!/bin/sh\necho "$@" >> ${w.dir}/calls.txt\nexec sleep 3\n`);
+    return w;
+  };
+  const w = await hang();
+  assert.equal(await removeEvalBox(w.slot, 300), false, "no answer means not gone");
+  let started = false;
+  const e = await failure(run(w, { dockerCallMs: 300, startApp: async () => { started = true; return fakeApp(w); } }));
+  assert.deepEqual([e.code, e.cleanupFailed, started], ["docker_failed", true, false]);
+  // At the end: the sweep answered (a normal docker), then the removals of the teardown hang.
+  const w2 = await world();
+  const good = await readFile(join(w2.dir, "docker"), "utf8");
+  const r = await run(w2, {
+    dockerCallMs: 300,
+    runEvaluator: evaluator(w2, async () => {
+      await writeFile(join(w2.dir, "docker"), `#!/bin/sh\nexec sleep 3\n`);
+      return await accept(w2)();
+    }),
+  });
+  assert.equal(r.kind === "verdict" && r.cleanupFailed, true);
+  await writeFile(join(w2.dir, "docker"), good);
+});
+
+test("an app whose stop throws is a failed cleanup, reported on the verdict and on a failure", async () => {
+  const w = await world();
+  const thrower: AppResult = { ok: true, app: { origin: "http://kiln-app:18081", verifyId: "v1", healthchecks: 1, stop: async () => { throw new Error("docker went away"); } } };
+  const r = await run(w, { startApp: async () => thrower, runEvaluator: evaluator(w, accept(w)) });
+  assert.equal(r.kind === "verdict" && r.cleanupFailed, true);
+  const w2 = await world();
+  const e = await failure(run(w2, { startApp: async () => thrower, runEvaluator: evaluator(w2, async () => { throw new EvaluateFailure("stalled", "silent"); }) }));
+  assert.deepEqual([e.code, e.cleanupFailed], ["stalled", true]);
 });

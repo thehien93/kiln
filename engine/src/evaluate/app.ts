@@ -1,6 +1,6 @@
 import { BASE_ENV, TMPFS, USER, VerifyInfraError, VerifyInputError, commandArgv, execArgv, gradedMounts, prepareHead, runDatabaseName } from "../verify/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
-import { logTail, makeContainer, removeContainer, runMain } from "../verify/docker-run.ts";
+import { DOCKER_CALL_MS, logTail, makeContainer, removeContainer, runMain } from "../verify/docker-run.ts";
 import type { RunCtx } from "../verify/docker-run.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DB_ALIAS, createRunDatabase, gradingEnv, proxyEnv, startContainer } from "../workspace/index.ts";
@@ -176,7 +176,7 @@ async function finishStart(o: AppStartOptions, prepared: { ctx: RunCtx; cleanup:
   const { ctx } = prepared;
   const probe: HealthProbe = {
     ...time,
-    running: async () => (await docker(["inspect", "--format", "{{.State.Running}}", app.name], { bin: ctx.bin })) === "true",
+    running: async () => (await docker(["inspect", "--format", "{{.State.Running}}", app.name], { bin: ctx.bin, timeoutMs: DOCKER_CALL_MS })) === "true",
     check: async () => {
       const r = await runDocker(["exec", app.name, "timeout", "-k", "2", String(HEALTH_IN_CONTAINER_S), ...health], { bin: ctx.bin, timeoutMs: HEALTH_TRY_MS, maxOutputBytes: 64 * 1024 });
       return !r.timedOut && r.exitCode === 0;

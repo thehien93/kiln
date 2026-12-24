@@ -53,6 +53,8 @@ export type EvaluateHeadInput = {
     startApp?: (o: AppStartOptions) => Promise<AppResult>;
     runEvaluator?: (i: EvaluatorRunInput) => Promise<EvaluatorRunOutput>;
     removeBoxFiles?: (box: EvalBox) => Promise<void>;
+    /** Time a docker removal may take before it counts as failed. Default `DOCKER_CALL_MS`. */
+    dockerCallMs?: number;
   };
 };
 
@@ -80,11 +82,11 @@ export async function evaluateHead(i: EvaluateHeadInput): Promise<EvaluateHeadRe
   if (!brief.ok) throw briefRefused(brief.error);
   appConfig({ slot: i.slot, commands: i.app.commands });
   // An eval box of an earlier run (an engine that died) still holds a key and sits on this network: it goes before the app starts.
-  if (!(await removeEvalBox(i.slot))) throw new EvaluateFailure("docker_failed", "an eval container of an earlier run could not be removed", undefined, true);
+  if (!(await removeEvalBox(i.slot, i.forTests?.dockerCallMs))) throw new EvaluateFailure("docker_failed", "an eval container of an earlier run could not be removed", undefined, true);
   const started = await (i.forTests?.startApp ?? startEvalApp)({ ...i.app, slot: i.slot, project: i.project, sha: i.headSha });
   if (!started.ok) return { kind: "app_failed", failure: started.failure };
   const { app } = started;
-  const { startApp: _s, runEvaluator: run = runEvaluator, removeBoxFiles: _r, ...passed } = i.forTests ?? {};
+  const { startApp: _s, runEvaluator: run = runEvaluator, removeBoxFiles: _r, dockerCallMs: _d, ...passed } = i.forTests ?? {};
   let out: EvaluatorRunOutput | undefined;
   let error: unknown;
   try {
@@ -107,7 +109,7 @@ export async function evaluateHead(i: EvaluateHeadInput): Promise<EvaluateHeadRe
  * the box, then the app. Each step runs even when an earlier one failed. Returns true when something could not be removed.
  */
 async function teardown(i: EvaluateHeadInput, stopApp: () => Promise<boolean>, box: EvalBox | undefined): Promise<boolean> {
-  const boxGone = await removeEvalBox(i.slot);
+  const boxGone = await removeEvalBox(i.slot, i.forTests?.dockerCallMs);
   const filesGone = box === undefined ? true : await (i.forTests?.removeBoxFiles ?? removeBoxFiles)(box).then(() => true, () => false);
   const appGone = await stopApp().catch(() => false);
   return !(boxGone && filesGone && appGone);
