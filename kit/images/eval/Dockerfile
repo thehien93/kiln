@@ -5,7 +5,9 @@ FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4b
 
 # The Claude CLI and @playwright/mcp (0.0.88, which depends on one exact playwright-core and so fixes the Chromium
 # revision) are installed with `npm ci` from npm/package-lock.json: every package of the tree, native CLI binaries
-# included, is pinned by version and sha512 integrity. A changed tarball fails the build. CLAUDE_VERSION must equal
+# included, is pinned by version and sha512 integrity. A changed tarball fails the build.
+# `npm ci --ignore-scripts` runs no install script; only @anthropic-ai/claude-code's postinstall (it links the native binary from the
+# locked platform package) runs, by name, and the build fails when `claude` does not start with CLAUDE_VERSION. CLAUDE_VERSION must equal
 # the one in package.json and the runner image (engine/src/evaluate/config.test.ts checks all three).
 ARG CLAUDE_VERSION=2.1.335
 
@@ -20,9 +22,11 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 COPY npm/package.json npm/package-lock.json /opt/kiln-npm/
 RUN set -eu; \
     cd /opt/kiln-npm; \
-    npm ci --no-fund --no-audit; \
+    npm ci --ignore-scripts --no-fund --no-audit; \
+    npm rebuild @anthropic-ai/claude-code --no-fund --no-audit; \
     ln -s /opt/kiln-npm/node_modules/.bin/claude /usr/local/bin/claude; \
     ln -s /opt/kiln-npm/node_modules/.bin/playwright-mcp /usr/local/bin/playwright-mcp; \
+    test "$(claude --version)" = "${CLAUDE_VERSION} (Claude Code)"; \
     node /opt/kiln-npm/node_modules/playwright-core/cli.js install --with-deps chromium; \
     rm -rf /tmp/* /var/lib/apt/lists/* "$HOME/.npm"; \
     chmod -R a+rX /opt/pw-browsers /opt/kiln-npm
