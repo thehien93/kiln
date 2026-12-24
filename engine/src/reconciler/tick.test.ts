@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { step as moveTask } from "../scheduler/testkit.ts";
+import { reserveWithBudget } from "../budget/gate.ts";
+import { resolveLimits } from "../contract/index.ts";
 import { taskIdOf } from "../intake/index.ts";
 import { EVENTS } from "../state/index.ts";
 import { PROPOSED_EVENT, tableEvent } from "./events.ts";
@@ -66,7 +68,7 @@ test("an open run of a task that left the states that run is stopped, every tick
   const r = rig();
   r.task("proj#1", "PR_OPEN", { claimed: true });
   r.state.reads.set("1", openRead());
-  r.store.reserveRun("proj#1", "implementer");
+  assert.ok(reserveWithBudget({ store: r.store, limits: resolveLimits({}), project: "proj", taskId: "proj#1", role: "implement", now: new Date("2026-12-24T09:00:00Z"), activeSwitch: () => undefined }).allowed);
   await reconcileTick(r.deps);
   await reconcileTick(r.deps);
   assert.equal(r.log.filter((l) => l === "stop proj#1").length, 2);
