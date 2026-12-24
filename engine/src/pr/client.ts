@@ -22,17 +22,28 @@ export function assertTaskBranch(v: unknown): string {
   return v;
 }
 
+declare const ownedBrand: unique symbol;
+/**
+ * A PR that passed the ownership check (`PrClient.own`): this repository is its head and base, its head branch is
+ * the task's, and the engine opened it. Only `own` makes one; `close`, `comment` and `markReady` take nothing else.
+ */
+export type OwnedPr = PullRequest & { readonly [ownedBrand]: true };
+
 export interface PrClient {
   readonly repo: string;
+  /** The logins the engine's own token acts as (`<app>[bot]`). */
+  readonly engineLogins: readonly string[];
+  /** The ownership check. Throws NOT_OWNED for a fork's PR, another branch, or a PR a person opened: no request is made. */
+  own(pr: PullRequest, branch: string): OwnedPr;
   /** Pull requests in every state whose head branch is `branch` of THIS repository and whose base is this repository. */
   listByBranch(branch: string): Promise<PullRequest[]>;
   /** Creates a draft PR. A PrError OUTCOME_UNKNOWN means it may exist: list before doing anything else. Never retried here. */
   createDraft(input: { branch: string; base: string; title: string; body: string }): Promise<PullRequest>;
   /** Marks a draft ready for review. Does nothing when it already is. Needs GraphQL (REST cannot do it). */
-  markReady(pr: PullRequest): Promise<void>;
-  comment(number: number, text: string): Promise<void>;
+  markReady(pr: OwnedPr): Promise<void>;
+  comment(pr: OwnedPr, text: string): Promise<void>;
   /** Closes without merging. */
-  close(number: number): Promise<void>;
+  close(pr: OwnedPr): Promise<void>;
   read(number: number): Promise<PullRequest>;
   /** The head SHA of `branch` on GitHub, or undefined when the branch does not exist. */
   branchHead(branch: string): Promise<string | undefined>;
@@ -46,8 +57,15 @@ function failure(res: GithubResponse, write: boolean): PrError {
   return new PrError("GITHUB_REFUSED", `GitHub answered ${s}`, s);
 }
 
-export function createPrClient(opts: { github: GithubWriteClient; repo: string }): PrClient {
+export function createPrClient(opts: { github: GithubWriteClient; repo: string; engineLogins: readonly string[] }): PrClient {
   const repo = assertRepo(opts.repo);
+  if (opts.engineLogins.length === 0 || !opts.engineLogins.every((l) => l.length > 0 && l.length <= 100)) throw new PrError("BAD_ARGUMENT", "engineLogins must name the engine's own account");
+  const engineLogins = [...opts.engineLogins];
+  // Runtime proof of the type brand: a forged object is not in this set.
+  const issued = new WeakSet<object>();
+  const requireOwned = (pr: OwnedPr): void => {
+    if (!issued.has(pr)) throw new PrError("NOT_OWNED", "the pull request did not pass the ownership check");
+  };
   const gh = opts.github;
   const [owner] = repo.split("/") as [string];
 
@@ -82,6 +100,15 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string }
 
   return {
     repo,
+    engineLogins,
+    own(pr, branch) {
+      assertTaskBranch(branch);
+      const mine = pr.headRepo === repo && pr.baseRepo === repo && pr.headRef === branch && pr.author !== null && engineLogins.includes(pr.author);
+      if (!mine) throw new PrError("NOT_OWNED", `pull request ${pr.number} is not the engine's pull request for this branch`);
+      const owned = Object.freeze({ ...pr }) as OwnedPr;
+      issued.add(owned);
+      return owned;
+    },
     async listByBranch(branch) {
       assertTaskBranch(branch);
       const head = encodeURIComponent(`${owner}:${branch}`);
@@ -99,6 +126,7 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string }
       return afterWrite(() => parsePull(res.body));
     },
     async markReady(pr) {
+      requireOwned(pr);
       if (!pr.draft) return;
       const query = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}";
       const res = await write("POST", "/graphql", { query, variables: { id: pr.nodeId } });
@@ -108,14 +136,16 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string }
         if (data?.markPullRequestReadyForReview?.pullRequest?.isDraft !== false) throw new PrError("BAD_ANSWER", "not marked ready");
       });
     },
-    async comment(number, text) {
-      if (!Number.isSafeInteger(number) || number <= 0) throw new PrError("BAD_ARGUMENT", "bad pull request number");
+    async comment(pr, text) {
+      requireOwned(pr);
+      const number = pr.number;
       if (text.length === 0 || text.length > MAX_COMMENT_CHARS) throw new PrError("BAD_ARGUMENT", "comment is empty or too long");
       const res = await write("POST", `/repos/${repo}/issues/${number}/comments`, { body: text });
       if (res.status !== 201) throw failure(res, true);
     },
-    async close(number) {
-      if (!Number.isSafeInteger(number) || number <= 0) throw new PrError("BAD_ARGUMENT", "bad pull request number");
+    async close(pr) {
+      requireOwned(pr);
+      const number = pr.number;
       const res = await write("PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" });
       if (res.status !== 200) throw failure(res, true);
     },

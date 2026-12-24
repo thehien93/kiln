@@ -5,7 +5,7 @@ import { initDossier, freezeContract } from "../dossier/index.ts";
 import { makeHome, PLAN, TASK_ID, TASK_YAML } from "../dossier/fixtures.ts";
 import { MAX_DONE_BYTES, MAX_FINDINGS_SHOWN, MAX_ITEM_BYTES, MAX_LIST_ITEMS, MAX_PR_BODY_BYTES, buildPrBody, buildPrFromDossier, buildPrTitle } from "./body.ts";
 import { PrError } from "./errors.ts";
-import { codeBlock, codeSpan, cutBytes, defang, secretRules } from "./text.ts";
+import { codeBlock, codeSpan, cutBytes, defang, secretRules, untrusted } from "./text.ts";
 import { sha } from "./test-fixtures.ts";
 
 const task: Task = {
@@ -20,7 +20,11 @@ const verdict: Verdict = {
   acceptance_criteria: [{ ac_index: 1, status: "pass", evidence: "test emoji.test.ts" }],
   findings: [{ criterion: "tests", severity: "minor", file: "src/a.ts", line: 3, description: "name a test", repro: "r" }],
 };
-const build = (over: Partial<Parameters<typeof buildPrBody>[0]> = {}) => buildPrBody({ task, plan, verify, verdict, ...over });
+type BodyIn = Parameters<typeof buildPrBody>[0];
+/** Tests that do not care about known secrets say so here, once. The type itself still requires the field (see the ts-expect-error test). */
+const bp = (i: Omit<BodyIn, "knownSecrets"> & { knownSecrets?: readonly string[] }) => buildPrBody({ knownSecrets: [], ...i });
+const bt = (t: Task) => buildPrTitle(t, []);
+const build = (over: Partial<BodyIn> = {}) => buildPrBody({ task, plan, verify, verdict, knownSecrets: [], ...over });
 const bytes = (s: string) => Buffer.byteLength(s);
 
 /** What a Markdown reader would read as markup: the text with code spans and fenced blocks removed. */
@@ -80,7 +84,7 @@ test("the body shows the contract, the evidence and the verdict, and the same in
   }
   assert.ok(a.includes("Emoji names round-trip."));
   assert.ok(a.includes("Emoji names are stored"));
-  assert.equal(buildPrTitle(task), "[kiln] Fix RSVP encoding");
+  assert.equal(bt(task), "[kiln] Fix RSVP encoding");
 });
 
 test("text from a ticket or an agent cannot mention, close, hide or inject, in every field it can reach", () => {
@@ -95,33 +99,86 @@ test("text from a ticket or an agent cannot mention, close, hide or inject, in e
         findings: [{ criterion: "tests" as const, severity: "major" as const, file: h, line: 1, description: h, repro: h }],
       },
     };
-    const body = buildPrBody(hostile);
+    const body = bp(hostile);
     const plain = outsideCode(body);
     assert.doesNotMatch(plain, /[<>@\[\]!]|https?:|#\d/, `outside code: ${JSON.stringify(h)}`);
     assert.doesNotMatch(body, /@[A-Za-z0-9_]/, "no mention anywhere");
     assert.doesNotMatch(body, /#[0-9]/, "no issue reference anywhere");
     assert.doesNotMatch(body, /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[:\s]*(?:\uFF03|GH-|https?:|[\w.-]+\/[\w.-]+\uFF03)/i, "a closing keyword is never followed by a reference");
     assert.doesNotMatch(body, /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/u, "no hidden characters");
-    assert.doesNotMatch(buildPrTitle({ ...task, title: h }), /[@\n]|#\d/);
+    assert.doesNotMatch(bt({ ...task, title: h }), /[@\n]|#\d/);
   }
 });
 
-test("a closing keyword and a mention are neutralised even before the code span (second layer alone)", () => {
+test("defang does the GitHub part only: mentions, issue references, closing keywords with a reference", () => {
   assert.equal(defang("closes #5 and Fixes acme/o#9, @octocat"), "[closes] ＃5 and [Fixes] acme/o＃9, ＠octocat");
   assert.equal(defang("resolved: https://x.example/i/1 and GH-4 fixes"), "[resolved]: https://x.example/i/1 and GH-4 fixes");
   assert.equal(defang("Fix the encoding, it closes the socket"), "Fix the encoding, it closes the socket");
-  assert.equal(defang("a\u2028b\u200Bc\u0007d"), "a\nbc\uFFFDd");
+  assert.equal(defang("a\u200Bb"), "a\u200Bb", "hidden characters are sanitize()'s job, not defang's");
+});
+
+// One sample for each character class that sanitize() removes, and the cases the first version of this module let through.
+const HIDDEN_SAMPLES: [string, string][] = [
+  ["arabic letter mark", "a\u061Cb"], ["mongolian vowel separator", "a\u180Eb"], ["soft hyphen", "a\u00ADb"], ["zero width space", "a\u200Bb"],
+  ["bidi override", "a\u202Eb"], ["word joiner", "a\u2060b"], ["bom", "a\uFEFFb"], ["line separator", "a\u2028b"], ["tag character", "a\u{E0041}b"],
+  ["lone high surrogate", "a\uD800b"], ["lone low surrogate", "a\uDC00b"], ["ansi colour", "a\u001b[31mb"], ["ansi osc title", "a\u001b]0;evil\u0007b"],
+  ["ansi remainder", "a\u001b[b"], ["bell", "a\u0007b"], ["c1 control", "a\u0085b"], ["nul", "a\u0000b"],
+];
+
+test("hidden characters, terminal escapes and lone surrogates are removed from every field that holds untrusted text, the title included", () => {
+  for (const [name, text] of HIDDEN_SAMPLES) {
+    const hostile = {
+      task: { ...task, title: text, acceptance_criteria: [text], source: { tracker: "github", url: text } },
+      plan: { ...plan, definition_of_done: text, steps: [{ id: text, title: text, description: "" }] },
+      verify: { passed: true, tiers: [{ tier: "V1" as const, status: "pass" as const, summary: text }] },
+      verdict: { ...verdict, acceptance_criteria: [{ ac_index: 1, status: "pass" as const, evidence: text }], findings: [{ ...verdict.findings[0]!, file: text, description: text }] },
+    };
+    const body = bp(hostile);
+    const title = bt(hostile.task);
+    for (const out of [body, title]) {
+      assert.equal(out.isWellFormed(), true, name);
+      assert.doesNotMatch(out, /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}]/u, name);
+      assert.doesNotMatch(out, /\[31m|\]0;evil/, `${name}: the remainder of an escape is gone too`);
+    }
+    if (!name.startsWith("ansi")) assert.ok(/a\uFFFD?b/.test(body), `${name}: the text around the character is kept`); // an escape swallows what it introduces
+  }
+});
+
+test("a secret split by a hidden character or an escape is still one secret: sanitize runs before the scan", () => {
+  const token = SECRETS[0]![1];
+  for (const split of ["\u200B", "\u001b[0m", "\u061C", "\u00AD"]) {
+    const text = `${token.slice(0, 12)}${split}${token.slice(12)}`;
+    assert.throws(() => bp({ task: { ...task, acceptance_criteria: [text] }, plan, verify, verdict }), (e: unknown) => e instanceof PrError && e.code === "SECRET_IN_BODY", JSON.stringify(split));
+    assert.throws(() => bt({ ...task, title: text }), (e: unknown) => e instanceof PrError && e.code === "SECRET_IN_BODY");
+  }
+});
+
+test("untrusted() runs in the order sanitize, scan, defang: a mention built from hidden characters is neutralised", () => {
+  assert.equal(untrusted("@\u200Boctocat", []), "＠octocat");
+  assert.equal(untrusted("clo\u00ADses #1", []), "[closes] ＃1");
+});
+
+test("the known-secrets list is required by the type: a caller that has none writes [] on purpose", () => {
+  // @ts-expect-error knownSecrets is missing
+  const missing: BodyIn = { task, plan, verify, verdict };
+  void missing;
+  const never = () => {
+    // @ts-expect-error the title needs it too
+    buildPrTitle(task);
+  };
+  void never;
+  assert.ok(true);
 });
 
 test("a fence in the text cannot end the code block early", () => {
-  const body = buildPrBody({ task, plan: { ...plan, definition_of_done: "````\n```\n## injected heading\n````\n# after" }, verify, verdict });
+  const body = bp({ task, plan: { ...plan, definition_of_done: "````\n```\n## injected heading\n````\n# after" }, verify, verdict });
   assert.doesNotMatch(outsideCode(body), /injected|after/);
 });
 
 test("the body is bounded whatever the input size, in bytes (multibyte too), and shows how much it left out", () => {
   const big = "é".repeat(5000);
   const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, title: big, description: big }));
-  const body = buildPrBody({
+  const body = bp({
     task: { ...task, title: big, acceptance_criteria: Array.from({ length: 500 }, () => big) },
     plan: { ...plan, definition_of_done: big.repeat(20), steps: many(500) },
     verify: { passed: true, tiers: Array.from({ length: 200 }, () => ({ tier: "V1" as const, status: "pass" as const, summary: big })) },
@@ -139,11 +196,11 @@ test("limits sit on the byte: exactly the limit stays whole, one byte more is cu
   const cut = cutBytes(over, MAX_ITEM_BYTES);
   assert.ok(bytes(cut) <= MAX_ITEM_BYTES && cut.endsWith("[cut]") && !cut.includes("\uFFFD"));
   assert.ok(cut.length < over.length - 0 || bytes(cut) < bytes(over));
-  const one = buildPrBody({ task: { ...task, acceptance_criteria: [exact] }, plan, verify, verdict });
+  const one = bp({ task: { ...task, acceptance_criteria: [exact] }, plan, verify, verdict });
   assert.ok(one.includes(exact) && !one.includes("[cut]"));
-  const two = buildPrBody({ task: { ...task, acceptance_criteria: [over] }, plan, verify, verdict });
+  const two = bp({ task: { ...task, acceptance_criteria: [over] }, plan, verify, verdict });
   assert.ok(two.includes("[cut]"));
-  const done = buildPrBody({ task, plan: { ...plan, definition_of_done: "é".repeat(MAX_DONE_BYTES) }, verify, verdict });
+  const done = bp({ task, plan: { ...plan, definition_of_done: "é".repeat(MAX_DONE_BYTES) }, verify, verdict });
   assert.ok(done.includes("[cut]"), "the definition of done is cut by bytes, not characters");
 });
 
@@ -161,23 +218,23 @@ const SECRETS: [string, string][] = [
 
 test("every secret rule has its own case that only it flags, and the error names the rule but never the secret", () => {
   for (const [rule, text] of SECRETS) {
-    assert.deepEqual(secretRules(text), [rule], rule);
-    assert.deepEqual(secretRules(`prefix ${text} suffix`), [rule], `${rule} inside text`);
+    assert.deepEqual(secretRules(text, []), [rule], rule);
+    assert.deepEqual(secretRules(`prefix ${text} suffix`, []), [rule], `${rule} inside text`);
     for (const field of ["ac", "evidence", "title"] as const) {
       const run = () =>
-        field === "title" ? buildPrTitle({ ...task, title: text }) : buildPrBody(field === "ac" ? { task: { ...task, acceptance_criteria: [text] }, plan, verify, verdict } : { task, plan, verify, verdict: { ...verdict, acceptance_criteria: [{ ac_index: 1, status: "pass", evidence: text }] } });
+        field === "title" ? bt({ ...task, title: text }) : bp(field === "ac" ? { task: { ...task, acceptance_criteria: [text] }, plan, verify, verdict } : { task, plan, verify, verdict: { ...verdict, acceptance_criteria: [{ ac_index: 1, status: "pass", evidence: text }] } });
       assert.throws(run, (e: unknown) => e instanceof PrError && e.code === "SECRET_IN_BODY" && e.message.includes(rule) && !e.message.includes(text.slice(8)), `${rule} in ${field}`);
     }
   }
-  assert.deepEqual(secretRules("Emoji names, token handling and a password field"), []);
+  assert.deepEqual(secretRules("Emoji names, token handling and a password field", []), []);
 });
 
 test("a secret that would be cut in half by the size limit is still found (cut after scan, L110)", () => {
   const token = SECRETS[0]![1];
   const filler = "x".repeat(MAX_ITEM_BYTES - 12);
-  assert.throws(() => buildPrBody({ task: { ...task, acceptance_criteria: [`${filler} ${token}`] }, plan, verify, verdict }), /SECRET|secret/);
+  assert.throws(() => bp({ task: { ...task, acceptance_criteria: [`${filler} ${token}`] }, plan, verify, verdict }), /SECRET|secret/);
   const doneFiller = "x".repeat(MAX_DONE_BYTES - 10);
-  assert.throws(() => buildPrBody({ task, plan: { ...plan, definition_of_done: `${doneFiller} ${token}` }, verify, verdict }), /secret/);
+  assert.throws(() => bp({ task, plan: { ...plan, definition_of_done: `${doneFiller} ${token}` }, verify, verdict }), /secret/);
 });
 
 test("a value the engine holds is refused in raw and base64 form", () => {
@@ -193,7 +250,7 @@ test("the verdict head must be a full SHA", () => {
 });
 
 test("the title is one line cut by characters, not bytes", () => {
-  const t = buildPrTitle({ ...task, title: `${"é".repeat(300)}\nsecond line` });
+  const t = bt({ ...task, title: `${"é".repeat(300)}\nsecond line` });
   assert.equal(Array.from(t).length, "[kiln] ".length + 200);
   assert.doesNotMatch(t, /\n/);
 });
@@ -202,9 +259,9 @@ test("from the dossier: the task and the frozen plan come from disk, and an unfr
   const home = makeHome();
   const { dossier } = initDossier(home, "wedding-invite", TASK_YAML);
   const args = { home, projectId: "wedding-invite", taskId: TASK_ID };
-  assert.throws(() => buildPrFromDossier(args, { verify, verdict }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
+  assert.throws(() => buildPrFromDossier(args, { verify, verdict, knownSecrets: [] }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
   freezeContract(dossier, PLAN, "# contract\n");
-  const out = buildPrFromDossier(args, { verify, verdict });
+  const out = buildPrFromDossier(args, { verify, verdict, knownSecrets: [] });
   assert.equal(out.title, "[kiln] Fix RSVP encoding");
   assert.ok(out.body.includes("Emoji guest names are stored intact") && out.body.includes("Emoji names round-trip."));
 });
@@ -212,7 +269,7 @@ test("from the dossier: the task and the frozen plan come from disk, and an unfr
 test("worst case: every list full, every item at its limit, with the characters that cost most, stays under the body limit", () => {
   for (const big of ["`".repeat(300), "\u{1F600}".repeat(300), "é".repeat(300), "<".repeat(300)]) {
     const f = { criterion: "tests" as const, severity: "major" as const, file: big, line: 1, description: big, repro: "" };
-    const body = buildPrBody({
+    const body = bp({
       task: { ...task, title: big, acceptance_criteria: Array.from({ length: 500 }, () => big), source: { tracker: "g", url: big } },
       plan: { ...plan, definition_of_done: big.repeat(100), steps: Array.from({ length: 500 }, () => ({ id: big, title: big, description: "" })) },
       verify: { passed: true, tiers: Array.from({ length: 500 }, () => ({ tier: "V1" as const, status: "pass" as const, summary: big })) },

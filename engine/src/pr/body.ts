@@ -1,7 +1,7 @@
 import type { Plan, Task, Verdict, VerifyResult } from "../contract/index.ts";
 import { openDossier, readPlan, readTask } from "../dossier/index.ts";
 import { PrError } from "./errors.ts";
-import { assertNoSecrets, codeBlock, codeSpan, cutBytes, defang } from "./text.ts";
+import { assertNoSecrets, codeBlock, codeSpan, cutBytes, untrusted } from "./text.ts";
 
 /** GitHub allows 65536 characters; bytes are at least characters, so this holds for multibyte text too (L132). */
 export const MAX_PR_BODY_BYTES = 60_000;
@@ -16,8 +16,8 @@ export type PrBodyInput = {
   plan: Plan;
   verify: VerifyResult;
   verdict: Verdict;
-  /** Values the engine holds that must never appear (env secrets). Checked in addition to the built-in rules. */
-  knownSecrets?: readonly string[];
+  /** Values the engine holds that must never appear (env secrets). Required (L118): a caller with none passes `[]` on purpose. */
+  knownSecrets: readonly string[];
 };
 
 /**
@@ -25,8 +25,7 @@ export type PrBodyInput = {
  * L110), then cut. A backtick becomes a modifier letter so a line cannot make its own fence long and eat the size budget.
  */
 function line(text: string, known: readonly string[]): string {
-  const clean = defang(text);
-  assertNoSecrets(clean, known);
+  const clean = untrusted(text, known);
   return codeSpan(cutBytes(clean.replace(/\s+/g, " ").replaceAll("`", "\u02CB"), MAX_ITEM_BYTES));
 }
 
@@ -39,9 +38,8 @@ function section(title: string, lines: readonly string[]): string[] {
 }
 
 /** The title of the PR: one line, untrusted text defanged and cut by characters. */
-export function buildPrTitle(task: Task, known: readonly string[] = []): string {
-  const clean = defang(task.title).replace(/\s+/g, " ").trim();
-  assertNoSecrets(clean, known);
+export function buildPrTitle(task: Task, known: readonly string[]): string {
+  const clean = untrusted(task.title, known).replace(/\s+/g, " ").trim();
   return `[kiln] ${Array.from(clean).slice(0, MAX_PR_TITLE_CHARS).join("")}`;
 }
 
@@ -52,10 +50,9 @@ export function buildPrTitle(task: Task, known: readonly string[] = []): string 
  */
 export function buildPrBody(input: PrBodyInput): string {
   const { task, plan, verify, verdict } = input;
-  const known = input.knownSecrets ?? [];
+  const known = input.knownSecrets;
   if (!/^[0-9a-f]{40}$/.test(verdict.head_sha)) throw new PrError("BAD_ARGUMENT", "verdict head_sha is not a full SHA");
-  const doneText = defang(plan.definition_of_done);
-  assertNoSecrets(doneText, known);
+  const doneText = untrusted(plan.definition_of_done, known);
 
   const steps = plan.steps.slice(0, MAX_LIST_ITEMS).map((s) => `- ${line(s.id, known)}: ${line(s.title, known)}`);
   const criteria = task.acceptance_criteria.slice(0, MAX_LIST_ITEMS).map((c, i) => `${i + 1}. ${line(c, known)}`);
@@ -105,12 +102,11 @@ export function buildPrBody(input: PrBodyInput): string {
 /** Reads the task and the frozen plan from the dossier, so the body never takes them from the caller's memory. */
 export function buildPrFromDossier(
   d: { home: string; projectId: string; taskId: string },
-  rest: { verify: VerifyResult; verdict: Verdict; knownSecrets?: readonly string[] },
+  rest: { verify: VerifyResult; verdict: Verdict; knownSecrets: readonly string[] },
 ): { title: string; body: string } {
   const dossier = openDossier(d.home, d.projectId, d.taskId);
   const task = readTask(dossier);
   const plan = readPlan(dossier);
   if (plan === undefined) throw new PrError("BAD_ARGUMENT", "the contract is not frozen yet");
-  const known = rest.knownSecrets ?? [];
-  return { title: buildPrTitle(task, known), body: buildPrBody({ task, plan, ...rest }) };
+  return { title: buildPrTitle(task, rest.knownSecrets), body: buildPrBody({ task, plan, ...rest }) };
 }

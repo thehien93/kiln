@@ -3,13 +3,13 @@ import { test } from "node:test";
 import { PrError } from "./errors.ts";
 import { syncPr } from "./sync.ts";
 import type { SyncTask } from "./sync.ts";
-import { FakeGithub, REPO, sha } from "./test-fixtures.ts";
+import { ENGINE, FakeGithub, REPO, sha } from "./test-fixtures.ts";
 
 const BRANCH = "kiln/wedding-invite#142";
 const LIST = `GET /repos/${REPO}/pulls?head=acme%3Akiln%2Fwedding-invite%23142&state=all&per_page=100`;
 const PUSHED = sha(1);
-const task = (over: Partial<SyncTask> = {}): SyncTask => ({ state: "PR_OPEN", branch: BRANCH, lastPushedSha: PUSHED, superseded: false, engineClosed: false, builtOn: [], ...over });
-const sync = (fake: FakeGithub, t: SyncTask) => syncPr({ client: fake.client(), task: t, engineLogins: ["kiln[bot]"] });
+const task = (over: Partial<SyncTask> = {}): SyncTask => ({ state: "PR_OPEN", branch: BRANCH, lastPushedSha: PUSHED, verifiedSha: undefined, superseded: false, engineClosed: false, builtOn: [], ...over });
+const sync = (fake: FakeGithub, t: SyncTask) => syncPr({ client: fake.client(), task: t });
 
 const NON_TERMINAL = ["QUEUED", "PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "PR_OPEN", "AWAIT_HUMAN", "MERGE_QUEUED", "BLOCKED"];
 const merge = { state: "closed" as const, mergedAt: "2026-12-01T00:00:00Z", mergeSha: sha(9), mergedBy: "alice", headSha: sha(2) };
@@ -91,7 +91,7 @@ test("a head on GitHub that is not the last pushed SHA is a foreign push (BLOCKE
   const a = await sync(withPr, task());
   assert.ok(a.kind === "foreign-push");
   assert.deepEqual(a.foreignPush, { headSha: sha(77), lastPushedSha: PUSHED });
-  assert.deepEqual(a.transition, { event: "foreign-push", to: "BLOCKED", reason: "foreign_push" });
+  assert.deepEqual(a.transition, { event: "foreign-push", to: "BLOCKED", reason: "foreign_push", failure_class: "policy" });
   assert.deepEqual(withPr.log, [LIST]);
 
   const noPr = new FakeGithub();
@@ -168,4 +168,25 @@ test("sync decides and returns data: it makes no write call", async () => {
     await sync(fake, task());
     assert.equal(fake.log.filter((l) => !l.startsWith("GET")).length, 0);
   }
+});
+
+test("the engine's own head differs from what the verdict covers: head-diverged, not a transition", async () => {
+  const fake = new FakeGithub();
+  fake.addPr({ headRef: BRANCH, headSha: PUSHED });
+  const d = await sync(fake, task({ verifiedSha: sha(8) }));
+  assert.ok(d.kind === "head-diverged");
+  assert.deepEqual([d.headSha, d.verifiedSha], [PUSHED, sha(8)]);
+  assert.equal((await sync(fake, task({ verifiedSha: PUSHED }))).kind, "none", "the verified head is fine");
+  assert.equal((await sync(fake, task({ verifiedSha: undefined }))).kind, "none", "no verdict yet");
+  const foreignHead = new FakeGithub();
+  foreignHead.addPr({ headRef: BRANCH, headSha: sha(77) });
+  assert.equal((await sync(foreignHead, task({ verifiedSha: sha(8) }))).kind, "foreign-push", "a foreign push comes first");
+  await assert.rejects(sync(fake, task({ verifiedSha: "abc" })), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
+});
+
+test("a merge by the engine's own login is by engine, and the logins come from the client", async () => {
+  const fake = new FakeGithub();
+  fake.addPr({ headRef: BRANCH, ...merge, mergedBy: ENGINE });
+  const d = await sync(fake, task());
+  assert.ok(d.kind === "merged" && d.event.payload.by === "engine");
 });

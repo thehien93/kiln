@@ -14,6 +14,8 @@ export type SyncTask = {
   branch: string;
   /** The head SHA the engine pushed last. Undefined before the first push: then nothing can be foreign. */
   lastPushedSha: string | undefined;
+  /** The head SHA the accepted verdict covers; undefined while there is none. Required, so a caller says so on purpose. */
+  verifiedSha: string | undefined;
   /** A newer version of the task exists and this one is CANCELLED: a manual merge of its PR is still recorded. */
   superseded: boolean;
   /** The engine recorded that it closed this PR itself (cancel). Its own close is not a person's. */
@@ -39,18 +41,20 @@ export type SyncDecision =
   | { kind: "none"; pr?: PullRequest }
   | { kind: "merged"; pr: PullRequest; event: TaskMergedEvent; to: "MERGED" | "CANCELLED"; stopRun: true; foreignPush?: ForeignPush }
   | { kind: "closed"; pr: PullRequest; transition: { event: "pr-closed-by-human"; to: "CANCELLED"; reason: "pr_closed" }; stopRun: true }
-  | { kind: "foreign-push"; pr?: PullRequest; foreignPush: ForeignPush; transition: { event: "foreign-push"; to: "BLOCKED"; reason: "foreign_push" } };
+  | { kind: "foreign-push"; pr?: PullRequest; foreignPush: ForeignPush; transition: { event: "foreign-push"; to: "BLOCKED"; reason: "foreign_push"; failure_class: "policy" } }
+  /** The open PR is at a head the verdict does not cover, and the engine itself pushed it: the verdict is stale. Not a transition: the caller must not mark it ready or merge it. */
+  | { kind: "head-diverged"; pr: PullRequest; headSha: string; verifiedSha: string };
 
 export type SyncInput = {
+  /** Its `engineLogins` decide `by`: a merge by one of them is `by: "engine"`. */
   client: PrClient;
   task: SyncTask;
-  /** Logins the engine's own token acts as (`<app>[bot]`): a merge by one of them is `by: "engine"`. */
-  engineLogins: readonly string[];
 };
 
 function checkTask(t: SyncTask): void {
   assertTaskBranch(t.branch);
   if (t.lastPushedSha !== undefined && !isSha(t.lastPushedSha)) throw new PrError("BAD_ARGUMENT", "lastPushedSha is not a full SHA");
+  if (t.verifiedSha !== undefined && !isSha(t.verifiedSha)) throw new PrError("BAD_ARGUMENT", "verifiedSha is not a full SHA");
   if (t.builtOn.length > MAX_BUILT_ON || !t.builtOn.every(isSha)) throw new PrError("BAD_ARGUMENT", "builtOn must hold at most 100 full SHAs");
 }
 
@@ -67,7 +71,7 @@ async function merged(input: SyncInput, listed: PullRequest): Promise<SyncDecisi
   // The list has no `merged_by`: the single read has it and is the fresher answer.
   const pr = await input.client.read(listed.number);
   if (!pr.merged || pr.mergeSha === null) throw new PrError("BAD_ANSWER", "GitHub answer: a merged pull request without a merge commit");
-  const by = pr.mergedBy !== null && input.engineLogins.includes(pr.mergedBy) ? "engine" : "human";
+  const by = pr.mergedBy !== null && input.client.engineLogins.includes(pr.mergedBy) ? "engine" : "human";
   const payload: TaskMergedEvent["payload"] = { mergeSha: pr.mergeSha, prHeadSha: pr.headSha, builtOn: [...task.builtOn], by };
   if (isCancelled) payload.superseded = true;
   const fp = foreign(task, pr.headSha);
@@ -104,9 +108,11 @@ export async function syncPr(input: SyncInput): Promise<SyncDecision> {
     return task.engineClosed ? { kind: "none", pr } : { kind: "closed", pr, transition: { event: "pr-closed-by-human", to: "CANCELLED", reason: "pr_closed" }, stopRun: true };
   }
   const fp = foreign(task, pr.headSha);
-  return fp === undefined ? { kind: "none", pr } : { ...foreignDecision(fp), pr };
+  if (fp !== undefined) return { ...foreignDecision(fp), pr };
+  if (task.verifiedSha !== undefined && pr.headSha !== task.verifiedSha) return { kind: "head-diverged", pr, headSha: pr.headSha, verifiedSha: task.verifiedSha };
+  return { kind: "none", pr };
 }
 
 function foreignDecision(fp: ForeignPush): SyncDecision {
-  return { kind: "foreign-push", foreignPush: fp, transition: { event: "foreign-push", to: "BLOCKED", reason: "foreign_push" } };
+  return { kind: "foreign-push", foreignPush: fp, transition: { event: "foreign-push", to: "BLOCKED", reason: "foreign_push", failure_class: "policy" } };
 }

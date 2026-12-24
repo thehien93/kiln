@@ -5,6 +5,7 @@ import type { PrClient } from "./client.ts";
 export const TOKEN = `ghs_${"a1B2c3D4e5".repeat(4)}`;
 export const REPO = "acme/app";
 export const BASE = "main";
+export const ENGINE = "kiln[bot]";
 export const sha = (n: number): string => n.toString(16).padStart(40, "0");
 
 export type FakePr = {
@@ -14,6 +15,7 @@ export type FakePr = {
   mergedAt: string | null;
   mergeSha: string | null;
   mergedBy: string | null;
+  author: string | null;
   headRef: string;
   headSha: string;
   headRepo: string | null;
@@ -31,6 +33,8 @@ export class FakeGithub {
   branches = new Map<string, string>();
   comments: { number: number; body: string }[] = [];
   nextCreateFault: Fault | undefined;
+  /** The head a PR gets when it is created, instead of the branch head: a push that lands right at the create. */
+  createHeadSha: string | undefined;
   /** When true the list answers with every PR whatever `head` says, like a server that ignored the filter. */
   ignoreHeadFilter = true;
   /** Hold the list answer until released: lets a test put two calls side by side. */
@@ -41,7 +45,7 @@ export class FakeGithub {
 
   addPr(p: Partial<FakePr> & { headRef: string }): FakePr {
     const pr: FakePr = {
-      number: ++this.n, state: "open", draft: true, mergedAt: null, mergeSha: null, mergedBy: null, headSha: sha(1),
+      number: ++this.n, state: "open", draft: true, mergedAt: null, mergeSha: null, mergedBy: null, author: ENGINE, headSha: sha(1),
       headRepo: REPO, baseRepo: REPO, baseRef: BASE, ...p,
     };
     this.prs.push(pr);
@@ -55,7 +59,7 @@ export class FakeGithub {
   private wire(p: FakePr): unknown {
     return {
       number: p.number, node_id: `PR_${p.number}`, html_url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, draft: p.draft,
-      merged_at: p.mergedAt, merge_commit_sha: p.mergeSha, ...(p.mergedBy === null ? {} : { merged_by: { login: p.mergedBy } }),
+      merged_at: p.mergedAt, merge_commit_sha: p.mergeSha, ...(p.author === null ? {} : { user: { login: p.author } }), ...(p.mergedBy === null ? {} : { merged_by: { login: p.mergedBy } }),
       head: { ref: p.headRef, sha: p.headSha, repo: p.headRepo === null ? null : { full_name: p.headRepo } },
       base: { ref: p.baseRef, repo: { full_name: p.baseRepo } },
     };
@@ -111,14 +115,14 @@ export class FakeGithub {
     if (fault === "http-502") return this.json({}, 502);
     const dup = this.prs.find((p) => p.state === "open" && p.headRef === req["head"] && p.headRepo === REPO && p.baseRef === req["base"]);
     if (dup !== undefined) return this.json({ message: "A pull request already exists" }, 422);
-    const pr = this.addPr({ headRef: req["head"] as string, baseRef: req["base"] as string, draft: true });
+    const pr = this.addPr({ headRef: req["head"] as string, baseRef: req["base"] as string, draft: true, headSha: this.createHeadSha ?? this.branches.get(req["head"] as string) ?? sha(1) });
     if (fault === "lose-answer") throw new TypeError("socket hang up");
     if (fault === "garbage-201") return new Response("not json", { status: 201 });
     return this.json(this.wire(pr), 201);
   }
 
   client(): PrClient {
-    return createPrClient({ github: createGithubClient({ token: TOKEN, fetch: this.fetch, userAgent: "kiln-pr" }), repo: REPO });
+    return createPrClient({ github: createGithubClient({ token: TOKEN, fetch: this.fetch, userAgent: "kiln-pr" }), repo: REPO, engineLogins: [ENGINE] });
   }
 
   posts(): string[] {
