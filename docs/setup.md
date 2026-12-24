@@ -1,8 +1,30 @@
 # Cài đặt Kiln để chạy ticket thật
 
-Hướng dẫn này dành cho người vận hành. Nó gồm những việc chỉ chủ repo làm được (issue #19) và lần chạy đầu tiên (issue #20).
+Hướng dẫn này dành cho người vận hành. Nó gồm những việc chỉ chủ repo làm được (issue #19), lần chạy đầu tiên (issue #20) và việc người phải xác nhận cho vòng thử evaluator (issue #28).
 
-**Trạng thái:** `kiln install` và `kiln doctor` chưa có (issue #34), nên các bước dưới đây làm tay. Kiln chưa chạy ticket thật nào.
+**Repo Kiln là repo công khai (public).** Ai cũng đọc được mọi file, issue, PR, comment và lịch sử commit của nó, kể cả bản đã xoá. Vì vậy: **key và file `.pem` không bao giờ vào một file của repo, một issue, một PR, một comment hay một cuộc chat.** Key chỉ nằm ở hai nơi: file `.pem` trong `~/.config/kiln/` (ngoài mọi repo) và biến môi trường của cửa sổ terminal đang mở. Nếu lỡ dán một key ở đâu đó, coi nó đã lộ: huỷ nó ở trang của nhà cung cấp và tạo key mới, đừng chỉ xoá bài viết.
+
+**Trạng thái:** `kiln install` và `kiln doctor` đã có (PR #131). Kiln chưa chạy ticket thật nào, và chưa tự mở PR (issue #33).
+
+## Danh sách việc, theo thứ tự
+
+Ước lượng chỉ ghi ở bước có số đo. Các bước làm trên trang GitHub hay trang của nhà cung cấp chưa có số đo nên để trống, đừng đoán.
+
+| # | Việc | Ước lượng | Xong khi | Mục |
+|---|---|---|---|---|
+| 1 | Cài Node 24, pnpm 10, git, Docker; `pnpm install --frozen-lockfile` | `pnpm install` khoảng 2 giây khi cache nóng (đo trên máy dev) | `pnpm kiln --help` in danh sách lệnh | 0 |
+| 2 | Chọn repo thử nghiệm: không dữ liệu khách hàng, không workflow nào đưa secret cho `kiln/*` | chưa đo | repo đã chọn | 1 |
+| 3 | Đăng ký GitHub App với đúng 5 quyền, không có Workflows, tắt webhook | chưa đo | có App ID | 2 |
+| 4 | Tạo private key, cất vào `~/.config/kiln/github-app.pem` | chưa đo | file có quyền `600` | 2 |
+| 5 | Cài App vào đúng một repo thử nghiệm | chưa đo | có installation ID | 2 |
+| 6 | Tạo API key riêng cho Kiln và đặt giới hạn chi tiêu | chưa đo | giới hạn hiện ở trang của nhà cung cấp | 3 |
+| 7 | Đặt biến môi trường, chạy lệnh kiểm App | một lệnh, vài giây (cần mạng) | in `OK, het han: ...` | 4 |
+| 8 | `kiln install` vào bản clone của repo thử nghiệm, sửa `.kiln/project.yaml`, thêm CI | `install` khoảng 2 giây | `scripts/verify` đạt trên máy | 5 |
+| 9 | Commit vào nhánh base, rồi `kiln doctor --token-env ...` | `doctor` khoảng 2 giây khi không gọi GitHub; lần có token gọi thêm GitHub, chưa đo | `kiln doctor: ok` | 5 |
+| 10 | Chạy 5 đến 10 task thật (issue #20) | chưa đo; lần đầu build hai image Docker, giới hạn 20 phút mỗi image | ít nhất 5/10 task có branch verify pass | 6 |
+| 11 | Xác nhận nhãn của bộ thử evaluator và chạy nó với key thật (issue #28) | chưa đo | xem PR của issue #28 | 7 |
+
+Việc 3 đến 7 là issue #19. Cần làm xong #19 trước #20 và #28.
 
 ## 0. Chuẩn bị máy
 
@@ -15,12 +37,13 @@ Hướng dẫn này dành cho người vận hành. Nó gồm những việc ch�
   pnpm kiln --help
   ```
 
-Lệnh thứ hai in ra danh sách lệnh là máy đã sẵn sàng.
+Lệnh thứ hai in ra danh sách lệnh là máy đã sẵn sàng: `run`, `pause`, `resume`, `install`, `doctor`.
 
 ## 1. Chọn repo thử nghiệm
 
 - Repo không chứa dữ liệu khách hàng.
-- Không workflow nào của repo đưa secret cho nhánh `kiln/*`. Kiln push code do agent viết lên các nhánh đó, nên workflow `push` hay `pull_request` sẽ chạy code chưa ai kiểm. Loại `kiln/**` khỏi các workflow dùng secret, hoặc đặt secret trong một environment có người duyệt nếu gói GitHub của bạn có tính năng đó cho repo này.
+- Không workflow nào của repo đưa secret cho nhánh `kiln/*`. Kiln push code do agent viết lên các nhánh đó, nên workflow `push` hay `pull_request` sẽ chạy code chưa ai kiểm. Loại `kiln/**` khỏi các workflow dùng secret, hoặc đặt secret trong một environment có người duyệt nếu gói GitHub của bạn có tính năng đó cho repo này. `kiln doctor` kiểm điều này ở mục 5 (mã `ci_secret_on_kiln`).
+- Repo cần một workflow có job tên `ci/test` (hoặc đổi `required_checks` trong `.kiln/project.yaml` cho khớp tên job của bạn), xem mục 5.
 
 ## 2. Tạo GitHub App
 
@@ -35,16 +58,24 @@ GitHub App là tài khoản riêng của Kiln trên GitHub. Kiln không dùng t�
 1. Trên GitHub: ảnh đại diện > **Settings** > **Developer settings** > **GitHub Apps** > **New GitHub App**.
 2. **GitHub App name**: một tên chưa ai dùng trên GitHub, tối đa 34 ký tự. **Homepage URL**: địa chỉ repo là được.
 3. Ở phần webhook, bỏ chọn **Active**. Kiln không dùng webhook.
-4. Ở **Permissions**, phần quyền của repository, chọn đúng các quyền sau:
+4. Ở **Permissions**, phần quyền của repository, chọn đúng các quyền sau (spec §7.2):
 
-   | Quyền | Mức |
-   |---|---|
-   | Contents | Read & write |
-   | Pull requests | Read & write |
-   | Checks | Read-only |
-   | Commit statuses | Read-only |
+   | Quyền | Mức | Dùng cho |
+   |---|---|---|
+   | Contents | Read & write | push nhánh `kiln/*`, đọc file cấu hình |
+   | Pull requests | Read & write | mở và cập nhật PR |
+   | Checks | Read-only | đọc kết quả CI (`kiln doctor` thử đọc check-runs) |
+   | Commit statuses | Read-only | đọc trạng thái CI |
+   | Issues | Read & write | tracker GitHub Issues (issue #30): đọc ticket, đổi label, comment, đóng ticket |
 
-   **Không cấp quyền Workflows.** Kiln không được sửa CI. Thiếu một trong bốn quyền trên thì GitHub từ chối cấp token.
+   Quyền Metadata (Read-only) GitHub tự thêm, không cần chọn.
+
+   **Không cấp quyền Workflows.** Kiln không được sửa CI, và code của Kiln từ chối yêu cầu token có quyền này. Tên quyền trong GitHub là **Commit statuses**, không phải "Statuses".
+
+   Ba điều cần biết về quyền Issues:
+   - Tracker GitHub Issues (#30) đang được viết. Code hiện tại xin token chỉ với bốn quyền đầu (`DEFAULT_PERMISSIONS` trong `engine/src/publish/token.ts`). Thêm Issues vào App bây giờ không làm token hay `kiln doctor` bị từ chối: token vẫn chỉ có bốn quyền cho tới khi #30 xin thêm `issues`. Đăng ký sớm thì sau này không phải duyệt lại quyền (xem cuối mục này).
+   - Nếu bạn chưa dùng tracker GitHub Issues thì bỏ dòng Issues; mọi thứ khác chạy như cũ.
+   - Thiếu một quyền mà Kiln xin thì GitHub từ chối cấp token (`TOKEN_MALFORMED ... unexpected status 422`, xem bảng ở mục 4).
 5. **Where can this GitHub App be installed?**: chọn **Only on this account**.
 6. **Create GitHub App**, rồi ghi lại **App ID** (một con số, không phải Client ID).
 
@@ -64,7 +95,7 @@ Key không tự hết hạn. Nếu nghi bị lộ: tạo key mới, đổi file,
 ### Cài App vào repo
 
 1. Trang của App > **Install App** > **Install** cạnh tài khoản của bạn.
-2. Chọn **Only select repositories**, rồi chọn đúng repo thử nghiệm. Đừng chọn **All repositories**.
+2. Chọn **Only select repositories**, rồi chọn đúng repo thử nghiệm. Đừng chọn **All repositories**: `kiln doctor` báo lỗi `token_repo_scope` nếu App với tới nhiều hơn một repo.
 3. Lấy **installation ID**: ảnh đại diện > **Settings** > **Applications** > **Installed GitHub Apps** > **Configure**. ID là con số ở cuối địa chỉ trang đó. Tài liệu của GitHub không mô tả địa chỉ này; lệnh kiểm ở mục 4 cho biết số có đúng không.
 
 Nếu sau này bạn thêm quyền cho App, quyền mới chỉ có hiệu lực sau khi bạn duyệt nó cho lần cài này.
@@ -77,6 +108,8 @@ Tạo một key riêng cho Kiln và đặt giới hạn chi tiêu ở trang qu�
 |---|---|---|
 | `claude` | `ANTHROPIC_API_KEY` | Không |
 | `codex` | `OPENAI_API_KEY` | `--codex-pricing <file>`, xem mục 6 |
+
+Template mặc định dùng `codex` để viết code và `claude` để chấm (`agents.evaluate`). Vòng thử evaluator của issue #28 cần key của runtime chấm.
 
 ## 4. Khai báo cho Kiln
 
@@ -100,10 +133,10 @@ Với `runtime: codex` (mặc định của template), thay `ANTHROPIC_API_KEY` 
 
 **Không bao giờ** đưa key hay nội dung file `.pem` vào chat, issue, commit hay `.kiln/project.yaml`.
 
-Kiểm App trước khi chạy. Lệnh này xin một token và không in nó ra. Chạy ở thư mục gốc của repo Kiln, thay `OWNER/REPO`:
+Kiểm App và lấy token cho `kiln doctor`. Lệnh này xin một token từ GitHub. Token không hiện ra màn hình: nó vào biến `KILN_DOCTOR_TOKEN` của cửa sổ này, hết hạn sau 1 giờ. Chạy ở thư mục gốc của repo Kiln, thay `OWNER/REPO` bằng repo thử nghiệm:
 
 ```sh
-node --input-type=module -e '
+KILN_DOCTOR_TOKEN="$(node --input-type=module -e '
 import { readFileSync } from "node:fs";
 import { createTokenProvider } from "./engine/src/publish/index.ts";
 try {
@@ -112,32 +145,80 @@ try {
     return process.env[n];
   });
   const p = createTokenProvider({ appId, installationId, privateKey: readFileSync(keyFile, "utf8"), repository: process.argv[1] ?? "", clock: () => new Date() });
-  console.log("OK, het han:", (await p.getToken()).expiresAt.toISOString());
+  const t = await p.getToken();
+  console.error("OK, het han:", t.expiresAt.toISOString());
+  console.log(t.token);
 } catch (x) {
   console.error(x.code ?? "LOI", x.message);
   process.exitCode = 1;
 }
-' OWNER/REPO
+' OWNER/REPO)" && export KILN_DOCTOR_TOKEN
 ```
 
 | Kết quả | Nghĩa là |
 |---|---|
-| `OK, het han: ...` | App, key, installation ID và quyền đều đúng |
+| `OK, het han: ...` | App, key, installation ID và quyền đều đúng; `KILN_DOCTOR_TOKEN` đã có |
 | `LOI chua dat bien ...` | Biến đó chưa được export trong terminal này |
 | `ENOENT` | Sai đường dẫn tới file `.pem` |
 | `TOKEN_CONFIG` | Một ID không phải là số, `OWNER/REPO` sai dạng, hoặc file không phải private key RSA |
-| `TOKEN_NOT_FOUND` | Sai installation ID, App ID hoặc key |
-| `TOKEN_UNAUTHORIZED` | Sai App ID hoặc key, hoặc đồng hồ máy lệch |
+| `TOKEN_NOT_FOUND` hoặc `TOKEN_UNAUTHORIZED` | App ID, installation ID hoặc key sai (hoặc đồng hồ máy lệch). GitHub trả cả hai mã cho cùng một lỗi tuỳ giá trị sai, nên đừng suy ra giá trị nào sai từ mã; kiểm lại cả ba |
 | `TOKEN_FORBIDDEN` | GitHub từ chối, ví dụ App bị tạm ngưng |
 | `TOKEN_MALFORMED ... unexpected status 422` | App thiếu quyền ở mục 2, hoặc chưa được cài vào repo này |
 | `TOKEN_NETWORK`, `TOKEN_TIMEOUT`, `TOKEN_SERVER`, `RATE_LIMITED` | Lỗi mạng hoặc lỗi phía GitHub; thử lại sau |
 
+Bước cuối của việc kiểm, `kiln doctor`, cần `.kiln/project.yaml` của repo thử nghiệm, nên nó nằm ở cuối mục 5.
+
 ## 5. Chuẩn bị repo sản phẩm
 
-1. Copy nội dung của `kit/templates/` (kể cả thư mục ẩn `.kiln/`) vào gốc repo sản phẩm. Nếu repo đã có `AGENTS.md`, `CLAUDE.md` hay `Makefile` thì gộp tay, đừng ghi đè.
-2. Sửa `.kiln/project.yaml`: `id`, `repo.path` (bản clone trên máy), `repo.remote` (dạng `github.com/<owner>/<repo>`), `repo.base_branch`, các lệnh, và model trong `agents`. `implement` và `evaluate` phải khác model.
-3. Điền lệnh kiểm của dự án vào `.kiln/checks.json` (xem `docs/runbooks/verify.md` vừa copy vào), và thay mọi chỗ còn ghi `REPLACE`.
-4. Chạy `scripts/verify` trên máy tới khi nó đạt, rồi commit vào nhánh base. Kiln đọc cấu hình từ commit của nhánh base, không đọc file chưa commit.
+1. Cài kit vào bản clone của repo (đã `git init` hoặc đã clone), ở gốc repo Kiln:
+
+   ```sh
+   pnpm kiln install /path/to/product-repo --id my-project --remote github.com/<owner>/<repo> --base main
+   ```
+
+   `install` sao chép nội dung của `kit/templates/` (kể cả thư mục `.kiln/`), **không bao giờ ghi đè** file đã có, rồi chạy `doctor` ngay. Nó điền `id`, `repo.remote`, `repo.base_branch` và `repo.path` (đường dẫn của thư mục đó) vào `.kiln/project.yaml`, nhưng chỉ khi file đó chưa có: chạy lần hai với tham số khác thì file giữ nguyên và lệnh in `kept .kiln/project.yaml`. Nếu repo đã có `AGENTS.md`, `CLAUDE.md` hay `Makefile` thì chúng được giữ nguyên; gộp tay phần của Kiln vào.
+
+   Trên repo trống, kết quả như sau (đã chạy; dòng `not proved:` in thêm bảy dòng, xem dưới):
+
+   ```text
+   kiln install: 29 created, 0 kept (not overwritten)
+   error placeholder_left: project.yaml still has a REPLACE placeholder (id, repo or model)
+   warn token_missing: no token was given, so the token checks were not run
+   error check_no_workflow: required check ci/test: no workflow job has this name (its `name:`, else its id), so it would stay pending
+   kiln doctor: errors found
+   ```
+
+   Mã thoát là 1 vì còn lỗi: việc này bình thường ở bước này. Sửa tới khi hết lỗi ở bước 4.
+2. Sửa `.kiln/project.yaml`: thay mọi chỗ còn ghi `REPLACE` (`id`, `repo.remote` nếu chưa đưa vào lệnh, và model trong `agents`), cùng các lệnh nếu dự án khác template. `implement` và `evaluate` phải khác model.
+3. Điền lệnh kiểm của dự án vào `.kiln/checks.json` (xem `docs/runbooks/verify.md` vừa được copy vào repo), và thay mọi chỗ còn ghi `REPLACE`.
+4. Thêm workflow CI có một job tên đúng với `required_checks` (mặc định `ci/test`). `doctor` kiểm ba điều, mỗi điều có mã lỗi riêng:
+   - job có tên đó và workflow chạy khi `push` hoặc `pull_request`: không thì `check_no_workflow` hay `check_no_trigger`;
+   - workflow không lọc `push`/`pull_request` bằng `branches` hay `paths` (đã chạy: `check_filtered`; muốn bỏ qua việc thì dùng `if:` ở job);
+   - không workflow nào chạy được trên `kiln/*` mà dùng `secrets.*` ngoài environment (`ci_secret_on_kiln`).
+5. Chạy `scripts/verify` trên máy tới khi nó đạt, rồi **commit và push vào nhánh base**. Kiln đọc cấu hình từ commit của nhánh base, không đọc file chưa commit.
+6. Chạy `doctor` với token của mục 4 (token hết hạn sau 1 giờ; hết hạn thì lặp lệnh ở mục 4):
+
+   ```sh
+   pnpm kiln doctor /path/to/product-repo --token-env KILN_DOCTOR_TOKEN
+   ```
+
+   Cần dòng `kiln doctor: ok` và mã thoát 0. Chỉ truyền **tên** biến sau `--token-env`, không bao giờ giá trị token. `doctor` đọc `.kiln/project.yaml` trên máy. Có token thì nó đọc các workflow từ commit đầu của nhánh base **trên GitHub** (nên bước 5 phải push trước), và hỏi GitHub token có phải của App không, có đúng một repo không, có đọc được check-runs trên nhánh base không. Không có token thì nó đọc workflow trong thư mục trên máy.
+
+   | Mã | Nghĩa là |
+   |---|---|
+   | `placeholder_left`, `contract_invalid`, `remote_invalid` | `.kiln/project.yaml` chưa đúng |
+   | `required_checks_empty` (warn) | `workspace.required_checks` rỗng: merge queue không chờ check nào |
+   | `token_missing` (error) | thiếu `--token-env`, hoặc biến rỗng hay chưa export |
+   | `token_not_installation`, `token_is_user` | đây là PAT hay token của người, không phải token của App |
+   | `token_rejected` | GitHub từ chối token (401); lấy token mới |
+   | `token_repo_scope` | App cài vào nhiều hơn một repo |
+   | `checks_unreadable`, `base_unreadable` | token không đọc được check-runs hay nhánh base: kiểm quyền Checks và tên nhánh |
+   | `github_unreachable`, `workflows_unreadable` | GitHub không trả lời dùng được; thử lại |
+   | `check_no_workflow`, `check_not_provable`, `check_no_trigger`, `check_filtered`, `workflow_unparsable` | workflow không khớp `required_checks` (xem bước 4) |
+   | `ci_secret_on_kiln` | một workflow nhận secret trên `kiln/*` |
+   | `protection_mismatch` (warn), `protection_unverified` (info) | `required_checks` khác với branch protection, hoặc token không đọc được branch protection. Thứ hai không phải lỗi: App không có quyền Administration và Kiln không xin quyền đó |
+
+   Cuối mỗi lần chạy, `doctor` in các dòng `not proved:`: những điều nó **không** kiểm (ví dụ job dùng `environment:` có người duyệt hay không). Đọc chúng, đừng coi `ok` là đã kiểm hết.
 
 ## 6. Chạy task đầu tiên
 
@@ -162,9 +243,10 @@ pnpm kiln run /path/to/task.yaml --repo /path/to/product-repo --base main
 ```
 
 - Lần chạy đầu, Kiln tự build hai image Docker (`kiln-runner` và `kiln-verify`). Việc này cần mạng và có thể mất nhiều phút (giới hạn 20 phút mỗi image), nên đừng tưởng nó bị treo.
-- `--repo` nên là bản clone trên máy: bước lấy code hiện không dùng token của App, nên không đọc được URL của repo private. Nhớ pull nhánh base trước.
+- `--repo` nên là bản clone trên máy: bước lấy code hiện không dùng token của App, nên không đọc được URL của repo private. Nhớ pull nhánh base trước. Nhánh `main` phải có ít nhất một commit: repo trống cho `git fetch failed ... couldn't find remote ref refs/heads/main`.
 - Container của agent chỉ ra ngoài tới API của model và `registry.npmjs.org`. Cần thêm nơi khác thì dùng `--allow host:port`.
 - Với Codex, `--codex-pricing` là file JSON có `inputPerMTok`, `cachedInputPerMTok`, `outputPerMTok` (USD cho một triệu token). Thiếu nó Kiln từ chối chạy, vì không tính được chi phí.
+- Remote nằm trên GitHub thì cần ba biến `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE`, `KILN_GITHUB_INSTALLATION_ID` của mục 4; thiếu thì lệnh dừng và nêu tên chúng.
 
 Kết quả là nhánh `kiln/<task>` trên GitHub. Kiln chưa tự mở PR (issue #33).
 
@@ -178,6 +260,12 @@ Kết quả là nhánh `kiln/<task>` trên GitHub. Kiln chưa tự mở PR (issu
 
 Dừng lượt agent kế tiếp: `pnpm kiln pause`. Chạy tiếp: `pnpm kiln resume`.
 
+Tiêu chí của issue #20: ít nhất 5 trong 10 task tạo được branch có verify pass mà không phải nhắc thêm. Test với agent giả không thay thế được bước này. Các mục spike cần API key cũng được kiểm ở lần này và ghi vào tài liệu spike.
+
+## 7. Bộ thử evaluator (issue #28)
+
+Bộ thử gồm 5 thay đổi gài lỗi và 5 thay đổi sạch, kèm file nhãn. Nhãn do một agent đề xuất; **chưa có nhãn nào đã được người xác nhận**. Việc của bạn: đọc từng thay đổi, xác nhận hay sửa nhãn, rồi chạy script với key thật. Chi tiết nằm trong PR của issue #28.
+
 ## Nguồn
 
-Các bước trên GitHub theo tài liệu của GitHub, đọc ngày 2026-12-20: [đăng ký App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app), [private key](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps), [cài App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app), [đổi quyền](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration). Quyền và lý do: spec §7.2.
+Các bước trên GitHub theo tài liệu của GitHub, đọc ngày 2026-12-20: [đăng ký App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app), [private key](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps), [cài App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app), [đổi quyền](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration). Quyền và lý do: spec §7.2. Đầu ra của `kiln install` và `kiln doctor` ở trên là đầu ra thật của lệnh trên main ngày 2026-12-24.
