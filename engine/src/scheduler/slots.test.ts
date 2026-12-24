@@ -4,7 +4,7 @@ import { DEFAULT_LOCK_TTL_MS, Store, StoreError, listQuarantine, saveQuarantine 
 import { SlotDestroyError, createSlotPool, type Slot, type SlotInfo } from "../workspace/index.ts";
 import { dispatchNext } from "./claim.ts";
 import { DESTROY_TIMEOUT_MS, SlotCleanupAborted, createManagedPool, lockProjectSlots, releaseLeft, removeLeftoverSlots, slotAvailability, startupSlots, unlockProjectSlots } from "./slots.ts";
-import { makeDeps, makeRunning, manualClock, queued, step, tempDb } from "./testkit.ts";
+import { bounded, makeDeps, makeRunning, manualClock, queued, step, tempDb } from "./testkit.ts";
 import { runWorkers } from "./worker.ts";
 
 const db = tempDb("slots");
@@ -217,11 +217,11 @@ test("the lock is renewed before EACH destroy: when it is lost after the first, 
 test("one destroy that never returns is cut off after destroyTimeoutMs: that slot is quarantined as failed, the next one is still handled", async () => {
   const lock = lockProjectSlots(store, "p");
   const gone: string[] = [];
-  const res = await removeLeftoverSlots({
+  const res = await bounded(removeLeftoverSlots({
     store, projectId: "p", lock, live: new Set(), report: noReport, destroyTimeoutMs: 20,
     list: async () => [info("s0"), info("s1")],
     destroy: (_p, id) => (id === "s0" ? new Promise<void>(() => {}) : (gone.push(id), Promise.resolve())),
-  });
+  }), "cleanup with a destroy that never answers", 2000);
   assert.deepEqual([res.destroyed, res.quarantined.map((q) => q.slotId), gone], [["s1"], ["s0"], ["s1"]]);
   assert.match(res.quarantined[0]!.error, /timed out after 20 ms/);
 });
