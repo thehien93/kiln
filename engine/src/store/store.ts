@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { StoreError, wrapSqliteError } from "./errors.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } from "./lock.ts";
+import { assertFence, claimLease, reapLease, releaseLease, renewLease, type ClaimInput, type ReapExpect } from "./lease.ts";
 import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
@@ -13,6 +14,7 @@ export class Store {
   readonly #db: DatabaseSync;
   readonly #clock: Clock;
   readonly #lockTtlMs: number;
+  #txDepth = 0;
 
   private constructor(db: DatabaseSync, opts: OpenStoreOptions) {
     this.#db = db;
@@ -55,16 +57,21 @@ export class Store {
 
   /** Run fn in one IMMEDIATE transaction (takes the write lock up front). */
   #tx<T>(fn: () => T): T {
+    // Inside withFence the transaction is already open: the inner call joins it (one commit, one rollback).
+    if (this.#txDepth > 0) return fn();
     try {
       this.#db.exec("BEGIN IMMEDIATE");
     } catch (err) {
       throw wrapSqliteError(err);
     }
     try {
+      this.#txDepth = 1;
       const out = fn();
+      this.#txDepth = 0;
       this.#db.exec("COMMIT");
       return out;
     } catch (err) {
+      this.#txDepth = 0;
       try {
         this.#db.exec("ROLLBACK");
       } catch {
@@ -84,7 +91,7 @@ export class Store {
 
   // tasks
 
-  createTask(input: { id: string; project: string; maxRuns: number; status?: string }): Task {
+  createTask(input: { id: string; project: string; maxRuns: number; status?: string; priority?: number }): Task {
     requireText("id", input.id);
     requireText("project", input.project);
     if (!Number.isInteger(input.maxRuns) || input.maxRuns < 0) {
@@ -95,9 +102,16 @@ export class Store {
       if (this.#db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(input.id)) {
         throw new StoreError("TASK_EXISTS", `task ${input.id} already exists`, { taskId: input.id });
       }
-      this.#db
-        .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
+      // `priority` exists from migration 3 on: a database still at an older version (migration tests) is written without it.
+      if (input.priority === undefined) {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
+      } else {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, input.priority, now, now);
+      }
       return this.#requireTask(input.id);
     });
   }
@@ -107,6 +121,22 @@ export class Store {
       const r = this.#db.prepare(`${taskSelect} WHERE t.id = ?`).get(id) as Row | undefined;
       return r ? toTask(r) : undefined;
     });
+  }
+
+  /** Every task, oldest first. The scheduler reads this to pick; it writes nothing. */
+  listTasks(): Task[] {
+    return this.#call(() => (this.#db.prepare(`${taskSelect} ORDER BY t.created_at, t.id`).all() as Row[]).map(toTask));
+  }
+
+  /** Events of the given types across all tasks (the scheduler reads `task.merged` and `task.reverted` from every task). */
+  listEventsOfTypes(types: readonly string[]): StoreEvent[] {
+    if (types.length === 0) return [];
+    return this.#call(() =>
+      (this.#db.prepare(`SELECT * FROM events WHERE type IN (${types.map(() => "?").join(",")}) ORDER BY seq`).all(...types) as Row[]).map((r) => ({
+        seq: r.seq as number, taskId: r.task_id as string, runId: (r.run_id as number | null) ?? null, type: r.type as string,
+        payload: JSON.parse(r.payload as string), at: r.at as string,
+      })),
+    );
   }
 
   #requireTask(id: string): Task {
@@ -441,5 +471,44 @@ export class Store {
       clearInterval(timer);
       this.releaseTaskLock(lock);
     }
+  }
+
+  // lease and fencing token (spec 4.3); see lease.ts
+
+  /** Grant the lease (and, for a QUEUED task, the claim transition) in one transaction. LEASE_HELD while a live lease exists. */
+  claimLease(input: ClaimInput): Task {
+    return this.#tx(() => {
+      claimLease(this.#db, input, this.#now());
+      return this.#requireTask(input.taskId);
+    });
+  }
+
+  /** Take the lease away with the transition that records the crash. `expired`: only if the lease ran out; `fence`: the holder gives up. */
+  reapLease(input: { transition: TransitionCommit; expect: ReapExpect }): Task {
+    return this.#tx(() => {
+      reapLease(this.#db, input, this.#now());
+      return this.#requireTask(input.transition.taskId);
+    });
+  }
+
+  /** Extend the lease. LEASE_LOST when the token is stale or the lease already ran out. */
+  renewLease(taskId: string, fence: number, leaseUntil: string): void {
+    this.#tx(() => renewLease(this.#db, taskId, fence, leaseUntil, this.#now()));
+  }
+
+  releaseLease(taskId: string, fence: number): boolean {
+    return this.#tx(() => releaseLease(this.#db, taskId, fence));
+  }
+
+  /**
+   * Run `fn` (store writes for this task) in one transaction that first checks the fencing token. A worker whose lease
+   * ran out or was taken over gets LEASE_LOST and nothing is written: check and writes cannot be separated by another
+   * process. `fn` must be synchronous and only touch the store.
+   */
+  withFence<T>(taskId: string, fence: number, fn: () => T): T {
+    return this.#tx(() => {
+      assertFence(this.#db, taskId, fence, this.#now());
+      return fn();
+    });
   }
 }
