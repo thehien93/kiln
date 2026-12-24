@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { loadProject } from "../contract/index.ts";
+import { gitBaseReader } from "../context/index.ts";
+import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
+import { openRuntime } from "./runtime.ts";
+import type { VerifyOptions } from "../verify/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
 import { makeEnv, PASS } from "./test-kit.ts";
@@ -38,4 +45,58 @@ test("destroy with no slot made does nothing, and the next call makes one again"
   await ws.verify("a".repeat(40), "vtest-0003");
   assert.deepEqual(calls, ["destroy", "create", "verify:true"]);
   e.close();
+});
+
+// Spec 7.4 step 1: the allowlist is read from `.kiln/project.yaml` at BASE. The project comes from `openRuntime` (runtime.ts: the file at the
+// fetched base commit, through gitBaseReader), the same code the CLI runs, so a head that edits its own project.yaml changes nothing. The
+// control reads the same file at the head and shows that it does say something else.
+const TEMPLATE = readFileSync(new URL("../../../kit/templates/.kiln/project.yaml", import.meta.url), "utf8").replace("id: replace-me", "id: demo").replace(/^repo:.*$/m, "repo: { path: /x, base_branch: main }");
+const withRebuild = (list: string): string => TEMPLATE.replace(/^ {2}rebuild:.*$/m, `  rebuild: { manager: pnpm, packages: ${list} }`);
+const TASK = `task_id: "demo#1"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A\nverification:\n  required: [V1]\nreadiness: ready\n`;
+const dirs: string[] = [];
+after(() => cleanup(...dirs));
+
+async function graded(baseYaml: string, headYaml: string): Promise<{ given: VerifyOptions; atHead: unknown }> {
+  const root = await tmp();
+  dirs.push(root);
+  const source = await initBare(join(root, "source.git"));
+  const base = await commitFiles(source, { ".kiln": { "project.yaml": baseYaml } }, { branch: "main" });
+  const head = await commitFiles(source, { ".kiln": { "project.yaml": headYaml } }, { parent: base, branch: "kiln/demo-1" });
+  writeFileSync(join(root, "task.yaml"), TASK);
+  const rt = await openRuntime({
+    taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789" },
+    codexPricing: { inputPerMTok: 1, cachedInputPerMTok: 0.1, outputPerMTok: 2 },
+  });
+  try {
+    let given: VerifyOptions | undefined;
+    const slot = { projectId: "demo", slotId: "s1", runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;
+    const d = rt.deps;
+    const ws = dockerWorkspace({
+      cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, allowlist: [],
+      api: { destroySlot: async () => undefined, createSlot: async () => slot, verifyHead: async (o) => { given = o; return PASS; } },
+    });
+    await ws.verify(head, "vtest-0004");
+    assert.ok(given !== undefined, "verifyHead was called");
+    const text = await (await gitBaseReader(source, head))(".kiln/project.yaml");
+    return { given, atHead: loadProject(text!).workspace?.rebuild };
+  } finally {
+    rt.close();
+  }
+}
+test("a head that adds a package to its own project.yaml does not get it built: the list comes from base", async () => {
+  const r = await graded(withRebuild('["esbuild"]'), withRebuild('["esbuild", "evil-pkg"]'));
+  assert.deepEqual(r.atHead, { manager: "pnpm", packages: ["esbuild", "evil-pkg"] }, "control: the head's own file does say so");
+  assert.deepEqual(r.given.rebuild, { manager: "pnpm", packages: ["esbuild"] });
+});
+
+test("a head that adds a rebuild list to a base that has none gets no package built", async () => {
+  const r = await graded(TEMPLATE.replace(/^ {2}rebuild:.*$/m, ""), withRebuild('["evil-pkg"]'));
+  assert.deepEqual(r.atHead, { manager: "pnpm", packages: ["evil-pkg"] }, "control: the head's own file does say so");
+  assert.equal(r.given.rebuild, undefined, "a missing field at base means that no package is built");
+  assert.equal("rebuild" in r.given, false);
+});
+
+test("an empty list at base is passed on as it is: nothing to build", async () => {
+  const r = await graded(withRebuild("[]"), withRebuild('["evil-pkg"]'));
+  assert.deepEqual(r.given.rebuild, { manager: "pnpm", packages: [] });
 });

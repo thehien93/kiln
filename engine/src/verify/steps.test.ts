@@ -7,7 +7,7 @@ import { VerifyInputError } from "./errors.ts";
 import { KERNEL_KILL_ATTEMPTS } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 import { describe as describeStage } from "./report.ts";
-import { PACKAGE_MANAGERS, guardMounts, interpretPrepare, prepareWritable, rebuildArgv } from "./steps.ts";
+import { PACKAGE_MANAGERS, guardMounts, interpretPrepare, prepareWritable, rebuildArgv, rebuildCommand } from "./steps.ts";
 
 describe("rebuildArgv: the allowlist becomes arguments, so each entry must be a plain package name", () => {
   test("package names, scoped or not, are passed through after `rebuild`", () => {
@@ -102,4 +102,11 @@ exit 0
     set({ code: "137", events: "kill\n" });
     await assert.rejects(run(), /killed from outside/);
   });
+});
+
+describe("rebuildCommand: npm goes through the guard, pnpm does not (the guard is what refuses an alias under a listed name)", () => {
+  test("npm is wrapped with the checkout path, and the argument list after it is untouched", () => {
+    assert.deepEqual(rebuildCommand(["npm", "rebuild", "a", "@s/b"]), ["node", "/opt/kiln/kiln-rebuild-guard.mjs", "/checkout", "npm", "rebuild", "a", "@s/b"]);
+  });
+  test("pnpm runs as it is", () => assert.deepEqual(rebuildCommand(["pnpm", "rebuild", "a"]), ["pnpm", "rebuild", "a"]));
 });
