@@ -1,5 +1,5 @@
 import type { PoolOptions, Slot, SlotInfo, SlotPool } from "../workspace/index.ts";
-import { SlotDestroyError, createSlotPool } from "../workspace/index.ts";
+import { SlotDestroyError, createSlotPool, destroySlot, listSlots } from "../workspace/index.ts";
 import { clearQuarantine, listQuarantine, saveQuarantine, type Store, type StoredQuarantine, type TaskLock } from "../store/index.ts";
 
 // The scheduler's side of the slot pool (spec 4.1, 7.4 rule 1). The pool itself lives in engine/src/workspace/pool.ts.
@@ -112,6 +112,31 @@ export async function removeLeftoverSlots(o: {
  */
 export function lockProjectSlots(store: Store, projectId: string): TaskLock {
   return store.acquireTaskLock(`slots:${projectId}`);
+}
+
+export interface StartupSlotsDeps {
+  store: Store;
+  projectId: string;
+  report: (q: StoredQuarantine) => void | Promise<void>;
+  /** `project/slot` keys of slots that belong to a task that is really running. Empty at engine start. */
+  live?: ReadonlySet<string>;
+  /** docker binary, and extra label filters for `listSlots` (tests pass { "kiln.test": id }). */
+  bin?: string;
+  labels?: Readonly<Record<string, string>>;
+  now?: () => Date;
+}
+
+/**
+ * What the engine runs at start, after taking `lockProjectSlots`: the real `listSlots()` (by the `kiln.slot` label) and
+ * `destroySlot()` over the project's leftover slots, see `removeLeftoverSlots`. Slots of other projects are never touched.
+ */
+export function startupSlots(d: StartupSlotsDeps): Promise<LeftoverResult> {
+  const bin = d.bin === undefined ? {} : { bin: d.bin };
+  return removeLeftoverSlots({
+    store: d.store, projectId: d.projectId, report: d.report, now: d.now, ...(d.live ? { live: d.live } : {}),
+    list: () => listSlots({ ...bin, ...(d.labels ? { labels: d.labels } : {}) }),
+    destroy: (projectId, slotId) => destroySlot(projectId, slotId, bin),
+  });
 }
 
 export type { Slot };
