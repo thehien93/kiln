@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import type { RunInput } from "../adapters/agent/index.ts";
+import { runDirName } from "../dossier/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import type { EvaluateCode } from "../evaluate/index.ts";
 import { runTask } from "./loop.ts";
@@ -42,6 +43,16 @@ describe("reject and verify fail go back to implement (spec 6.2)", () => {
     assert.doesNotMatch(brief, /k-0123456789/);
     assert.notEqual(e.evalCalls[0]!.headSha, e.evalCalls[1]!.headSha);
     assert.deepEqual(e.evalCalls[0]!.implementers, [{ runtime: "claude", model: "model-x" }], "implementers come from the engine's own assignment records");
+  });
+
+  test("the verdict of every evaluator run is stored in the dossier as evidence of that run", async () => {
+    const e = await env({ steps: 3 });
+    e.script = finishAll as Script;
+    e.evalScript = (sha, n) => (n === 1 ? reject(sha) : { kind: "verdict", healthchecks: 1, cleanupFailed: false, verdict: verdictOf(sha, "accept") });
+    await runTask(e.deps);
+    const read = (label: string) => JSON.parse(readFileSync(join(e.deps.dossier.root, "evidence", runDirName(label), "verdict.json"), "utf8")) as { decision: string };
+    assert.equal(read("r-0002").decision, "reject");
+    assert.equal(read("r-0004").decision, "accept");
   });
 
   test("a failed verify goes back to implement with its findings and costs one attempt, never infra", async () => {
@@ -179,7 +190,7 @@ describe("the evaluator reviews the contract once at Plan (spec 6.1)", () => {
   test("one objection sends the planner back once with the objections in its brief; the second objection is BLOCKED", async () => {
     const e = await env({ frozen: false });
     e.script = planning();
-    e.reviewScript = () => ({ decision: "object", objections: ["AC 2 has no way to be checked"] });
+    e.reviewScript = () => ({ decision: "object", objections: ["AC 2 has no way to be checked"], cleanupFailed: false });
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "contract_objected"]);
     assert.equal(e.reviewCalls, 2);
@@ -192,7 +203,7 @@ describe("the evaluator reviews the contract once at Plan (spec 6.1)", () => {
   test("an objection then an agreement goes on to implement", async () => {
     const e = await env({ frozen: false });
     e.script = planning();
-    e.reviewScript = (n) => (n === 1 ? { decision: "object", objections: ["too coarse"] } : { decision: "agree", objections: [] });
+    e.reviewScript = (n) => (n === 1 ? { decision: "object", objections: ["too coarse"], cleanupFailed: false } : { decision: "agree", objections: [], cleanupFailed: false });
     assert.equal((await runTask(e.deps)).status, "done");
   });
 

@@ -13,7 +13,7 @@ import type { AgentIdentity, EvaluateHeadResult } from "../evaluate/index.ts";
 import type { Plan } from "../contract/index.ts";
 
 /** The evaluator's answer on a contract (spec 6.1 Plan gate): agree, or object with reasons (untrusted text). */
-export type ContractReview = { decision: "agree" | "object"; objections: readonly string[]; costUsd?: number };
+export type ContractReview = { decision: "agree" | "object"; objections: readonly string[]; costUsd?: number; cleanupFailed: boolean };
 
 /**
  * Everything the loop needs from the evaluator, injected so that one process can run many tasks and tests need no

@@ -2,6 +2,7 @@ import { refTip, verifiedBySha } from "./facts.ts";
 import { limitEnd } from "./limits.ts";
 import { ownRecovery } from "./recovery.ts";
 import { performRun } from "./perform.ts";
+import { replanPending } from "./replan.ts";
 import { hasPlan, planStage } from "./plan-stage.ts";
 import { classifyError, recordEnd, storedEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
@@ -45,7 +46,7 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
 }
 
 async function planTurn(d: RunDeps): Promise<TaskEnd | undefined> {
-  if (!hasPlan(d)) return await planStage(d);
+  if (!hasPlan(d) || replanPending(d)) return await planStage(d);
   // A contract is frozen (reviewed and agreed, or given by a person with --plan): go on to implement.
   return noteBlocked(d, move(d, "contract-agreed"));
 }
@@ -54,6 +55,8 @@ async function implementTurn(d: RunDeps): Promise<TaskEnd | undefined> {
   const id = d.cfg.task.task_id;
   // A week 1 row is RUNNING[implement] by migration, also when no contract exists yet: back to plan (the table's `replan`, one attempt).
   if (!hasPlan(d)) return noteBlocked(d, move(d, "replan", {}, "no contract is frozen yet"));
+  // The agent asked for a re-plan and the engine stopped before the move: finish it (the request is the event, the move is the second write).
+  if (replanPending(d)) return noteBlocked(d, move(d, "replan", {}, "the agent asks for a new plan"));
   const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
   if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id).has(head)) {
     return await guarded(d, async () => verifyCommit(d, head, "r-0000"));

@@ -198,15 +198,12 @@ describe("what the exit reason decides", () => {
     assert.equal(e.calls.checkpoints[0]!.handoff, null, "a wip-crash checkpoint");
   });
 
-  test("blocked and replan handoffs stop the task with the agent's reason", async () => {
-    for (const status of ["blocked", "replan"] as const) {
-      const e = await env();
-      e.script = (input) => resultOf({ handoff: handoffOf(input, { status, blocker: "need a person", summary: "s" }) });
-      const end = await runTask(e.deps);
-      assert.equal(end.status, "blocked");
-      assert.equal(end.reason, status === "blocked" ? "handoff_blocked" : "replan");
-      assert.match(end.detail, /need a person/);
-    }
+  test("a blocked handoff stops the task with the agent's reason (a replan handoff is a new contract version: replan.test.ts)", async () => {
+    const e = await env();
+    e.script = (input) => resultOf({ handoff: handoffOf(input, { status: "blocked", blocker: "need a person", summary: "s" }) });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "handoff_blocked"]);
+    assert.match(end.detail, /need a person/);
   });
 
   test("an invalid handoff is a crash handoff, and the next brief says so", async () => {

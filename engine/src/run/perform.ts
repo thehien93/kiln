@@ -16,6 +16,7 @@ import { COST_EVENT } from "./limits.ts";
 import { classifyError, closeRun, recordEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, pushOptions, verifyCommit } from "./steps.ts";
 import { move } from "./transition.ts";
+import { noteReplan } from "./replan.ts";
 import { classifyPrepareFailure, setupFindingsBrief, setupFindingsFor } from "./setup-classify.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
@@ -80,10 +81,13 @@ async function crashHandoff(d: RunDeps, run: Run, a: Assignment, result: RunResu
   storeCrashHandoff(d.store, d.dossier, buildCrashHandoff(facts), run.id);
 }
 
-/** After a finished run: blocked and replan stop the task (owner decision on PR #56); done and partial are checked by verify and progress. */
+/** After a finished run: blocked stops the task; replan goes back to the Plan stage with a new contract version; done and partial are checked by verify and progress. */
 async function afterFinished(d: RunDeps, runLabel: string, prog: Progress, handoff: Handoff, head: string): Promise<TaskEnd | undefined> {
   if (handoff.status === "blocked") return block(d, "handoff_blocked", handoff.blocker ?? handoff.summary);
-  if (handoff.status === "replan") return block(d, "replan", `the agent asks for a new plan: ${handoff.blocker ?? handoff.summary}`);
+  if (handoff.status === "replan") {
+    noteReplan(d, runLabel, handoff.blocker ?? handoff.summary);
+    return noteBlocked(d, move(d, "replan", {}, "the agent asks for a new plan"));
+  }
   const end = await verifyCommit(d, head, runLabel);
   if (end !== undefined) return recordEnd(d, end);
   const next = await progressAt(d, head);
