@@ -1,8 +1,8 @@
 import { RUNNER_UID } from "../workspace/index.ts";
-import { docker, runDocker, dockerQuickMs } from "../workspace/docker-cli.ts";
+import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { ContractError } from "../contract/errors.ts";
 import type { GlobSet } from "../guardrails/index.ts";
-import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } from "./docker-run.ts";
+import { DOCKER_CALL_MS, KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, removeContainer } from "./docker-run.ts";
 import type { RunCtx } from "./docker-run.ts";
 import { isGuarded } from "./grader-files.ts";
 import { show } from "./show.ts";
@@ -228,7 +228,7 @@ export async function runIntegrity(ctx: RunCtx, vols: { checkout: string; grader
       // OOMKilled flag when docker sets it and otherwise by exit 137 without a `kill` event (killedByKernel); the second kind
       // gets KERNEL_KILL_ATTEMPTS tries, because the flag is not given on every host.
       if (r.timedOut) return finish([`the checkout could not be listed within ${timeoutMs / 1000} s: the tree is too large`], maxProblems);
-      const flag = (await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { timeoutMs: dockerQuickMs(), bin: ctx.bin })) === "true";
+      const flag = (await docker(["inspect", "--format", "{{.State.OOMKilled}}", helper.name], { bin: ctx.bin, timeoutMs: DOCKER_CALL_MS })) === "true";
       if (flag) return finish(["the checkout could not be listed within the helper's memory limit: the tree is too large"], maxProblems);
       if (await killedByKernel(ctx, helper, r.exitCode, startedSec)) {
         if (attempt < KERNEL_KILL_ATTEMPTS) continue;
