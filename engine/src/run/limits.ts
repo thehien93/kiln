@@ -1,4 +1,4 @@
-import { COST_EVENT, reservedUsdOf } from "../budget/index.ts";
+import { COST_EVENT } from "../budget/index.ts";
 import type { Store } from "../store/index.ts";
 import type { RunConfig, TaskEnd } from "./types.ts";
 
@@ -12,7 +12,7 @@ const blocked = (reason: string, detail: string): TaskEnd => ({ status: "blocked
 
 /**
  * The limits that stop a task before the next spawn (spec 4.2, "bất kỳ đang chạy trước MERGED"): attempts,
- * infra retries and budget. `max_runs` is enforced by `reserveRun`, which cannot be raced.
+ * infra retries and budget. `max_runs` is enforced by the store's run reservation, which cannot be raced.
  */
 export function limitEnd(store: Pick<Store, "getTask" | "listEvents">, cfg: RunConfig, taskId: string): TaskEnd | undefined {
   const t = store.getTask(taskId);
@@ -32,8 +32,8 @@ export function limitEnd(store: Pick<Store, "getTask" | "listEvents">, cfg: RunC
  * Budget of a run: the amount reserved for it when it was admitted (per-run limit cut to what the task and the day had
  * left). A run with no reservation record gets the per-run limit cut to what the task has left.
  */
-export function runBudgetUsd(store: Pick<Store, "listEvents">, cfg: RunConfig, taskId: string, runId?: number): number {
-  const reserved = runId === undefined ? undefined : reservedUsdOf(store, taskId, runId);
+export function runBudgetUsd(store: Pick<Store, "listEvents" | "reservedUsd">, cfg: RunConfig, taskId: string, runId?: number): number {
+  const reserved = runId === undefined ? undefined : store.reservedUsd(runId);
   if (reserved !== undefined) return reserved;
   const left = cfg.limits.task_budget_usd - spentUsd(store, taskId);
   return Math.max(0.0001, Math.min(cfg.limits.run_budget_usd, left));

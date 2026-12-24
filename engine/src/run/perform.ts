@@ -127,7 +127,7 @@ async function execute(d: RunDeps, run: Run, head: string, prog: Progress, start
 /**
  * The one place a run is reserved, for every role. The budget gate (task, project day, kill switch) and the run
  * reservation are one transaction (budget/gate.ts). A refusal is a decision: out of task budget blocks the task
- * (spec 4.2), out of daily budget or a pause flag stops this spawn and leaves the task as it is.
+ * (spec 4.2), out of daily budget, too many runs to add up, or a pause flag stops this spawn and leaves the task as it is.
  */
 export function reserve(d: RunDeps, role: "implement" | "plan" = "implement"): Run | TaskEnd {
   try {

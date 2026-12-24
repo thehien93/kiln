@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { reservedUsdOf } from "./index.ts";
 import { runTask } from "../run/loop.ts";
 import { reserve } from "../run/perform.ts";
 import { activeSwitch, pause } from "../run/switches.ts";
@@ -70,4 +69,4 @@ test("reserve(): runs still in flight count, so the third spawn of a 4 USD task 
   assert.deepEqual([c.status, c.reason], ["blocked", "budget"]);
   assert.equal(status(e), "BLOCKED");
 });
-const reservedOf = (e: Env, runId: number): number | undefined => reservedUsdOf(e.store, TASK_ID, runId);
+const reservedOf = (e: Env, runId: number): number | undefined => e.store.reservedUsd(runId);

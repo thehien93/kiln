@@ -1,5 +1,7 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { sanitize } from "../context/fence.ts";
 
 /**
  * Kill switches are flag files under `$KILN_HOME/kill-switch/` (spec 7.2: "file cờ, engine kiểm tra mỗi tick").
@@ -10,9 +12,12 @@ export const PAUSE_SOURCE = "kiln pause";
 const DIR = "kill-switch";
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-export type SwitchInfo = { name: string; source: string; at: string; /** Who set it (`KILN_USER` or `USER`); `unknown` when the flag has no such field. Optional only so older code that builds a SwitchInfo still compiles; listSwitches always sets it. */ by?: string };
+export type SwitchInfo = { name: string; source: string; at: string; /** Who set it (`KILN_USER` or `USER`); `unknown` when the flag has none. */ by: string };
 
-/** A project is known to this home when a run has made its directory (`projects/<id>`). */
+/** A person's name as one short line: the shared `sanitize` (terminal escapes, control, bidi, zero-width), line ends to spaces, 64 characters. */
+export const oneLine = (text: string): string => sanitize(text).replaceAll("\n", " ").slice(0, 64) || "unknown";
+
+/** A project this home has a directory for: a run has started in it (`projects/<id>`). */
 export function projectExists(home: string, project: string): boolean {
   pauseName(project);
   try {
@@ -22,8 +27,6 @@ export function projectExists(home: string, project: string): boolean {
     throw e;
   }
 }
-
-const cleanBy = (by: string): string => by.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, "?").slice(0, 64) || "unknown";
 
 function dirOf(home: string): string {
   return join(home, DIR);
@@ -36,14 +39,35 @@ export function pauseName(project?: string): string {
   return `pause.${project}`;
 }
 
+/** Written to a temp file with a name of its own, flushed, then renamed: a reader sees the whole flag or none, also after a crash. */
 function writeFlag(home: string, name: string, source: string, at: Date, by: string): void {
   mkdirSync(dirOf(home), { recursive: true, mode: 0o700 });
-  const tmp = join(dirOf(home), `.${name}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify({ source, at: at.toISOString(), by: cleanBy(by) })}\n`, { mode: 0o600 });
-  renameSync(tmp, join(dirOf(home), name));
+  const tmp = join(dirOf(home), `.${name}.${randomUUID()}.tmp`);
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    writeSync(fd, `${JSON.stringify({ source, at: at.toISOString(), by: oneLine(by) })}\n`);
+    fsyncSync(fd);
+  } catch (e) {
+    closeSync(fd);
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  closeSync(fd);
+  try {
+    renameSync(tmp, join(dirOf(home), name));
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  const dir = openSync(dirOf(home), "r");
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
 }
 
-export function pause(home: string, project: string | undefined, at: Date, by = "unknown"): string {
+export function pause(home: string, project: string | undefined, at: Date, by: string): string {
   const name = pauseName(project);
   writeFlag(home, name, PAUSE_SOURCE, at, by);
   return name;
@@ -60,7 +84,7 @@ export function listSwitches(home: string): SwitchInfo[] {
   return names.filter((n) => SAFE.test(n)).sort().map((name) => {
     try {
       const j = JSON.parse(readFileSync(join(dirOf(home), name), "utf8")) as { source?: unknown; at?: unknown; by?: unknown };
-      return { name, source: typeof j.source === "string" ? j.source : "unknown", at: typeof j.at === "string" ? j.at : "", by: typeof j.by === "string" ? j.by : "unknown" };
+      return { name, source: typeof j.source === "string" ? j.source : "unknown", at: typeof j.at === "string" ? j.at : "", by: typeof j.by === "string" ? oneLine(j.by) : "unknown" };
     } catch {
       return { name, source: "unreadable", at: "", by: "unknown" };
     }

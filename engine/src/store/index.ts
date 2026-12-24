@@ -8,7 +8,8 @@ export type {
   HandoffRecord,
   PushState,
   ReconcileOutcome,
-  SpendRun,
+  SpendScope,
+  SpendTotal,
 } from "./types.ts";
 export { StoreError } from "./errors.ts";
 export type { StoreErrorCode } from "./errors.ts";

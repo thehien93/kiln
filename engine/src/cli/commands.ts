@@ -10,7 +10,8 @@ import type { Io } from "../entry.ts";
 import { runTask } from "../run/loop.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
-import { pause, projectExists, resume } from "../run/switches.ts";
+import { oneLine, pause, resume } from "../run/switches.ts";
+import { budgetLine, projectKnown } from "./budget-line.ts";
 import type { EndStatus } from "../run/types.ts";
 
 export const EXIT: Record<EndStatus, number> = { done: 0, paused: 3, blocked: 4 };
@@ -37,7 +38,8 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
       --allow <host:port>    extra egress allowlist entry (repeatable)
       --codex-pricing <file> JSON prices, to check the cost of a Codex run
       --home <dir>           KILN_HOME (default: $KILN_HOME or ~/.kiln)
-  pause [--project <id>]    Stop the next agent spawn (a flag file)
+  pause [--project <id>]    Stop the next agent spawn (a flag file). A project is known when this home has run it
+                            or ./.kiln/project.yaml has its id; shows the daily budget
   resume [--project <id>]   Remove the flags that "kiln pause" wrote, and only those
 ${DOCTOR_USAGE}`;
 
@@ -84,17 +86,18 @@ function switchCommand(kind: "pause" | "resume", args: string[], io: Io, ctx: Cl
     return USAGE_ERROR;
   }
   const home = homeOf(values.home, ctx);
-  if (values.project !== undefined && !projectExists(home, values.project)) {
-    io.stderr(`kiln ${kind}: unknown project ${JSON.stringify(values.project)}: ${join(home, "projects", values.project)} does not exist (a project exists once a run has started in this home)\n`);
+  if (values.project !== undefined && !projectKnown(home, values.project, ctx.cwd)) {
+    io.stderr(`kiln ${kind}: unknown project ${JSON.stringify(values.project)}: no ${join(home, "projects", values.project)} (made by a first run) and no .kiln/project.yaml with that id in ${ctx.cwd}\n`);
     return FAILED;
   }
+  const budget = values.project === undefined ? "" : `${budgetLine(home, values.project, ctx.cwd, ctx.clock())}\n`;
   if (kind === "pause") {
-    const by = ctx.env["KILN_USER"] ?? ctx.env["USER"] ?? "unknown";
-    io.stdout(`kiln: paused (${pause(home, values.project, ctx.clock(), by)}) by ${by} at ${ctx.clock().toISOString()}: the next agent spawn${values.project === undefined ? "" : ` of project ${values.project}`} is blocked\n`);
+    const by = oneLine(ctx.env["KILN_USER"] ?? ctx.env["USER"] ?? "unknown");
+    io.stdout(`kiln: paused (${pause(home, values.project, ctx.clock(), by)}) by ${by} at ${ctx.clock().toISOString()}: the next agent spawn${values.project === undefined ? "" : ` of project ${values.project}`} is blocked\n${budget}`);
     return 0;
   }
   const removed = resume(home, values.project);
-  io.stdout(removed.length === 0 ? "kiln: no pause flag was set\n" : `kiln: resumed (removed ${removed.join(", ")})\n`);
+  io.stdout(`${removed.length === 0 ? "kiln: no pause flag was set" : `kiln: resumed (removed ${removed.join(", ")})`}\n${budget}`);
   return 0;
 }
 

@@ -15,11 +15,26 @@ function offsetMs(zone: string, at: Date): number {
   return Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s) - Math.floor(at.getTime() / 1000) * 1000;
 }
 
-/** The instant at which the local calendar date y-m-d starts (m and d may overflow: day 32 is the next month). */
+const HOUR = 3600_000;
+
+function isMidnight(zone: string, at: Date, y: number, m: number, d: number): boolean {
+  const p = partsAt(zone, at);
+  return p.y === y && p.d === d && p.h === 0 && p.mi === 0 && p.s === 0 && p.m === m;
+}
+
+/**
+ * The first instant of the local calendar date y-m-d (m and d may overflow: day 32 is the next month). The two offsets
+ * that apply around that date give two candidate instants for local 00:00. Both valid (clocks go back over midnight):
+ * the earlier. One valid: that one. None (clocks go forward over midnight, so 00:00 does not exist): the later candidate,
+ * which is the instant of the jump, so the day starts there and the day before ends there.
+ */
 function localMidnight(zone: string, y: number, m: number, d: number): Date {
   const wall = Date.UTC(y, m - 1, d);
-  const first = wall - offsetMs(zone, new Date(wall));
-  return new Date(wall - offsetMs(zone, new Date(first)));
+  const norm = new Date(wall);
+  const [ny, nm, nd] = [norm.getUTCFullYear(), norm.getUTCMonth() + 1, norm.getUTCDate()];
+  const candidates = [...new Set([wall - offsetMs(zone, new Date(wall - 36 * HOUR)), wall - offsetMs(zone, new Date(wall + 36 * HOUR))])].sort((a, b) => a - b);
+  const valid = candidates.filter((c) => isMidnight(zone, new Date(c), ny, nm, nd));
+  return new Date(valid[0] ?? candidates[candidates.length - 1]!);
 }
 
 /** The day of `zone` that contains `now`. Throws RangeError for a zone Intl does not know. */

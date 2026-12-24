@@ -256,9 +256,9 @@ test("secret_ref is env: plus a variable name, and never echoes a token", () => 
 // 6. limits ------------------------------------------------------------------------------------
 test("resolveLimits fills every limit from the spec 2 example", () => {
   const full = resolveLimits(loadProject(projectYaml));
-  assert.deepEqual(full, { ...DEFAULT_LIMITS, setup_infra_retries: 5 });
+  assert.deepEqual(full, { ...DEFAULT_LIMITS, setup_infra_retries: 5, budget_defaulted: { daily_budget_usd: true, budget_time_zone: true } });
   const bare = loadProject(projectYaml.replace(/^limits:.*\n/m, ""));
-  assert.deepEqual(resolveLimits(bare), { max_attempts: 3, max_runs: 20, max_infra_retries: 5, stage_timeout_min: 60, run_budget_usd: 3, task_budget_usd: 40, daily_budget_usd: 100, budget_time_zone: "UTC", max_concurrency: 3, max_merge_laps: 5, setup_infra_retries: 5 });
+  assert.deepEqual(resolveLimits(bare), { max_attempts: 3, max_runs: 20, max_infra_retries: 5, stage_timeout_min: 60, run_budget_usd: 3, task_budget_usd: 40, daily_budget_usd: 100, budget_time_zone: "UTC", max_concurrency: 3, max_merge_laps: 5, setup_infra_retries: 5, budget_defaulted: { daily_budget_usd: true, budget_time_zone: true } });
 });
 
 test("resolveLimits: setup_infra_retries follows max_infra_retries unless set", () => {
@@ -287,6 +287,9 @@ test("daily budget: optional, bounded, with a visible default; the budget day ne
   assert.deepEqual([defaults.daily_budget_usd, defaults.budget_time_zone], [100, "UTC"]);
   const set = resolveLimits(withLimits("daily_budget_usd: 25.5, budget_time_zone: Asia/Ho_Chi_Minh")());
   assert.deepEqual([set.daily_budget_usd, set.budget_time_zone], [25.5, "Asia/Ho_Chi_Minh"]);
+  assert.deepEqual(defaults.budget_defaulted, { daily_budget_usd: true, budget_time_zone: true });
+  assert.deepEqual(set.budget_defaulted, { daily_budget_usd: false, budget_time_zone: false });
+  assert.deepEqual(resolveLimits(withLimits("daily_budget_usd: 7")()).budget_defaulted, { daily_budget_usd: false, budget_time_zone: true });
   expect(withLimits("daily_budget_usd: 0"), "schema_invalid", "/limits/daily_budget_usd");
   expect(withLimits("daily_budget_usd: 100001"), "schema_invalid", "/limits/daily_budget_usd");
   expect(withLimits("budget_time_zone: \"\""), "schema_invalid", "/limits/budget_time_zone");

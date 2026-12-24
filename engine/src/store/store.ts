@@ -2,8 +2,9 @@ import { DatabaseSync } from "node:sqlite";
 import { StoreError, wrapSqliteError } from "./errors.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } from "./lock.ts";
-import { parseJson, requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
-import type { Clock, HandoffRecord, SpendRun, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
+import { reservedUsdOfRun, spendWithin } from "./spend.ts";
+import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
+import type { Clock, HandoffRecord, SpendScope, SpendTotal, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -181,42 +182,14 @@ export class Store {
     });
   }
 
-  /**
-   * What the runs of a project have cost: for each run reserved at or after `sinceIso`, its `run.cost` and
-   * `run.reserved` event payloads (raw, the caller validates them), plus `run.cost` events that belong to no run.
-   */
-  spendRows(scope: { project: string; taskId?: string; sinceIso?: string }): { runs: SpendRun[]; strayCosts: unknown[] } {
-    const since = scope.sinceIso ?? "";
-    const task = scope.taskId ?? null;
-    return this.#call(() => {
-      const runs = this.#db
-        .prepare(
-          `SELECT r.id AS id, r.task_id AS task_id, r.reserved_at AS reserved_at FROM runs r JOIN tasks t ON t.id = r.task_id
-           WHERE t.project = ? AND (? IS NULL OR t.id = ?) AND r.reserved_at >= ? ORDER BY r.id`,
-        )
-        .all(scope.project, task, task, since) as Row[];
-      const ev = this.#db
-        .prepare(
-          `SELECT e.run_id AS run_id, e.type AS type, e.payload AS payload FROM events e JOIN runs r ON r.id = e.run_id JOIN tasks t ON t.id = r.task_id
-           WHERE t.project = ? AND (? IS NULL OR t.id = ?) AND r.reserved_at >= ? AND e.type IN ('run.cost', 'run.reserved') ORDER BY e.seq`,
-        )
-        .all(scope.project, task, task, since) as Row[];
-      const stray = this.#db
-        .prepare(
-          `SELECT e.payload AS payload FROM events e JOIN tasks t ON t.id = e.task_id
-           WHERE e.run_id IS NULL AND e.type = 'run.cost' AND t.project = ? AND (? IS NULL OR t.id = ?) AND e.at >= ? ORDER BY e.seq`,
-        )
-        .all(scope.project, task, task, since) as Row[];
-      return {
-        runs: runs.map((r) => ({
-          runId: r.id as number,
-          taskId: r.task_id as string,
-          reservedAt: r.reserved_at as string,
-          events: ev.filter((e) => e.run_id === r.id).map((e) => ({ type: e.type as string, payload: parseJson(e.payload as string) })),
-        })),
-        strayCosts: stray.map((s) => parseJson(s.payload as string)),
-      };
-    });
+  /** What a project or one task has spent or reserved over a span (see store/spend.ts). */
+  spendWithin(scope: SpendScope): SpendTotal {
+    return this.#call(() => spendWithin(this.#db, scope));
+  }
+
+  /** The amount reserved for a run when it was admitted (budget gate), or undefined. */
+  reservedUsd(runId: number): number | undefined {
+    return this.#call(() => reservedUsdOfRun(this.#db, runId));
   }
 
   #requireRun(id: number): Run {

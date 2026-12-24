@@ -109,18 +109,21 @@ export function requireText(name: string, value: string): void {
 }
 
 
-export interface SpendRun {
-  runId: number;
-  taskId: string;
-  reservedAt: string;
-  events: { type: string; payload: unknown }[];
+export interface SpendScope {
+  project: string;
+  taskId?: string;
+  /** A run counts when it overlaps [startIso, endIso): reserved before endIso and not ended before startIso. Both absent: every run. */
+  startIso?: string;
+  endIso?: string;
+  /** What a run with neither a valid cost nor a valid reservation counts for. */
+  fallbackUsd: number;
+  /** At most this many runs are summed; one more and `truncated` is true. */
+  limit: number;
 }
 
-/** A payload that is not valid JSON reads as null (the budget then counts the run at its reserved maximum). */
-export function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
+export interface SpendTotal {
+  usd: number;
+  runs: number;
+  /** More than `limit` runs (or stray cost events) matched: `usd` is a lower bound and must not be used to allow anything. */
+  truncated: boolean;
 }

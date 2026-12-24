@@ -14,10 +14,12 @@ export type ResolvedLimits = {
   max_concurrency: number;
   max_merge_laps: number;
   setup_infra_retries: number;
+  /** True for each budget field the project file did not set: the owner is told the value is a default, not a choice. */
+  budget_defaulted: { daily_budget_usd: boolean; budget_time_zone: boolean };
 };
 
 /** The values of the `limits:` line in the spec 2 example. setup_infra_retries instead follows max_infra_retries (spec 4.4). */
-export const DEFAULT_LIMITS: Readonly<Omit<ResolvedLimits, "setup_infra_retries">> = Object.freeze({
+export const DEFAULT_LIMITS: Readonly<Omit<ResolvedLimits, "setup_infra_retries" | "budget_defaulted">> = Object.freeze({
   max_attempts: 3,
   max_runs: 20,
   max_infra_retries: 5,
@@ -47,6 +49,7 @@ export function resolveLimits(project: Pick<Project, "limits">): ResolvedLimits 
     max_concurrency: l.max_concurrency ?? DEFAULT_LIMITS.max_concurrency,
     max_merge_laps: l.max_merge_laps ?? DEFAULT_LIMITS.max_merge_laps,
     setup_infra_retries: l.setup_infra_retries ?? maxInfra,
+    budget_defaulted: { daily_budget_usd: l.daily_budget_usd === undefined, budget_time_zone: l.budget_time_zone === undefined },
   };
 }
 
