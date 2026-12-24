@@ -47,11 +47,11 @@ for (const from of [1, 2, 4]) {
 test("a migration that dies halfway leaves the database at the old version without its tables; the next open finishes it", () => {
   const path = join(dir, "crash.sqlite");
   Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 4) }).close();
-  const last = MIGRATIONS[MIGRATIONS.length - 1];
+  const last = MIGRATIONS[5]; // version 6 creates revert_pending
   assert.ok(last);
-  const broken = [...MIGRATIONS.slice(0, -1), { version: last.version, sql: `${last.sql}\nINSERT INTO no_such_table VALUES (1);` }];
+  const broken = [...MIGRATIONS.slice(0, 5), { version: last.version, sql: `${last.sql}\nINSERT INTO no_such_table VALUES (1);` }];
   assert.throws(() => Store.open(path, { clock, migrations: broken }), (e) => (e as { code?: string }).code === "MIGRATION_FAILED");
-  assert.equal(version(path), MIGRATIONS.length - 1, "the failed migration is rolled back as a whole");
+  assert.equal(version(path), 5, "the failed migration is rolled back as a whole");
   assert.ok(!tables(path).includes("revert_pending"));
   Store.open(path, { clock }).close();
   assert.equal(version(path), MIGRATIONS.length);

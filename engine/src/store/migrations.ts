@@ -172,6 +172,22 @@ CREATE TABLE revert_pending (
 ) STRICT;
 `,
   },
+  {
+    version: 7,
+    // What the engine process itself wants a person to see (a failed tick, a worker that threw, a slot, a stop of the dispatch).
+    // `events` belongs to a task and cannot hold these. Written only by `recordEngineEvent`, which takes cleaned text (#155).
+    sql: `
+CREATE TABLE engine_events (
+  seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  task_id TEXT,
+  text    TEXT NOT NULL,
+  at      TEXT NOT NULL
+) STRICT;
+CREATE INDEX engine_events_project ON engine_events(project, seq);
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

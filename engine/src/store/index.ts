@@ -29,3 +29,5 @@ export {
 export type { QuarantineRow } from "./quarantine-state.ts";
 export { MAX_PENDING_REVERTS, addPendingRevert, clearPendingCap, clearPendingReverts, listAllPendingReverts, flagPendingCap, pendingCapReached, listPendingReverts, markPendingReported, prunePendingReverts, removePendingRevert } from "./revert-pending.ts";
 export type { ClearedReverts, PendingRevert } from "./revert-pending.ts";
+export { MAX_ENGINE_EVENTS_KEPT, MAX_ENGINE_EVENTS_READ, listEngineEvents, recordEngineEvent } from "./engine-events.ts";
+export type { EngineEvent } from "./engine-events.ts";
