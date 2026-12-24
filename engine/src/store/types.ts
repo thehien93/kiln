@@ -32,6 +32,12 @@ export interface Task {
   /** Task version, the N of task_id@vN. */
   version: number;
   ticketHash: string | null;
+  /** Fencing token of the lease (spec 4.3); see Store.withFence. */
+  fence: number;
+  /** Higher is dispatched first. */
+  priority: number;
+  /** Not dispatched before this time (backoff); null when free. */
+  notBefore: string | null;
   prNumber: number | null;
   createdAt: string;
   updatedAt: string;
@@ -94,6 +100,9 @@ export function toTask(r: Row): Task {
     leaseUntil: (r.lease_until as string | null) ?? null,
     version: r.version as number,
     ticketHash: (r.ticket_hash as string | null) ?? null,
+    fence: r.fence as number,
+    priority: r.priority as number,
+    notBefore: (r.not_before as string | null) ?? null,
     prNumber: (r.pr_number as number | null) ?? null,
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
