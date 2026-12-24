@@ -144,7 +144,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
     cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
-    beforeCreate: () => assertNotQuarantined(o.home, cfg.project.id, o.slotId ?? "s1"),
+    beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? "s1"),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });
   const agentEnv = { [KEY_NAME[runtime]]: key };

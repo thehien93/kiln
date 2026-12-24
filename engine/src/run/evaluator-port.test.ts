@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import type { ContractReviewInput, EvaluateHeadInput, EvaluateHeadResult } from "../evaluate/index.ts";
@@ -7,7 +7,7 @@ import type { Slot } from "../workspace/index.ts";
 import type { DockerWorkspace } from "./docker-workspace.ts";
 import { createEvaluatorPort, QUARANTINE_EVENT } from "./evaluator-port.ts";
 import { VERIFIED_EVENT } from "./facts.ts";
-import { quarantineFile } from "./slot-quarantine.ts";
+import { listQuarantine } from "../store/index.ts";
 import { MIN_RESERVE_USD } from "../budget/index.ts";
 import { freezeContract } from "../dossier/index.ts";
 import { COST_EVENT, runBudgetUsd } from "./limits.ts";
@@ -28,7 +28,7 @@ async function setup(result: (i: EvaluateHeadInput) => EvaluateHeadResult | Prom
   const head = e.base;
   if (record) e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: head, passed: true, stage: "verify", reason: "ok", result: null } });
   const slot = { key: "proj.s1" } as unknown as Slot;
-  const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotHandle: async () => slot } as unknown as DockerWorkspace;
+  const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotIndex: 0, slotHandle: async () => slot } as unknown as DockerWorkspace;
   const inputs: EvaluateHeadInput[] = [];
   const told: string[] = [];
   const port = createEvaluatorPort({
@@ -72,7 +72,7 @@ test("cleanupFailed on a verdict quarantines the slot, writes an event and tells
   const { e, port, req, told } = await setup((i) => verdict(i.headSha, true));
   const r = await port.evaluate(req);
   assert.equal(r.kind, "verdict", "the verdict itself is still delivered");
-  assert.ok(existsSync(quarantineFile(e.home, "proj", "s1")));
+  assert.ok(listQuarantine(e.store, "proj").some((q) => q.slotId === "s1"));
   assert.equal(e.store.listEvents(TASK_ID).filter((x) => x.type === QUARANTINE_EVENT).length, 1);
   assert.equal(told.length, 1);
   assert.match(told[0]!, /slot s1 is in quarantine/);
@@ -82,13 +82,13 @@ test("cleanupFailed on a verdict quarantines the slot, writes an event and tells
 test("cleanupFailed on a failed app and on a thrown failure quarantine the slot too; a clean run does not", async () => {
   const app = await setup(() => ({ kind: "app_failed", failure: { stage: "start", outcome: "failed", reason: "x", logTail: "", verifyId: "v", cleanupFailed: true } }));
   await app.port.evaluate(app.req);
-  assert.ok(existsSync(quarantineFile(app.e.home, "proj", "s1")));
+  assert.ok(listQuarantine(app.e.store, "proj").some((q) => q.slotId === "s1"));
   const thrown = await setup(() => { throw new EvaluateFailure("api_error", "boom", undefined, true); });
   await assert.rejects(thrown.port.evaluate(thrown.req), /boom/);
-  assert.ok(existsSync(quarantineFile(thrown.e.home, "proj", "s1")));
+  assert.ok(listQuarantine(thrown.e.store, "proj").some((q) => q.slotId === "s1"));
   const clean = await setup((i) => verdict(i.headSha));
   await clean.port.evaluate(clean.req);
-  assert.ok(!existsSync(quarantineFile(clean.e.home, "proj", "s1")));
+  assert.ok(!listQuarantine(clean.e.store, "proj").some((q) => q.slotId === "s1"));
   assert.deepEqual(clean.told, []);
 });
 
@@ -98,7 +98,7 @@ test("the contract review runs at base with the planner's identity, and its clea
   const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, agents: { ...e.deps.cfg.project.agents, evaluate: { runtime: "claude", model: "claude-opus-4-5" } } } } as typeof e.deps.cfg;
   const seen: ContractReviewInput[] = [];
   const told: string[] = [];
-  const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotHandle: async () => ({}) as Slot } as unknown as DockerWorkspace;
+  const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotIndex: 0, slotHandle: async () => ({}) as Slot } as unknown as DockerWorkspace;
   const port = createEvaluatorPort({
     cfg, git: e.git, store: e.store, dossier: e.deps.dossier, home: e.home, clock: e.deps.clock, workspace, baseReader: e.deps.baseReader, kitReader: e.deps.kitReader,
     key: KEY, notify: (l) => void told.push(l),
@@ -111,7 +111,7 @@ test("the contract review runs at base with the planner's identity, and its clea
   assert.deepEqual(seen[0]!.planner, { runtime: "claude", model: "claude-sonnet-4-5" });
   assert.equal(seen[0]!.apiKey, KEY);
   assert.equal(seen[0]!.budgetUsd, 0.21, "the review spends what was reserved for its run");
-  assert.ok(existsSync(quarantineFile(e.home, "proj", "s1")));
+  assert.ok(listQuarantine(e.store, "proj").some((q) => q.slotId === "s1"));
   assert.equal(told.length, 1);
 });
 
