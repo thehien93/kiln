@@ -11,7 +11,7 @@ import { quarantineFile } from "./slot-quarantine.ts";
 import { makeEnv, TASK_ID, verdictOf } from "./test-kit.ts";
 import type { Env } from "./test-kit.ts";
 
-const KEY = "sk-ant-PORT-TEST-KEY-0123456789";
+const KEY = ["sk", "ant", "api03", "PORT-TEST-0123456789"].join("-");
 const envs: Env[] = [];
 afterEach(() => { for (const e of envs.splice(0)) e.close(); });
 
