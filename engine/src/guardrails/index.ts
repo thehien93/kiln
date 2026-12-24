@@ -8,3 +8,5 @@ export { WORKER_SKILLS, workerHomeFiles } from "./home-files.ts";
 export type { HomeFile } from "./home-files.ts";
 export { DEFAULT_MAX_FILE_BYTES, ScanLimitError, dirTreeSource, gitTreeSource } from "./tree-source.ts";
 export type { TreeEntry, TreeSource } from "./tree-source.ts";
+export { MAX_LINK_TARGET_BYTES, linkClassifier, linkTargetProblem } from "./link-rule.ts";
+export type { LinkVerdict } from "./link-rule.ts";
