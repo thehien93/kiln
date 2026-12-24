@@ -5,7 +5,7 @@ import { storeEvidence } from "../dossier/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import type { AgentIdentity } from "../evaluate/index.ts";
 import { refTip } from "./facts.ts";
-import { COST_EVENT } from "./limits.ts";
+import { COST_EVENT, runBudgetUsd } from "./limits.ts";
 import { label, reserve } from "./perform.ts";
 import { classifyError, closeRun, recordEnd } from "./state.ts";
 import { countInfra, noteBlocked } from "./steps.ts";
@@ -110,7 +110,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const runLabel = label(run.seq);
   let recorded: FindingsPayload;
   try {
-    const r = await port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers });
+    const r = await port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } });
     if (r.kind === "app_failed") {
       closeRun(d.store, run.id, "app_failed");
       const end = await classifyAppFailure(d, head, r.failure);

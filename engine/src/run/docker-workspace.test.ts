@@ -8,7 +8,7 @@ import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { openRuntime } from "./runtime.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import type { Slot } from "../workspace/index.ts";
-import { dockerWorkspace } from "./docker-workspace.ts";
+import { dockerWorkspace, portsOf } from "./docker-workspace.ts";
 import { makeEnv, PASS } from "./test-kit.ts";
 
 /** The slot is gone at engine start (recoverCrashedRuns destroyed it): whatever method runs first must make it. */
@@ -17,7 +17,7 @@ async function setup() {
   const calls: string[] = [];
   const slot = { projectId: "proj", slotId: "s1", runner: { name: "r" }, key: "proj.s1" } as unknown as Slot;
   const ws = dockerWorkspace({
-    cfg: e.deps.cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, allowlist: [],
+    cfg: e.deps.cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
     api: {
       destroySlot: async () => void calls.push("destroy"),
       createSlot: async () => { calls.push("create"); return slot; },
@@ -72,7 +72,7 @@ async function graded(baseYaml: string, headYaml: string): Promise<{ given: Veri
     const slot = { projectId: "demo", slotId: "s1", runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;
     const d = rt.deps;
     const ws = dockerWorkspace({
-      cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, allowlist: [],
+      cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
       api: { destroySlot: async () => undefined, createSlot: async () => slot, verifyHead: async (o) => { given = o; return PASS; } },
     });
     await ws.verify(head, "vtest-0004");
@@ -106,8 +106,10 @@ test("workspace.ports and a slot index reach createSlot, so the evaluator's app 
   try {
     let given: Parameters<typeof import("../workspace/index.ts").createSlot>[0] | undefined;
     const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, workspace: { ports: { app: 3000 } } } };
+    assert.deepEqual(portsOf(cfg.project), { app: 3000 }, "the project's ports are what the runtime passes");
+    assert.deepEqual(portsOf(e.deps.cfg.project), {});
     const ws = dockerWorkspace({
-      cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, allowlist: [],
+      cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [],
       api: { destroySlot: async () => undefined, createSlot: async (o) => { given = o; return { key: "k" } as unknown as Slot; } },
     });
     await ws.slotHandle();

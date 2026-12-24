@@ -23,7 +23,7 @@ import { assertNotQuarantined } from "./slot-quarantine.ts";
 import { verifyHeadSetupRunner } from "../recovery/index.ts";
 import type { SetupRunner } from "../recovery/index.ts";
 import { appSetupRunner } from "../evaluate/app-setup-runner.ts";
-import { gradingBase } from "./docker-workspace.ts";
+import { gradingBase, portsOf } from "./docker-workspace.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
 import type { RunConfig, RunDeps } from "./types.ts";
@@ -143,7 +143,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
-    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
     beforeCreate: () => assertNotQuarantined(o.home, cfg.project.id, o.slotId ?? "s1"),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });

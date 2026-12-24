@@ -3,7 +3,7 @@ import { cleanFor } from "./clean.ts";
 import { contractVersion, freezeContract } from "../dossier/index.ts";
 import { assertEvaluatorDiffers, EvaluateFailure } from "../evaluate/index.ts";
 import { evaluatorFailure } from "./evaluate-step.ts";
-import { COST_EVENT } from "./limits.ts";
+import { COST_EVENT, runBudgetUsd } from "./limits.ts";
 import { label, reserve } from "./perform.ts";
 import { cycleStart, noteVersion } from "./replan.ts";
 import { closeRun, recordEnd } from "./state.ts";
@@ -44,7 +44,7 @@ export async function reviewAndFreeze(d: RunDeps, planLabel: string, plan: Plan,
   if ("status" in run) return run;
   let review: ContractReview;
   try {
-    review = checkReview(await port.reviewContract({ label: label(run.seq), contractMd: markdown, plan }));
+    review = checkReview(await port.reviewContract({ label: label(run.seq), contractMd: markdown, plan, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }));
   } catch (e) {
     closeRun(d.store, run.id, "error");
     return await evaluatorFailure(d, e);
