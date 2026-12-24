@@ -37,6 +37,11 @@ export type DockerWorkspaceOptions = {
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
+  /**
+   * `workspace.ports` of the project at base, from `portsOf(cfg.project)`. Required, with no default: a caller that forgets it gets a slot
+   * with no grader port, and the evaluator's app then cannot start (evaluate/app.ts). An empty record is an explicit "none".
+   */
+  ports: Readonly<Record<string, number>>;
   /** The number of the slot (ports are `base + index*10`). Default 0: one slot per process until the scheduler hands out numbers. */
   slotIndex?: number;
   /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
@@ -75,6 +80,9 @@ export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "ver
   };
 }
 
+/** The ports the project declares (`workspace.ports`), for `DockerWorkspaceOptions.ports`. */
+export const portsOf = (project: RunConfig["project"]): Readonly<Record<string, number>> => project.workspace?.ports ?? {};
+
 /** The workspace, and the slot behind it for the evaluator (it grades in the same slot, spec 7.4). */
 export type DockerWorkspace = Workspace & { slotHandle(): Promise<Slot> };
 
@@ -93,7 +101,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
       projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }),
       // The evaluator grades the app on the grader lane of this slot: without `workspace.ports.app` it cannot start (evaluate/app.ts).
-      ...(cfg.project.workspace?.ports === undefined ? {} : { ports: cfg.project.workspace.ports, slotIndex: o.slotIndex ?? 0 }),
+      ...(Object.keys(o.ports).length === 0 ? {} : { ports: o.ports, slotIndex: o.slotIndex ?? 0 }),
     });
     return slot;
   };

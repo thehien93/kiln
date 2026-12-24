@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plan, VerifyResult } from "../contract/index.ts";
-import { loadSkill } from "../context/index.ts";
+import { loadSkill, sanitize } from "../context/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { Dossier } from "../dossier/index.ts";
 import { EvaluateFailure, evaluateHead, loadEvaluatorKit } from "../evaluate/index.ts";
@@ -56,6 +56,11 @@ function verifyOf(store: Store, taskId: string, head: string): VerifyResult {
   return v.result ?? { passed: v.passed, tiers: [] };
 }
 
+/** The part of the test seam that a review takes (it starts no app). */
+function reviewHooks(t: NonNullable<EvaluateHeadInput["forTests"]>): NonNullable<Parameters<typeof reviewContract>[0]["forTests"]> {
+  return { ...(t.prepareArgv === undefined ? {} : { prepareArgv: t.prepareArgv }), ...(t.execFor === undefined ? {} : { execFor: t.execFor }), ...(t.walkLimits === undefined ? {} : { walkLimits: t.walkLimits }) };
+}
+
 /**
  * The evaluator the loop uses in production: one isolated `evaluateHead` per call, in the slot of the task, with the
  * app plan, the skill, the instruction text and the verify result all taken from base or from the engine's own records.
@@ -70,7 +75,8 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
   let image: Promise<string> | undefined;
   const kit = loadEvaluatorKit(cfg.kitDir);
 
-  const quarantine = (reason: string): void => {
+  const quarantine = (raw: string): void => {
+    const reason = sanitize(raw).replace(/\s+/g, " "); // engine text built from a failure message: one clean line before a person reads it
     const taskId = cfg.task.task_id;
     const file = markQuarantined(o.home, cfg.project.id, o.workspace.slot.slotId, { taskId, reason, at: o.clock() });
     o.store.appendEvent({ taskId, type: QUARANTINE_EVENT, payload: { slotId: o.workspace.slot.slotId, reason: reason.slice(0, 300) } });
@@ -119,6 +125,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
           project: o.git, slot: await o.workspace.slotHandle(), image: await image, baseBranch: cfg.project.repo.base_branch, baseSha: cfg.baseSha, task: cfg.task,
           contractMd: req.contractMd, evaluator: identity, planner: { runtime: planner.runtime, model: planner.model }, kit,
           systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: cfg.limits.run_budget_usd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
+          ...(o.forTests === undefined ? {} : { forTests: reviewHooks(o.forTests) }),
         });
       } catch (e) {
         if (e instanceof EvaluateFailure && e.cleanupFailed === true) quarantine(`${e.code}: ${e.message}`);
