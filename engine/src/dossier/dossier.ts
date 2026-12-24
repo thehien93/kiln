@@ -51,6 +51,29 @@ export function initDossier(home: string, projectId: string, taskYaml: string): 
   return { dossier, task };
 }
 
+/** What `writeTaskYamlBeforeClaim` needs to be true: the task is in INTAKE (the scheduler claims only QUEUED) and has never been claimed. */
+export type UnclaimedProof = { readonly taskId: string; readonly state: "INTAKE"; readonly everClaimed: false };
+
+/**
+ * Intake's write of `task.yaml` (spec 3: before the first claim a ticket edit updates `task.yaml` in the same version; after
+ * a claim it is immutable). Same text: no-op. Other text: replaced, and only with proof that the task is in INTAKE and was never
+ * claimed, so that a caller cannot rewrite the contract of a running task. Everything after the claim still uses `initDossier`.
+ */
+export function writeTaskYamlBeforeClaim(home: string, projectId: string, taskYaml: string, proof: UnclaimedProof): { dossier: Dossier; task: Task } {
+  const task = loadTask(taskYaml);
+  if (proof.state !== "INTAKE" || proof.everClaimed !== false || proof.taskId !== task.task_id) {
+    throw new DossierError("frozen", "task.yaml may be replaced only for the task that is in INTAKE and was never claimed");
+  }
+  try {
+    return initDossier(home, projectId, taskYaml);
+  } catch (err) {
+    if (!(err instanceof DossierError) || err.code !== "frozen") throw err;
+  }
+  const dossier = openDossier(home, projectId, task.task_id);
+  writeFileAtomic(dossier.root, ["task.yaml"], enc.encode(taskYaml), { mode: "replace" });
+  return { dossier, task };
+}
+
 export function readTask(d: Dossier): Task {
   const buf = readFileSafe(d.root, ["task.yaml"], MAX_FILE);
   if (buf === undefined) throw new DossierError("missing", "task.yaml");
