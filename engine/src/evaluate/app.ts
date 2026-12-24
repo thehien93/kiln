@@ -138,6 +138,8 @@ export function appConfig(o: Pick<AppStartOptions, "slot" | "commands">): { port
 }
 
 async function startRaw(o: AppStartOptions, time: AppTiming): Promise<AppResult> {
+  // Before anything exists: no volume, network or container is made for a limit that docker would refuse in the middle.
+  const generateMs = checkTimeoutMs(o.generateTimeoutMs ?? 10 * MIN, "generateTimeoutMs");
   const { port, argv } = appConfig(o);
   const prepared = await prepareHead({
     slot: o.slot, project: o.project, sha: o.sha, commands: { setupInstall: o.commands.setupInstall }, writablePaths: o.writablePaths,
@@ -151,7 +153,7 @@ async function startRaw(o: AppStartOptions, time: AppTiming): Promise<AppResult>
   try {
     const env = await appEnv(o, ctx, port);
     const spec = { network: o.slot.network, user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts: gradedMounts(vols), env };
-    const generate = await runMain(ctx, await makeContainer(ctx, "generate", { ...spec, command: execArgv(argv.generate) }), checkTimeoutMs(o.generateTimeoutMs ?? 10 * MIN, "generateTimeoutMs"));
+    const generate = await runMain(ctx, await makeContainer(ctx, "generate", { ...spec, command: execArgv(argv.generate) }), generateMs);
     if (generate.timedOut || generate.exitCode !== 0) {
       const cleanupFailed = !(await prepared.cleanup());
       return { ok: false, failure: { stage: "generate", outcome: generate.timedOut ? "timed_out" : "failed", reason: generate.timedOut ? "setup-generate did not finish in time" : `setup-generate exited ${generate.exitCode}${generate.oomKilled ? " (out of memory)" : ""}`, logTail: generate.logTail, verifyId: ctx.id, cleanupFailed } };
