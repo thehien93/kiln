@@ -46,6 +46,8 @@ function outcomeOf(e: StoreEvent): Outcome | undefined {
   switch (e.type) {
     case "task.blocked": return { kind: "fail", task: e.taskId, cls: failClass(p) };
     case "task.transition":
+      // Every transition out of BLOCKED is an act of a person or a re-block, not evidence that the engine works again or fails anew: it neither counts nor resets.
+      if (p.from === "BLOCKED") return undefined;
       if (p.to === "BLOCKED") return { kind: "fail", task: e.taskId, cls: failClass(p) };
       return typeof p.to === "string" && SUCCESS_STATES.has(p.to) ? { kind: "ok" } : undefined;
     case "task.completed": case "task.merged": case "pr.opened": return { kind: "ok" };
