@@ -45,6 +45,12 @@ export interface PrClient {
   /** Marks a draft ready for review. Does nothing when it already is. Needs GraphQL (REST cannot do it). */
   markReady(pr: OwnedPr): Promise<void>;
   comment(pr: OwnedPr, text: string): Promise<void>;
+  /**
+   * Posts `text` unless a comment that one of the engine's own logins wrote already contains `marker` (a stranger can write
+   * the marker text, so the author counts). Reads the comments first, so it also closes the window of a crash between a
+   * comment and the engine's own record of it. More comments than the page bound: PrError BAD_ANSWER, nothing is posted.
+   */
+  commentOnce(pr: OwnedPr, marker: string, text: string): Promise<{ posted: boolean }>;
   /** Closes without merging. */
   close(pr: OwnedPr): Promise<void>;
   read(number: number): Promise<PullRequest>;
@@ -153,6 +159,22 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string; 
       if (text.length === 0 || text.length > MAX_COMMENT_CHARS) throw new PrError("BAD_ARGUMENT", "comment is empty or too long");
       const res = await write("POST", `/repos/${repo}/issues/${number}/comments`, { body: text });
       if (res.status !== 201) throw failure(res, true);
+    },
+    async commentOnce(pr, marker, text) {
+      requireOwned(pr);
+      const number = pr.number;
+      if (!/^<!-- kiln:[a-z-]+ [A-Za-z0-9._#@:-]{1,80} -->$/.test(marker)) throw new PrError("BAD_ARGUMENT", "the comment marker is not of the form `<!-- kiln:name id -->`");
+      for (let page = 1; page <= 10; page++) {
+        const res = await read(`/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`);
+        if (res.status !== 200 || !Array.isArray(res.body)) throw failure(res, false);
+        const list = res.body as { user?: { login?: unknown } | null; body?: unknown }[];
+        if (list.some((c) => typeof c.user?.login === "string" && engineLogins.includes(c.user.login) && typeof c.body === "string" && c.body.includes(marker))) return { posted: false };
+        if (list.length < 100) {
+          await this.comment(pr, text.includes(marker) ? text : `${marker}\n${text}`);
+          return { posted: true };
+        }
+      }
+      throw new PrError("BAD_ANSWER", "more comments than the page bound: a marker cannot be ruled out");
     },
     async close(pr) {
       requireOwned(pr);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { backoffMs } from "../recovery/index.ts";
-import { StoreError, Store, claimLease, releaseLease } from "../store/index.ts";
+import { StoreError, Store, claimLease, clearPendingCap, flagPendingCap, releaseLease } from "../store/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
 import { RUNNING_EXPECT, queued, step, LEASE_MS, makeDeps, makeRunning, manualClock, tempDb } from "./testkit.ts";
 
@@ -84,6 +84,37 @@ test("a revert of the prerequisite's merge makes the dependent wait again", () =
   store.appendEvent({ taskId: "dep#1", type: "task.reverted", payload: { sha: "a1" } });
   const d = makeDeps(store, { dependsOn: (t) => (t.id === "T" ? ["dep#1"] : []) });
   assert.deepEqual(dispatchNext(d, "w1").skipped, [{ taskId: "T", reason: "deps" }]);
+});
+
+test("at the cap of the reconciler's pending reverts a task WITH dependencies is not claimed (the reason says why), one without runs, and clearing the cap releases it", () => {
+  store.createTask({ id: "dep#1", project: "p", maxRuns: 5 });
+  store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "human" } });
+  queued(store, { id: "needs", project: "p", maxRuns: 5, priority: 9 });
+  clock.advance(1000);
+  queued(store, { id: "free", project: "p", maxRuns: 5 });
+  const d = makeDeps(store, { dependsOn: (t) => (t.id === "needs" ? ["dep#1"] : []) });
+  flagPendingCap(store, "p");
+  const first = dispatchNext(d, "w1");
+  assert.equal(first.claimed?.task.id, "free");
+  assert.equal(first.skipped.length, 1);
+  assert.equal(first.skipped[0]?.reason, "deps");
+  assert.match(first.skipped[0]?.detail ?? "", /overflowed/);
+  assert.equal(dispatchNext(d, "w2").claimed, null);
+  clearPendingCap(store, "p");
+  assert.equal(dispatchNext(d, "w2").claimed?.task.id, "needs");
+});
+
+test("the cap set between the snapshot and the claim is seen inside the claim's transaction", () => {
+  store.createTask({ id: "dep#1", project: "p", maxRuns: 5 });
+  store.appendEvent({ taskId: "dep#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "human" } });
+  queued(store, { id: "needs", project: "p", maxRuns: 5 });
+  const d = makeDeps(store, {
+    dependsOn: () => ["dep#1"],
+    mayDispatch: () => { flagPendingCap(store, "p"); return { allow: true as const }; },
+  });
+  const r = dispatchNext(d, "w1");
+  assert.equal(r.claimed, null);
+  assert.equal(store.getTask("needs")?.leaseOwner, null);
 });
 
 test("paused project is skipped; the hook can refuse with a reason and is asked only about tasks that would run", () => {
