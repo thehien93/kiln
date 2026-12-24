@@ -2,9 +2,10 @@ import { DatabaseSync } from "node:sqlite";
 import { StoreError, wrapSqliteError } from "./errors.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } from "./lock.ts";
+import { openRunsBefore, reservedUsdOfRun, spendWithin } from "./spend.ts";
 import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
-import type { Clock, HandoffRecord, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
+import type { Clock, HandoffRecord, SpendScope, SpendTotal, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
 export const MAX_PROJECT_EVENTS = 10_000;
 export const MAX_EVENT_TYPES = 32;
@@ -219,6 +220,33 @@ export class Store {
       }
       return this.#requireRun(Number(res.lastInsertRowid));
     });
+  }
+
+  /** Reserve a run only if `gate` (read-only, runs under the write lock) returns the reservation event; undefined when it refuses. */
+  reserveRunGated(taskId: string, role: string, gate: () => { type: string; payload: unknown } | undefined): Run | undefined {
+    requireText("role", role);
+    return this.#tx(() => {
+      const event = gate();
+      if (event === undefined) return undefined;
+      const run = this.reserveRun(taskId, role);
+      this.appendEvent({ taskId, runId: run.id, type: event.type, payload: event.payload });
+      return run;
+    });
+  }
+
+  /** Spent or reserved over a span (store/spend.ts). */
+  spendWithin(scope: SpendScope): SpendTotal {
+    return this.#call(() => spendWithin(this.#db, scope));
+  }
+
+  /** Runs of the project reserved before `beforeIso` that never ended (store/spend.ts). */
+  openRunsBefore(project: string, beforeIso: string, limit: number): { ids: number[]; count: number } {
+    return this.#call(() => openRunsBefore(this.#db, project, beforeIso, limit));
+  }
+
+  /** The amount reserved for a run when it was admitted, or undefined. */
+  reservedUsd(runId: number): number | undefined {
+    return this.#call(() => reservedUsdOfRun(this.#db, runId));
   }
 
   #requireRun(id: number): Run {
