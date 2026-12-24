@@ -57,3 +57,27 @@ test("a failed renewal is reported, and the next event tries again at once", () 
 test("stallMs must exceed heartbeatMs", () => {
   assert.throws(() => createHeartbeat({ now: () => 0, heartbeatMs: 60_000, stallMs: 60_000, renew: () => {}, onRenewError: () => {} }), RangeError);
 });
+
+test("clock stepped back: the next event renews at once and the stall clock starts again from the new time", () => {
+  let t = 1_000_000;
+  let renewals = 0;
+  const hb = createHeartbeat({ now: () => t, heartbeatMs: 60_000, stallMs: 300_000, renew: () => { renewals++; }, onRenewError: () => {} });
+  t += 100_000; hb.event();
+  assert.equal(renewals, 1);
+  t -= 3_600_000; // an hour back
+  assert.equal(hb.stalled(), false, "a negative idle time is not a stall");
+  hb.event();
+  assert.equal(renewals, 2, "renewed at once: the old baseline lay an hour in the future");
+  t += 299_999; assert.equal(hb.stalled(), false);
+  t += 1; assert.equal(hb.stalled(), true, "five minutes after the step, a stall");
+});
+
+test("clock stepped forward: a silent run is stalled at once, an event after the jump still renews", () => {
+  let t = 0;
+  let renewals = 0;
+  const hb = createHeartbeat({ now: () => t, heartbeatMs: 60_000, stallMs: 300_000, renew: () => { renewals++; }, onRenewError: () => {} });
+  t += 3_600_000;
+  assert.equal(hb.stalled(), true);
+  hb.event();
+  assert.deepEqual([renewals, hb.stalled()], [1, false]);
+});

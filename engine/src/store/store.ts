@@ -7,6 +7,7 @@ import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, SpendScope, SpendTotal, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
+export const DEFAULT_LOCK_TTL_MS = 10 * 60_000;
 export const MAX_PROJECT_EVENTS = 10_000;
 export const MAX_EVENT_TYPES = 32;
 
@@ -19,7 +20,12 @@ export class Store {
   private constructor(db: DatabaseSync, opts: OpenStoreOptions) {
     this.#db = db;
     this.#clock = opts.clock;
-    this.#lockTtlMs = opts.lockTtlMs ?? 10 * 60_000;
+    this.#lockTtlMs = opts.lockTtlMs ?? DEFAULT_LOCK_TTL_MS;
+  }
+
+  /** How long a task lock lives without a renewal. */
+  get lockTtlMs(): number {
+    return this.#lockTtlMs;
   }
 
   /**

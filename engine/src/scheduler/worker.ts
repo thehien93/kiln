@@ -144,22 +144,30 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
 }
 
 /**
- * Runs the task. When the lease is lost or the run stalls, `ctx.signal` aborts; a runner that still has not returned after
- * the grace period keeps spending money in its slot's containers, so the slot is removed (which stops them) and the worker
- * stops waiting for it. Without a pool there is nothing to remove, so the worker keeps waiting for the runner.
+ * Runs the task. `ctx.signal` aborts on shutdown, on a lost lease and on a stall. A runner that has not returned
+ * `abortGraceMs` after that keeps spending money, so with a pool its slot is removed (which stops its containers) and the
+ * worker stops waiting for it. Without a pool there is nothing to remove: on shutdown the worker still stops waiting
+ * (reported, so that `runWorkers` always ends); after a lost lease or a stall it keeps waiting, because moving on would
+ * start a second runner on the same task while the first one is still alive.
  */
 async function runUntilKilled(o: WorkerOptions, ctl: AbortController, ctx: RunContext): Promise<void> {
   const run = o.runTask(ctx);
   const slots = o.slots;
-  if (!slots) return run;
   const grace = o.abortGraceMs ?? ABORT_GRACE_MS;
   const info = { worker: ctx.worker, taskId: ctx.task.id };
   let settled = false;
-  const guarded = run.finally(() => { settled = true; });
+  const timerCtl = new AbortController(); // stops the grace timer once the runner returned
+  const guarded = run.finally(() => { settled = true; timerCtl.abort(); });
   const killed = new Promise<void>((resolve) => {
-    ctl.signal.addEventListener("abort", () => {
-      void (o.sleep ?? realSleep)(grace, new AbortController().signal).then(async () => {
+    const onAbort = (): void => {
+      void (o.sleep ?? realSleep)(grace, timerCtl.signal).then(async () => {
         if (settled) return;
+        if (!slots) {
+          if (!o.signal.aborted) return; // lost lease or stall without a pool: keep waiting
+          o.onError(new Error(`runTask ignored the shutdown for ${grace} ms: not waiting for it any longer`), info);
+          resolve();
+          return;
+        }
         o.onError(new Error(`runTask ignored the abort for ${grace} ms: its slot is removed`), info);
         try {
           if ((await slots.pool.release(ctx.task.id)) === "quarantined") await slots.alert({ kind: "slot-quarantined", taskId: ctx.task.id });
@@ -168,7 +176,9 @@ async function runUntilKilled(o: WorkerOptions, ctl: AbortController, ctx: RunCo
         }
         resolve();
       });
-    }, { once: true });
+    };
+    if (ctx.signal.aborted) onAbort();
+    else ctx.signal.addEventListener("abort", onAbort, { once: true });
   });
   await Promise.race([guarded, killed]);
 }

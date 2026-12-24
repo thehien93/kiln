@@ -25,8 +25,13 @@ function liveCounts(tasks: readonly Task[], nowIso: string): { total: number; by
   return { total, byProject };
 }
 
-function claimContext(d: DispatchDeps): DecideContext {
-  return { ...baseContext(d.decideLimits, d.redact), depsSatisfied: true };
+function claimContext(d: DispatchDeps, depsOk: boolean): DecideContext {
+  return { ...baseContext(d.decideLimits, d.redact), depsSatisfied: depsOk };
+}
+
+/** The merge and revert events are read now, from the database, every time: nothing is carried over from the snapshot. */
+function depsOk(d: DispatchDeps, t: Task): boolean {
+  return depsSatisfied(d.dependsOn(t), listEventsOfTypes(d.store, [MERGED, REVERTED]));
 }
 
 /**
@@ -71,7 +76,7 @@ function claimOne(d: DispatchDeps, t: Task, worker: string): Claimed | null {
   let transition;
   if (t.status === "QUEUED") {
     const view = taskView(t);
-    const decision = decide(view, { name: "claim" }, claimContext(d));
+    const decision = decide(view, { name: "claim" }, claimContext(d, depsOk(d, t)));
     if (decision.kind === "refused") return null;
     // A ceiling can turn the claim into BLOCKED: record that, and do not give the task a lease.
     if (decision.to !== "PREPARING") { applyTransition(d.store, t.id, view, decision); return null; }
@@ -80,7 +85,14 @@ function claimOne(d: DispatchDeps, t: Task, worker: string): Claimed | null {
   // Everything that can have changed since the snapshot is checked inside the claim's own transaction.
   const task = claimLease(d.store, {
     taskId: t.id, worker, leaseMs: d.leaseMs, expect: { status: t.status, stage: t.stage, version: t.version },
-    guard: () => (d.isPaused(t.project) ? "project paused" : null),
+    // Runs inside the claim's transaction, on the same database: pause, dependencies (a revert since the snapshot counts)
+    // and the dispatch hook (the circuit breaker, the budget) are asked again, so none of them can change between check and claim.
+    guard: () => {
+      if (d.isPaused(t.project)) return "project paused";
+      if (t.status === "QUEUED" && !depsOk(d, t)) return "dependencies not satisfied";
+      const verdict = d.mayDispatch(t);
+      return verdict.allow ? null : `refused by the dispatch hook: ${verdict.reason}`;
+    },
     ...(transition ? { transition } : {}),
   });
   return { task, fence: task.fence, leaseUntil: task.leaseUntil! };

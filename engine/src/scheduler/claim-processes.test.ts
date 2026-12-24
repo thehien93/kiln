@@ -3,8 +3,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
-import { Store } from "../store/index.ts";
+import { Store, StoreError } from "../store/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
+import { SlotCleanupAborted, lockProjectSlots, removeLeftoverSlots } from "./slots.ts";
 import { queued, LEASE_MS, T0, makeDeps, manualClock, tempDb } from "./testkit.ts";
 
 const child = join(dirname(fileURLToPath(import.meta.url)), "claim-child.ts");
@@ -14,12 +15,12 @@ after(() => db.cleanup());
 interface Out { worker: string; claimed: string[] }
 
 /** Start `modes.length` real node processes on one database, release them together, collect what each claimed. */
-async function race(path: string, modes: string[], nowMs: number): Promise<Out[]> {
+async function race(path: string, modes: string[], nowMs: number, worker?: string): Promise<Out[]> {
   const procs: ChildProcess[] = [];
   const outs: Promise<Out>[] = [];
   const ready: Promise<void>[] = [];
   modes.forEach((mode, i) => {
-    const p = spawn(process.execPath, [child, path, `proc-${i}`, String(nowMs), mode], { stdio: ["pipe", "pipe", "inherit"], env: {} });
+    const p = spawn(process.execPath, [child, path, worker ?? `proc-${i}`, String(nowMs), mode], { stdio: ["pipe", "pipe", "inherit"], env: {} });
     procs.push(p);
     let buf = "";
     ready.push(new Promise((res) => p.stdout!.on("data", (d: Buffer) => { buf += d.toString(); if (buf.includes("ready\n")) res(); })));
@@ -80,4 +81,22 @@ test("a worker process that dies holding a task: once its lease ran out the task
   assert.deepEqual([again.task.id, again.fence, again.task.leaseOwner], ["T1", 3, "parent"]);
   s.close();
   s2.close();
+});
+
+test("slot lock taken over between two real processes: the first engine's cleanup stops before its next destroy and says how many are left", async () => {
+  const path = `${db.dir}/lock.sqlite`;
+  const mine = Store.open(path, { clock: () => new Date(T0) });
+  const lock = lockProjectSlots(mine, "p");
+  const gone: string[] = [];
+  // the other engine (a real process) runs 11 minutes later by its clock: the lock's 10 minutes are over, so it takes it
+  const [out] = await race(path, ["lock"].map(() => "lock"), T0 + 11 * 60_000, "p");
+  assert.equal(out!.worker, "p");
+  const err = await removeLeftoverSlots({
+    store: mine, projectId: "p", lock, live: new Set(), report: () => {},
+    list: async () => [{ projectId: "p", slotId: "s0" }, { projectId: "p", slotId: "s1" }] as never,
+    destroy: async (_p, id) => { gone.push(id); },
+  }).then(() => null, (e: unknown) => e);
+  assert.ok(err instanceof SlotCleanupAborted);
+  assert.deepEqual([gone, err.left, (err.cause as StoreError).code], [[], 2, "LOCK_LOST"]);
+  mine.close();
 });

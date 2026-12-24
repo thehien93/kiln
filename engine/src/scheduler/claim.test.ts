@@ -98,7 +98,7 @@ test("paused project is skipped; the hook can refuse with a reason and is asked 
   const r = dispatchNext(d, "w1");
   assert.equal(r.claimed?.task.id, "ok");
   assert.deepEqual(r.skipped, [{ taskId: "paused", reason: "paused" }, { taskId: "refused", reason: "hook", detail: "budget" }]);
-  assert.deepEqual(asked, ["refused", "ok"]);
+  assert.deepEqual(asked, ["refused", "ok", "ok"], "the task that goes is asked twice: when chosen and again inside the claim transaction");
 });
 
 test("limits: per project and global count live leases", () => {

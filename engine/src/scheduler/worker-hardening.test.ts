@@ -39,15 +39,26 @@ function countedSleep(n: number, ctl: AbortController): { sleep: WorkerOptions["
   return { sleep: async () => { if (++c >= n) ctl.abort(); await tick(); }, count: () => c };
 }
 
-const fullFakePool = (size: number): SlotPool => ({
-  acquire: async () => ({ kind: "full", size, quarantined: 0 }), release: async () => "none", holders: () => [], quarantined: () => [], retryQuarantined: async () => true, size,
+/** Every wait in these tests is bounded: a broken worker ends in a failed assertion within seconds, never in a spin or a hang. */
+async function bounded<T>(p: Promise<T>, what: string, ms = 3000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const t = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new assert.AssertionError({ message: `${what}: still running after ${ms} ms` })), ms); });
+  try { return await Promise.race([p, t]); } finally { clearTimeout(timer); }
+}
+
+/** A pool that is always full; after `cap` acquire calls it stops the workers, so a worker that does not wait ends the test by itself. */
+const fullFakePool = (size: number, onCall: () => void = () => {}): SlotPool => ({
+  acquire: async () => { onCall(); return { kind: "full", size, quarantined: 0 }; }, release: async () => "none", holders: () => [], quarantined: () => [], retryQuarantined: async () => true, size,
 });
 
 test("a pool that is full after the claim: over 300 polls the task is claimed once and waits (stored), nothing is charged", async () => {
   queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   const s = countedSleep(300, ctl);
-  await runWorkers(base({ signal: ctl.signal, sleep: s.sleep, slots: { pool: fullFakePool(3), alert: () => {} } }));
+  let acquires = 0;
+  const pool = fullFakePool(3, () => { if (++acquires >= 40) ctl.abort(); });
+  await bounded(runWorkers(base({ signal: ctl.signal, sleep: s.sleep, slots: { pool, alert: () => {} } })), "workers");
+  assert.equal(acquires, 1, "the task asked for a slot once and then waited");
   assert.equal(s.count(), 300);
   const t = store.getTask("T1")!;
   assert.equal(claimedEvents("T1"), 1);
@@ -62,7 +73,7 @@ test("a pool that really is full: over 300 polls the task is never claimed (the 
   await pool.acquire("OTHER");
   const ctl = new AbortController();
   const s = countedSleep(300, ctl);
-  await runWorkers(base({ signal: ctl.signal, sleep: s.sleep, slots: { pool, alert: () => {} } }));
+  await bounded(runWorkers(base({ signal: ctl.signal, sleep: s.sleep, slots: { pool, alert: () => {} } })), "workers");
   assert.equal(claimedEvents("T1"), 0);
   assert.equal(store.getTask("T1")!.status, "QUEUED");
 });
@@ -84,7 +95,7 @@ async function afterOneRun(taskSetup: () => void, act: (c: RunContext) => void):
   const t = store.getTask("T1")!;
   const left = { infra: t.infra, leaseOwner: t.leaseOwner as string | null, calls };
   ctl.abort();
-  await p;
+  await bounded(p, "workers");
   return left;
 }
 
@@ -138,7 +149,7 @@ test("a runner that changes nothing is a crash: infra 1 after its first return (
   const p = runWorkers(base({ signal: ctl.signal, runTask: async () => { calls++; } }));
   await until(() => calls === 1 && store.getTask("T1")!.infra === 1);
   ctl.abort();
-  await p;
+  await bounded(p, "workers");
   assert.equal(store.getTask("T1")!.infra, 1);
   assert.ok(store.getTask("T1")!.notBefore !== null);
 });
@@ -185,7 +196,57 @@ test("a runner that ignores the abort after its lease is lost loses its slot, so
   assert.ok(errors.some((m) => /ignored the abort/.test(m)), errors.join(" | "));
   await until(() => !c1!.signal.aborted || true);
   ctl.abort();
-  await p; // resolves although the runner never returned
+  await bounded(p, "workers (the runner never returns)"); // resolves although the runner never returned
   gate();
   assert.equal(store.getTask("T1")!.leaseOwner, "other-process", "the new holder is not touched");
+});
+
+function stuckRunner(): { runTask: WorkerOptions["runTask"]; started: () => RunContext | undefined } {
+  let ctx: RunContext | undefined;
+  return { runTask: async (c) => { ctx = c; await new Promise<void>(() => {}); }, started: () => ctx };
+}
+const graceSleep = (ms: number, signal: AbortSignal): Promise<void> => (ms === 12_345 ? tick() : parked(ms, signal));
+
+test("shutdown: a runner that ignores it loses its slot after the grace, so runWorkers ends", async () => {
+  makeRunning(store, "T1");
+  const released: string[] = [];
+  const pool: SlotPool = { ...fullFakePool(2), acquire: async () => ({ kind: "acquired", slot: fakeSlot("s0") }), release: async (id) => { released.push(id); return "released"; } };
+  const errors: string[] = [];
+  const ctl = new AbortController();
+  const r = stuckRunner();
+  const p = runWorkers(base({ signal: ctl.signal, slots: { pool, alert: () => {} }, abortGraceMs: 12_345, sleep: graceSleep, runTask: r.runTask, onError: (e) => errors.push((e as Error).message) }));
+  await until(() => r.started() !== undefined);
+  ctl.abort();
+  await bounded(p, "runWorkers after shutdown");
+  assert.deepEqual(released, ["T1"]);
+  assert.ok(errors.some((m) => /ignored the abort/.test(m)));
+});
+
+test("shutdown without a pool: a runner that ignores it is reported and not waited for, so runWorkers ends", async () => {
+  makeRunning(store, "T1");
+  const errors: string[] = [];
+  const ctl = new AbortController();
+  const r = stuckRunner();
+  const p = runWorkers(base({ signal: ctl.signal, abortGraceMs: 12_345, sleep: graceSleep, runTask: r.runTask, onError: (e) => errors.push((e as Error).message) }));
+  await until(() => r.started() !== undefined);
+  ctl.abort();
+  await bounded(p, "runWorkers after shutdown");
+  assert.ok(errors.some((m) => /ignored the shutdown/.test(m)));
+});
+
+test("a lost lease without a pool: the worker keeps waiting for the runner (a second runner on the same task would be worse)", async () => {
+  makeRunning(store, "T1");
+  const ctl = new AbortController();
+  const r = stuckRunner();
+  let ended = false;
+  const p = runWorkers(base({ signal: ctl.signal, abortGraceMs: 12_345, sleep: graceSleep, runTask: r.runTask, onError: () => {} })).then(() => { ended = true; });
+  await until(() => r.started() !== undefined);
+  clock.advance(LEASE_MS + 1);
+  reapExpired(makeDeps(store));
+  clock.advance(300_000);
+  r.started()!.event();
+  await until(() => r.started()!.signal.aborted);
+  for (let i = 0; i < 50; i++) await tick();
+  assert.equal(ended, false);
+  void p;
 });

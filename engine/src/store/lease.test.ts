@@ -37,3 +37,17 @@ test("a task that is not in an active state is never leased without its claim tr
   );
   store.close();
 });
+
+test("the stage moving from plan to implement between the snapshot and the claim is refused on its own, even with the same status and version", () => {
+  const path = join(dir, "s.sqlite");
+  const store = Store.open(path, { clock });
+  store.createTask({ id: "T1", project: "p", maxRuns: 3 });
+  const raw = new DatabaseSync(path);
+  raw.exec("UPDATE tasks SET status = 'RUNNING', stage = 'plan' WHERE id = 'T1'");
+  const input = { taskId: "T1", worker: "w", leaseMs: 1000, expect: { status: "RUNNING", stage: "plan", version: 1 }, guard: () => null };
+  raw.exec("UPDATE tasks SET stage = 'implement' WHERE id = 'T1'");
+  assert.throws(() => claimLease(store, input), (e) => e instanceof StoreError && e.code === "STALE_TRANSITION");
+  assert.deepEqual([store.getTask("T1")!.leaseOwner, store.listEvents("T1").length], [null, 0]);
+  raw.close();
+  store.close();
+});
