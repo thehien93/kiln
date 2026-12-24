@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import { Store, StoreError, releaseLease, renewLease, withFence } from "../store/index.ts";
+import { reserveWithBudget } from "../budget/gate.ts";
+import { resolveLimits } from "../contract/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
 import { LEASE_MS, LIMITS, makeDeps, makeRunning, manualClock, tempDb } from "./testkit.ts";
 
@@ -29,13 +31,19 @@ function takeOver(): { a: number; b: number } {
   return { a, b };
 }
 
+const reserve = (role: string) => {
+  const r = reserveWithBudget({ store, limits: resolveLimits({}), project: "p", taskId: "T1", role, now: new Date("2026-12-24T09:00:00Z"), activeSwitch: () => undefined });
+  assert.ok(r.allowed);
+  return r.run;
+};
+
 test("the current holder writes events, runs and a state transition under its token", () => {
   makeRunning(store, "T1");
   const d = makeDeps(store, clock.now);
   const { fence } = dispatchNext(d, "A").claimed!;
   withFence(store, "T1", fence, () => {
     store.appendEvent({ taskId: "T1", type: "agent.note", payload: 1 });
-    store.reserveRun("T1", "implementer");
+    reserve("implementer");
   });
   assert.equal(store.listEvents("T1").filter((e) => e.type === "agent.note").length, 1);
   const t = store.getTask("T1")!;
@@ -54,7 +62,7 @@ test("the old worker wakes up after its lease was taken over: every write for th
   assert.equal(dec.kind, "transition");
   const writes: Array<[string, () => unknown]> = [
     ["event", () => store.appendEvent({ taskId: "T1", type: "agent.note" })],
-    ["run", () => store.reserveRun("T1", "implementer")],
+    ["run", () => reserve("implementer")],
     ["transition", () => dec.kind === "transition" && applyTransition(store, "T1", taskView(t), dec)],
     ["handoff", () => store.recordHandoff({ taskId: "T1", number: 1, runId: 1, path: "h", checksum: "c" })],
   ];
@@ -81,7 +89,7 @@ test("check and writes are one transaction: a failing write rolls back the write
   const { fence } = dispatchNext(makeDeps(store, clock.now), "A").claimed!;
   assert.throws(() => withFence(store, "T1", fence, () => {
     store.appendEvent({ taskId: "T1", type: "first" });
-    store.reserveRun("T1", "r");
+    reserve("r");
     throw new Error("boom");
   }), /boom/);
   assert.equal(store.listEvents("T1").filter((e) => e.type === "first").length, 0);
