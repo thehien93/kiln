@@ -7,6 +7,7 @@ import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, SpendScope, SpendTotal, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
+export const DEFAULT_LOCK_TTL_MS = 10 * 60_000;
 export const MAX_PROJECT_EVENTS = 10_000;
 export const MAX_EVENT_TYPES = 32;
 
@@ -14,11 +15,17 @@ export class Store {
   readonly #db: DatabaseSync;
   readonly #clock: Clock;
   readonly #lockTtlMs: number;
+  #txDepth = 0;
 
   private constructor(db: DatabaseSync, opts: OpenStoreOptions) {
     this.#db = db;
     this.#clock = opts.clock;
-    this.#lockTtlMs = opts.lockTtlMs ?? 10 * 60_000;
+    this.#lockTtlMs = opts.lockTtlMs ?? DEFAULT_LOCK_TTL_MS;
+  }
+
+  /** How long a task lock lives without a renewal. */
+  get lockTtlMs(): number {
+    return this.#lockTtlMs;
   }
 
   /**
@@ -56,16 +63,21 @@ export class Store {
 
   /** Run fn in one IMMEDIATE transaction (takes the write lock up front). */
   #tx<T>(fn: () => T): T {
+    // Inside withFence the transaction is already open: the inner call joins it (one commit, one rollback).
+    if (this.#txDepth > 0) return fn();
     try {
       this.#db.exec("BEGIN IMMEDIATE");
     } catch (err) {
       throw wrapSqliteError(err);
     }
     try {
+      this.#txDepth = 1;
       const out = fn();
+      this.#txDepth = 0;
       this.#db.exec("COMMIT");
       return out;
     } catch (err) {
+      this.#txDepth = 0;
       try {
         this.#db.exec("ROLLBACK");
       } catch {
@@ -85,7 +97,7 @@ export class Store {
 
   // tasks
 
-  createTask(input: { id: string; project: string; maxRuns: number; status?: string }): Task {
+  createTask(input: { id: string; project: string; maxRuns: number; status?: string; priority?: number }): Task {
     requireText("id", input.id);
     requireText("project", input.project);
     if (!Number.isInteger(input.maxRuns) || input.maxRuns < 0) {
@@ -96,9 +108,16 @@ export class Store {
       if (this.#db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(input.id)) {
         throw new StoreError("TASK_EXISTS", `task ${input.id} already exists`, { taskId: input.id });
       }
-      this.#db
-        .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
+      // `priority` exists from migration 3 on: a database still at an older version (migration tests) is written without it.
+      if (input.priority === undefined) {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
+      } else {
+        this.#db
+          .prepare("INSERT INTO tasks (id, project, status, max_runs, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, input.priority, now, now);
+      }
       return this.#requireTask(input.id);
     });
   }
@@ -469,5 +488,13 @@ export class Store {
       clearInterval(timer);
       this.releaseTaskLock(lock);
     }
+  }
+
+  /**
+   * Run `fn` in one IMMEDIATE transaction (joined when one is open) with the raw handle and the store's clock. For the
+   * modules next to the store (lease, quarantine) that keep their SQL in their own files; not for callers outside store/.
+   */
+  transaction<T>(fn: (db: DatabaseSync, now: string) => T): T {
+    return this.#tx(() => fn(this.#db, this.#now()));
   }
 }
