@@ -22,6 +22,9 @@ export function evaluatorProblems(project: Project, env: Readonly<Record<string,
   }
   const out: EvaluatorProblem[] = [];
   const { start, healthcheck } = project.commands;
+  if (project.workspace?.ports?.["app"] === undefined) {
+    out.push({ code: "evaluator_app_missing", message: "workspace.ports.app is missing in .kiln/project.yaml: the evaluator reaches the app on that port" });
+  }
   if (start === undefined || start === "" || healthcheck === undefined || healthcheck === "") {
     out.push({ code: "evaluator_app_missing", message: "commands.start and commands.healthcheck are missing in .kiln/project.yaml: the evaluator grades a running app, so both are needed" });
   }

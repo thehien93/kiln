@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Project } from "../contract/index.ts";
 import { evaluatorProblems } from "./evaluator-config.ts";
 
-const project = (agents: Record<string, { runtime: string; model: string }>, commands: object = { start: "make start", healthcheck: "make health" }): Project => ({ agents, commands }) as unknown as Project;
+const project = (agents: Record<string, { runtime: string; model: string }>, commands: object = { start: "make start", healthcheck: "make health" }): Project => ({ agents, commands, workspace: { ports: { app: 3000 } } }) as unknown as Project;
 const codex = { runtime: "codex", model: "gpt-5.1-codex" };
 const sonnet = { runtime: "claude", model: "claude-sonnet-4-5" };
 const KEY = { ANTHROPIC_API_KEY: "sk-ant-test-0123456789" };

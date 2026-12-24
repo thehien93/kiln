@@ -37,6 +37,8 @@ export type DockerWorkspaceOptions = {
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
+  /** The number of the slot (ports are `base + index*10`). Default 0: one slot per process until the scheduler hands out numbers. */
+  slotIndex?: number;
   /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
   beforeCreate?: () => void;
   /** Test seam: the docker-backed functions. Default: the real ones. */
@@ -90,6 +92,8 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
     slot = await api.createSlot({
       projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }),
+      // The evaluator grades the app on the grader lane of this slot: without `workspace.ports.app` it cannot start (evaluate/app.ts).
+      ...(cfg.project.workspace?.ports === undefined ? {} : { ports: cfg.project.workspace.ports, slotIndex: o.slotIndex ?? 0 }),
     });
     return slot;
   };

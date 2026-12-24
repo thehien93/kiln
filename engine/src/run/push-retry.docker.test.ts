@@ -42,6 +42,7 @@ commands:
   healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   writable_paths: [.cache, coverage, test-results]
   dependency_paths: [node_modules]
 agents:

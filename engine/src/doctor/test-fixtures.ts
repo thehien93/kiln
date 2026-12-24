@@ -34,6 +34,7 @@ commands:
   healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   required_checks: [${checks}]
   writable_paths: [coverage]
 agents:

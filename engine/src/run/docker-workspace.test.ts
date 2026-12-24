@@ -100,3 +100,20 @@ test("an empty list at base is passed on as it is: nothing to build", async () =
   const r = await graded(withRebuild("[]"), withRebuild('["evil-pkg"]'));
   assert.deepEqual(r.given.rebuild, { manager: "pnpm", packages: [] });
 });
+
+test("workspace.ports and a slot index reach createSlot, so the evaluator's app has a grader port", async () => {
+  const e = await makeEnv({ steps: 1 });
+  try {
+    let given: Parameters<typeof import("../workspace/index.ts").createSlot>[0] | undefined;
+    const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, workspace: { ports: { app: 3000 } } } };
+    const ws = dockerWorkspace({
+      cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, allowlist: [],
+      api: { destroySlot: async () => undefined, createSlot: async (o) => { given = o; return { key: "k" } as unknown as Slot; } },
+    });
+    await ws.slotHandle();
+    assert.deepEqual(given?.ports, { app: 3000 });
+    assert.equal(given?.slotIndex, 0);
+  } finally {
+    e.close();
+  }
+});

@@ -82,6 +82,7 @@ const CODEX_PROJECT = `kiln: 1
 id: krun
 repo: { path: /x, base_branch: main }
 commands: { setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, start: make start, healthcheck: make health, verify: scripts/verify }
+workspace: { ports: { app: 3000 } }
 agents: { implement: { runtime: codex, model: gpt-5.1-codex }, evaluate: { runtime: claude, model: claude-sonnet-4-5 } }
 `;
 
