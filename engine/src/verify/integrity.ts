@@ -130,6 +130,16 @@ const ancestors = (paths: Iterable<string>): Set<string> => {
 };
 const inside = (paths: readonly string[], p: string): boolean => paths.some((w) => p === w || p.startsWith(`${w}/`));
 /**
+ * What a reason code means to a person, appended after the code. `nlink` is the one that an honest project meets: pnpm hard-links a `file:`
+ * directory dependency from its source (probed in the verify image with pnpm 10.30: neither `package-import-method=copy` nor a store on
+ * another filesystem removes the link), so the source file has two links. The rule stays: a hard link to a guarded file is how a head could
+ * keep a write path to it.
+ */
+export const CAUSE: Readonly<Record<string, string>> = Object.freeze({
+  nlink: ' (the file has a second hard link; pnpm makes one for a "file:" directory dependency, so use a "link:" or workspace dependency instead; a hard link to a guarded file is refused whatever made it)',
+});
+
+/**
  * The verdict on a listing, as a list of problems (empty = intact). Fails closed: a name that is not UTF-8
  * cannot be matched against the globs, so it is a problem; a path the glob matcher refuses is a problem; a
  * guarded path that /grader does not hold (a file the head or an install added) is a problem whatever its type,
@@ -139,7 +149,7 @@ const inside = (paths: readonly string[], p: string): boolean => paths.some((w) 
 export function judgeListing(listed: Listed, plan: IntegrityPlan): string[] {
   const problems: string[] = [...listed.linkFaults];
   const expectedDirs = plan.sealedDirs.length === 0 ? new Set<string>() : ancestors(plan.expected);
-  for (const f of listed.flagged) problems.push(`${show(f.path)}: ${f.reason}`);
+  for (const f of listed.flagged) problems.push(`${show(f.path)}: ${f.reason}${CAUSE[f.reason] ?? ""}`);
   for (const { path, type } of listed.entries) {
     if (path === undefined) {
       problems.push(`${show(path)}: a name that is not valid UTF-8 cannot be compared with the guardrail globs`);
