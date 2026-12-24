@@ -3,7 +3,7 @@ import type { ContainerHandle, Mount } from "../workspace/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
 import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { tarFailureIsContent } from "./tar-check.ts";
-import { KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
+import { DOCKER_CALL_MS, KERNEL_KILL_ATTEMPTS, killedByKernel, makeContainer, makeVolume, removeContainer, runMain } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
 
 /** One step of spec 7.4 each, so a later issue can add the grader tree, the guardrail mounts and the DB between them. */
@@ -172,7 +172,7 @@ export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<strin
 
 /** The keeper holds the evidence tmpfs. If it is gone, so is the evidence: infrastructure, not a verdict. */
 export async function assertKeeperRunning(ctx: RunCtx, keeper: ContainerHandle): Promise<void> {
-  const state = await docker(["inspect", "--format", "{{.State.Running}}", keeper.id ?? keeper.name], { bin: ctx.bin });
+  const state = await docker(["inspect", "--format", "{{.State.Running}}", keeper.id ?? keeper.name], { bin: ctx.bin, timeoutMs: DOCKER_CALL_MS });
   if (state !== "true") throw new Error("the evidence keeper container is not running: the evidence volume is lost");
 }
 

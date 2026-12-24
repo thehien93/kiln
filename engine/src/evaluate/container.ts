@@ -10,6 +10,7 @@ import type { ExecExit, ExecFn } from "../adapters/agent/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { TransferError } from "../transfer/index.ts";
 import { EVAL_APP_ALIAS, EVAL_CHECKOUT, EVAL_FILES, EVAL_HOME } from "./config.ts";
+import { DOCKER_CALL_MS } from "../verify/docker-run.ts";
 import { EvaluateFailure } from "./errors.ts";
 
 const UID = 10001;
@@ -31,13 +32,13 @@ const names = (slot: Slot): { container: string; volume: string } => ({ containe
 
 /**
  * Remove the eval container (it holds the API key in its tmpfs) and then its volume, by their names: this finds a box of an
- * earlier run too. Never throws. Returns true only when both are gone (a missing one counts as gone).
+ * earlier run too. Never throws. A call that does not answer within `timeoutMs` counts as not removed. Returns true only when both are gone (a missing one counts as gone).
  */
-export async function removeEvalBox(slot: Slot): Promise<boolean> {
+export async function removeEvalBox(slot: Slot, timeoutMs: number = DOCKER_CALL_MS): Promise<boolean> {
   const n = names(slot);
   const gone = (r: { exitCode: number | null; stderr: Buffer } | undefined, what: RegExp): boolean => r !== undefined && (r.exitCode === 0 || what.test(r.stderr.toString()));
-  const c = await runDocker(["rm", "-f", "--volumes", n.container], { bin: slot.runner.bin }).catch(() => undefined);
-  const v = await runDocker(["volume", "rm", "--force", n.volume], { bin: slot.runner.bin }).catch(() => undefined);
+  const c = await runDocker(["rm", "-f", "--volumes", n.container], { bin: slot.runner.bin, timeoutMs }).catch(() => undefined);
+  const v = await runDocker(["volume", "rm", "--force", n.volume], { bin: slot.runner.bin, timeoutMs }).catch(() => undefined);
   return gone(c, /No such container/i) && gone(v, /No such volume/i);
 }
 
@@ -59,7 +60,7 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
       await writeFile(join(listDir, "files.txt"), o.fileList!, { mode: 0o644 });
       await chmod(listDir, 0o755);
     }
-    await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume], { bin: slot.runner.bin });
+    await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume], { bin: slot.runner.bin, timeoutMs: DOCKER_CALL_MS });
     const container = await createContainer({
       bin: slot.runner.bin, name: n.container, image: o.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,
       ...(o.extraAlias === undefined ? {} : { networkAlias: o.extraAlias }),

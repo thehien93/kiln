@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { publish } from "../git/index.ts";
@@ -160,4 +163,25 @@ test("the same model as an implementer is BLOCKED before the app or any containe
   assert.equal(e.code, "evaluator_same_as_implementer");
   assert.equal(e.class, "policy");
   assert.equal((await roles()).length, rolesBefore);
+});
+
+test("docker fails when the app container starts and again when the removals run: the failure carries cleanupFailed", async () => {
+  const real = (await run("sh", ["-c", "command -v docker"])).stdout.trim();
+  const dir = await mkdtemp(join(tmpdir(), `kiln-dockerfail-${t.id}-`));
+  const bin = join(dir, "docker");
+  // `docker start` of the app container fails and from then on every removal fails; everything else is the real docker.
+  await writeFile(bin, `#!/bin/sh
+if [ "$1" = start ] && case "$2" in *.app) true;; *) false;; esac; then touch ${dir}/broken; echo "start refused" >&2; exit 1; fi
+if [ -e ${dir}/broken ]; then
+  if [ "$1" = rm ]; then echo "removal refused" >&2; exit 1; fi
+  if [ "$1" = volume ] && [ "$2" = rm ]; then echo "removal refused" >&2; exit 1; fi
+fi
+exec ${real} "$@"
+`);
+  await chmod(bin, 0o755);
+  const before = cliRuns;
+  const e = await failure(go({}, "ok", { slot: { ...slot, runner: { ...slot.runner, bin } } }));
+  assert.deepEqual([e.code, e.class, e.cleanupFailed], ["docker_failed", "infra", true]);
+  assert.equal(cliRuns, before, "nothing was paid");
+  await rm(join(dir, "broken"), { force: true }); // the real docker removes what the failed removals left, in `after` through destroySlot
 });
