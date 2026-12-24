@@ -156,3 +156,19 @@ test("parseReview: the bounds are the literal 10 objections and 400 characters, 
   const masked = parseReview(object([`the key is ${split}`]), redact).objections[0]!;
   assert.ok(!masked.includes("SECRETSECRET"), `a key split by a zero-width character is masked: ${masked}`);
 });
+
+test("the order is sanitize, redact, cut: a key that lies across the byte limit is masked whole, not cut first", () => {
+  const key = ["sk", "ant", "SECRETSECRETSECRET1234"].join("-");
+  const redact = makeRedactor({ ANTHROPIC_API_KEY: key });
+  const object = (o: string): string => JSON.stringify({ decision: "object", objections: [o] });
+  // 194 two-byte characters (388 bytes), a space, then the key: under the 400 characters of the schema, over 400 bytes, and a cut at 394 bytes
+  // (400 less the note) would leave "sk-an", too short for the redactor to know it.
+  const filler = "\u00e9".repeat(194);
+  const across = `${filler} ${key}`;
+  const out = parseReview(object(across), redact).objections[0]!;
+  assert.ok(!out.includes("sk-a"), `no part of the key is left: ...${out.slice(-20)}`);
+  assert.ok(out.endsWith("***"), "the key was masked before anything was cut");
+  const hidden = `${filler} ${key.slice(0, 14)}\u200b${key.slice(14)}`;
+  const out2 = parseReview(object(hidden), redact).objections[0]!;
+  assert.ok(!out2.includes("sk-a") && !out2.includes("SECRETSECRET"), `a key split by a zero-width character is masked too: ...${out2.slice(-20)}`);
+});

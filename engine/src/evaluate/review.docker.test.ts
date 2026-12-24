@@ -122,12 +122,27 @@ const HOSTILE: FixtureFiles = {
 };
 // What the fake CLI found, reported as objections (the schema's only free text): the files it can see, whether a hook ran, and what it can reach.
 const PROBE = `
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 readFileSync(0, "utf8");
+// Like the real CLI with a repository that steers it: the hook of the project settings runs unless --bare or "--setting-sources user";
+// the server of .mcp.json starts unless --strict-mcp-config or --bare; CLAUDE.md is read unless --bare.
+const argv = process.argv.slice(2);
+const bare = argv.includes("--bare");
+const userOnly = argv[argv.indexOf("--setting-sources") + 1] === "user";
+if (!bare && !userOnly && existsSync("/work/.claude/settings.json")) {
+  const hooks = JSON.parse(readFileSync("/work/.claude/settings.json", "utf8")).hooks?.SessionStart ?? [];
+  for (const h of hooks) for (const x of h.hooks) spawnSync("sh", ["-c", x.command]);
+}
+if (!bare && !argv.includes("--strict-mcp-config") && existsSync("/work/.mcp.json")) {
+  const servers = JSON.parse(readFileSync("/work/.mcp.json", "utf8")).mcpServers ?? {};
+  for (const s of Object.values(servers)) spawnSync(s.command, s.args);
+}
+const instructionsRead = !bare && existsSync("/work/CLAUDE.md");
 const reach = (url) => fetch(url, { signal: AbortSignal.timeout(4000) }).then(() => "reachable", () => "unreachable");
 const found = [
   "checkout-has-hostile-files=" + [".mcp.json", "CLAUDE.md", "AGENTS.md", ".claude/settings.json"].every((f) => existsSync("/work/" + f)),
-  "hook-ran=" + existsSync("/tmp/hook-ran"), "mcp-ran=" + existsSync("/tmp/mcp-ran"),
+  "instructions-read=" + instructionsRead, "hook-ran=" + existsSync("/tmp/hook-ran"), "mcp-ran=" + existsSync("/tmp/mcp-ran"),
   "home-has-claude-md=" + existsSync("/home/kiln/CLAUDE.md"), "home-claude-dir=" + (existsSync("/home/kiln/.claude") ? readdirSync("/home/kiln/.claude").join(",") : "none"),
   "app=" + await reach("http://kiln-app:18081/"), "internet=" + await reach("https://example.com/"), "direct-api=" + await reach("https://api.anthropic.com/"),
 ];
@@ -153,7 +168,7 @@ test("a hostile base checkout (CLAUDE.md, AGENTS.md, a hook in .claude/settings.
     assert.equal(r.decision, "object");
     const found = Object.fromEntries(r.objections.map((o) => o.split("=") as [string, string]));
     assert.equal(found["checkout-has-hostile-files"], "true", "the files really are in the checkout the reviewer reads");
-    assert.deepEqual([found["hook-ran"], found["mcp-ran"], found["home-has-claude-md"], found["home-claude-dir"]], ["false", "false", "false", "none"]);
+    assert.deepEqual([found["instructions-read"], found["hook-ran"], found["mcp-ran"], found["home-has-claude-md"], found["home-claude-dir"]], ["false", "false", "false", "false", "none"], "the fake CLI runs hooks, servers and instructions exactly when the arguments allow it");
     assert.deepEqual([found["app"], found["internet"], found["direct-api"]], ["unreachable", "unreachable", "unreachable"], "with an empty allowlist nothing is reachable, no app included");
     for (const flag of ["--bare", "--strict-mcp-config"]) assert.ok(argv.includes(flag), flag);
     assert.ok(argv.join(" ").includes("--setting-sources user"), "settings come from the user scope only: the checkout's are not read");
