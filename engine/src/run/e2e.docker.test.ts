@@ -26,7 +26,7 @@ import { openRuntime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
 
 // kiln run through the real CLI: the planner, the contract review, the implementer, verify and the evaluator all run, with fakes only
-// where a model would answer (fake `claude` in the runner, a fake CLI in the real eval container, a reviewer that agrees).
+// where a model would answer (fake `claude` in the runner, a fake CLI in the real eval container, the real reviewContract and evaluateHead).
 const sh = promisify(execFile);
 const KEY = ["sk", "ant", "api03", "CANARY-e2e-docker-0123456789"].join("-");
 const AGENT_PATH = "/work/tools/e2e-agent.mjs";
@@ -96,7 +96,7 @@ const verdictFor = (head: string, decision: "accept" | "reject"): unknown => dec
   acceptance_criteria: [{ ac_index: 1, status: "fail", evidence: "the page shows nothing" }, { ac_index: 2, status: "pass", evidence: "ok" }],
   findings: [{ criterion: "functional", severity: "major", file: "src/step1.txt", line: null, description: "step 1 is not shown", repro: "open the page" }],
 };
-type Step = { review: "agree" | "object" | "garbage" } | { eval: "accept" | "reject" };
+type Step = { review: "agree" | "object" | "garbage" } | { verdict: "accept" | "reject" };
 
 /** One `kiln run` through the real CLI. The fake CLI in the real eval container answers the calls, in order, from `script`. */
 async function scenario(n: number, script: readonly Step[]) {
@@ -121,7 +121,7 @@ async function scenario(n: number, script: readonly Step[]) {
             const head = (await refTip(r.deps.git.engineGit, r.deps.cfg.ref)) ?? "";
             const answer = "review" in step
               ? { decision: step.review === "agree" ? "agree" : step.review === "object" ? "object" : "agree", objections: step.review === "agree" ? [] : step.review === "object" ? ["the contract does not say how step 1 is shown"] : ["an agreement with a reason does not fit the schema"] }
-              : { ...(verdictFor(head, step.eval) as object), task_id: `ke2e#${n}` };
+              : { ...(verdictFor(head, step.verdict) as object), task_id: `ke2e#${n}` };
             await putHomeFile(box.container, "/home/kiln/fake.mjs", FAKE_CLI);
             await putHomeFile(box.container, "/home/kiln/fake-result.json", resultLine(answer));
             return containerExec(box.container)(req);
@@ -149,7 +149,7 @@ async function noKeyAnywhere(s: Awaited<ReturnType<typeof scenario>>): Promise<v
 const reviewed = (d: Runtime["deps"]): string[] => d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === CONTRACT_REVIEWED_EVENT).map((e) => (e.payload as { decision: string }).decision);
 
 test("kiln run: the contract is objected once then agreed; the head is rejected once then accepted; PR_OPEN; nothing left, no key shown", { timeout: 40 * 60_000 }, async () => {
-  const s = await scenario(1, [{ review: "object" }, { review: "agree" }, { eval: "reject" }, { eval: "accept" }]);
+  const s = await scenario(1, [{ review: "object" }, { review: "agree" }, { verdict: "reject" }, { verdict: "accept" }]);
   assert.equal(s.code, 0, s.text);
   assert.match(s.text, /kiln: done: complete/);
   const task = s.d.store.getTask("ke2e#1")!;
@@ -164,7 +164,7 @@ test("kiln run: the contract is objected once then agreed; the head is rejected 
 });
 
 test("a review answer that does not fit the schema is an infrastructure failure and never an agreement; the next answer decides", { timeout: 40 * 60_000 }, async () => {
-  const s = await scenario(2, [{ review: "garbage" }, { review: "agree" }, { eval: "accept" }]);
+  const s = await scenario(2, [{ review: "garbage" }, { review: "agree" }, { verdict: "accept" }]);
   assert.equal(s.code, 0, s.text);
   assert.deepEqual(reviewed(s.d), ["agree"], "the misfit answer produced no review decision at all");
   const infra = s.d.store.listEvents("ke2e#2").filter((e) => e.type === "run.infra");
