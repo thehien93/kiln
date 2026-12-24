@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { StoreError, wrapSqliteError } from "./errors.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } from "./lock.ts";
+import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
@@ -96,7 +97,7 @@ export class Store {
       }
       this.#db
         .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "QUEUED", input.maxRuns, now, now);
+        .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
       return this.#requireTask(input.id);
     });
   }
@@ -114,12 +115,29 @@ export class Store {
     return t;
   }
 
+  /**
+   * Week 1 way to move a task: no table check, no event. engine/src/run/ still uses it until #27 rewires it to
+   * `applyTransition` (engine/src/state/); a ratchet test (engine/test/ratchet/task-state-writes.test.ts) allows no new caller.
+   */
   setTaskStatus(id: string, status: string): Task {
     requireText("status", status);
     return this.#tx(() => {
       const res = this.#db.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?").run(status, this.#now(), id);
       if (res.changes === 0) throw new StoreError("TASK_NOT_FOUND", `task ${id} not found`, { taskId: id });
       return this.#requireTask(id);
+    });
+  }
+
+  /**
+   * Write one state transition: state, stage, counters and its event in ONE transaction, only if the task still
+   * matches `expected` (else STALE_TRANSITION, nothing written). Only engine/src/state/ calls this.
+   * Kept next to `setTaskStatus` below, which stays for engine/src/run/ until #27 moves it to the state machine.
+   */
+  commitTransition(commit: TransitionCommit): Task {
+    const at = this.#now();
+    return this.#tx(() => {
+      writeTransition(this.#db, commit, at);
+      return this.#requireTask(commit.taskId);
     });
   }
 
