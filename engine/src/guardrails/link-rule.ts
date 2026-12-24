@@ -27,9 +27,9 @@ export type LinkVerdict =
   /**
    * The link ends at a guarded regular file, or at a directory of nothing but guarded regular files, inside the tree: its content is bound.
    * `via` is every path the resolution went through (each link, each parent directory, the end): none of them may be one that the
-   * engine empties or that a step may rewrite. `dir` is the end when it is a directory: nothing else may appear in it.
+   * engine empties or that a step may rewrite. `end` is the path it ends at; `dir` is the end when it is a directory: nothing else may appear in it.
    */
-  | { kind: "bound"; via: string[]; dir?: string }
+  | { kind: "bound"; via: string[]; end: string; dir?: string }
   /** The link leaves the repository (absolute, or `..` above the root): it is not created in the grading checkout and its name must stay absent. */
   | { kind: "absent" }
   | { kind: "refuse"; why: string };
@@ -118,11 +118,11 @@ export function linkClassifier(listing: Listing, guarded: (p: string) => boolean
     const entry = listing.get(r.path);
     if (entry !== undefined) {
       if (entry.mode === "160000") return { kind: "refuse", why: "a guardrail symlink that ends at a submodule" };
-      return REGULAR.has(entry.mode) && guarded(r.path) ? { kind: "bound", via: r.via } : { kind: "refuse", why: "a guardrail symlink that ends at a file that is not guarded" };
+      return REGULAR.has(entry.mode) && guarded(r.path) ? { kind: "bound", via: r.via, end: r.path } : { kind: "refuse", why: "a guardrail symlink that ends at a file that is not guarded" };
     }
     if (r.path === "") return { kind: "refuse", why: "a guardrail symlink to the root of the repository" };
     const d = lookThrough(r.path);
-    return d.ok ? { kind: "bound", via: r.via, dir: r.path } : { kind: "refuse", why: d.why };
+    return d.ok ? { kind: "bound", via: r.via, end: r.path, dir: r.path } : { kind: "refuse", why: d.why };
   };
 }
 

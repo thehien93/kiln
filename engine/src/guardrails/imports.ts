@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { GitError } from "../git/errors.ts";
 import type { Listing } from "../grader/tree.ts";
+import { scanBoundLink } from "./link-content.ts";
 import { linkClassifier } from "./link-rule.ts";
 import { matchGuardrail } from "./match.ts";
 import type { GlobSet } from "./match.ts";
@@ -39,9 +40,26 @@ function candidates(token: string): string[] {
   return [...new Set([token, token.replace(TRAILING, ""), cut, cut.replace(TRAILING, "")])].filter((c) => c !== "");
 }
 
-/** Violations among the imports of one file. `file` is repo-relative; targets resolve against its directory. */
-export function checkImports(file: string, text: string, guard: GlobSet, exists: (path: string) => boolean): ImportViolation[] {
-  const dir = posix.dirname(file);
+/** Every in-repo path that the imports of `text` name, resolved against each of `dirs`. Tokens that leave the repository are not here (see checkImportsIn). */
+export function importPaths(text: string, dirs: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const token of importTokens(text)) {
+    for (const target of candidates(token)) {
+      if (target.startsWith("~") || target.startsWith("/") || target.includes("\\") || target.includes("\0")) continue;
+      for (const dir of dirs) {
+        const resolved = posix.normalize(posix.join(dir, target));
+        if (resolved !== ".." && !resolved.startsWith("../")) out.add(resolved);
+      }
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Violations among the imports of one text that is read as `file`. Each target resolves against EACH of `dirs`
+ * (a reader may resolve from the directory of a link or from the one of its target): a violation in any is a violation.
+ */
+export function checkImportsIn(file: string, text: string, guard: GlobSet, exists: (path: string) => boolean, dirs: readonly string[]): ImportViolation[] {
   const seen = new Set<string>();
   const out: ImportViolation[] = [];
   const add = (target: string, reason: ImportViolation["reason"]): void => {
@@ -55,26 +73,35 @@ export function checkImports(file: string, text: string, guard: GlobSet, exists:
         add(target, "outside_repo");
         continue;
       }
-      const resolved = posix.normalize(posix.join(dir, target));
-      if (resolved === ".." || resolved.startsWith("../")) add(target, "outside_repo");
-      else if (exists(resolved) && matchGuardrail(guard, resolved) === undefined) add(target, "not_guarded");
+      for (const dir of dirs) {
+        const resolved = posix.normalize(posix.join(dir, target));
+        if (resolved === ".." || resolved.startsWith("../")) add(target, "outside_repo");
+        else if (exists(resolved) && matchGuardrail(guard, resolved) === undefined) add(target, "not_guarded");
+      }
     }
   }
   return out;
 }
 
+/** Violations among the imports of one file. `file` is repo-relative; targets resolve against its directory. */
+export function checkImports(file: string, text: string, guard: GlobSet, exists: (path: string) => boolean): ImportViolation[] {
+  return checkImportsIn(file, text, guard, exists, [posix.dirname(file)]);
+}
+
 class UnreadableLink extends Error {}
 
 /** The verdict of the shared rule for one link, with a target that cannot be read or is too long told apart. */
-async function classifyLink(classify: ReturnType<typeof linkClassifier>, source: TreeSource, path: string): Promise<"bound" | "refused" | "unreadable" | "too_large"> {
+type Verdict = { kind: "bound"; via: string[]; end: string; dir?: string } | { kind: "refused" | "unreadable" | "too_large" };
+async function classifyLink(classify: ReturnType<typeof linkClassifier>, source: TreeSource, path: string): Promise<Verdict> {
   try {
-    if (source.readLink === undefined) return "refused";
+    if (source.readLink === undefined) return { kind: "refused" };
     const target = await source.readLink(path);
-    if (target === undefined) return "unreadable";
-    return (await classify(path, target, false)).kind === "bound" ? "bound" : "refused";
+    if (target === undefined) return { kind: "unreadable" };
+    const v = await classify(path, target, false);
+    return v.kind === "bound" ? v : { kind: "refused" };
   } catch (err) {
-    if (err instanceof UnreadableLink) return "unreadable";
-    if ((err instanceof GitError && err.code === "OUTPUT_LIMIT") || err instanceof ScanLimitError) return "too_large";
+    if (err instanceof UnreadableLink) return { kind: "unreadable" };
+    if ((err instanceof GitError && err.code === "OUTPUT_LIMIT") || err instanceof ScanLimitError) return { kind: "too_large" };
     throw err;
   }
 }
@@ -105,6 +132,9 @@ export async function scanTreeImports(source: TreeSource, guard: GlobSet): Promi
     if (t === undefined) throw new UnreadableLink();
     return t;
   });
+  const byLower = new Map<string, string[]>();
+  for (const p of listing.keys()) byLower.set(p.toLowerCase(), [...(byLower.get(p.toLowerCase()) ?? []), p]);
+  const ctx = { source, guard, listing, sorted: [...listing.keys()].sort(), exists, byLower };
   for (const e of entries) {
     if (matchGuardrail(guard, e.path) === undefined) continue;
     if (e.invalidName === true) {
@@ -113,7 +143,8 @@ export async function scanTreeImports(source: TreeSource, guard: GlobSet): Promi
     }
     if (e.kind === "symlink") {
       const v = await classifyLink(classify, source, e.path);
-      if (v !== "bound") out.push({ file: e.path, target: v === "unreadable" ? "(unreadable)" : v === "too_large" ? "(link target too large)" : "(symlink)", reason: v === "refused" ? "symlink" : v });
+      if (v.kind === "bound") out.push(...(await scanBoundLink(ctx, e.path, v)));
+      else out.push({ file: e.path, target: v.kind === "unreadable" ? "(unreadable)" : v.kind === "too_large" ? "(link target too large)" : "(symlink)", reason: v.kind === "refused" ? "symlink" : v.kind });
       continue;
     }
     if (e.kind !== "file") {
