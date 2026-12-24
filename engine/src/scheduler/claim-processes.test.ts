@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
-import { Store, StoreError } from "../store/index.ts";
+import { Store, StoreError, withFence } from "../store/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
 import { SlotCleanupAborted, lockProjectSlots, removeLeftoverSlots } from "./slots.ts";
 import { queued, LEASE_MS, T0, makeDeps, manualClock, tempDb } from "./testkit.ts";
@@ -99,4 +99,39 @@ test("slot lock taken over between two real processes: the first engine's cleanu
   assert.ok(err instanceof SlotCleanupAborted);
   assert.deepEqual([gone, err.left, (err.cause as StoreError).code], [[], 2, "LOCK_LOST"]);
   mine.close();
+});
+
+test("an old worker (a real process) wakes up after the takeover and writes: refused, nothing written; the new holder's write passes", async () => {
+  const path = `${db.dir}/stale.sqlite`;
+  const s = Store.open(path, { clock: () => new Date(T0) });
+  queued(s, { id: "T1", project: "p", maxRuns: 5 });
+  const p = spawn(process.execPath, [child, path, "old", String(T0), "stale"], { stdio: ["pipe", "pipe", "inherit"], env: {} });
+  const lines: string[] = [];
+  let wake: () => void = () => {};
+  p.stdout!.on("data", (d: Buffer) => { for (const l of d.toString().split("\n").filter(Boolean)) { lines.push(l); wake(); } });
+  const next = async (): Promise<string> => {
+    while (lines.length === 0) await new Promise<void>((r) => { wake = r; setTimeout(r, 3000).unref(); });
+    return lines.shift()!;
+  };
+  assert.equal(await next(), "ready");
+  p.stdin!.write("claim\n");
+  const first = JSON.parse(await next()) as { claimed: string[]; fence: number };
+  assert.deepEqual(first.claimed, ["T1"]);
+  // the old worker sleeps; its lease runs out, the task is reaped and a new worker takes it
+  const clock = manualClock(T0);
+  const s2 = Store.open(path, { clock: clock.now });
+  const d = makeDeps(s2);
+  clock.advance(LEASE_MS + 1);
+  reapExpired(d);
+  clock.advance(300_000);
+  const fresh = dispatchNext(d, "new").claimed!;
+  assert.ok(fresh.fence > first.fence);
+  const before = JSON.stringify(s2.listEvents("T1"));
+  p.stdin!.write("write\n");
+  const out = JSON.parse(await next()) as { result: string };
+  assert.equal(out.result, "LEASE_LOST");
+  assert.equal(JSON.stringify(s2.listEvents("T1")), before, "the late write left no trace");
+  withFence(s2, "T1", fresh.fence, () => s2.appendEvent({ taskId: "T1", type: "agent.note" }));
+  s.close();
+  s2.close();
 });

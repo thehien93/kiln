@@ -234,19 +234,50 @@ test("shutdown without a pool: a runner that ignores it is reported and not wait
   assert.ok(errors.some((m) => /ignored the shutdown/.test(m)));
 });
 
-test("a lost lease without a pool: the worker keeps waiting for the runner (a second runner on the same task would be worse)", async () => {
+/** A runner that never returns, counted; `every` lets the test run the stall watch by hand. */
+function stuckCounting(): { runTask: WorkerOptions["runTask"]; calls: () => number; first: () => RunContext | undefined } {
+  let n = 0;
+  let first: RunContext | undefined;
+  return { runTask: async (c) => { n++; first ??= c; await new Promise<void>(() => {}); }, calls: () => n, first: () => first };
+}
+
+async function noSecondRunner(cause: "lease" | "stall"): Promise<void> {
   makeRunning(store, "T1");
   const ctl = new AbortController();
-  const r = stuckRunner();
+  const r = stuckCounting();
+  let watch: () => void = () => {};
   let ended = false;
-  const p = runWorkers(base({ signal: ctl.signal, abortGraceMs: 12_345, sleep: graceSleep, runTask: r.runTask, onError: () => {} })).then(() => { ended = true; });
-  await until(() => r.started() !== undefined);
-  clock.advance(LEASE_MS + 1);
-  reapExpired(makeDeps(store));
-  clock.advance(300_000);
-  r.started()!.event();
-  await until(() => r.started()!.signal.aborted);
-  for (let i = 0; i < 50; i++) await tick();
-  assert.equal(ended, false);
+  const p = runWorkers(base({
+    signal: ctl.signal, abortGraceMs: 12_345, sleep: graceSleep, runTask: r.runTask, onError: () => {},
+    every: (_ms, fn) => { watch = fn; return () => {}; },
+  })).then(() => { ended = true; });
+  await until(() => r.calls() === 1);
+  if (cause === "lease") {
+    clock.advance(LEASE_MS + 1);
+    reapExpired(makeDeps(store));
+    clock.advance(300_000);
+    r.first()!.event();
+  } else {
+    clock.advance(300_001);
+    watch();
+  }
+  await until(() => r.first()!.signal.aborted);
+  clock.advance(3_600_000); // far past every backoff: the task could be claimed again
+  for (let i = 0; i < 60; i++) await tick();
+  assert.deepEqual([r.calls(), ended], [1, false], "no second runner on the task while the first is alive, and the worker does not move on");
   void p;
+}
+
+test("a lost lease without a pool: the worker keeps waiting for the runner, no second runner starts on the task", () => noSecondRunner("lease"));
+test("a stall without a pool: the worker keeps waiting for the runner, no second runner starts on the task", () => noSecondRunner("stall"));
+
+test("a destroy that never answers does not hang the cleanup: it is cut off and the slot is reported left", async () => {
+  const { lockProjectSlots, removeLeftoverSlots } = await import("./slots.ts");
+  const lock = lockProjectSlots(store, "p");
+  const res = await bounded(removeLeftoverSlots({
+    store, projectId: "p", lock, live: new Set(), report: () => {}, destroyTimeoutMs: 50,
+    list: async () => [{ projectId: "p", slotId: "s0" }] as never,
+    destroy: () => new Promise<void>(() => {}),
+  }), "cleanup with a destroy that never answers", 2000);
+  assert.deepEqual([res.destroyed, res.quarantined.map((q) => q.slotId)], [[], ["s0"]]);
 });
