@@ -43,3 +43,10 @@ export function reservedUsdOfRun(db: DatabaseSync, runId: number): number | unde
   ).get(runId) as { v: number } | undefined;
   return row?.v;
 }
+
+/** Runs of a project that were reserved before `beforeIso` and never ended (a crash that recovery has not closed yet). At most `limit` ids, and the true count. */
+export function openRunsBefore(db: DatabaseSync, project: string, beforeIso: string, limit: number): { ids: number[]; count: number } {
+  const count = (db.prepare("SELECT count(*) AS n FROM runs r JOIN tasks t ON t.id = r.task_id WHERE t.project = ? AND r.ended_at IS NULL AND r.reserved_at < ?").get(project, beforeIso) as { n: number }).n;
+  const ids = (db.prepare("SELECT r.id AS id FROM runs r JOIN tasks t ON t.id = r.task_id WHERE t.project = ? AND r.ended_at IS NULL AND r.reserved_at < ? ORDER BY r.id LIMIT ?").all(project, beforeIso, limit) as { id: number }[]).map((r) => r.id);
+  return { ids, count };
+}

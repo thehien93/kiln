@@ -22,7 +22,7 @@ export type SpawnGrant = { allowed: true; reservedUsd: number; taskLeftUsd: numb
 export type SpawnDecision = SpawnGrant | SpawnDenial;
 
 export type SpawnRequest = {
-  store: Pick<Store, "spendWithin">;
+  store: Pick<Store, "spendWithin" | "openRunsBefore">;
   limits: ResolvedLimits;
   project: string;
   taskId: string;
@@ -33,6 +33,16 @@ export type SpawnRequest = {
   scanLimit?: number;
 };
 
+/** Runs from an earlier day that never ended (a crash not recovered yet). */
+export type CarriedRuns = { ids: number[]; count: number };
+
+/** Why a stop can look unexplained: an open run counts at its reserved maximum in every later day until recovery closes it. */
+function carriedNote(c: CarriedRuns): string {
+  if (c.count === 0) return "";
+  const shown = c.ids.join(", ") + (c.count > c.ids.length ? ", ..." : "");
+  return `. ${c.count} run(s) from an earlier day never ended (run ${shown}): each counts at its reserved maximum until recovery closes it, which happens when the engine next starts`;
+}
+
 const usd = (n: number): string => n.toFixed(4);
 
 /**
@@ -40,7 +50,9 @@ const usd = (n: number): string => n.toFixed(4);
  * The grant carries the amount to reserve for the run: the per-run limit cut to what the task and the day have left.
  * Everything already reserved counts, so parallel spawns cannot spend the same money twice.
  */
-export function decideSpawn(limits: ResolvedLimits, task: SpendTotal, day: SpendTotal & { startIso: string; endIso: string }, sw: SwitchInfo | undefined): SpawnDecision {
+export function decideSpawn(
+  limits: ResolvedLimits, task: SpendTotal, day: SpendTotal & { startIso: string; endIso: string }, sw: SwitchInfo | undefined, carried: CarriedRuns = { ids: [], count: 0 },
+): SpawnDecision {
   if (sw !== undefined) return { allowed: false, reason: "kill_switch", detail: `${sw.name} set by ${sw.source}${sw.by === "unknown" ? "" : ` (${sw.by})`} at ${sw.at}` };
   if (task.truncated || day.truncated) {
     return { allowed: false, reason: "spend_scan_limit", detail: `more than the limit of runs to add up for ${task.truncated ? "the task" : "the day"}: stopped, a person must look. ${formatDailyBudget(reportOf(limits, day, day))}` };
@@ -48,7 +60,7 @@ export function decideSpawn(limits: ResolvedLimits, task: SpendTotal, day: Spend
   const taskLeft = limits.task_budget_usd - task.usd;
   if (taskLeft < MIN_RESERVE_USD) return { allowed: false, reason: "task_budget", detail: `${usd(task.usd)} of ${limits.task_budget_usd} USD spent or reserved for this task` };
   const dayLeft = limits.daily_budget_usd - day.usd;
-  if (dayLeft < MIN_RESERVE_USD) return { allowed: false, reason: "daily_budget", detail: formatDailyBudget(reportOf(limits, day, day)) };
+  if (dayLeft < MIN_RESERVE_USD) return { allowed: false, reason: "daily_budget", detail: `${formatDailyBudget(reportOf(limits, day, day))}${carriedNote(carried)}` };
   return { allowed: true, reservedUsd: Math.min(limits.run_budget_usd, taskLeft, dayLeft), taskLeftUsd: taskLeft, dayLeftUsd: dayLeft };
 }
 
@@ -59,7 +71,7 @@ function decide(req: SpawnRequest): SpawnDecision {
   const base = { project, fallbackUsd: limits.run_budget_usd, limit };
   const task = req.store.spendWithin({ ...base, taskId });
   const today = req.store.spendWithin({ ...base, startIso: day.startIso, endIso: day.endIso });
-  return decideSpawn(limits, task, { ...today, ...day }, req.activeSwitch());
+  return decideSpawn(limits, task, { ...today, ...day }, req.activeSwitch(), req.store.openRunsBefore(project, day.startIso, 5));
 }
 
 /** Read-only answer, for a caller that only wants to know. It does not reserve: use `reserveWithBudget` to spawn. */

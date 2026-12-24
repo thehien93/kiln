@@ -279,3 +279,20 @@ test("a scan-limit stop reserves nothing and says what it could not add up", () 
   assert.match(r.detail, /more than the limit of runs to add up for the task/);
   assert.equal(store.listRuns("p#1").length, 3);
 });
+
+test("a run that never ended counts in every later day, and the stop message names it and says what closes it", () => {
+  const { store, at } = openStore(new Date("2026-12-22T09:00:00Z"));
+  const l = limits({ run_budget_usd: 3, task_budget_usd: 50, daily_budget_usd: 3 });
+  store.createTask({ id: "p#1", project: "p", maxRuns: 20 });
+  const crashed = ask(store, l, "p#1", "p", new Date("2026-12-22T09:00:00Z"));
+  assert.ok(crashed.allowed); // the engine died: no cost, no end
+  at("2026-12-24T10:00:00Z");
+  const stop = ask(store, l, "p#1");
+  assert.ok(!stop.allowed);
+  assert.equal(stop.reason, "daily_budget");
+  assert.match(stop.detail, new RegExp(`1 run\\(s\\) from an earlier day never ended \\(run ${crashed.run.id}\\): each counts at its reserved maximum until recovery closes it, which happens when the engine next starts`));
+  store.finishRun(crashed.run.id, "recovered"); // what recoverCrashedRuns does
+  const same = ask(store, l, "p#1");
+  assert.ok(!same.allowed && !same.detail.includes("never ended"), "closed today: it overlaps today, still counted, but the note is gone");
+  assert.equal(ask(store, l, "p#1", "p", new Date("2026-12-25T00:00:00Z")).allowed, true, "the next day it no longer overlaps");
+});

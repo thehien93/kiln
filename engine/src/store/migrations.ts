@@ -92,6 +92,30 @@ CREATE TABLE locks (
 ) STRICT;
 `,
   },
+  {
+    version: 2,
+    // State machine columns (spec 4.2, 4.3). `version` is the task version (task_id@vN), not a row counter.
+    // A week 1 row that is RUNNING gets stage `implement`, so decide() accepts it.
+    sql: `
+ALTER TABLE tasks ADD COLUMN stage TEXT CHECK (stage IS NULL OR stage IN ('plan', 'implement', 'rebase'));
+ALTER TABLE tasks ADD COLUMN resume_stage TEXT CHECK (resume_stage IS NULL OR resume_stage IN ('plan', 'implement', 'rebase', 'verify'));
+ALTER TABLE tasks ADD COLUMN merge_laps INTEGER NOT NULL DEFAULT 0 CHECK (merge_laps >= 0);
+ALTER TABLE tasks ADD COLUMN lease_owner TEXT;
+ALTER TABLE tasks ADD COLUMN lease_until TEXT;
+ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1);
+ALTER TABLE tasks ADD COLUMN ticket_hash TEXT;
+ALTER TABLE tasks ADD COLUMN pr_number INTEGER CHECK (pr_number IS NULL OR pr_number >= 1);
+UPDATE tasks SET stage = 'implement' WHERE status = 'RUNNING';
+-- SQLite cannot add a CHECK to an existing column; these triggers refuse a status that is not a state of spec 4.2.
+-- They look only at new writes, so a week 1 database keeps working (its rows are RUNNING, BLOCKED or AWAIT_HUMAN).
+CREATE TRIGGER tasks_status_insert BEFORE INSERT ON tasks
+  WHEN NEW.status NOT IN ('INTAKE', 'NEEDS_CLARIFICATION', 'QUEUED', 'PREPARING', 'RUNNING', 'VERIFYING', 'EVALUATING', 'PR_OPEN', 'AWAIT_HUMAN', 'MERGE_QUEUED', 'MERGED', 'LEARNING', 'DONE', 'BLOCKED', 'CANCELLED', 'REVERTED')
+  BEGIN SELECT RAISE(ABORT, 'unknown task state'); END;
+CREATE TRIGGER tasks_status_update BEFORE UPDATE OF status ON tasks
+  WHEN NEW.status NOT IN ('INTAKE', 'NEEDS_CLARIFICATION', 'QUEUED', 'PREPARING', 'RUNNING', 'VERIFYING', 'EVALUATING', 'PR_OPEN', 'AWAIT_HUMAN', 'MERGE_QUEUED', 'MERGED', 'LEARNING', 'DONE', 'BLOCKED', 'CANCELLED', 'REVERTED')
+  BEGIN SELECT RAISE(ABORT, 'unknown task state'); END;
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

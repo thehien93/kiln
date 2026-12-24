@@ -2,7 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import { StoreError, wrapSqliteError } from "./errors.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } from "./lock.ts";
-import { reservedUsdOfRun, spendWithin } from "./spend.ts";
+import { openRunsBefore, reservedUsdOfRun, spendWithin } from "./spend.ts";
+import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, SpendScope, SpendTotal, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
 
@@ -97,7 +98,7 @@ export class Store {
       }
       this.#db
         .prepare("INSERT INTO tasks (id, project, status, max_runs, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(input.id, input.project, input.status ?? "QUEUED", input.maxRuns, now, now);
+        .run(input.id, input.project, input.status ?? "INTAKE", input.maxRuns, now, now);
       return this.#requireTask(input.id);
     });
   }
@@ -115,12 +116,29 @@ export class Store {
     return t;
   }
 
+  /**
+   * Week 1 way to move a task: no table check, no event. engine/src/run/ still uses it until #27 rewires it to
+   * `applyTransition` (engine/src/state/); a ratchet test (engine/test/ratchet/task-state-writes.test.ts) allows no new caller.
+   */
   setTaskStatus(id: string, status: string): Task {
     requireText("status", status);
     return this.#tx(() => {
       const res = this.#db.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?").run(status, this.#now(), id);
       if (res.changes === 0) throw new StoreError("TASK_NOT_FOUND", `task ${id} not found`, { taskId: id });
       return this.#requireTask(id);
+    });
+  }
+
+  /**
+   * Write one state transition: state, stage, counters and its event in ONE transaction, only if the task still
+   * matches `expected` (else STALE_TRANSITION, nothing written). Only engine/src/state/ calls this.
+   * Kept next to `setTaskStatus` below, which stays for engine/src/run/ until #27 moves it to the state machine.
+   */
+  commitTransition(commit: TransitionCommit): Task {
+    const at = this.#now();
+    return this.#tx(() => {
+      writeTransition(this.#db, commit, at);
+      return this.#requireTask(commit.taskId);
     });
   }
 
@@ -168,12 +186,7 @@ export class Store {
     });
   }
 
-  /**
-   * Reserve a run only if `gate` agrees, in ONE write transaction with the reservation event the gate returns.
-   * `gate` runs while the write lock is held, so it sees every earlier reservation of every process and a
-   * budget check cannot be raced. It must only read. Returns undefined when the gate refuses; MAX_RUNS_EXCEEDED
-   * as in reserveRun.
-   */
+  /** Reserve a run only if `gate` (read-only, runs under the write lock) returns the reservation event; undefined when it refuses. */
   reserveRunGated(taskId: string, role: string, gate: () => { type: string; payload: unknown } | undefined): Run | undefined {
     requireText("role", role);
     return this.#tx(() => {
@@ -185,12 +198,17 @@ export class Store {
     });
   }
 
-  /** What a project or one task has spent or reserved over a span (see store/spend.ts). */
+  /** Spent or reserved over a span (store/spend.ts). */
   spendWithin(scope: SpendScope): SpendTotal {
     return this.#call(() => spendWithin(this.#db, scope));
   }
 
-  /** The amount reserved for a run when it was admitted (budget gate), or undefined. */
+  /** Runs of the project reserved before `beforeIso` that never ended (store/spend.ts). */
+  openRunsBefore(project: string, beforeIso: string, limit: number): { ids: number[]; count: number } {
+    return this.#call(() => openRunsBefore(this.#db, project, beforeIso, limit));
+  }
+
+  /** The amount reserved for a run when it was admitted, or undefined. */
   reservedUsd(runId: number): number | undefined {
     return this.#call(() => reservedUsdOfRun(this.#db, runId));
   }

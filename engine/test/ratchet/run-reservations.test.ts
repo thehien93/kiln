@@ -16,6 +16,7 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   reserveRun: [
     STORE, "engine/src/store/store.test.ts", "engine/src/store/store.hardening.test.ts", "engine/src/store/store.process.test.ts",
     "engine/src/store/fixtures/worker.ts", "engine/src/checkpoint/recover.test.ts", "engine/src/checkpoint/checkpoint.docker.test.ts", "engine/src/run/model-key.test.ts",
+    "engine/src/state/apply.test.ts", "engine/src/store/migration-state.test.ts",
   ],
   reserveRunGated: [STORE],
   "raw SQL on runs": [],

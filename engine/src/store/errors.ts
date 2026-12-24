@@ -3,6 +3,7 @@ export type StoreErrorCode =
   | "MIGRATION_FAILED"
   | "TASK_NOT_FOUND"
   | "TASK_EXISTS"
+  | "STALE_TRANSITION"
   | "RUN_NOT_FOUND"
   | "MAX_RUNS_EXCEEDED"
   | "HANDOFF_EXISTS"
