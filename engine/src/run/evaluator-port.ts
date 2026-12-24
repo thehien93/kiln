@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { VerifyResult } from "../contract/index.ts";
-import { loadSkill, sanitize } from "../context/index.ts";
+import { loadSkill } from "../context/index.ts";
+import { cleanPlain } from "./clean.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { Dossier } from "../dossier/index.ts";
 import { EvaluateFailure, evaluateHead, loadEvaluatorKit } from "../evaluate/index.ts";
@@ -97,7 +98,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
   const kit = loadEvaluatorKit(cfg.kitDir);
 
   const quarantine = (raw: string): void => {
-    const reason = sanitize(raw).replace(/\s+/g, " "); // engine text built from a failure message: one clean line before a person reads it
+    const reason = cleanPlain(raw, 400).replace(/\s+/g, " "); // engine text built from a failure message: one clean line before a person reads it
     const taskId = cfg.task.task_id;
     const file = markQuarantined(o.home, cfg.project.id, o.workspace.slot.slotId, { taskId, reason, at: o.clock() });
     o.store.appendEvent({ taskId, type: QUARANTINE_EVENT, payload: { slotId: o.workspace.slot.slotId, reason: reason.slice(0, 300) } });
