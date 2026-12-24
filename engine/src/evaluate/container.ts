@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContainer, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Slot } from "../workspace/index.ts";
-import { dockerEnv, docker } from "../workspace/docker-cli.ts";
+import { dockerEnv, docker, dockerQuickMs } from "../workspace/docker-cli.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
 import type { ExecExit, ExecFn } from "../adapters/agent/index.ts";
 import type { ProjectGit } from "../git/index.ts";
@@ -39,8 +39,8 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
   let listDir: string | undefined;
   try {
     // A box of an earlier run in this slot (same names) is removed first: every run starts from a new volume and a new container.
-    await docker(["rm", "-f", "--volumes", n.container]).catch(() => undefined);
-    await docker(["volume", "rm", "--force", n.volume]).catch(() => undefined);
+    await docker(["rm", "-f", "--volumes", n.container], { timeoutMs: dockerQuickMs() }).catch(() => undefined);
+    await docker(["volume", "rm", "--force", n.volume], { timeoutMs: dockerQuickMs() }).catch(() => undefined);
     // The file list (names of the head) lives outside the checkout, on a read-only mount: the evaluator can read it and not change it.
     if (o.fileList !== undefined) {
       listDir = await mkdtemp(join(tmpdir(), "kiln-filelist-"));
@@ -48,7 +48,7 @@ export async function startEvalBox(slot: Slot, o: { image: string; mirrorPath: s
       await writeFile(join(listDir, "files.txt"), o.fileList!, { mode: 0o644 });
       await chmod(listDir, 0o755);
     }
-    await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume]);
+    await docker(["volume", "create", ...Object.entries({ ...slot.labels, "kiln.role": "eval-work" }).flatMap(([k, v]) => ["--label", `${k}=${v}`]), n.volume], { timeoutMs: dockerQuickMs() });
     const container = await createContainer({
       name: n.container, image: o.image, labels: { ...slot.labels, "kiln.role": "eval" }, network: slot.network,
       ...(o.extraAlias === undefined ? {} : { networkAlias: o.extraAlias }),

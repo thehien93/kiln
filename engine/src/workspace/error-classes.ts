@@ -12,6 +12,7 @@ export const WORKSPACE_ERROR_CLASSES: Readonly<Record<string, ErrorClass>> = {
   EXEC_CALLBACK_FAILED: "config",
   DOCKER_UNAVAILABLE: "infra",
   DOCKER_COMMAND_FAILED: "infra",
+  DOCKER_TIMEOUT: "infra",
   SLOT_CREATE_FAILED: "infra",
   SLOT_DESTROY_FAILED: "infra",
   IMAGE_BUILD_FAILED: "infra",

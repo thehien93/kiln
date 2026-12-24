@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { docker, runDocker } from "./docker-cli.ts";
+import { docker, dockerQuickMs, runDockerChecked } from "./docker-cli.ts";
 import { ImageBuildError } from "./errors.ts";
 
 /** Directory of the image definition (kit/images/runner), which is a guardrail path (spec 7.4). */
@@ -70,7 +70,7 @@ export async function ensureRunnerImage(opts: EnsureImageOptions = {}): Promise<
 }
 
 async function build(tag: string, dir: string, opts: EnsureImageOptions): Promise<string> {
-  const inspect = await runDocker(["image", "inspect", "--format", "{{.Id}}", tag], { bin: opts.bin });
+  const inspect = await runDockerChecked(["image", "inspect", "--format", "{{.Id}}", tag], { bin: opts.bin, timeoutMs: dockerQuickMs() });
   if (inspect.exitCode === 0) return tag;
   const args = ["build", "--tag", tag, "--label", "kiln.image=runner"];
   for (const [k, v] of Object.entries(opts.labels ?? {})) args.push("--label", `${k}=${v}`);

@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { docker } from "./docker-cli.ts";
+import { docker, dockerQuickMs } from "./docker-cli.ts";
 import { closeSync } from "node:fs";
 import { ENV_FILE_FD_PATH, openEnvFd, secretsOf } from "./env.ts";
 import { InvalidSpecError } from "./errors.ts";
@@ -117,7 +117,7 @@ export async function createContainer(spec: ContainerSpec): Promise<ContainerHan
   const fd3 = openEnvFd(env);
   const secrets = secretsOf(env);
   try {
-    const id = await docker(createArgs(spec, fd3 !== undefined), { bin: spec.bin, secrets, fd3 });
+    const id = await docker(createArgs(spec, fd3 !== undefined), { bin: spec.bin, secrets, fd3, timeoutMs: dockerQuickMs() });
     return { name: spec.name, id, bin: spec.bin, secrets };
   } finally {
     if (fd3 !== undefined) closeSync(fd3);
@@ -125,11 +125,11 @@ export async function createContainer(spec: ContainerSpec): Promise<ContainerHan
 }
 
 export async function startContainer(c: ContainerHandle): Promise<void> {
-  await docker(["start", c.name], { bin: c.bin, secrets: c.secrets });
+  await docker(["start", c.name], { bin: c.bin, secrets: c.secrets, timeoutMs: dockerQuickMs() });
 }
 
 export async function connectNetwork(c: ContainerHandle, network: string): Promise<void> {
-  await docker(["network", "connect", network, c.name], { bin: c.bin, secrets: c.secrets });
+  await docker(["network", "connect", network, c.name], { bin: c.bin, secrets: c.secrets, timeoutMs: dockerQuickMs() });
 }
 
 export interface KillOptions {
@@ -144,7 +144,7 @@ export interface KillOptions {
  * tmpfs mounts are emptied by the restart (spec 7.4 rule 2d).
  */
 export async function killContainerProcesses(c: ContainerHandle, opts: KillOptions = {}): Promise<void> {
-  const o = { bin: c.bin, secrets: c.secrets };
+  const o = { bin: c.bin, secrets: c.secrets, timeoutMs: dockerQuickMs() };
   const state = await docker(["inspect", "--format", "{{.State.Running}}", c.name], o);
   if (state === "true") await docker(["kill", "--signal", "KILL", c.name], o);
   if (opts.restart ?? true) await docker(["start", c.name], o);

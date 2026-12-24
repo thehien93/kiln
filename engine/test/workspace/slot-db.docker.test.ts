@@ -37,7 +37,7 @@ async function withGrader<T>(name: string, fn: (grader: ContainerHandle, db: Run
   try {
     return await fn(grader, db);
   } finally {
-    await docker(["rm", "-f", grader.name]).catch(() => {});
+    await docker(["rm", "-f", grader.name], { timeoutMs: 120_000 }).catch(() => {});
     await db.drop();
   }
 }
@@ -79,14 +79,14 @@ after(async () => {
 describe("port and DB of a slot (spec 4.1, 7.4)", () => {
   test("the DB image is pinned by tag and digest, and the runner env carries PORT, DATABASE_URL and NO_PROXY with db and app", async () => {
     assert.match(DB_IMAGE, /^postgres:[\w.-]+@sha256:[0-9a-f]{64}$/);
-    const info = JSON.parse(await docker(["inspect", "--format", "{{json .Config.Env}}", slot.runner.name])) as string[];
+    const info = JSON.parse(await docker(["inspect", "--format", "{{json .Config.Env}}", slot.runner.name], { timeoutMs: 120_000 })) as string[];
     const env = Object.fromEntries(info.map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
     assert.equal(env["PORT"], String(BASE + SLOT_INDEX * 10));
     assert.equal(env["DATABASE_URL"], slot.runnerDatabaseUrl);
     assert.match(env["DATABASE_URL"] ?? "", /^postgres:\/\/u_runner:[0-9a-f]+@db:5432\/runner$/);
     for (const k of ["NO_PROXY", "no_proxy"]) assert.equal(env[k], "localhost,127.0.0.1,db,app");
     await withGrader("run_envchk", async (grader) => {
-      const genv = JSON.parse(await docker(["inspect", "--format", "{{json .Config.Env}}", grader.name])) as string[];
+      const genv = JSON.parse(await docker(["inspect", "--format", "{{json .Config.Env}}", grader.name], { timeoutMs: 120_000 })) as string[];
       assert.ok(genv.includes(`PORT=${BASE + SLOT_INDEX * 10 + 1}`));
       assert.ok(genv.includes("NO_PROXY=localhost,127.0.0.1,db,app"));
     });
@@ -191,12 +191,12 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
 
   test("a stopped DB container is an infra error (DB_FAILED), a slot without a DB container is INVALID_SPEC", async () => {
     const stopped = await createRunDatabase(slot, { name: "run_stop" });
-    await docker(["stop", slot.db.name]);
+    await docker(["stop", slot.db.name], { timeoutMs: 120_000 });
     try {
       await assert.rejects(createRunDatabase(slot, { name: "run_stop2" }), (e: Error) => (e as { code?: string }).code === "DB_FAILED");
       await assert.rejects(stopped.drop(), (e: Error) => (e as { code?: string }).code === "DB_FAILED");
     } finally {
-      await docker(["start", slot.db.name]);
+      await docker(["start", slot.db.name], { timeoutMs: 120_000 });
     }
     // The same kind of connection as `psql` above (the unix socket), and the exit code, not the text: pg_isready prints text while it rejects.
     await waitForExitZero("the restarted database", psqlProbe(slot.db, PSQL_PROBE_TIMEOUT_MS));
@@ -246,7 +246,7 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
   test("a restart of the DB container during a locked call loses the lock unseen: a second holder gets in and the first call finishes without an error", async () => {
     let second: Awaited<ReturnType<typeof holdDbLock>> | undefined;
     const first = await withDbLock(slot.db, async () => {
-      await docker(["restart", slot.db.name]);
+      await docker(["restart", slot.db.name], { timeoutMs: 120_000 });
       await waitForExitZero("the database after the locked restart", psqlProbe(slot.db, PSQL_PROBE_TIMEOUT_MS));
       second = await holdDbLock(slot.db, 20_000);
       return "finished";
@@ -272,9 +272,9 @@ describe("port and DB of a slot (spec 4.1, 7.4)", () => {
     const before = await leftovers(t.id);
     assert.ok(before.some((l) => l.startsWith("volume") && l.includes("dbdata")), "the DB volume carries the test label");
     assert.ok(before.some((l) => l.startsWith("container")), "the slot has labelled containers");
-    assert.ok((await docker(["ps", "-aq", "--filter", `name=^kiln.${slot.key}.db$`])).length > 0);
+    assert.ok((await docker(["ps", "-aq", "--filter", `name=^kiln.${slot.key}.db$`], { timeoutMs: 120_000 })).length > 0);
     await destroySlot(project, slot.slotId);
     assert.deepEqual(await leftovers(t.id), []);
-    assert.equal(await docker(["volume", "ls", "-q", "--filter", `name=${slot.key}.dbdata`]), "");
+    assert.equal(await docker(["volume", "ls", "-q", "--filter", `name=${slot.key}.dbdata`], { timeoutMs: 120_000 }), "");
   });
 });

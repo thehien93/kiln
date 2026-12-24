@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { DockerCommandError, createContainer, dropRunDatabase, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, ContainerSpec, Limits, Slot } from "../workspace/index.ts";
-import { docker, runDocker } from "../workspace/docker-cli.ts";
+import { docker, runDocker, dockerQuickMs } from "../workspace/docker-cli.ts";
 import { VerifyInputError } from "./errors.ts";
 
 /** What one verify run created, by id. Cleanup removes exactly this. */
@@ -44,7 +44,7 @@ export async function makeVolume(ctx: RunCtx, role: string, opts: readonly strin
   const name = nameFor(ctx, role);
   const args = ["volume", "create", ...Object.entries(labelsFor(ctx, role)).flatMap(([k, v]) => ["--label", `${k}=${v}`])];
   for (const o of opts) args.push("--opt", o);
-  await docker([...args, name], { bin: ctx.bin });
+  await docker([...args, name], { timeoutMs: dockerQuickMs(), bin: ctx.bin });
   ctx.made.volumes.push(name);
   return name;
 }
@@ -70,12 +70,12 @@ export function runDatabaseName(verifyId: string): string {
 
 /** Kill every process of the container and remove it with its anonymous volumes. A missing container is fine. */
 export async function removeContainer(ctx: RunCtx, c: ContainerHandle): Promise<void> {
-  const r = await runDocker(["rm", "-f", "--volumes", c.id ?? c.name], { bin: ctx.bin });
+  const r = await runDocker(["rm", "-f", "--volumes", c.id ?? c.name], { timeoutMs: dockerQuickMs(), bin: ctx.bin });
   if (r.exitCode !== 0 && !/No such container/i.test(r.stderr.toString())) throw new Error(`docker rm of ${c.name} failed: ${r.stderr.toString().slice(0, 300)}`);
 }
 
 async function logTail(ctx: RunCtx, c: ContainerHandle): Promise<string> {
-  const r = await runDocker(["logs", "--tail", "60", c.name], { bin: ctx.bin, maxOutputBytes: 256 * 1024 }).catch(() => undefined);
+  const r = await runDocker(["logs", "--tail", "60", c.name], { timeoutMs: dockerQuickMs(), bin: ctx.bin, maxOutputBytes: 256 * 1024 }).catch(() => undefined);
   if (!r) return "";
   const text = Buffer.concat([r.stdout, r.stderr]).toString("utf8");
   // eslint-disable-next-line no-control-regex
@@ -92,13 +92,13 @@ export async function runMain(ctx: RunCtx, c: ContainerHandle, timeoutMs: number
   const w = await runDocker(["wait", c.name], { bin: ctx.bin, timeoutMs, maxOutputBytes: 1024 });
   let exitCode: number | null = null;
   if (w.timedOut) {
-    await runDocker(["kill", "--signal", "KILL", c.name], { bin: ctx.bin });
+    await runDocker(["kill", "--signal", "KILL", c.name], { timeoutMs: dockerQuickMs(), bin: ctx.bin });
   } else {
     const code = w.stdout.toString().trim();
     if (w.exitCode !== 0 || !/^\d{1,3}$/.test(code)) throw new Error(`docker wait on ${c.name} failed (exit ${w.exitCode}): ${w.stderr.toString().slice(0, 300)}`);
     exitCode = Number(code);
   }
-  const oom = (await docker(["inspect", "--format", "{{.State.OOMKilled}}", c.name], { bin: ctx.bin })) === "true";
+  const oom = (await docker(["inspect", "--format", "{{.State.OOMKilled}}", c.name], { timeoutMs: dockerQuickMs(), bin: ctx.bin })) === "true";
   if (exitCode !== null && exitCode !== 0 && !oom && (await killedFromOutside(ctx, c, startedSec))) {
     throw new Error(`container ${c.name} was killed from outside (exit ${exitCode}, not an out-of-memory kill, not by this engine)`);
   }
@@ -143,7 +143,7 @@ export async function cleanupCtx(ctx: RunCtx): Promise<boolean> {
     await removeContainer(ctx, { name: id, secrets: [] }).catch(() => { ok = false; });
   }
   for (const v of ctx.made.volumes) {
-    const r = await runDocker(["volume", "rm", "--force", v], { bin: ctx.bin }).catch(() => undefined);
+    const r = await runDocker(["volume", "rm", "--force", v], { timeoutMs: dockerQuickMs(), bin: ctx.bin }).catch(() => undefined);
     if (!r || (r.exitCode !== 0 && !/No such volume/i.test(r.stderr.toString()))) ok = false;
   }
   return ok;
@@ -157,9 +157,9 @@ export async function cleanupCtx(ctx: RunCtx): Promise<boolean> {
 export async function cleanupVerify(verifyId: string, opts: { bin?: string; slot?: Slot } = {}): Promise<void> {
   if (opts.slot !== undefined) await dropRunDatabase(opts.slot, runDatabaseName(verifyId));
   const f = ["--filter", `label=kiln.verify=${verifyId}`];
-  const list = async (args: string[]): Promise<string[]> => (await docker([...args, ...f], { bin: opts.bin })).split("\n").filter(Boolean);
-  for (const id of await list(["ps", "-aq"])) await runDocker(["rm", "-f", "--volumes", id], { bin: opts.bin });
-  for (const name of await list(["volume", "ls", "-q"])) await runDocker(["volume", "rm", "--force", name], { bin: opts.bin });
+  const list = async (args: string[]): Promise<string[]> => (await docker([...args, ...f], { timeoutMs: dockerQuickMs(), bin: opts.bin })).split("\n").filter(Boolean);
+  for (const id of await list(["ps", "-aq"])) await runDocker(["rm", "-f", "--volumes", id], { timeoutMs: dockerQuickMs(), bin: opts.bin });
+  for (const name of await list(["volume", "ls", "-q"])) await runDocker(["volume", "rm", "--force", name], { timeoutMs: dockerQuickMs(), bin: opts.bin });
   const left = [...(await list(["ps", "-aq"])), ...(await list(["volume", "ls", "-q"]))];
   if (left.length > 0) throw new Error(`verify ${verifyId} left resources: ${left.join(", ")}`);
 }
@@ -181,6 +181,6 @@ export async function claimId(ctx: RunCtx): Promise<void> {
     }
     throw e;
   }
-  const left = (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${ctx.id}`], { bin: ctx.bin })).split("\n").filter(Boolean);
+  const left = (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${ctx.id}`], { timeoutMs: dockerQuickMs(), bin: ctx.bin })).split("\n").filter(Boolean);
   if (left.length > 0) throw new VerifyInputError(`verifyId ${ctx.id} already has resources (${left.length} volumes); run cleanupVerify first or use another id`);
 }

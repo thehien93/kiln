@@ -62,14 +62,14 @@ describe("I11: a Prisma project verifies, and its app starts against a fresh, mi
     });
     // No retry: a failure shows its own message and the proxy's log (L117), so a broken download is seen and not hidden.
     const failure = async (r: Awaited<ReturnType<VerifyEnv["run"]>>): Promise<string> =>
-      `${r.stage}: ${r.reason}\n${r.logTail}\n${JSON.stringify(r.briefResult)}\nproxy log:\n${await docker(["logs", "--tail", "60", e.slot.proxy.name]).catch((err: unknown) => String(err))}`;
+      `${r.stage}: ${r.reason}\n${r.logTail}\n${JSON.stringify(r.briefResult)}\nproxy log:\n${await docker(["logs", "--tail", "60", e.slot.proxy.name], { timeoutMs: 120_000 }).catch((err: unknown) => String(err))}`;
     const first = await run();
     assert.equal(first.outcome, "passed", first.outcome === "passed" ? "" : await failure(first));
     assert.equal(first.integrity, undefined);
     // A second run gets another fresh database: the migration is applied again and the app still sees exactly one row.
     const second = await run();
     assert.equal(second.outcome, "passed", second.outcome === "passed" ? "" : await failure(second));
-    const left = (await docker(["exec", e.slot.db.name, "psql", "-X", "-A", "-t", "-U", "postgres", "-d", "postgres", "-c", "select datname from pg_database"])).split("\n").filter((d) => d.startsWith("run_") && d !== "runner");
+    const left = (await docker(["exec", e.slot.db.name, "psql", "-X", "-A", "-t", "-U", "postgres", "-d", "postgres", "-c", "select datname from pg_database"], { timeoutMs: 120_000 })).split("\n").filter((d) => d.startsWith("run_") && d !== "runner");
     assert.deepEqual(left, []);
   });
 });

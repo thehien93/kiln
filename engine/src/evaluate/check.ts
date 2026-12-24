@@ -1,6 +1,6 @@
 import { createContainer, execInContainer, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle } from "../workspace/index.ts";
-import { docker } from "../workspace/docker-cli.ts";
+import { docker, dockerQuickMs } from "../workspace/docker-cli.ts";
 import { assertSha, runGit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { parseBundleHeader } from "../transfer/bundle.ts";
@@ -57,7 +57,7 @@ async function withHelper<T>(box: EvalBox, image: string, fn: (c: ContainerHandl
     if (e instanceof EvaluateFailure) throw e;
     throw unverifiable(String((e as Error).message).slice(0, 160));
   } finally {
-    await docker(["rm", "-f", name]).catch(() => { throw new EvaluateFailure("cleanup_failed", `the helper container ${name} could not be removed`); });
+    await docker(["rm", "-f", name], { timeoutMs: dockerQuickMs() }).catch(() => { throw new EvaluateFailure("cleanup_failed", `the helper container ${name} could not be removed`); });
   }
 }
 

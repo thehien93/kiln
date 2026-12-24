@@ -1,8 +1,8 @@
 import { checkLimits, connectNetwork, createContainer, DEFAULT_LIMITS, RUNNER_UID, startContainer } from "./container.ts";
 import type { ContainerHandle, Limits } from "./container.ts";
-import { docker, runDocker } from "./docker-cli.ts";
+import { docker, dockerQuickMs, runDockerChecked } from "./docker-cli.ts";
 import { secretsOf, validateEnv } from "./env.ts";
-import { InvalidSpecError, ProxyStartError, SlotCreateError, SlotDestroyError, SlotExistsError, SlotNameConflictError } from "./errors.ts";
+import { DockerTimeoutError, InvalidSpecError, ProxyStartError, SlotCreateError, SlotDestroyError, SlotExistsError, SlotNameConflictError } from "./errors.ts";
 import { ensureRunnerImage } from "./image.ts";
 import { withKeyLock } from "./lock.ts";
 import { bareRepoDir } from "./mirror.ts";
@@ -122,7 +122,7 @@ export function openSlot(projectId: string, slotId: string, opts: { bin?: string
 async function waitProxy(slot: Slot): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    const logs = await docker(["logs", slot.proxy.name], { bin: slot.proxy.bin }).catch(() => "");
+    const logs = await docker(["logs", slot.proxy.name], { bin: slot.proxy.bin, timeoutMs: dockerQuickMs() }).catch(() => "");
     if (logs.includes("listening")) return;
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -164,15 +164,16 @@ async function startRunner(slot: Slot, image: string, mirror: string, opts: Slot
 }
 
 async function exists(kind: "container" | "volume" | "network", ref: string, bin?: string): Promise<boolean> {
-  return (await runDocker([kind, "inspect", "--format", "{{.Name}}", ref], { bin })).exitCode === 0;
+  return (await runDockerChecked([kind, "inspect", "--format", "{{.Name}}", ref], { bin, timeoutMs: dockerQuickMs() })).exitCode === 0;
 }
 
 /** Create the claim network. If that fails because the name is taken, say whose it is and touch nothing. */
 async function claim(slot: Slot, args: string[], bin?: string): Promise<string> {
   try {
-    return await docker(["network", "create", ...args, slot.network], { bin });
+    return await docker(["network", "create", ...args, slot.network], { bin, timeoutMs: dockerQuickMs() });
   } catch (e) {
-    const r = await runDocker(["network", "inspect", "--format", '{{index .Labels "kiln.slot"}}', slot.network], { bin });
+    if (e instanceof DockerTimeoutError) throw e;
+    const r = await runDockerChecked(["network", "inspect", "--format", '{{index .Labels "kiln.slot"}}', slot.network], { bin, timeoutMs: dockerQuickMs() });
     if (r.exitCode !== 0) throw e;
     if (r.stdout.toString().trim() === slot.key) throw new SlotExistsError(slot.key);
     throw new SlotNameConflictError(`network ${slot.network}`);
@@ -181,7 +182,7 @@ async function claim(slot: Slot, args: string[], bin?: string): Promise<string> 
 
 async function removeMade(made: Made, bin?: string): Promise<boolean> {
   let ok = true;
-  const rm = async (args: string[]): Promise<void> => { await docker(args, { bin }).catch(() => { ok = false; }); };
+  const rm = async (args: string[]): Promise<void> => { await docker(args, { bin, timeoutMs: dockerQuickMs() }).catch(() => { ok = false; }); };
   for (const id of made.containers) await rm(["rm", "-f", "--volumes", id]);
   for (const id of made.networks) await rm(["network", "rm", id]);
   for (const v of made.volumes) await rm(["volume", "rm", "--force", v]);
@@ -190,7 +191,7 @@ async function removeMade(made: Made, bin?: string): Promise<boolean> {
 
 /** Every part must still exist and both containers must run. A destroy from another process can take parts away. */
 async function verifyParts(made: Made, bin?: string): Promise<void> {
-  const state = async (id: string): Promise<string> => (await runDocker(["inspect", "--format", "{{.State.Running}}", id], { bin })).stdout.toString().trim();
+  const state = async (id: string): Promise<string> => (await runDockerChecked(["inspect", "--format", "{{.State.Running}}", id], { bin, timeoutMs: dockerQuickMs() })).stdout.toString().trim();
   for (const id of made.containers) if ((await state(id)) !== "true") throw new Error(`container ${id} is gone or stopped`);
   for (const id of made.networks) if (!(await exists("network", id, bin))) throw new Error(`network ${id} is gone`);
   for (const v of made.volumes) if (!(await exists("volume", v, bin))) throw new Error(`volume ${v} is gone`);
@@ -245,8 +246,8 @@ async function createLocked(opts: SlotOptions): Promise<Slot> {
     for (const [kind, name] of names) {
       if (await exists(kind, name, bin)) throw new SlotNameConflictError(`${kind} ${name}`);
     }
-    made.networks.push(await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], { bin }));
-    await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], { bin });
+    made.networks.push(await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], { bin, timeoutMs: dockerQuickMs() }));
+    await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], { bin, timeoutMs: dockerQuickMs() });
     made.volumes.push(slot.workVolume);
     await startProxy(slot, image, allow, lab("proxy"), made, bin);
     if (opts.database) {
@@ -258,7 +259,9 @@ async function createLocked(opts: SlotOptions): Promise<Slot> {
     await startRunner(slot, image, mirror, { ...opts, noProxy: plan.noProxy }, lab("runner"), made, extra);
     await verifyParts(made, bin);
   } catch (e) {
-    const cleaned = await removeMade(made, bin);
+    let cleaned = await removeMade(made, bin);
+    // A create that timed out may have made its resource without us hearing of it: it is in no list of ours, but it has our labels.
+    if (e instanceof DockerTimeoutError) cleaned = (await destroyLocked(slot.projectId, slot.slotId, { bin }).then(() => true, () => false)) && cleaned;
     if (e instanceof SlotNameConflictError) throw e;
     throw new SlotCreateError(`creating slot ${slot.key} failed: ${e instanceof Error ? e.message : String(e)}`, !cleaned);
   }
@@ -266,7 +269,7 @@ async function createLocked(opts: SlotOptions): Promise<Slot> {
 }
 
 async function ids(args: string[], bin?: string): Promise<string[]> {
-  return (await docker(args, { bin })).split("\n").filter(Boolean);
+  return (await docker(args, { bin, timeoutMs: dockerQuickMs() })).split("\n").filter(Boolean);
 }
 
 function labelFilter(key: string): string[] {
@@ -286,7 +289,7 @@ export async function destroySlot(projectId: string, slotId: string, opts: { bin
 async function destroyLocked(projectId: string, slotId: string, opts: { bin?: string }): Promise<void> {
   const key = `${projectId}.${slotId}`;
   const f = labelFilter(key);
-  const o = { bin: opts.bin };
+  const o = { bin: opts.bin, timeoutMs: dockerQuickMs() };
   const attempt = async (args: string[]): Promise<void> => { await docker(args, o).catch(() => {}); };
   for (const id of await ids(["ps", "-aq", ...f], opts.bin)) await attempt(["rm", "-f", "--volumes", id]);
   for (const id of await ids(["network", "ls", "-q", ...f], opts.bin)) await attempt(["network", "rm", id]);

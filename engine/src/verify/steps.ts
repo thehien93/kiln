@@ -1,6 +1,6 @@
 import { DB_ALIAS, RUNNER_UID, execInContainer, killContainerProcesses, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Mount } from "../workspace/index.ts";
-import { docker } from "../workspace/docker-cli.ts";
+import { docker, dockerQuickMs } from "../workspace/docker-cli.ts";
 import { PACKAGE_MANAGERS, rebuildProblem } from "../contract/rebuild.ts";
 import { ExportRejectedError, VerifyInputError } from "./errors.ts";
 import { tarFailureIsContent } from "./tar-check.ts";
@@ -185,7 +185,7 @@ export async function prepareWritable(ctx: RunCtx, vols: Volumes): Promise<strin
 
 /** The keeper holds the evidence tmpfs. If it is gone, so is the evidence: infrastructure, not a verdict. */
 export async function assertKeeperRunning(ctx: RunCtx, keeper: ContainerHandle): Promise<void> {
-  const state = await docker(["inspect", "--format", "{{.State.Running}}", keeper.id ?? keeper.name], { bin: ctx.bin });
+  const state = await docker(["inspect", "--format", "{{.State.Running}}", keeper.id ?? keeper.name], { timeoutMs: dockerQuickMs(), bin: ctx.bin });
   if (state !== "true") throw new Error("the evidence keeper container is not running: the evidence volume is lost");
 }
 

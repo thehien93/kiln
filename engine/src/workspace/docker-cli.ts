@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { DockerCommandError, DockerUnavailableError, ExecCallbackError } from "./errors.ts";
+import { DockerCommandError, DockerTimeoutError, DockerUnavailableError, ExecCallbackError } from "./errors.ts";
 import { redact } from "./env.ts";
 
 export interface RunOptions {
@@ -8,7 +8,8 @@ export interface RunOptions {
   stdin?: Buffer | string;
   /** Open fd handed to the client as its fd 3, for --env-file /dev/fd/3. The caller closes it. */
   fd3?: number;
-  timeoutMs?: number;
+  /** Required: a docker call that hangs hangs the engine. The client is killed after this many ms and `timedOut` is set. */
+  timeoutMs: number;
   /** Limit for stdout and for stderr separately. Past it the client is killed and `truncated` is set. */
   maxOutputBytes?: number;
   onStdout?: (chunk: Buffer) => void;
@@ -26,6 +27,18 @@ export interface RunResult {
   truncated: boolean;
 }
 
+/** The one limit of every docker call that only creates, starts, inspects, lists or removes (the work itself has its own, longer limit). */
+export const DOCKER_QUICK_MS = 30_000;
+let quickMs = DOCKER_QUICK_MS;
+/** The limit now in force for those calls. */
+export const dockerQuickMs = (): number => quickMs;
+/** Tests only: a shorter limit, so that a fake docker that never answers ends a test in seconds. Returns the function that restores it. */
+export function overrideQuickMs(ms: number): () => void {
+  const before = quickMs;
+  quickMs = ms;
+  return () => { quickMs = before; };
+}
+
 export const DEFAULT_MAX_OUTPUT = 8 * 1024 * 1024;
 const PASS = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"];
 
@@ -40,7 +53,7 @@ export function dockerEnv(): Record<string, string> {
 }
 
 /** Run `docker <args>` with an argument array. Resolves with the result even when exit is non-zero. */
-export function runDocker(args: readonly string[], opts: RunOptions = {}): Promise<RunResult> {
+export function runDocker(args: readonly string[], opts: RunOptions): Promise<RunResult> {
   const limit = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   return new Promise((resolve, reject) => {
     const child = spawn(opts.bin ?? "docker", [...args], { env: dockerEnv(), stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", ...(opts.fd3 === undefined ? [] : [opts.fd3])] });
@@ -51,7 +64,7 @@ export function runDocker(args: readonly string[], opts: RunOptions = {}): Promi
     let truncated = false;
     let failure: unknown;
     const stop = (): void => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); };
-    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
+    const timer = setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
     const collect = (kind: "out" | "err", chunks: Buffer[], cb?: (c: Buffer) => void) => (chunk: Buffer): void => {
       if (truncated || failure !== undefined) return;
       size[kind] += chunk.length;
@@ -77,9 +90,19 @@ export function runDocker(args: readonly string[], opts: RunOptions = {}): Promi
   });
 }
 
+/**
+ * Like runDocker, but a call that timed out throws DockerTimeoutError (infra). For callers that read the exit code themselves
+ * ("does it exist?", "is it running?"): a killed client has no exit code, and that must never be read as "gone".
+ */
+export async function runDockerChecked(args: readonly string[], opts: RunOptions): Promise<RunResult> {
+  const r = await runDocker(args, opts);
+  if (r.timedOut) throw new DockerTimeoutError(args[0] ?? "", opts.timeoutMs);
+  return r;
+}
+
 /** Like runDocker, but a non-zero exit throws DockerCommandError with redacted stderr. Returns trimmed stdout. */
-export async function docker(args: readonly string[], opts: RunOptions = {}): Promise<string> {
-  const r = await runDocker(args, { maxOutputBytes: 1024 * 1024, ...opts });
+export async function docker(args: readonly string[], opts: RunOptions): Promise<string> {
+  const r = await runDockerChecked(args, { maxOutputBytes: 1024 * 1024, ...opts });
   if (r.exitCode !== 0) {
     const text = redact(r.stderr.toString("utf8").trim(), opts.secrets ?? []).slice(0, 2048);
     throw new DockerCommandError(args[0] ?? "", r.exitCode, text);
