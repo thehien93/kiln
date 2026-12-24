@@ -33,7 +33,7 @@ test("a closer who is a stranger, a bot, unknown or has lost write access is not
   assert.equal((await readTicketSnapshot(adapter(closedBy(null), ["maint"]).a, "42")).closeTrusted, false);
   const open = adapter({ open: true }, ["maint"]);
   assert.equal((await readTicketSnapshot(open.a, "42")).closeTrusted, false);
-  assert.deepEqual(open.log, ["get", "closure"].concat(open.log.filter((l) => l.startsWith("canWrite"))).slice(0, 2), "no permission lookup for a closer that does not exist");
+  assert.deepEqual(open.log, ["get", "closure", "canWrite mallory"], "only the author of the change is looked up: an open ticket has no closer");
 });
 
 test("a failure of any read throws: unknown is never trusted and never gone", async () => {
