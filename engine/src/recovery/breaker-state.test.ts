@@ -21,6 +21,7 @@ const store = Store.open(path, { clock: () => new Date(Date.UTC(2026, 0, 1) + ti
 after(() => store.close());
 let n = 0;
 
+/** The seeded task has no runs (runs are reserved only by engine/src/budget/); the rows driven here do not depend on them. */
 function seed(project: string, view: TaskView): string {
   const id = `T${n++}`;
   seedTask(store, path, id, project, view);
@@ -28,7 +29,8 @@ function seed(project: string, view: TaskView): string {
 }
 
 /** decide, then applyTransition: the one way a state changes. Returns the failure class the transition wrote, if any. */
-function drive(project: string, view: TaskView, event: string, ctx: DecideContext): { id: string; rowId: string; failureClass: string | undefined } {
+function drive(project: string, fromView: TaskView, event: string, ctx: DecideContext): { id: string; rowId: string; failureClass: string | undefined } {
+  const view = { ...fromView, runs: 0 };
   const id = seed(project, view);
   const d = decide(view, { name: event }, ctx);
   assert.ok(d.kind === "transition", JSON.stringify(d));
@@ -41,7 +43,7 @@ const breaker = (project: string, threshold: number) => projectBreaker(store, pr
 /** Ceilings turn rows into BLOCKED too; each reason with the class #140 gives it. */
 const CEILINGS: { name: string; view: TaskView; event: string; ctx?: Partial<DecideContext>; fc: string; rowId: string }[] = [
   { name: "max-attempts", view: task("VERIFYING", { attempts: 9 }), event: "limit-check", fc: "verify", rowId: "ceiling-hit" },
-  { name: "max-runs", view: task("VERIFYING", { runs: 10 }), event: "limit-check", fc: "policy", rowId: "ceiling-hit" },
+  { name: "max-runs", view: task("VERIFYING", { maxRuns: 0 }), event: "limit-check", fc: "policy", rowId: "ceiling-hit" },
   { name: "max-infra", view: task("VERIFYING", { infra: 9 }), event: "limit-check", fc: "infra", rowId: "ceiling-hit" },
   { name: "max-merge-laps", view: task("MERGE_QUEUED", { mergeLaps: 10 }), event: "limit-check", fc: "conflict", rowId: "ceiling-hit" },
   { name: "budget", view: task("VERIFYING"), event: "limit-check", ctx: { budgetExhausted: true }, fc: "policy", rowId: "ceiling-hit" },
