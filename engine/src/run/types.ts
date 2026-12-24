@@ -1,3 +1,4 @@
+import type { FencedStore } from "./fenced-store.ts";
 import type { CleanText } from "../state/clean.ts";
 import type { AgentRunner, ExecFn } from "../adapters/agent/index.ts";
 import type { CheckpointRequest, CheckpointResult, RecoveryReport } from "../checkpoint/index.ts";
@@ -101,7 +102,7 @@ export interface Workspace {
 
 export type RunDeps = {
   cfg: RunConfig;
-  store: Store;
+  store: FencedStore;
   git: ProjectGit;
   home: string;
   dossier: Dossier;

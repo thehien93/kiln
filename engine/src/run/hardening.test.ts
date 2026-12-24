@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fencedStore } from "./fenced-store.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,7 +111,7 @@ test("a week 1 database (RUNNING without a stage, no transition events) keeps ru
   old.close();
   e.store.close();
   e.store = Store.open(path, { clock: () => new Date("2026-12-06T10:00:00Z") });
-  e.deps.store = e.store;
+  e.deps.store = fencedStore(e.store, (fn) => fn());
   e.close = () => e.store.close();
   assert.equal(task(e).stage, "implement");
   e.script = (i) => resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) });

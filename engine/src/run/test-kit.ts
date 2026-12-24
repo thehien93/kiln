@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
+import { fencedStore } from "./fenced-store.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ import { freezeContract, initDossier } from "../dossier/index.ts";
 import { createProjectRepos, runGit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
-import { Store } from "../store/index.ts";
+import { Store, StoreError } from "../store/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
 import type { Verdict } from "../contract/index.ts";
 import type { EvaluateHeadResult } from "../evaluate/index.ts";
@@ -100,6 +101,10 @@ export type Env = {
   dir: string; home: string; git: ProjectGit; store: Store; base: string; deps: RunDeps;
   calls: { prepare: string[]; prepareRoles: string[]; prepareSetups: (string | undefined)[]; changedCalls: number; agent: RunInput[]; checkpoints: CheckpointRequest[]; pushes: string[]; verify: string[]; destroyed: number; sleeps: number[]; startup: number };
   setSwitch(s: SwitchInfo | undefined): void;
+  /** After this, every write through `deps.store` throws LEASE_LOST and writes nothing (a worker whose lease ran out). The raw `store` still reads. */
+  loseLease(): void;
+  /** A new worker holds the lease again. */
+  regainLease(): void;
   /** What the fake `prepare` returns next (default ok). */
   prepareResult: PrepareResult | undefined;
   /** When it returns true for the sha, the fake `prepare` fails the `setup` command (only when setup is asked for). */
@@ -118,6 +123,8 @@ export type Env = {
   reviewCalls: number;
   /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
   onPrepare: (() => void) | undefined;
+  /** Called at the start of every push (checkpoint push or head push), before it works or fails. */
+  onPush: (() => void) | undefined;
   pushStatus: "pushed" | "foreign";
   /** Thrown by the fake checkpoint after the commit is made and the ref moved, as the real push guard does (#80). */
   pushError: Error | undefined;
@@ -140,6 +147,7 @@ function project(o: Options): Project {
 }
 
 function failPush(e: Env): void {
+  e.onPush?.();
   if (e.pushError === undefined || e.pushErrorCount <= 0) return;
   e.pushErrorCount--;
   throw e.pushError;
@@ -196,6 +204,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const git = await createProjectRepos(join(dir, "repos"));
   const base = await commitFiles(git.engineGit, { "a.txt": "one\n" }, { branch: "main" });
   const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => NOW });
+  const lease = { lost: false };
   const taskYaml = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
   const { dossier } = initDossier(home, "proj", taskYaml);
   if (o.frozen !== false) freezeContract(dossier, planWith(o.steps ?? 5), "# contract\n");
@@ -204,7 +213,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
   const e = {
     dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], prepareSetups: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
-    prepareResult: undefined, setupFails: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(),
+    prepareResult: undefined, setupFails: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(), loseLease: () => { lease.lost = true; }, regainLease: () => { lease.lost = false; },
     setSwitch: (s: SwitchInfo | undefined) => { env.sw = s; },
     evalScript: (sha: string) => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1, cleanupFailed: false }), reviewScript: () => ({ decision: "agree", objections: [], cleanupFailed: false }), evalCalls: [], reviewCalls: 0,
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
@@ -213,7 +222,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const workspace = fakeWorkspace(e, git, env);
   const agent = (): AgentRunner => ({ runtime: "claude", run: async (input) => { e.calls.agent.push(input); return await e.script(input, e.calls.agent.length); } });
   e.deps = {
-    cfg, store, git, home, dossier, workspace, makeAgent: agent, hostSchemaPath: SCHEMA, hostPlanSchemaPath: PLAN_SCHEMA, agentEnv: { MODEL_KEY: "k-0123456789" },
+    cfg, store: fencedStore(store, (fn) => { if (lease.lost) throw new StoreError("LEASE_LOST", "the lease is lost (test)"); return fn(); }), git, home, dossier, workspace, makeAgent: agent, hostSchemaPath: SCHEMA, hostPlanSchemaPath: PLAN_SCHEMA, agentEnv: { MODEL_KEY: "k-0123456789" },
     baseReader: async () => undefined, kitReader: dirReader(join(KIT, "skills")), scanner: { modulePath: "/kit/scan.mjs", exportName: "scanText" },
     activeSwitch: () => env.sw, sleep: async (ms) => { e.calls.sleeps.push(ms); }, now: () => 1_000_000, clock: () => NOW,
     startup: async () => { e.calls.startup++; return e.startupReport(); }, tmpDir: join(dir, "tmp"),

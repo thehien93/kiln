@@ -77,7 +77,8 @@ export function closeRun(store: Store, runId: number, outcome: string): void {
   if (store.getRun(runId)?.endedAt === null) store.finishRun(runId, outcome);
 }
 
-const BUG_CODES = new Set<string>(["INVALID_ARGUMENT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "TASK_EXISTS", "SCHEMA_TOO_NEW"]);
+// LEASE_LOST and LOCK_LOST: the worker no longer has the right to write. Not a failure of the task: it propagates, the next worker goes on from the recorded state.
+const BUG_CODES = new Set<string>(["INVALID_ARGUMENT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "TASK_EXISTS", "SCHEMA_TOO_NEW", "LEASE_LOST", "LOCK_LOST"]);
 
 export type Failure = { kind: "policy" | "config" | "infra" | "bug"; message: string };
 

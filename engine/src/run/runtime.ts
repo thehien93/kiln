@@ -1,4 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import { fencedStore, lockedWrite } from "./fenced-store.ts";
+import type { WriteFn } from "./fenced-store.ts";
 import { redactorOf } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { join } from "node:path";
@@ -16,6 +18,7 @@ import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { createTokenProvider } from "../publish/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
 import { Store } from "../store/index.ts";
+import type { TaskLock } from "../store/index.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
 import { evaluatorProblems, EVALUATOR_KEY_NAME } from "./evaluator-config.ts";
@@ -49,6 +52,8 @@ export type RuntimeOptions = {
   clock?: () => Date;
   /** Where a person is told something that needs them (a slot in quarantine). Default: stderr. */
   notify?: (line: CleanText) => void;
+  /** Scheduler: the fenced write of its lease (`RunContext.write`). Default: the lock of the task, taken here and released by `close`. */
+  write?: WriteFn;
   /** Test seam: the docker-backed functions of the evaluator. */
   evaluatorApi?: EvaluatorPortOptions["api"];
   /** Test seam: a fake evaluator CLI in the real eval container. */
@@ -141,7 +146,11 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   }
   const tmpDir = join(o.home, "tmp");
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-  const store = Store.open(join(o.home, "kiln.sqlite"), { clock });
+  const rawStore = Store.open(join(o.home, "kiln.sqlite"), { clock });
+  // `kiln run` has no scheduler: it holds the lock of the task and every write checks it. A scheduler passes its own `write` (the lease).
+  let lock: TaskLock | undefined;
+  if (o.write === undefined) lock = rawStore.acquireTaskLock(cfg.task.task_id);
+  const store = fencedStore(rawStore, o.write ?? lockedWrite(rawStore, lock!));
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
@@ -177,5 +186,11 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
       });
     },
   };
-  return { deps, close: () => store.close() };
+  return {
+    deps,
+    close: () => {
+      if (lock !== undefined) rawStore.releaseTaskLock(lock);
+      rawStore.close();
+    },
+  };
 }
