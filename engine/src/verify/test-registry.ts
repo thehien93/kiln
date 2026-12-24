@@ -19,8 +19,8 @@ export interface Registry {
   close(): Promise<void>;
 }
 
-/** A postinstall script that appends `label;` to `log`: the test reads the log to see which scripts ran. Single quotes only, so it survives sh and JSON. */
-export const marker = (log: string, label: string): Record<string, string> => ({ postinstall: `node -e "require('fs').appendFileSync('${log}','${label};')"` });
+/** A postinstall script that appends `label;` to the file named by $KILN_PROBE_LOG: a test reads it to see which scripts ran. Single quotes only, so it survives sh and JSON. */
+export const marker = (label: string): Record<string, string> => ({ postinstall: `node -e "require('fs').appendFileSync(process.env.KILN_PROBE_LOG,'${label};')"` });
 
 const SCRIPT_KEYS = ["preinstall", "install", "postinstall"];
 

@@ -19,6 +19,9 @@ workspace:
   # Packages whose build scripts may run after the install (which runs no script and no pnpmfile). Read from THIS file at base: a PR that adds
   # a name here does not get it built. [] builds none. Names only (no version, glob or flag), at most 50. These scripts run with network access
   # through the slot's egress allowlist; Prisma needs binaries.prisma.sh:443 there next to the registry (kiln run --allow binaries.prisma.sh:443). A project with a .pnpmfile.cjs cannot be graded.
+  # The list names packages only: a task branch can change the version or the source of a listed package, or install another package under a
+  # listed name (npm refuses this), and the scripts of the package then found under that name run. They run in a disposable container with no
+  # secret and only the egress allowlist, the same reach the agent that wrote the branch already had.
   rebuild: { manager: pnpm, packages: [] }
 
 # Replace both with real, explicit model ids. They must differ.

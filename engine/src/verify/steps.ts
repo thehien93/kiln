@@ -98,13 +98,26 @@ export function rebuildArgv(manager: string, packages: readonly string[]): strin
 }
 
 /**
+ * What the allowlist does and does not bind (L113). It is a list of NAMES: a task branch can change the version or the source of a listed
+ * package, or install another package under a listed name, and the scripts of the package then found under that name run. Which forms do,
+ * per manager, is probed against the real pnpm and npm in rebuild-forms.test.ts. The schema description and the template say the same
+ * words (pinned by rebuild.test.ts).
+ */
+export const REBUILD_IS_BY_NAME =
+  "The list names packages only: a task branch can change the version or the source of a listed package, or install another package under a listed name (npm refuses this), and the scripts of the package then found under that name run. " +
+  "They run in a disposable container with no secret and only the egress allowlist, the same reach the agent that wrote the branch already had.";
+
+/** npm selects by the name in node_modules, which an alias lets the head choose: the guard refuses that before npm starts (kiln-rebuild-guard.mjs). pnpm selects by the real name. */
+export const rebuildCommand = (argv: readonly string[]): string[] => (argv[0] === "npm" ? ["node", "/opt/kiln/kiln-rebuild-guard.mjs", "/checkout", ...argv] : [...argv]);
+
+/**
  * Spec 7.4 step (1), second part: build only the allowlisted packages (their install scripts run here, with the
  * egress allowlist and no secret). The pnpmfile stays off. The allowlist comes from the project config at base.
  */
 export async function runRebuild(ctx: RunCtx, vols: Volumes, argv: readonly string[], timeoutMs: number): Promise<MainResult> {
   // pnpm 10 builds a dependency only if the head's own `onlyBuiltDependencies` says so, a field the head controls. The
   // allowlist is the argument list of `pnpm rebuild <names>` (it builds exactly those and no other), so pnpm is told to allow any build.
-  return await runInstallLike(ctx, vols, "rebuild", argv, timeoutMs, { npm_config_ignore_pnpmfile: "true", npm_config_dangerously_allow_all_builds: "true" });
+  return await runInstallLike(ctx, vols, "rebuild", rebuildCommand(argv), timeoutMs, { npm_config_ignore_pnpmfile: "true", npm_config_dangerously_allow_all_builds: "true" });
 }
 
 async function runInstallLike(ctx: RunCtx, vols: Volumes, role: string, argv: readonly string[], timeoutMs: number, extra: Record<string, string>): Promise<MainResult> {

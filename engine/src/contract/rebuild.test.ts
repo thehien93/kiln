@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { VerifyInputError } from "../verify/errors.ts";
-import { rebuildArgv } from "../verify/steps.ts";
+import { REBUILD_IS_BY_NAME, rebuildArgv } from "../verify/steps.ts";
 import { ContractError } from "./errors.ts";
 import { loadProject } from "./load.ts";
 import { MAX_PACKAGE_NAME_BYTES, MAX_REBUILD_PACKAGES, PACKAGE_MANAGERS, rebuildProblem } from "./rebuild.ts";
@@ -100,5 +100,13 @@ describe("workspace.rebuild in the loader", () => {
     const text = JSON.stringify(readSchema("project"));
     assert.match(text, /build scripts of these packages run with network access through the slot's egress allowlist/);
     assert.match(text, /Prisma needs binaries\.prisma\.sh:443/);
+  });
+  test("the limit of a list of names (L113) is one text: the exported constant, the schema description and the template comment say the same", () => {
+    assert.match(REBUILD_IS_BY_NAME, /names packages only/);
+    assert.match(REBUILD_IS_BY_NAME, /change the version or the source of a listed package/);
+    assert.match(REBUILD_IS_BY_NAME, /under a listed name/);
+    const rebuild = (readSchema("project") as { properties: { workspace: { properties: { rebuild: { description: string } } } } }).properties.workspace.properties.rebuild;
+    assert.ok(rebuild.description.includes(REBUILD_IS_BY_NAME), "schema description");
+    assert.ok(TEMPLATE.replace(/\n\s*#\s*/g, " ").includes(REBUILD_IS_BY_NAME), "template comment");
   });
 });
