@@ -1,0 +1,131 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Plan, VerifyResult } from "../contract/index.ts";
+import { loadSkill } from "../context/index.ts";
+import type { BaseReader } from "../context/index.ts";
+import type { Dossier } from "../dossier/index.ts";
+import { EvaluateFailure, evaluateHead, loadEvaluatorKit } from "../evaluate/index.ts";
+import { reviewContract } from "../evaluate/review.ts";
+import { ensureEvalImage } from "../evaluate/image.ts";
+import type { EvaluateHeadInput, EvaluateHeadResult } from "../evaluate/index.ts";
+import type { ProjectGit } from "../git/index.ts";
+import type { Store } from "../store/index.ts";
+import type { DockerWorkspace } from "./docker-workspace.ts";
+import { gradingBase } from "./docker-workspace.ts";
+import { verifiedBySha } from "./facts.ts";
+import { markQuarantined } from "./slot-quarantine.ts";
+import type { ContractReview, EvaluatorPort, RunConfig } from "./types.ts";
+
+export const QUARANTINE_EVENT = "slot.quarantined";
+const MAX_SYSTEM_PROMPT_BYTES = 32 * 1024;
+const STALL_MS = 10 * 60_000;
+
+export type ContractReviewRequest = { label: string; contractMd: string; plan: Plan };
+
+export type EvaluatorPortOptions = {
+  cfg: RunConfig;
+  git: ProjectGit;
+  store: Store;
+  dossier: Dossier;
+  home: string;
+  clock: () => Date;
+  workspace: DockerWorkspace;
+  baseReader: BaseReader;
+  kitReader: BaseReader;
+  /** The evaluator's model key. It goes to `evaluateHead` only (a file in the eval container's tmpfs): never an argument, a log, an event. */
+  key: string;
+  labels?: Readonly<Record<string, string>>;
+  verifyImage?: string;
+  /** Tells a person (stderr of the CLI). Called once per quarantine, after it is recorded. */
+  notify: (line: string) => void;
+  /** Test seam: a fake evaluator CLI inside the real eval container (evaluateHead's `forTests`). Production passes nothing. */
+  forTests?: EvaluateHeadInput["forTests"];
+  /** Test seam: the docker-backed functions. */
+  api?: Partial<{ evaluateHead: (i: EvaluateHeadInput) => Promise<EvaluateHeadResult>; ensureEvalImage: typeof ensureEvalImage; reviewContract: typeof reviewContract }>;
+};
+
+async function systemPromptAt(base: BaseReader): Promise<string> {
+  const text = await base("AGENTS.md");
+  return text === undefined ? "" : text.slice(0, MAX_SYSTEM_PROMPT_BYTES);
+}
+
+/** The verify result of exactly this head from the engine's own records; a pass that kept no tiers is said as it is. */
+function verifyOf(store: Store, taskId: string, head: string): VerifyResult {
+  const v = verifiedBySha(store, taskId).get(head);
+  if (v === undefined) throw new EvaluateFailure("checkout_failed", `no verify result is recorded for ${head.slice(0, 8)}: the evaluator is not started on an unverified head`);
+  return v.result ?? { passed: v.passed, tiers: [] };
+}
+
+/**
+ * The evaluator the loop uses in production: one isolated `evaluateHead` per call, in the slot of the task, with the
+ * app plan, the skill, the instruction text and the verify result all taken from base or from the engine's own records.
+ * A removal that failed (`cleanupFailed`, on a result or on a failure) puts the slot in quarantine and tells a person.
+ */
+export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
+  const { cfg } = o;
+  const spec = cfg.project.agents.evaluate;
+  if (spec === undefined) throw new Error("agents.evaluate is missing");
+  const identity = { runtime: spec.runtime, model: spec.model };
+  const api = { evaluateHead, ensureEvalImage, reviewContract, ...o.api };
+  let image: Promise<string> | undefined;
+  const kit = loadEvaluatorKit(cfg.kitDir);
+
+  const quarantine = (reason: string): void => {
+    const taskId = cfg.task.task_id;
+    const file = markQuarantined(o.home, cfg.project.id, o.workspace.slot.slotId, { taskId, reason, at: o.clock() });
+    o.store.appendEvent({ taskId, type: QUARANTINE_EVENT, payload: { slotId: o.workspace.slot.slotId, reason: reason.slice(0, 300) } });
+    o.notify(`kiln: slot ${o.workspace.slot.slotId} is in quarantine after an evaluation left resources behind (${reason.slice(0, 200)}); remove them by label kiln.slot, then delete ${file}\n`);
+  };
+
+  return {
+    identity,
+    async evaluate(req) {
+      const { commands, workspace } = cfg.project;
+      const skill = await loadSkill(o.baseReader, o.kitReader, "evaluate");
+      image ??= api.ensureEvalImage({ ...(o.labels === undefined ? {} : { labels: o.labels }) });
+      const timeoutMs = cfg.limits.stage_timeout_min * 60_000;
+      const input: EvaluateHeadInput = {
+        project: o.git, slot: await o.workspace.slotHandle(), image: await image, baseBranch: cfg.project.repo.base_branch, baseSha: req.baseSha, headSha: req.headSha,
+        task: cfg.task, evaluator: identity, implementers: req.implementers, kit,
+        app: {
+          commands: { setupInstall: commands.setup_install, setupGenerate: commands.setup_generate, start: commands.start ?? "", healthcheck: commands.healthcheck ?? "" },
+          ...gradingBase(cfg, o),
+        },
+        brief: {
+          runId: req.label, attempt: req.attempt, contractMd: readFileSync(join(o.dossier.root, "contract.md"), "utf8"),
+          verify: verifyOf(o.store, cfg.task.task_id, req.headSha), skill: { path: skill.path, text: skill.text },
+          ...(cfg.project.knowledge?.index === undefined ? {} : { knowledgeIndex: cfg.project.knowledge.index }),
+        },
+        systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: cfg.limits.run_budget_usd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
+        ...(o.forTests === undefined ? {} : { forTests: o.forTests }),
+      };
+      let r: EvaluateHeadResult;
+      try {
+        r = await api.evaluateHead(input);
+      } catch (e) {
+        if (e instanceof EvaluateFailure && e.cleanupFailed === true) quarantine(`${e.code}: ${e.message}`);
+        throw e;
+      }
+      if (r.kind === "verdict" ? r.cleanupFailed : r.failure.cleanupFailed) quarantine(r.kind === "verdict" ? "the eval container, volume or files were not all removed" : `the app start (${r.failure.stage}) left resources behind`);
+      return r;
+    },
+    async reviewContract(req) {
+      image ??= api.ensureEvalImage({ ...(o.labels === undefined ? {} : { labels: o.labels }) });
+      const timeoutMs = cfg.limits.stage_timeout_min * 60_000;
+      const planner = cfg.project.agents.plan ?? cfg.project.agents.implement;
+      let r: Awaited<ReturnType<typeof reviewContract>>;
+      try {
+        r = await api.reviewContract({
+          project: o.git, slot: await o.workspace.slotHandle(), image: await image, baseBranch: cfg.project.repo.base_branch, baseSha: cfg.baseSha, task: cfg.task,
+          contractMd: req.contractMd, evaluator: identity, planner: { runtime: planner.runtime, model: planner.model }, kit,
+          systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: cfg.limits.run_budget_usd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
+        });
+      } catch (e) {
+        if (e instanceof EvaluateFailure && e.cleanupFailed === true) quarantine(`${e.code}: ${e.message}`);
+        throw e;
+      }
+      if (r.cleanupFailed) quarantine("the contract review left its container, volume or files behind");
+      return { decision: r.decision, objections: r.objections, cleanupFailed: r.cleanupFailed, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }) };
+    },
+  };
+}

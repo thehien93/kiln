@@ -59,7 +59,7 @@ test("a pause set after the loop's own checks and before the reservation still s
 
 test("reserve(): runs still in flight count, so the third spawn of a 4 USD task is BLOCKED with reason budget and the second got the 1 USD left", async () => {
   const e = await env({ steps: 1, limits: { run_budget_usd: 3, task_budget_usd: 4 } });
-  seedRunning(e, 20); // a task blocks from RUNNING, not from INTAKE
+  seedRunning(e, 20); // the state machine blocks a task that runs, not one still in INTAKE
   const a = reserve(e.deps);
   const b = reserve(e.deps, "plan");
   assert.ok("id" in a && "id" in b);

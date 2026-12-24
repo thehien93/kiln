@@ -3,6 +3,7 @@ import { loadProject } from "../contract/load.ts";
 import type { Project } from "../contract/types.ts";
 import type { TreeSource } from "../guardrails/tree-source.ts";
 import { makeTokenRedactor } from "../publish/auth-env.ts";
+import { evaluatorProblems } from "../run/evaluator-config.ts";
 import { checkCiSecrets } from "./ci-secrets.ts";
 import type { GithubClient } from "./github.ts";
 import { checkRequiredChecks } from "./required-checks.ts";
@@ -22,6 +23,8 @@ export type DoctorInput = {
   localWorkflows: TreeSource | undefined;
   /** `doctor`: no token is an error. `install`: it is a warning, because the token may not exist yet. */
   requireToken: boolean;
+  /** Names and values the engine may read: only the model key of the evaluator is looked at (present or not, never shown). */
+  env?: Readonly<Record<string, string | undefined>>;
 };
 
 const REMOTE_RE = /^github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?$/;
@@ -78,6 +81,10 @@ export async function runDoctor(input: DoctorInput): Promise<Report> {
   const mask = input.token === undefined || input.token === "" ? (s: string) => s : makeTokenRedactor(input.token);
   const { project, findings } = loadContract(input);
   if (project === undefined) return finish(findings, mask);
+  // A model that is still a placeholder cannot be compared: the placeholder finding already says what to do.
+  for (const p of findings.length > 0 ? [] : evaluatorProblems(project, input.env ?? {})) {
+    findings.push(issue(p.code === "evaluator_key_missing" && !input.requireToken ? "warn" : "error", p.code, p.message));
+  }
   const target = repoOf(project);
   if ("code" in target) return finish([...findings, target], mask);
   const required = project.workspace?.required_checks ?? [];

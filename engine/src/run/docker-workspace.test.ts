@@ -50,7 +50,7 @@ test("destroy with no slot made does nothing, and the next call makes one again"
 // Spec 7.4 step 1: the allowlist is read from `.kiln/project.yaml` at BASE. The project comes from `openRuntime` (runtime.ts: the file at the
 // fetched base commit, through gitBaseReader), the same code the CLI runs, so a head that edits its own project.yaml changes nothing. The
 // control reads the same file at the head and shows that it does say something else.
-const TEMPLATE = readFileSync(new URL("../../../kit/templates/.kiln/project.yaml", import.meta.url), "utf8").replace("id: replace-me", "id: demo").replace(/^repo:.*$/m, "repo: { path: /x, base_branch: main }");
+const TEMPLATE = readFileSync(new URL("../../../kit/templates/.kiln/project.yaml", import.meta.url), "utf8").replace("id: replace-me", "id: demo").replace("REPLACE-WITH-CODEX-MODEL-ID", "gpt-5.1-codex").replace("REPLACE-WITH-CLAUDE-MODEL-ID", "claude-sonnet-4-5").replace(/^repo:.*$/m, "repo: { path: /x, base_branch: main }");
 const withRebuild = (list: string): string => TEMPLATE.replace(/^ {2}rebuild:.*$/m, `  rebuild: { manager: pnpm, packages: ${list} }`);
 const TASK = `task_id: "demo#1"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A\nverification:\n  required: [V1]\nreadiness: ready\n`;
 const dirs: string[] = [];
@@ -64,7 +64,7 @@ async function graded(baseYaml: string, headYaml: string): Promise<{ given: Veri
   const head = await commitFiles(source, { ".kiln": { "project.yaml": headYaml } }, { parent: base, branch: "kiln/demo-1" });
   writeFileSync(join(root, "task.yaml"), TASK);
   const rt = await openRuntime({
-    taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789" },
+    taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" },
     codexPricing: { inputPerMTok: 1, cachedInputPerMTok: 0.1, outputPerMTok: 2 },
   });
   try {
@@ -99,4 +99,21 @@ test("a head that adds a rebuild list to a base that has none gets no package bu
 test("an empty list at base is passed on as it is: nothing to build", async () => {
   const r = await graded(withRebuild("[]"), withRebuild('["evil-pkg"]'));
   assert.deepEqual(r.given.rebuild, { manager: "pnpm", packages: [] });
+});
+
+test("workspace.ports and a slot index reach createSlot, so the evaluator's app has a grader port", async () => {
+  const e = await makeEnv({ steps: 1 });
+  try {
+    let given: Parameters<typeof import("../workspace/index.ts").createSlot>[0] | undefined;
+    const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, workspace: { ports: { app: 3000 } } } };
+    const ws = dockerWorkspace({
+      cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, allowlist: [],
+      api: { destroySlot: async () => undefined, createSlot: async (o) => { given = o; return { key: "k" } as unknown as Slot; } },
+    });
+    await ws.slotHandle();
+    assert.deepEqual(given?.ports, { app: 3000 });
+    assert.equal(given?.slotIndex, 0);
+  } finally {
+    e.close();
+  }
 });
