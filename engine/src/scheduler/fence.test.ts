@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
+import { reserveWithBudget } from "../budget/index.ts";
+import { resolveLimits } from "../contract/index.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import { Store, StoreError, releaseLease, renewLease, withFence } from "../store/index.ts";
-import { reserveWithBudget } from "../budget/gate.ts";
-import { resolveLimits } from "../contract/index.ts";
 import { dispatchNext, reapExpired } from "./claim.ts";
 import { LEASE_MS, LIMITS, makeDeps, makeRunning, manualClock, tempDb } from "./testkit.ts";
 
@@ -17,12 +17,17 @@ beforeEach(() => {
   store = Store.open(`${db.dir}/f-${n++}.sqlite`, { clock: clock.now });
 });
 
+const reserve = (taskId: string) => {
+  const r = reserveWithBudget({ store, limits: resolveLimits({ limits: { run_budget_usd: 3, task_budget_usd: 50, daily_budget_usd: 100 } }), project: "p", taskId, role: "implement", now: clock.now(), activeSwitch: () => undefined });
+  assert.ok(r.allowed);
+  return r;
+};
 const lost = (e: unknown): boolean => e instanceof StoreError && e.code === "LEASE_LOST";
 
 /** Worker A claims, stalls past its lease, is reaped; worker B claims. Returns both tokens. */
 function takeOver(): { a: number; b: number } {
   makeRunning(store, "T1");
-  const d = makeDeps(store, clock.now);
+  const d = makeDeps(store);
   const a = dispatchNext(d, "A").claimed!.fence;
   clock.advance(LEASE_MS + 1);
   reapExpired(d);
@@ -31,19 +36,13 @@ function takeOver(): { a: number; b: number } {
   return { a, b };
 }
 
-const reserve = (role: string) => {
-  const r = reserveWithBudget({ store, limits: resolveLimits({}), project: "p", taskId: "T1", role, now: new Date("2026-12-24T09:00:00Z"), activeSwitch: () => undefined });
-  assert.ok(r.allowed);
-  return r.run;
-};
-
 test("the current holder writes events, runs and a state transition under its token", () => {
   makeRunning(store, "T1");
-  const d = makeDeps(store, clock.now);
+  const d = makeDeps(store);
   const { fence } = dispatchNext(d, "A").claimed!;
   withFence(store, "T1", fence, () => {
     store.appendEvent({ taskId: "T1", type: "agent.note", payload: 1 });
-    reserve("implementer");
+    reserve("T1");
   });
   assert.equal(store.listEvents("T1").filter((e) => e.type === "agent.note").length, 1);
   const t = store.getTask("T1")!;
@@ -62,7 +61,7 @@ test("the old worker wakes up after its lease was taken over: every write for th
   assert.equal(dec.kind, "transition");
   const writes: Array<[string, () => unknown]> = [
     ["event", () => store.appendEvent({ taskId: "T1", type: "agent.note" })],
-    ["run", () => reserve("implementer")],
+    ["run", () => reserve("T1")],
     ["transition", () => dec.kind === "transition" && applyTransition(store, "T1", taskView(t), dec)],
     ["handoff", () => store.recordHandoff({ taskId: "T1", number: 1, runId: 1, path: "h", checksum: "c" })],
   ];
@@ -70,7 +69,7 @@ test("the old worker wakes up after its lease was taken over: every write for th
     assert.throws(() => withFence(store, "T1", a, w), lost, name);
   }
   assert.equal(JSON.stringify([store.getTask("T1"), store.listEvents("T1"), store.listRuns("T1")]), before);
-  assert.throws(() => renewLease(store, "T1", a, new Date(clock.ms() + LEASE_MS).toISOString()), lost);
+  assert.throws(() => renewLease(store, "T1", a, LEASE_MS), lost);
   assert.equal(releaseLease(store, "T1", a), false);
   assert.equal(store.getTask("T1")!.leaseOwner, "B", "the old holder's release did not touch the new lease");
   // and the new holder still writes
@@ -79,17 +78,17 @@ test("the old worker wakes up after its lease was taken over: every write for th
 
 test("a lease that ran out but was not yet reaped also refuses writes (no waiting for a reaper)", () => {
   makeRunning(store, "T1");
-  const { fence } = dispatchNext(makeDeps(store, clock.now), "A").claimed!;
+  const { fence } = dispatchNext(makeDeps(store), "A").claimed!;
   clock.advance(LEASE_MS + 1);
   assert.throws(() => withFence(store, "T1", fence, () => store.appendEvent({ taskId: "T1", type: "x" })), lost);
 });
 
 test("check and writes are one transaction: a failing write rolls back the writes before it", () => {
   makeRunning(store, "T1");
-  const { fence } = dispatchNext(makeDeps(store, clock.now), "A").claimed!;
+  const { fence } = dispatchNext(makeDeps(store), "A").claimed!;
   assert.throws(() => withFence(store, "T1", fence, () => {
     store.appendEvent({ taskId: "T1", type: "first" });
-    reserve("r");
+    reserve("T1");
     throw new Error("boom");
   }), /boom/);
   assert.equal(store.listEvents("T1").filter((e) => e.type === "first").length, 0);
@@ -101,7 +100,7 @@ test("check and writes are one transaction: a failing write rolls back the write
 test("a token of another task does not fence this one", () => {
   makeRunning(store, "T1");
   makeRunning(store, "T2");
-  const d = makeDeps(store, clock.now);
+  const d = makeDeps(store);
   const c1 = dispatchNext(d, "A").claimed!;
   assert.equal(c1.task.id, "T1");
   assert.throws(() => withFence(store, "T2", c1.fence, () => store.appendEvent({ taskId: "T2", type: "x" })), lost);

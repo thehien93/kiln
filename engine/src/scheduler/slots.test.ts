@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
-import { Store, StoreError, listQuarantine } from "../store/index.ts";
-import { SlotDestroyError, type Slot, type SlotInfo } from "../workspace/index.ts";
+import { DEFAULT_LOCK_TTL_MS, Store, StoreError, listQuarantine, saveQuarantine } from "../store/index.ts";
+import { SlotDestroyError, createSlotPool, type Slot, type SlotInfo } from "../workspace/index.ts";
 import { dispatchNext } from "./claim.ts";
-import { createManagedPool, lockProjectSlots, releaseLeft, removeLeftoverSlots, slotAvailability } from "./slots.ts";
+import { DESTROY_TIMEOUT_MS, SlotCleanupAborted, createManagedPool, lockProjectSlots, releaseLeft, removeLeftoverSlots, slotAvailability, startupSlots, unlockProjectSlots } from "./slots.ts";
 import { makeDeps, makeRunning, manualClock, queued, step, tempDb } from "./testkit.ts";
 import { runWorkers } from "./worker.ts";
 
@@ -41,8 +41,9 @@ function pool(over: { failDestroy?: Set<string>; report?: (q: unknown) => void; 
 test("start: leftover slots with no live holder are destroyed; one that cannot be removed is quarantined, stored and reported", async () => {
   const reported: string[] = [];
   const gone: string[] = [];
+  const lock = lockProjectSlots(store, "p");
   const res = await removeLeftoverSlots({
-    store, projectId: "p", now: clock.now,
+    store, projectId: "p", lock, now: clock.now,
     list: async () => [info("s0"), info("s1"), info("s2"), info("other", "p"), info("s0", "q")],
     destroy: async (_p, id) => { if (id === "s1") throw new SlotDestroyError(["network n1"]); gone.push(id); },
     report: (q) => { reported.push(q.slotId); },
@@ -53,13 +54,13 @@ test("start: leftover slots with no live holder are destroyed; one that cannot b
   assert.deepEqual(reported, ["s1"]);
   assert.deepEqual(listQuarantine(store, "p").map((q) => [q.slotId, q.slotIndex, q.leftover]), [["s1", 1, ["network n1"]]]);
   // a second start does not try the stored one again
-  const again = await removeLeftoverSlots({ store, projectId: "p", list: async () => [info("s1")], destroy: async () => { throw new Error("must not run"); }, report: () => { throw new Error("must not run"); } });
+  const again = await removeLeftoverSlots({ store, projectId: "p", lock, live: new Set(), list: async () => [info("s1")], destroy: async () => { throw new Error("must not run"); }, report: () => { throw new Error("must not run"); } });
   assert.deepEqual(again.known, ["s1"]);
 });
 
 test("start: a failing report does not hide the quarantine (stored first, error raised)", async () => {
   await assert.rejects(removeLeftoverSlots({
-    store, projectId: "p", list: async () => [info("s0")], destroy: async () => { throw new Error("busy"); }, report: () => { throw new Error("pager down"); },
+    store, projectId: "p", lock: lockProjectSlots(store, "p"), live: new Set(), list: async () => [info("s0")], destroy: async () => { throw new Error("busy"); }, report: () => { throw new Error("pager down"); },
   }), AggregateError);
   assert.equal(listQuarantine(store, "p").length, 1);
 });
@@ -110,7 +111,7 @@ test("a full pool makes the task wait: it is not claimed and no counter moves; a
   queued(store, { id: "T1", project: "p", maxRuns: 5 });
   queued(store, { id: "T2", project: "p", maxRuns: 5 });
   const a = pool({ size: 1 });
-  const d = makeDeps(store, clock.now, { slotAvailable: slotAvailability(a.p, 1) });
+  const d = makeDeps(store, { slotAvailable: slotAvailability(a.p) });
   const first = dispatchNext(d, "w1").claimed!;
   await a.p.acquire(first.task.id);
   const second = dispatchNext(d, "w2");
@@ -126,9 +127,9 @@ test("a pool that turns out full after the claim: the worker gives the lease bac
   queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   let calls = 0;
-  const fullPool = { acquire: async () => ({ kind: "full" as const, size: 1, quarantined: 0 }), release: async () => "none" as const, holders: () => [] as string[], quarantined: () => [], retryQuarantined: async () => true };
+  const fullPool = { acquire: async () => ({ kind: "full" as const, size: 1, quarantined: 0 }), release: async () => "none" as const, holders: () => [] as string[], quarantined: () => [], retryQuarantined: async () => true, size: 1 };
   const p = runWorkers({
-    deps: makeDeps(store, clock.now), workerPrefix: "w", concurrency: 1, signal: ctl.signal, nowMs: clock.ms, every: () => () => {},
+    deps: makeDeps(store), workerPrefix: "w", concurrency: 1, signal: ctl.signal, nowMs: clock.ms, every: () => () => {},
     sleep: (_ms, signal) => new Promise((r) => signal.addEventListener("abort", () => r(), { once: true })),
     slots: { pool: fullPool, alert: () => {} }, onError: (e) => { throw e; },
     runTask: async () => { calls++; },
@@ -141,12 +142,101 @@ test("a pool that turns out full after the claim: the worker gives the lease bac
   assert.deepEqual([t.infra, t.attempts, t.leaseOwner], [0, 0, null]);
 });
 
-test("two engines on one project: the second cannot take the slot lock until the first lets go", () => {
+test("two engines on one project: the second cannot get the slot lock, so it cannot destroy the first one's slots", async () => {
   const other = Store.open(path, { clock: clock.now });
   const mine = lockProjectSlots(store, "p");
   assert.throws(() => lockProjectSlots(other, "p"), (e) => e instanceof StoreError && e.code === "LOCK_HELD");
-  lockProjectSlots(other, "another-project").taskId;
-  store.releaseTaskLock(mine);
+  assert.ok(lockProjectSlots(other, "another-project"));
+  // a proof that lockProjectSlots did not make, or one for another project, is refused before docker is asked anything
+  const deps = { store: other, projectId: "p", live: new Set<string>(), report: () => {}, bin: "/nonexistent/docker" };
+  await assert.rejects(startupSlots({ ...deps, lock: { projectId: "p", lock: mine.lock } }), TypeError);
+  await assert.rejects(startupSlots({ ...deps, lock: lockProjectSlots(other, "q") }), TypeError);
+  unlockProjectSlots(store, mine);
   assert.ok(lockProjectSlots(other, "p"));
   other.close();
+});
+
+test("startupSlots with a lock that another engine has since taken over fails with LOCK_LOST and removes nothing", async () => {
+  const mine = lockProjectSlots(store, "p");
+  store.transaction((db) => db.exec("UPDATE locks SET token = token + 1 WHERE task_id = 'slots:p'"));
+  await assert.rejects(startupSlots({ store, projectId: "p", lock: mine, live: new Set(), report: () => {}, bin: "/nonexistent/docker" }), (e) => e instanceof StoreError && e.code === "LOCK_LOST");
+});
+
+test("a quarantined slot is not an available slot: only the count of free slots decides", async () => {
+  const a = pool({ failDestroy: new Set(["s0"]), size: 1 });
+  const avail = slotAvailability(a.p);
+  assert.equal(avail({ id: "T9" }), true);
+  await a.p.acquire("T1");
+  assert.equal(await a.p.release("T1"), "quarantined");
+  assert.deepEqual([a.p.holders(), a.p.quarantined().length], [[], 1]);
+  assert.equal(avail({ id: "T9" }), false, "size 1, no holder, one quarantined: nothing is free");
+});
+
+test("a stored quarantine row outside the pool's numbers is ignored; one inside keeps its number", () => {
+  saveQuarantine(store, { projectId: "p", slotId: "s1", slotIndex: 1, taskId: "T", leftover: [], error: "e", at: "x" });
+  saveQuarantine(store, { projectId: "p", slotId: "s5", slotIndex: 5, taskId: "T", leftover: [], error: "e", at: "x" });
+  const a = pool({ size: 2 });
+  assert.deepEqual(a.p.quarantined().map((q) => q.slotId), ["s1"]);
+  const neg = createSlotPool({ projectId: "p", size: 2, slot: SLOT_OPTS, report: () => {}, create: async (o) => fakeSlot(o.slotId), initialQuarantine: [{ projectId: "p", slotId: "s-1", slotIndex: -1, taskId: "T", leftover: [], error: "e", at: "x" }] });
+  assert.deepEqual(neg.quarantined(), []);
+});
+
+test("MERGE_QUEUED and LEARNING hold a slot: the sweep leaves them alone, and releases them once they are DONE", async () => {
+  const toMergeQueue = ["done", "verify-pass", "accept", "auto-merge-allowed"];
+  makeRunning(store, "TM");
+  for (const e of toMergeQueue) step(store, "TM", e);
+  assert.equal(store.getTask("TM")!.status, "MERGE_QUEUED");
+  makeRunning(store, "TL");
+  for (const e of [...toMergeQueue, "merge-done", "learning-start"]) step(store, "TL", e);
+  assert.equal(store.getTask("TL")!.status, "LEARNING");
+  const a = pool({});
+  await a.p.acquire("TM");
+  await a.p.acquire("TL");
+  await releaseLeft({ store, pool: a.p, alert: () => {} });
+  assert.deepEqual(a.p.holders().sort(), ["TL", "TM"]);
+  step(store, "TL", "reflect-finished");
+  await releaseLeft({ store, pool: a.p, alert: () => {} });
+  assert.deepEqual(a.p.holders(), ["TM"]);
+});
+
+const noReport = () => {};
+
+test("the lock is renewed before EACH destroy: when it is lost after the first, nothing more is destroyed and the error says how many are left", async () => {
+  const lock = lockProjectSlots(store, "p");
+  const gone: string[] = [];
+  const err = await removeLeftoverSlots({
+    store, projectId: "p", lock, live: new Set(), report: noReport,
+    list: async () => [info("s0"), info("s1"), info("s2")],
+    destroy: async (_p, id) => { gone.push(id); store.transaction((db) => { db.exec("UPDATE locks SET token = token + 1 WHERE task_id = 'slots:p'"); }); },
+  }).then(() => null, (e: unknown) => e);
+  assert.ok(err instanceof SlotCleanupAborted, String(err));
+  assert.deepEqual([gone, err.left, err.destroyed], [["s0"], 2, ["s0"]]);
+  assert.ok((err.cause as StoreError).code === "LOCK_LOST");
+});
+
+test("one destroy that never returns is cut off after destroyTimeoutMs: that slot is quarantined as failed, the next one is still handled", async () => {
+  const lock = lockProjectSlots(store, "p");
+  const gone: string[] = [];
+  const res = await removeLeftoverSlots({
+    store, projectId: "p", lock, live: new Set(), report: noReport, destroyTimeoutMs: 20,
+    list: async () => [info("s0"), info("s1")],
+    destroy: (_p, id) => (id === "s0" ? new Promise<void>(() => {}) : (gone.push(id), Promise.resolve())),
+  });
+  assert.deepEqual([res.destroyed, res.quarantined.map((q) => q.slotId), gone], [["s1"], ["s0"], ["s1"]]);
+  assert.match(res.quarantined[0]!.error, /timed out after 20 ms/);
+});
+
+test("pinned: one destroy's limit is shorter than the lock's life, and a store whose lock lives less is refused", async () => {
+  assert.ok(DESTROY_TIMEOUT_MS < DEFAULT_LOCK_TTL_MS);
+  const short = Store.open(`${db.dir}/short.sqlite`, { clock: clock.now, lockTtlMs: DESTROY_TIMEOUT_MS });
+  const lock = lockProjectSlots(short, "p");
+  await assert.rejects(removeLeftoverSlots({ store: short, projectId: "p", lock, live: new Set(), report: noReport, list: async () => [], destroy: async () => {} }), RangeError);
+  short.close();
+});
+
+test("removeLeftoverSlots takes only a proof that lockProjectSlots made, for that project", async () => {
+  const mine = lockProjectSlots(store, "p");
+  const base = { store, projectId: "p", live: new Set<string>(), report: noReport, list: async () => [], destroy: async () => {} };
+  await assert.rejects(removeLeftoverSlots({ ...base, lock: { projectId: "p", lock: mine.lock } }), TypeError);
+  await assert.rejects(removeLeftoverSlots({ ...base, projectId: "q", lock: mine }), TypeError);
 });

@@ -26,6 +26,8 @@ export function createHeartbeat(o: HeartbeatOptions): Heartbeat {
   return {
     event() {
       const t = o.now();
+      // The clock stepped back: the old baselines lie in the future. Start again from now and renew at once.
+      if (t < lastRenew || t < lastEvent) lastRenew = t - o.heartbeatMs;
       lastEvent = t;
       if (t - lastRenew < o.heartbeatMs) return;
       try {
@@ -35,6 +37,10 @@ export function createHeartbeat(o: HeartbeatOptions): Heartbeat {
         o.onRenewError(err);
       }
     },
-    stalled: () => o.now() - lastEvent >= o.stallMs,
+    stalled: () => {
+      const t = o.now();
+      if (t < lastEvent) { lastEvent = t; return false; } // the clock stepped back: the stall clock starts again
+      return t - lastEvent >= o.stallMs;
+    },
   };
 }

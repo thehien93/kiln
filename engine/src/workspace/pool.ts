@@ -48,6 +48,8 @@ export interface SlotPool {
   /** Try the removal of a quarantined slot again (after a human fixed the cause). Returns whether the slot is free again. */
   retryQuarantined: (slotId: string) => Promise<boolean>;
   quarantined: () => Quarantine[];
+  /** Number of slots (the project's concurrency). */
+  readonly size: number;
   /** Task ids that hold a slot (or are creating one). */
   holders: () => string[];
 }
@@ -149,5 +151,5 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     return true;
   }
 
-  return { acquire, release, retryQuarantined, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()] };
+  return { acquire, release, retryQuarantined, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()], size: opts.size };
 }

@@ -31,8 +31,13 @@ export function claimLease(store: Store, input: ClaimInput): Task {
   });
 }
 
+/** The store's clock now, the one the lease checks use. */
+export function storeNow(store: Store): Date {
+  return store.transaction((_db, now) => new Date(now));
+}
+
 /** Take the lease away with the transition that records the crash, and the backoff. `expired`: only if the lease ran out; `fence`: the holder gives up. */
-export function reapLease(store: Store, input: { transition: TransitionCommit; expect: ReapExpect; notBefore?: string }): Task {
+export function reapLease(store: Store, input: { transition: TransitionCommit; expect: ReapExpect; backoffMs?: number }): Task {
   return store.transaction((db, now) => {
     reap(db, input, now);
     return store.getTask(input.transition.taskId)!;
@@ -40,12 +45,12 @@ export function reapLease(store: Store, input: { transition: TransitionCommit; e
 }
 
 /** Extend the lease. LEASE_LOST when the token is stale or the lease already ran out. */
-export function renewLease(store: Store, taskId: string, fence: number, leaseUntil: string): void {
-  store.transaction((db, now) => renew(db, taskId, fence, leaseUntil, now));
+export function renewLease(store: Store, taskId: string, fence: number, leaseMs: number): void {
+  store.transaction((db, now) => renew(db, taskId, fence, leaseMs, now));
 }
 
-export function releaseLease(store: Store, taskId: string, fence: number): boolean {
-  return store.transaction((db) => release(db, taskId, fence));
+export function releaseLease(store: Store, taskId: string, fence: number, waitMs?: number): boolean {
+  return store.transaction((db, now) => release(db, taskId, fence, now, waitMs));
 }
 
 /**

@@ -14,6 +14,7 @@ export type StoreErrorCode =
   | "LEASE_HELD"
   | "LEASE_LOST"
   | "NOT_BEFORE"
+  | "CLAIM_REFUSED"
   | "BUSY"
   | "INVALID_ARGUMENT"
   | "SQLITE";

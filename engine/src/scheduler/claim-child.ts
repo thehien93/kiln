@@ -5,11 +5,11 @@ import { dispatchNext } from "./claim.ts";
 import { LIMITS, LEASE_MS } from "./testkit.ts";
 
 const [dbPath, worker, nowMs, mode] = process.argv.slice(2);
-if (!dbPath || !worker || !nowMs || !mode) throw new Error("usage: claim-child <db> <worker> <nowMs> <once|drain|die>");
+if (!dbPath || !worker || !nowMs || !mode) throw new Error("usage: claim-child <db> <worker> <nowMs> <once|drain|die|lock>");
 const now = () => new Date(Number(nowMs));
 const store = Store.open(dbPath, { clock: now, busyTimeoutMs: 30_000 });
 const deps = {
-  store, now, dependsOn: () => [], isPaused: () => false, mayDispatch: () => ({ allow: true as const }),
+  store, dependsOn: () => [], slotAvailable: () => true, isPaused: () => false, mayDispatch: () => ({ allow: true as const }),
   limits: { global: 1000, perProject: 1000 }, decideLimits: LIMITS, redact: (t: string) => t, leaseMs: LEASE_MS,
 };
 
@@ -18,6 +18,11 @@ const rl = createInterface({ input: process.stdin });
 rl.once("line", () => {
   rl.close();
   const claimed: string[] = [];
+  if (mode === "lock") { // takes the project's slot lock (the parent's has expired by this process's clock) and reports it
+    const lock = store.acquireTaskLock(`slots:${worker}`);
+    process.stdout.write(`${JSON.stringify({ worker, claimed: [lock.token] })}\n`, () => { store.close(); process.exit(0); });
+    return;
+  }
   for (;;) {
     const { claimed: c } = dispatchNext(deps, worker);
     if (!c) break;
