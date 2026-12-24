@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Plan, VerifyResult } from "../contract/index.ts";
+import type { VerifyResult } from "../contract/index.ts";
 import { loadSkill, sanitize } from "../context/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { Dossier } from "../dossier/index.ts";
@@ -12,15 +12,18 @@ import type { ProjectGit } from "../git/index.ts";
 import type { Store } from "../store/index.ts";
 import type { DockerWorkspace } from "./docker-workspace.ts";
 import { gradingBase } from "./docker-workspace.ts";
-import { verifiedBySha } from "./facts.ts";
+import { VERIFIED_EVENT } from "./facts.ts";
+import type { VerifiedPayload } from "./facts.ts";
 import { markQuarantined } from "./slot-quarantine.ts";
-import type { ContractReview, EvaluatorPort, RunConfig } from "./types.ts";
+import { MIN_RESERVE_USD } from "../budget/index.ts";
+import { contractVersion } from "../dossier/index.ts";
+import { VERSION_EVENT } from "./replan.ts";
+import type { ContractReview, EvaluatorPort, RunConfig, SpendGrant } from "./types.ts";
 
 export const QUARANTINE_EVENT = "slot.quarantined";
 const MAX_SYSTEM_PROMPT_BYTES = 32 * 1024;
 const STALL_MS = 10 * 60_000;
 
-export type ContractReviewRequest = { label: string; contractMd: string; plan: Plan };
 
 export type EvaluatorPortOptions = {
   cfg: RunConfig;
@@ -49,11 +52,29 @@ async function systemPromptAt(base: BaseReader): Promise<string> {
   return text === undefined ? "" : text.slice(0, MAX_SYSTEM_PROMPT_BYTES);
 }
 
-/** The verify result of exactly this head from the engine's own records; a pass that kept no tiers is said as it is. */
-function verifyOf(store: Store, taskId: string, head: string): VerifyResult {
-  const v = verifiedBySha(store, taskId).get(head);
-  if (v === undefined) throw new EvaluateFailure("checkout_failed", `no verify result is recorded for ${head.slice(0, 8)}: the evaluator is not started on an unverified head`);
-  return v.result ?? { passed: v.passed, tiers: [] };
+/**
+ * The verify result of exactly this head, from the engine's own records. It must have passed, and must have been made under the
+ * contract that is current now (a head verified before the last re-plan was not graded against this contract): otherwise the
+ * evaluator is never started.
+ */
+function verifyOf(store: Store, dossier: Dossier, taskId: string, head: string): VerifyResult {
+  const events = store.listEvents(taskId);
+  const v = events.filter((e) => e.type === VERIFIED_EVENT && (e.payload as VerifiedPayload).sha === head).at(-1);
+  if (v === undefined) throw new EvaluateFailure("checkout_refused", `no verify result is recorded for ${head.slice(0, 8)}: the evaluator is not started on an unverified head`);
+  const p = v.payload as VerifiedPayload;
+  if (!p.passed) throw new EvaluateFailure("checkout_refused", `verify did not pass for ${head.slice(0, 8)} (${p.reason.slice(0, 200)}): the evaluator is not started on a failed head`);
+  const version = events.filter((e) => e.type === VERSION_EVENT && (e.payload as { version: number }).version === contractVersion(dossier)).at(-1);
+  if (version !== undefined && version.seq > v.seq) {
+    throw new EvaluateFailure("checkout_refused", `verify of ${head.slice(0, 8)} was made before contract version ${contractVersion(dossier)} was agreed: the evaluator is not started`);
+  }
+  return p.result ?? { passed: true, tiers: [] };
+}
+
+/** An amount that the budget gate could not have reserved never starts a CLI (the CLI limit is exactly this amount). */
+function assertSpendable(spend: SpendGrant): void {
+  if (!(Number.isFinite(spend.budgetUsd) && spend.budgetUsd >= MIN_RESERVE_USD)) {
+    throw new EvaluateFailure("budget_exceeded", `run ${spend.runId} has ${String(spend.budgetUsd)} USD to spend, under the minimum of ${MIN_RESERVE_USD}: no CLI is started`);
+  }
 }
 
 /** The part of the test seam that a review takes (it starts no app). */
@@ -86,6 +107,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
   return {
     identity,
     async evaluate(req) {
+      assertSpendable(req.spend);
       const { commands, workspace } = cfg.project;
       const skill = await loadSkill(o.baseReader, o.kitReader, "evaluate");
       image ??= api.ensureEvalImage({ ...(o.labels === undefined ? {} : { labels: o.labels }) });
@@ -99,10 +121,10 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
         },
         brief: {
           runId: req.label, attempt: req.attempt, contractMd: readFileSync(join(o.dossier.root, "contract.md"), "utf8"),
-          verify: verifyOf(o.store, cfg.task.task_id, req.headSha), skill: { path: skill.path, text: skill.text },
+          verify: verifyOf(o.store, o.dossier, cfg.task.task_id, req.headSha), skill: { path: skill.path, text: skill.text },
           ...(cfg.project.knowledge?.index === undefined ? {} : { knowledgeIndex: cfg.project.knowledge.index }),
         },
-        systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: cfg.limits.run_budget_usd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
+        systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: req.spend.budgetUsd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
         ...(o.forTests === undefined ? {} : { forTests: o.forTests }),
       };
       let r: EvaluateHeadResult;
@@ -116,6 +138,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
       return r;
     },
     async reviewContract(req) {
+      assertSpendable(req.spend);
       image ??= api.ensureEvalImage({ ...(o.labels === undefined ? {} : { labels: o.labels }) });
       const timeoutMs = cfg.limits.stage_timeout_min * 60_000;
       const planner = cfg.project.agents.plan ?? cfg.project.agents.implement;
@@ -124,7 +147,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
         r = await api.reviewContract({
           project: o.git, slot: await o.workspace.slotHandle(), image: await image, baseBranch: cfg.project.repo.base_branch, baseSha: cfg.baseSha, task: cfg.task,
           contractMd: req.contractMd, evaluator: identity, planner: { runtime: planner.runtime, model: planner.model }, kit,
-          systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: cfg.limits.run_budget_usd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
+          systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: req.spend.budgetUsd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
           ...(o.forTests === undefined ? {} : { forTests: reviewHooks(o.forTests) }),
         });
       } catch (e) {

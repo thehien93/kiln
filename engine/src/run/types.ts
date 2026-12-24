@@ -12,6 +12,12 @@ import type { SwitchInfo } from "./switches.ts";
 import type { AgentIdentity, EvaluateHeadResult } from "../evaluate/index.ts";
 import type { Plan } from "../contract/index.ts";
 
+/**
+ * What one run may spend: the run's own id and the amount reserved for it at admission (the per-run limit cut to what the task and the
+ * day had left, `runBudgetUsd`). Required for every role: the CLI limit is `budgetUsd` and nothing else.
+ */
+export type SpendGrant = { runId: number; budgetUsd: number };
+
 /** The evaluator's answer on a contract (spec 6.1 Plan gate): agree, or object with reasons (untrusted text). */
 export type ContractReview = { decision: "agree" | "object"; objections: readonly string[]; costUsd?: number; cleanupFailed: boolean };
 
@@ -24,8 +30,8 @@ export interface EvaluatorPort {
   /** The evaluator's own (runtime, model): compared with the planner for the contract review. */
   readonly identity: AgentIdentity;
   /** One isolated evaluation of `headSha`; `implementers` come from the engine's own run records. */
-  evaluate(req: { headSha: string; baseSha: string; label: string; attempt: number; implementers: readonly AgentIdentity[] }): Promise<EvaluateHeadResult>;
-  reviewContract(req: { label: string; contractMd: string; plan: Plan }): Promise<ContractReview>;
+  evaluate(req: { headSha: string; baseSha: string; label: string; attempt: number; implementers: readonly AgentIdentity[]; spend: SpendGrant }): Promise<EvaluateHeadResult>;
+  reviewContract(req: { label: string; contractMd: string; plan: Plan; spend: SpendGrant }): Promise<ContractReview>;
 }
 
 /** What `kiln run` ended with. `done` means every plan step is done and the head passed verify (a person reviews the branch). */
