@@ -5,7 +5,7 @@ import type { RunCtx } from "../verify/docker-run.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DB_ALIAS, createRunDatabase, gradingEnv, proxyEnv, startContainer } from "../workspace/index.ts";
 import type { ContainerHandle, Limits, Slot } from "../workspace/index.ts";
-import { docker, runDocker } from "../workspace/docker-cli.ts";
+import { checkTimeoutMs, docker, runDocker } from "../workspace/docker-cli.ts";
 import { sanitize } from "../context/fence.ts";
 import { EVAL_APP_ALIAS } from "./config.ts";
 import { EvaluateFailure, withCleanup } from "./errors.ts";
@@ -151,7 +151,7 @@ async function startRaw(o: AppStartOptions, time: AppTiming): Promise<AppResult>
   try {
     const env = await appEnv(o, ctx, port);
     const spec = { network: o.slot.network, user: USER, workdir: "/checkout", tmpfs: TMPFS, mounts: gradedMounts(vols), env };
-    const generate = await runMain(ctx, await makeContainer(ctx, "generate", { ...spec, command: execArgv(argv.generate) }), o.generateTimeoutMs ?? 10 * MIN);
+    const generate = await runMain(ctx, await makeContainer(ctx, "generate", { ...spec, command: execArgv(argv.generate) }), checkTimeoutMs(o.generateTimeoutMs ?? 10 * MIN, "generateTimeoutMs"));
     if (generate.timedOut || generate.exitCode !== 0) {
       const cleanupFailed = !(await prepared.cleanup());
       return { ok: false, failure: { stage: "generate", outcome: generate.timedOut ? "timed_out" : "failed", reason: generate.timedOut ? "setup-generate did not finish in time" : `setup-generate exited ${generate.exitCode}${generate.oomKilled ? " (out of memory)" : ""}`, logTail: generate.logTail, verifyId: ctx.id, cleanupFailed } };

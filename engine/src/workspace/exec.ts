@@ -1,6 +1,6 @@
 import type { ContainerHandle } from "./container.ts";
 import { killContainerProcesses } from "./container.ts";
-import { runDocker, DEFAULT_MAX_OUTPUT, MAX_DOCKER_TIMEOUT_MS } from "./docker-cli.ts";
+import { runDocker, checkTimeoutMs, DEFAULT_MAX_OUTPUT, MAX_DOCKER_TIMEOUT_MS } from "./docker-cli.ts";
 import type { RunResult } from "./docker-cli.ts";
 import { closeSync } from "node:fs";
 import { ENV_FILE_FD_PATH, openEnvFd, secretsOf } from "./env.ts";
@@ -35,6 +35,7 @@ export type ExecResult = RunResult;
  */
 export async function execInContainer(c: ContainerHandle, opts: ExecOptions): Promise<ExecResult> {
   if (opts.args.length === 0) throw new InvalidSpecError("exec needs a command");
+  checkTimeoutMs(opts.timeoutMs ?? EXEC_CEILING_MS, "exec timeoutMs");
   const env = opts.env ?? {};
   const secrets = [...c.secrets, ...secretsOf(env)];
   const fd3 = openEnvFd(env);

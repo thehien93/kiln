@@ -34,6 +34,14 @@ export const quickLimit = (o?: { quickMs?: number }): number => o?.quickMs ?? DO
 /** The longest limit of any docker call (the command of an exec, a build): anything above is refused at once. */
 export const MAX_DOCKER_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
+/** The one check of a time limit that ends in a docker call: an integer from `min` to MAX_DOCKER_TIMEOUT_MS. Every boundary that takes a configured limit uses it. */
+export function checkTimeoutMs(ms: number, what: string, min = 1): number {
+  if (!Number.isInteger(ms) || ms < min || ms > MAX_DOCKER_TIMEOUT_MS) {
+    throw new InvalidSpecError(`${what} must be an integer from ${min} to ${MAX_DOCKER_TIMEOUT_MS}: ${String(ms)}`);
+  }
+  return ms;
+}
+
 export const DEFAULT_MAX_OUTPUT = 8 * 1024 * 1024;
 const PASS = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"];
 
@@ -49,9 +57,7 @@ export function dockerEnv(): Record<string, string> {
 
 /** Run `docker <args>` with an argument array. Resolves with the result even when exit is non-zero. */
 export function runDocker(args: readonly string[], opts: RunOptions): Promise<RunResult> {
-  if (!Number.isInteger(opts.timeoutMs) || opts.timeoutMs < 1 || opts.timeoutMs > MAX_DOCKER_TIMEOUT_MS) {
-    return Promise.reject(new InvalidSpecError(`timeoutMs must be an integer from 1 to ${MAX_DOCKER_TIMEOUT_MS}: ${String(opts.timeoutMs)}`));
-  }
+  try { checkTimeoutMs(opts.timeoutMs, "timeoutMs"); } catch (e) { return Promise.reject(e); }
   const limit = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   return new Promise((resolve, reject) => {
     const child = spawn(opts.bin ?? "docker", [...args], { env: dockerEnv(), stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", ...(opts.fd3 === undefined ? [] : [opts.fd3])] });

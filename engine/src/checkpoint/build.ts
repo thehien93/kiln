@@ -1,4 +1,5 @@
 import { assertAbsoluteDir, assertSha } from "../git/index.ts";
+import { checkTimeoutMs } from "../workspace/docker-cli.ts";
 import { TransferError, brief, execOn } from "../transfer/index.ts";
 import type { ExecFn, Runner } from "../transfer/index.ts";
 import { CheckpointError } from "./errors.ts";
@@ -132,6 +133,7 @@ export async function buildCheckpoint(r: Runner, req: BuildRequest): Promise<Bui
   const p = resolvePaths(req.paths);
   const limits = { ...DEFAULT_BUILD_LIMITS, ...req.limits };
   const parent = assertSha(req.assignedSha, "assignedSha");
+  checkTimeoutMs(limits.timeoutMs, "build limits.timeoutMs");
   const run = runner(r, p, limits.timeoutMs);
   const git = (what: string, args: readonly string[], more?: Parameters<Run>[1]): Promise<Buffer> => ok(run, what, gitArgs(p, args), more);
   const listing = { max: limits.maxListingBytes };

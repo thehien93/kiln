@@ -1,4 +1,5 @@
 import { commandArgv } from "../verify/index.ts";
+import { checkTimeoutMs } from "../workspace/docker-cli.ts";
 import type { GlobSet, TreeSource } from "../guardrails/index.ts";
 import type { PrepareResult } from "./types.ts";
 import { checkGitDir, restoreInstructionFiles } from "./scan.ts";
@@ -37,9 +38,10 @@ async function writeHomeFiles(box: Box, root: string, files: readonly HomeFile[]
 async function runSetup(box: Box, i: PrespawnInput): Promise<string | undefined> {
   if (i.setup === undefined) return undefined;
   const argv = commandArgv(i.setup, "commands.setup");
+  const timeoutMs = checkTimeoutMs(i.setupTimeoutMs ?? 30 * 60_000, "setupTimeoutMs");
   const env = { HOME: SETUP_HOME };
   await box.run(["mkdir", "-p", SETUP_HOME]);
-  const r = await box.run(argv, { env, cwd: i.workDir, timeoutMs: i.setupTimeoutMs ?? 30 * 60_000, maxOutputBytes: 1024 * 1024 });
+  const r = await box.run(argv, { env, cwd: i.workDir, timeoutMs, maxOutputBytes: 1024 * 1024 });
   await box.run(["rm", "-rf", "--", SETUP_HOME]);
   if (r.exitCode === 0) return undefined;
   const text = `${r.stdout.toString("utf8")}\n${r.stderr.toString("utf8")}`;
@@ -53,6 +55,7 @@ async function runSetup(box: Box, i: PrespawnInput): Promise<string | undefined>
  * assigned SHA. The caller spawns after this returns ok (f). `steps` names what ran, in order.
  */
 export async function prespawn(box: PrespawnPort, i: PrespawnInput): Promise<PrepareResult> {
+  checkTimeoutMs(i.setupTimeoutMs ?? 30 * 60_000, "setupTimeoutMs");
   const steps: string[] = [];
   const mark = (s: string): void => void steps.push(s);
   await box.killAll();
