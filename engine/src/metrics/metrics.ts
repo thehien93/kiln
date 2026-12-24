@@ -9,7 +9,7 @@ export type MetricName =
 
 export type Unit = "ratio" | "count" | "usd" | "ms";
 export type Metric =
-  | { name: MetricName; status: "value"; value: number; numerator: number; denominator: number; unit: Unit; note: string }
+  | { name: MetricName; status: "value"; value: number; numerator: number; denominator: number; unit: Unit; note: string; lowerBound?: { unpricedRuns: number; runs: number } }
   | { name: MetricName; status: "no_data"; note: string }
   | { name: MetricName; status: "no_source"; note: string };
 
@@ -67,9 +67,24 @@ export function firstPassVerifyRate(input: MetricInput, w: Window): Metric {
   return ratio("first_pass_verify_rate", first.filter((e) => e.passed).length, first.length, "tasks whose first run.verified passed", "no task had its first verify in the window (no run.verified event)");
 }
 
-/** Evaluator catch rate needs a person to confirm each reject. No event records that confirmation yet. */
-export function evaluatorCatchRate(): Metric {
-  return { name: "evaluator_catch_rate", status: "no_source", note: "needs a person's confirmation of each evaluator reject; no event records it yet (eval.verdict has no confirmation field)" };
+/**
+ * Evaluator catch rate (spec 9: the share of the evaluator's rejects that were right, as a person confirmed).
+ * Cohort: `eval.verdict` events with `decision: "reject"` whose stamp is in the window. Denominator: those a person
+ * judged, matched by task and head sha in `input.labels`. Numerator: the judged rejects labelled correct. A reject
+ * nobody judged is not counted either way. No event carries the person's label yet, so `labels` is empty in
+ * production and the metric reads "no data" until one does.
+ */
+export function evaluatorCatchRate(input: MetricInput, w: Window): Metric {
+  const rejects = ofType(input, "eval.verdict").filter((e) => e.decision === "reject" && inWindow(e.at, w));
+  const label = (e: Of<"eval.verdict">) => input.labels.find((l) => l.taskId === e.taskId && l.headSha === e.headSha);
+  const judged = rejects.flatMap((e) => { const l = label(e); return l === undefined ? [] : [l]; });
+  if (judged.length === 0) {
+    return { name: "evaluator_catch_rate", status: "no_data", note: `${rejects.length} evaluator rejects in the window, none confirmed by a person (the event that carries the confirmation does not exist yet)` };
+  }
+  return {
+    name: "evaluator_catch_rate", status: "value", value: judged.filter((l) => l.correct).length / judged.length, numerator: judged.filter((l) => l.correct).length,
+    denominator: judged.length, unit: "ratio", note: `rejects judged by a person (${judged.length} of ${rejects.length} rejects in the window), share judged right`,
+  };
 }
 
 /**
@@ -87,13 +102,24 @@ function mergedTasks(input: MetricInput, w: Window): { merged: Of<"task.merged">
   return mergedIn(input, w).map((merged) => ({ merged, task: byId.get(merged.taskId) }));
 }
 
-/** Cost per merged task: every valid `run.cost` event of the tasks merged in the window (any time), over their count. */
+/**
+ * Cost per merged task: every valid `run.cost` event of the tasks merged in the window (any time), over their count.
+ * A run with no valid `run.cost` event is not priced: it counts as 0 here, so the figure is a lower bound, and the
+ * number of such runs is returned in `lowerBound` and shown next to the metric. Cost of tasks that were not merged is not counted.
+ */
 export function costPerMergedTask(input: MetricInput, w: Window): Metric {
   const merged = mergedIn(input, w);
   if (merged.length === 0) return { name: "cost_per_merged_task", status: "no_data", note: NO_MERGE };
   const ids = new Set(merged.map((m) => m.taskId));
-  const total = ofType(input, "run.cost").filter((c) => ids.has(c.taskId)).reduce((s, c) => s + c.usd, 0);
-  return { name: "cost_per_merged_task", status: "value", value: total / merged.length, numerator: total, denominator: merged.length, unit: "usd", note: "sum of run.cost of the merged tasks, per task" };
+  const costs = ofType(input, "run.cost").filter((c) => ids.has(c.taskId));
+  const priced = new Set(costs.flatMap((c) => (c.runId === null ? [] : [c.runId])));
+  const runs = input.runs.filter((r) => ids.has(r.taskId));
+  const total = costs.reduce((s, c) => s + c.usd, 0);
+  const unpriced = runs.filter((r) => !priced.has(r.id)).length;
+  return {
+    name: "cost_per_merged_task", status: "value", value: total / merged.length, numerator: total, denominator: merged.length, unit: "usd",
+    note: "sum of run.cost of the merged tasks, per task; runs with no run.cost event count as 0", ...(unpriced > 0 ? { lowerBound: { unpricedRuns: unpriced, runs: runs.length } } : {}),
+  };
 }
 
 /** Time per merged task: merge time minus the task's `created_at`, averaged over tasks merged in the window. A task with no valid created_at is counted as malformed, not used. */
@@ -107,24 +133,25 @@ export function timePerMergedTask(input: MetricInput, w: Window): Metric {
 }
 
 function blockedBySpec(e: ParsedEvent): boolean {
-  if (e.type === "task.blocked") return e.reason === "spec";
-  if (e.type === "task.transition") return e.to === "NEEDS_CLARIFICATION" || (e.to === "BLOCKED" && e.reason === "spec");
+  if (e.type === "task.blocked") return e.failureClass === "spec";
+  if (e.type === "task.transition") return e.to === "NEEDS_CLARIFICATION" || (e.to === "BLOCKED" && e.failureClass === "spec");
   return false;
 }
 
 /**
  * Blocked-by-spec rate. Cohort: tasks created in the window (`tasks.created_at`). Numerator: those with a
- * `task.transition` to NEEDS_CLARIFICATION, or a block (`task.blocked` or a transition to BLOCKED) with reason "spec".
+ * `task.transition` to NEEDS_CLARIFICATION, or a block (`task.blocked` or a transition to BLOCKED) with `failure_class: "spec"`
+ * (the reason text is free text and is not read).
  */
 export function blockedBySpecRate(input: MetricInput, w: Window): Metric {
   const created = input.tasks.filter((t) => t.createdAt !== null && inWindow(t.createdAt, w));
   const spec = new Set(input.events.filter(blockedBySpec).map((e) => e.taskId));
-  return ratio("blocked_by_spec_rate", created.filter((t) => spec.has(t.id)).length, created.length, "tasks created in the window that needed clarification or were blocked with reason spec", "no task was created in the window");
+  return ratio("blocked_by_spec_rate", created.filter((t) => spec.has(t.id)).length, created.length, "tasks created in the window that needed clarification or were blocked with failure_class spec", "no task was created in the window");
 }
 
 export function computeMetrics(input: MetricInput, w: Window): Metric[] {
   return [
-    autonomousCompletionRate(input, w), humanInterventionsPerTask(input, w), firstPassVerifyRate(input, w), evaluatorCatchRate(),
+    autonomousCompletionRate(input, w), humanInterventionsPerTask(input, w), firstPassVerifyRate(input, w), evaluatorCatchRate(input, w),
     revertRate(input, w), costPerMergedTask(input, w), timePerMergedTask(input, w), blockedBySpecRate(input, w),
   ];
 }

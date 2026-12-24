@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, test } from "node:test";
-import { loadMetricInput, openReadOnly } from "../metrics/index.ts";
+import { buildSnapshot, dayWindow, loadStatus, loadWindow, openReadOnly, renderStatus } from "../metrics/index.ts";
 import { pause } from "../run/switches.ts";
 import { Store } from "../store/index.ts";
 import { runCli } from "./commands.ts";
@@ -66,7 +66,7 @@ test("kiln status shows tasks per state, runs in progress, blocked tasks with re
     "kiln status at 2026-12-06T12:00:00.000Z", "",
     "Tasks per state:", "  BLOCKED: 1", "  MERGED: 1", "  QUEUED: 1", "  RUNNING: 1", "",
     "Runs in progress: 1", "  T-1 implementer since 2026-12-06T01:00:00.000Z", "",
-    "Blocked tasks: 1", "  T-2 [alpha]: budget (spent 5 of 5 USD)", "",
+    "Blocked tasks: 1", "  T-2 [alpha]: budget (class none) (spent 5 of 5 USD)", "",
     "Active kill switches: 1", "  pause.alpha set by kiln pause at 2026-12-06T04:00:00.000Z", "",
     "Cost today (2026-12-06, UTC): $1.7500", "",
   ].join("\n"));
@@ -102,7 +102,7 @@ test("the read-only handle cannot write, and does not create a missing database"
   const db = openReadOnly(join(f.home, "kiln.sqlite"));
   assert.throws(() => db.exec("INSERT INTO events (task_id, type, payload, at) VALUES ('T-1', 'x', '{}', 'now')"), /readonly|read-only|query_only/i);
   assert.throws(() => db.exec("UPDATE tasks SET status = 'DONE'"), /readonly|read-only|query_only/i);
-  assert.equal(loadMetricInput(db).tasks.length, 4);
+  assert.equal(loadWindow(db, dayWindow("2026-12-05", "UTC")).tasks.length, 4);
   db.close();
   assert.throws(() => openReadOnly(join(f.home, "missing.sqlite")), { code: "NO_DATABASE" });
 });
@@ -148,7 +148,7 @@ test("text from tickets and agents is stripped of terminal control sequences", a
   const r = await f.run("status", "--home", f.home);
   assert.equal(r.code, 0, r.err);
   assert.doesNotMatch(r.out, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
-  assert.match(r.out, /TX \[projX\]: whyX FORGED LINE \(detailX\)/);
+  assert.match(r.out, /TX \[projX\]: whyX FORGED LINE \(class none\) \(detailX\)/);
   assert.match(r.out, /breaker set by srcX at tX/);
 });
 
@@ -172,4 +172,58 @@ test("bad options are usage errors", async () => {
   assert.equal((await f.run("report")).code, 2);
   assert.equal((await f.run("report", "--date", "2026-02-30")).code, 2);
   assert.equal((await f.run("report", "--date", "2026-12-06", "--tz", "Nope/Zone")).code, 2);
+});
+
+test("the day window is all that is read: tasks and events of other days stay out of the input", () => {
+  const f = fixture();
+  populate(f);
+  f.at("2026-01-01T00:00:00Z");
+  f.store.createTask({ id: "OLD", project: "p", maxRuns: 1 });
+  f.store.appendEvent({ taskId: "OLD", type: "run.cost", payload: { usd: 5 } });
+  const db = openReadOnly(join(f.home, "kiln.sqlite"));
+  const input = loadWindow(db, dayWindow("2026-12-06", "UTC"));
+  db.close();
+  assert.ok(!input.tasks.some((t) => t.id === "OLD"));
+  assert.ok(!input.events.some((e) => e.taskId === "OLD"));
+  assert.deepEqual(input.incomplete, []);
+  // T-3 merged in the window: its cost event of the same day is there, T-1's cost of the day before is there because T-1 has an event in the window
+  assert.ok(input.events.some((e) => e.taskId === "T-3" && e.type === "run.cost"));
+});
+
+test("reaching the row limit is said out loud, in the status and in the report, and not as a total", async () => {
+  const f = fixture();
+  populate(f);
+  const db = openReadOnly(join(f.home, "kiln.sqlite"));
+  const today = dayWindow("2026-12-06", "UTC");
+  const rows = loadStatus(db, today, { maxEvents: 1 });
+  const win = loadWindow(db, today, { maxEvents: 1 });
+  const full = loadWindow(db, today);
+  db.close();
+  assert.ok(rows.input.incomplete.some((l) => /more than 1 cost events today/.test(l)), "status rows are marked incomplete");
+  assert.ok(win.incomplete.some((l) => /more than 1 events matched/.test(l)));
+  assert.deepEqual(full.incomplete, []);
+  const text = renderStatus(buildSnapshot(rows, [], NOW, "UTC"), NOW);
+  assert.match(text, /^kiln status at [^\n]*\n\nINCOMPLETE: the numbers below are partial, not totals\.\n  - events: more than 1 /);
+  const ok = renderStatus(buildSnapshot(loadStatusFull(f.home), [], NOW, "UTC"), NOW);
+  assert.doesNotMatch(ok, /INCOMPLETE/);
+});
+
+function loadStatusFull(home: string): ReturnType<typeof loadStatus> {
+  const db = openReadOnly(join(home, "kiln.sqlite"));
+  try {
+    return loadStatus(db, dayWindow("2026-12-06", "UTC"));
+  } finally {
+    db.close();
+  }
+}
+
+test("more than the listed number of blocked tasks: the total is printed with the list cut", async () => {
+  const f = fixture();
+  f.at("2026-12-06T01:00:00Z");
+  for (let i = 0; i < 53; i++) f.store.createTask({ id: `B${String(i).padStart(2, "0")}`, project: "p", maxRuns: 1, status: "BLOCKED" });
+  const r = await f.run("status", "--home", f.home);
+  assert.match(r.out, /Blocked tasks: 53\n/);
+  assert.match(r.out, /  B49 \[p\]/);
+  assert.doesNotMatch(r.out, /  B50 \[p\]/);
+  assert.match(r.out, /\.\.\. and 3 more/);
 });

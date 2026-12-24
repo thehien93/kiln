@@ -24,14 +24,17 @@ function sampleHome(): string {
   s.createTask({ id: "T-2", project: "p", maxRuns: 5 });
   s.createTask({ id: "T-3", project: "p", maxRuns: 5 });
   at("2026-12-06T02:00:00Z");
-  s.appendEvent({ taskId: "T-1", type: "run.cost", payload: { usd: 0.5 } });
+  const r1 = s.reserveRun("T-1", "implementer");
+  const r2 = s.reserveRun("T-2", "implementer");
+  s.reserveRun("T-2", "implementer"); // a run for which no cost was recorded
+  s.appendEvent({ taskId: "T-1", runId: r1.id, type: "run.cost", payload: { usd: 0.5 } });
   s.appendEvent({ taskId: "T-1", type: "run.verified", payload: verified(true) });
-  s.appendEvent({ taskId: "T-2", type: "run.cost", payload: { usd: 1.25 } });
+  s.appendEvent({ taskId: "T-2", runId: r2.id, type: "run.cost", payload: { usd: 1.25 } });
   s.appendEvent({ taskId: "T-2", type: "run.verified", payload: verified(false) });
   at("2026-12-06T03:00:00Z");
   s.appendEvent({ taskId: "T-1", type: "task.merged", payload: merged("engine") });
   s.appendEvent({ taskId: "T-2", type: "human.intervention", payload: { kind: "comment", by: "alice" } });
-  s.appendEvent({ taskId: "T-3", type: "task.blocked", payload: { reason: "spec", detail: "no criteria" } });
+  s.appendEvent({ taskId: "T-3", type: "task.blocked", payload: { reason: "criteria", detail: "no criteria", failure_class: "spec" } });
   s.appendEvent({ taskId: "T-3", type: "run.cost", payload: { usd: "free" } });
   at("2026-12-06T05:00:00Z");
   s.appendEvent({ taskId: "T-2", type: "run.verified", payload: verified(true) });
@@ -58,14 +61,15 @@ test("kiln report writes the daily markdown from a sample database", async () =>
     "| Autonomous completion rate | 50.0% (1/2) | merged by the engine with no human.intervention before the merge |",
     "| Human interventions per task | 0.50 (1/2) | human.intervention events before the merge, per merged task |",
     "| First-pass verify rate | 50.0% (1/2) | tasks whose first run.verified passed |",
-    "| Evaluator catch rate | no source yet | needs a person's confirmation of each evaluator reject; no event records it yet (eval.verdict has no confirmation field) |",
+    "| Evaluator catch rate | no data | 0 evaluator rejects in the window, none confirmed by a person (the event that carries the confirmation does not exist yet) |",
     "| Revert rate | 0.0% (0/2) | merged tasks with a later task.reverted event; escaped defects that were not reverted have no source yet |",
-    "| Cost per merged task | $0.8750 ($1.7500 over 2) | sum of run.cost of the merged tasks, per task |",
+    "| Cost per merged task | >= $0.8750 ($1.7500 over 2, lower bound: 1 of 3 runs have no run.cost event) | sum of run.cost of the merged tasks, per task; runs with no run.cost event count as 0 |",
     "| Time per merged task | 11h 00m 00s (2 tasks) | task.merged time minus tasks.created_at, per task |",
-    "| Blocked-by-spec rate | 50.0% (1/2) | tasks created in the window that needed clarification or were blocked with reason spec |",
+    "| Blocked-by-spec rate | 50.0% (1/2) | tasks created in the window that needed clarification or were blocked with failure_class spec |",
     "", "## Activity", "",
-    "- Tasks created: 2", "- Tasks merged: 2", "- Cost of runs in the window: $1.7500", "- Tasks blocked: 1", "  - T-3: spec", "",
+    "- Tasks created: 2", "- Tasks merged: 2", "- Cost of runs in the window: $1.7500", "- Tasks blocked: 1", "  - T-3: criteria", "",
     "## Data quality", "",
+    "- Blocks with no failure_class: 0",
     "- Malformed records: 1 (not used in any number above)",
     "  - event 8 (run.cost): usd must be a finite number \\>= 0", "",
   ].join("\n"));

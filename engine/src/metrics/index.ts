@@ -4,6 +4,6 @@ export * from "./load.ts";
 export * from "./metrics.ts";
 export * from "./render.ts";
 export * from "./report.ts";
-export * from "./sanitize.ts";
+export * from "./text.ts";
 export * from "./snapshot.ts";
 export * from "./window.ts";

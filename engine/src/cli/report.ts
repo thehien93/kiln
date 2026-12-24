@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
-import { assertTimeZone, buildReport, loadMetricInput, openReadOnly, parseDate } from "../metrics/index.ts";
+import { assertTimeZone, buildReport, dayWindow, loadWindow, openReadOnly, parseDate } from "../metrics/index.ts";
 import { DEFAULT_TZ, homeFor, usageError } from "./status.ts";
 import type { ReadContext } from "./status.ts";
 
@@ -20,7 +20,7 @@ export function reportCommand(args: string[], io: Io, ctx: ReadContext, defaultH
   }
   const db = openReadOnly(join(homeFor(values.home, ctx, defaultHome), "kiln.sqlite"));
   try {
-    io.stdout(buildReport(loadMetricInput(db), values.date, tz));
+    io.stdout(buildReport(loadWindow(db, dayWindow(values.date, tz)), values.date, tz));
   } finally {
     db.close();
   }

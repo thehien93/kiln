@@ -9,8 +9,12 @@ export const STATES = [
 ] as const;
 const STATE_SET: ReadonlySet<string> = new Set(STATES);
 
+export const FAILURE_CLASSES = ["infra", "env", "verify", "evaluate", "spec", "conflict", "policy", "security"] as const;
+export type FailureClass = (typeof FAILURE_CLASSES)[number];
+const CLASS_SET: ReadonlySet<string> = new Set(FAILURE_CLASSES);
+
 export const METRIC_EVENT_TYPES = [
-  "run.cost", "run.verified", "task.merged", "task.reverted", "human.intervention", "task.blocked", "task.transition",
+  "run.cost", "run.verified", "task.merged", "task.reverted", "human.intervention", "task.blocked", "task.transition", "eval.verdict",
 ] as const;
 
 /** A payload bigger than this is not parsed. */
@@ -25,14 +29,17 @@ export type ParsedEvent = Base & (
   | { type: "task.merged"; by: "engine" | "human" }
   | { type: "task.reverted" }
   | { type: "human.intervention"; kind: string }
-  | { type: "task.blocked"; reason: string; detail: string }
-  | { type: "task.transition"; from: string; to: string; reason: string | undefined }
+  | { type: "eval.verdict"; decision: "accept" | "reject"; headSha: string }
+  | { type: "task.blocked"; reason: string; detail: string; failureClass: FailureClass | undefined }
+  | { type: "task.transition"; from: string; to: string; reason: string | undefined; failureClass: FailureClass | undefined }
 );
 export type Malformed = { kind: "event" | "task" | "run"; id: string; type: string; why: string };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === "string" && v.length <= MAX_FIELD;
+
+const classOk = (v: unknown): boolean => v === undefined || (typeof v === "string" && CLASS_SET.has(v));
 
 function fields(type: string, p: Obj): { ok: true; rest: object } | { ok: false; why: string } {
   switch (type) {
@@ -46,13 +53,19 @@ function fields(type: string, p: Obj): { ok: true; rest: object } | { ok: false;
       return text(p["sha"]) && p["sha"] !== "" ? { ok: true, rest: {} } : { ok: false, why: "sha must be a non-empty string" };
     case "human.intervention":
       return text(p["kind"]) && p["kind"] !== "" && text(p["by"]) ? { ok: true, rest: { kind: p["kind"] } } : { ok: false, why: "kind and by must be strings" };
+    case "eval.verdict":
+      return (p["decision"] === "accept" || p["decision"] === "reject") && text(p["headSha"]) && p["headSha"] !== "" && Number.isInteger(p["findings"])
+        ? { ok: true, rest: { decision: p["decision"], headSha: p["headSha"] } } : { ok: false, why: 'decision must be "accept" or "reject", headSha a string and findings an integer' };
     case "task.blocked":
-      return text(p["reason"]) && p["reason"] !== "" && (p["detail"] === undefined || text(p["detail"]))
-        ? { ok: true, rest: { reason: p["reason"], detail: p["detail"] ?? "" } } : { ok: false, why: "reason must be a non-empty string and detail a string" };
+      return text(p["reason"]) && p["reason"] !== "" && (p["detail"] === undefined || text(p["detail"])) && classOk(p["failure_class"])
+        ? { ok: true, rest: { reason: p["reason"], detail: p["detail"] ?? "", failureClass: p["failure_class"] } }
+        : { ok: false, why: "reason must be a non-empty string, detail a string and failure_class one of the 8 classes" };
     case "task.transition": {
       const reasonOk = p["reason"] === undefined || text(p["reason"]);
-      if (!text(p["from"]) || typeof p["to"] !== "string" || !STATE_SET.has(p["to"]) || !reasonOk) return { ok: false, why: "from, to (a known state) and reason must be valid" };
-      return { ok: true, rest: { from: p["from"], to: p["to"], reason: p["reason"] } };
+      if (!text(p["from"]) || typeof p["to"] !== "string" || !STATE_SET.has(p["to"]) || !reasonOk || !classOk(p["failure_class"])) {
+        return { ok: false, why: "from, to (a known state), reason and failure_class must be valid" };
+      }
+      return { ok: true, rest: { from: p["from"], to: p["to"], reason: p["reason"], failureClass: p["failure_class"] } };
     }
     default:
       return { ok: false, why: "unknown event type" };

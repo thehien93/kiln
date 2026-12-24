@@ -40,3 +40,11 @@ test("bad dates and unknown zones are RangeErrors", () => {
   assert.throws(() => dayWindow("2026-12-06", "Not/AZone"), RangeError);
   assert.doesNotThrow(() => parseDate("2024-02-29"));
 });
+
+test("a zone east of UTC whose daylight saving change falls between UTC midnight and local midnight needs the second offset lookup", () => {
+  // Sydney springs forward at 2026-10-03T16:00Z. UTC midnight of 10-04 is already after the change (+11), but local
+  // midnight of 10-04 (10-03T14:00Z) is before it (+10): a single lookup gives 13:00Z, one hour early.
+  assert.deepEqual(iso(dayWindow("2026-10-04", "Australia/Sydney")), ["2026-10-03T14:00:00.000Z", "2026-10-04T13:00:00.000Z"]);
+  // It falls back at 2026-04-04T16:00Z: UTC midnight of 04-05 is after it (+10), local midnight (04-04T13:00Z) before it (+11).
+  assert.deepEqual(iso(dayWindow("2026-04-05", "Australia/Sydney")), ["2026-04-04T13:00:00.000Z", "2026-04-05T14:00:00.000Z"]);
+});
