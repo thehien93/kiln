@@ -7,7 +7,7 @@ import { appConfig, startEvalApp } from "./app.ts";
 import type { AppFailure, AppPlan, AppResult, AppStartOptions } from "./app.ts";
 import { EvaluateFailure, withCleanup } from "./errors.ts";
 import type { EvaluatorKit } from "./config.ts";
-import { removeBoxFiles, removeEvalBox } from "./container.ts";
+import { sweepEarlierBox, teardownBox } from "./box-life.ts";
 import type { EvalBox } from "./container.ts";
 import { makeEvalDiff } from "./diff.ts";
 import { FILE_LIST_PATH, briefRefused } from "./filelist.ts";
@@ -82,7 +82,7 @@ export async function evaluateHead(i: EvaluateHeadInput): Promise<EvaluateHeadRe
   if (!brief.ok) throw briefRefused(brief.error);
   appConfig({ slot: i.slot, commands: i.app.commands });
   // An eval box of an earlier run (an engine that died) still holds a key and sits on this network: it goes before the app starts.
-  if (!(await removeEvalBox(i.slot, i.forTests?.dockerCallMs))) throw new EvaluateFailure("docker_failed", "an eval container of an earlier run could not be removed", undefined, true);
+  await sweepEarlierBox(i.slot, i.forTests);
   const started = await (i.forTests?.startApp ?? startEvalApp)({ ...i.app, slot: i.slot, project: i.project, sha: i.headSha });
   if (!started.ok) return { kind: "app_failed", failure: started.failure };
   const { app } = started;
@@ -98,19 +98,8 @@ export async function evaluateHead(i: EvaluateHeadInput): Promise<EvaluateHeadRe
   } catch (e) {
     error = e;
   }
-  const cleanupFailed = await teardown(i, app.stop, out?.box);
+  const cleanupFailed = await teardownBox(i.slot, out?.box, i.forTests, app.stop);
   if (error !== undefined) throw withCleanup(cleanupFailed && !(error instanceof EvaluateFailure) ? new EvaluateFailure("docker_failed", `unexpected error: ${error instanceof Error ? error.message : String(error)}`) : error, cleanupFailed);
   const done = out!;
   return { kind: "verdict", verdict: done.verdict, ...(done.costUsd === undefined ? {} : { costUsd: done.costUsd }), healthchecks: app.healthchecks, cleanupFailed };
-}
-
-/**
- * Whatever the evaluator did, in this order: the eval container with the key (and its volume) first, then the host files of
- * the box, then the app. Each step runs even when an earlier one failed. Returns true when something could not be removed.
- */
-async function teardown(i: EvaluateHeadInput, stopApp: () => Promise<boolean>, box: EvalBox | undefined): Promise<boolean> {
-  const boxGone = await removeEvalBox(i.slot, i.forTests?.dockerCallMs);
-  const filesGone = box === undefined ? true : await (i.forTests?.removeBoxFiles ?? removeBoxFiles)(box).then(() => true, () => false);
-  const appGone = await stopApp().catch(() => false);
-  return !(boxGone && filesGone && appGone);
 }

@@ -1,19 +1,15 @@
 import type { Task, Verdict } from "../contract/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import type { Slot } from "../workspace/index.ts";
-import { checkEvalCheckout } from "./check.ts";
-import { buildEvaluatorArgv, renderMcpConfig, renderPlaywrightConfig, renderSettings, EVAL_CHECKOUT } from "./config.ts";
+import { buildEvaluatorArgv, renderMcpConfig, renderPlaywrightConfig, renderSettings } from "./config.ts";
 import type { EvaluatorKit } from "./config.ts";
 import type { WalkLimits } from "./container.ts";
-import { cloneEvalCheckout, containerExec, installKit, removeBoxFiles, startEvalBox } from "./container.ts";
 import type { EvalBox } from "./container.ts";
-import { evalCliEnv } from "./container.ts";
-import { makeRedactor } from "../git/env.ts";
-import { withCleanup, withCost } from "./errors.ts";
 import { makeFileList } from "./filelist.ts";
 import { assertEvaluatorDiffers } from "./models.ts";
 import type { AgentIdentity } from "./models.ts";
-import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
+import { runIsolated, settle } from "./isolated.ts";
+import { readVerdict } from "./run-cli.ts";
 import type { CliOutput } from "./run-cli.ts";
 import type { ExecFn } from "../adapters/agent/index.ts";
 export type { AppFailure, AppHandle, AppPlan, AppResult, AppStage, AppStartOptions } from "./app.ts";
@@ -65,43 +61,27 @@ export type EvaluatorRunOutput = { verdict: Verdict; costUsd?: number; box: Eval
 export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOutput> {
   assertEvaluatorDiffers(i.evaluator, i.implementers);
   const fileList = await makeFileList(i.project, i.headSha);
-  const box = await startEvalBox(i.slot, { image: i.image, mirrorPath: i.project.mirrorGit, fileList });
-  try {
-    return await runInBox(i, box);
-  } catch (e) {
-    // The box is lost with the error; on success it stays: a later start of the container needs the mount.
-    const filesGone = await removeBoxFiles(box).then(() => true, () => false);
-    throw withCleanup(e, !filesGone);
-  }
-}
-
-async function runInBox(i: EvaluatorRunInput, box: EvalBox): Promise<EvaluatorRunOutput> {
-  await cloneEvalCheckout(i.project, box, i.headSha, i.baseBranch, i.walkLimits);
-  await installKit(box.container, {
-    settings: renderSettings(i.kit), mcp: renderMcpConfig(i.kit, i.appOrigin), playwright: renderPlaywrightConfig(i.kit, i.appOrigin), key: i.apiKey,
-  });
   const argv = buildEvaluatorArgv({ kit: i.kit, model: i.evaluator.model, budgetUsd: i.budgetUsd, systemPrompt: i.systemPrompt });
-  const exec = i.execFor?.(box) ?? containerExec(box.container);
-  const redact = makeRedactor({ ANTHROPIC_API_KEY: i.apiKey });
-  const out = await runEvaluatorCli(exec, {
-    argv: i.prepareArgv?.(argv) ?? argv, env: evalCliEnv(), redact, stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
+  const out = await runIsolated({
+    project: i.project, slot: i.slot, image: i.image, baseBranch: i.baseBranch, sha: i.headSha, fileList, brief: i.brief, apiKey: i.apiKey, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
+    ...(i.prepareArgv ? { prepareArgv: i.prepareArgv } : {}), ...(i.execFor ? { execFor: i.execFor } : {}), ...(i.walkLimits ? { walkLimits: i.walkLimits } : {}),
+  }, {
+    argv,
+    files: { settings: renderSettings(i.kit), mcp: renderMcpConfig(i.kit, i.appOrigin), playwright: renderPlaywrightConfig(i.kit, i.appOrigin) },
+    parse: (text, redact) => verdictOf(i, text, redact),
   });
-  return await settleRun(i, out, () => checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image, ...(i.walkLimits === undefined ? {} : { walkLimits: i.walkLimits }) }).then(() => ({ box })), redact);
+  return { verdict: out.value, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box: out.box };
 }
 
-/**
- * After the paid run: the checkout is checked from outside, then the verdict is read. Whatever fails here fails AFTER the
- * money was spent, so the failure carries the cost the CLI reported. `check` resolves to what the result adds (the box).
- */
+/** The verdict of the model's text: validated, and its `agent` field (written by the model) replaced by the engine's own record. Production and the tests use this one function. */
+export function verdictOf(i: Pick<EvaluatorRunInput, "task" | "headSha" | "evaluator">, text: string, redact: (t: string) => string): Verdict {
+  return { ...readVerdict(text, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex" here
+}
+
+/** `settle` for a verdict: the tests prove through it that the cost reaches a failure after the paid run. */
 export async function settleRun(
   i: Pick<EvaluatorRunInput, "task" | "headSha" | "evaluator">, out: CliOutput, check: () => Promise<{ box: EvalBox }>, redact: (t: string) => string,
 ): Promise<EvaluatorRunOutput> {
-  try {
-    const { box } = await check();
-    // The `agent` field of the verdict was written by the model; the engine's own record replaces it.
-    const verdict = { ...readVerdict(out.verdictText, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex" here
-    return { verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box };
-  } catch (e) {
-    throw withCost(e, out.costUsd); // the paid run happened: the failure carries its cost
-  }
+  const r = await settle(out, check, () => verdictOf(i, out.verdictText, redact));
+  return { verdict: r.value, ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }), box: r.box };
 }
