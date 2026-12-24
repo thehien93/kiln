@@ -127,7 +127,7 @@ test("a pool that turns out full after the claim: the worker gives the lease bac
   queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   let calls = 0;
-  const fullPool = { acquire: async () => ({ kind: "full" as const, size: 1, quarantined: 0 }), release: async () => "none" as const, holders: () => [] as string[], quarantined: () => [], retryQuarantined: async () => true, size: 1 };
+  const fullPool = { acquire: async () => ({ kind: "full" as const, size: 1, quarantined: 0 }), release: async () => "none" as const, holders: () => [] as string[], held: () => new Map(), removeIfIdle: async () => "unknown" as const, quarantined: () => [], retryQuarantined: async () => true, size: 1 };
   const p = runWorkers({
     deps: makeDeps(store), workerPrefix: "w", concurrency: 1, signal: ctl.signal, nowMs: clock.ms, every: () => () => {},
     sleep: (_ms, signal) => new Promise((r) => signal.addEventListener("abort", () => r(), { once: true })),

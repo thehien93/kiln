@@ -212,3 +212,48 @@ test("a PR opened by a person on the task branch is not closed (ownership)", asy
   assert.equal(ENGINE, "kiln[bot]");
   r.cleanup();
 });
+
+/** A copy of the deps whose k-th call to GitHub, the tracker or the base source fails: a crash at that step of the tick. */
+function crashing(r: Rig, k: number): { deps: Rig["deps"]; fired: () => boolean } {
+  let n = 0;
+  const hit = (): void => { if (++n === k) throw new Error("crash"); };
+  const wrap = <F extends (...a: never[]) => Promise<unknown>>(f: F): F => (async (...a: never[]) => { hit(); return f(...a); }) as F;
+  const prs = r.deps.prs;
+  const deps = {
+    ...r.deps,
+    tickets: { ...r.deps.tickets, read: wrap(r.deps.tickets.read), commentOnce: wrap(r.deps.tickets.commentOnce) },
+    base: { read: wrap(r.deps.base.read) },
+    prs: { ...prs, listByBranch: wrap(prs.listByBranch), commentOnce: wrap(prs.commentOnce), close: wrap(prs.close), read: wrap(prs.read) },
+  };
+  return { deps, fired: () => n >= k };
+}
+
+const outcome = (r: Rig) => ({
+  tasks: [...r.store.listEvents("proj#1"), ...r.store.listEvents("proj#1@v2")].filter((e) => e.type === "task.transition").map((e) => (e.payload as { event: string }).event),
+  statuses: [r.store.getTask("proj#1")?.status, r.store.getTask("proj#1@v2")?.status],
+  pr: r.github.prs[0]?.state,
+  comments: r.github.comments.filter((c) => c.body.includes("kiln:pr-close")).length,
+});
+
+test("a crash at any step of the tick (every call to GitHub, the tracker or the base source) is repaired by the next ticks to the same end state", async () => {
+  const ref = await claimed();
+  ref.state.reads.set("1", edited());
+  for (let i = 0; i < 8; i++) await reconcileTick(ref.deps);
+  const want = outcome(ref);
+  assert.deepEqual(want.statuses, ["CANCELLED", "INTAKE"]);
+  assert.equal(want.pr, "closed");
+  assert.equal(want.comments, 1);
+  ref.cleanup();
+  let crashes = 0;
+  for (let k = 1; k <= 14; k++) {
+    const r = await claimed();
+    r.state.reads.set("1", edited());
+    const c = crashing(r, k);
+    for (let i = 0; i < 6; i++) await reconcileTick(c.deps); // the k-th call of these ticks crashes, once
+    if (c.fired()) crashes++;
+    for (let i = 0; i < 8; i++) await reconcileTick(r.deps);
+    assert.deepEqual(outcome(r), want, `crash at call ${k}`);
+    r.cleanup();
+  }
+  assert.ok(crashes >= 8, `the crash hit a real call in ${crashes} of 14 runs`);
+});

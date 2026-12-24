@@ -11,10 +11,25 @@ export interface PendingRevert {
   reportedAt: string | null;
 }
 
-export function addPendingRevert(store: Store, project: string, target: string): void {
+/** The most rows one project keeps. Reaching it is reported by the caller (`full`), never silent. */
+export const MAX_PENDING_REVERTS = 1000;
+
+/** `full`: the limit is reached and the row was NOT stored; the caller must not move its cursor. */
+export function addPendingRevert(store: Store, project: string, target: string): "stored" | "exists" | "full" {
   requireText("project", project);
   requireText("target", target);
-  store.transaction((db, now) => db.prepare("INSERT INTO revert_pending (project, target, seen_at) VALUES (?, ?, ?) ON CONFLICT(project, target) DO NOTHING").run(project, target, now));
+  return store.transaction((db, now) => {
+    if (db.prepare("SELECT 1 FROM revert_pending WHERE project = ? AND target = ?").get(project, target)) return "exists";
+    const n = (db.prepare("SELECT COUNT(*) AS n FROM revert_pending WHERE project = ?").get(project) as { n: number }).n;
+    if (n >= MAX_PENDING_REVERTS) return "full";
+    db.prepare("INSERT INTO revert_pending (project, target, seen_at) VALUES (?, ?, ?)").run(project, target, now);
+    return "stored";
+  });
+}
+
+/** Deletes rows that were reported before `cutoff` (an ISO time). A row that was never reported stays. Returns the count. */
+export function prunePendingReverts(store: Store, project: string, cutoff: string): number {
+  return store.transaction((db) => Number(db.prepare("DELETE FROM revert_pending WHERE project = ? AND reported_at IS NOT NULL AND reported_at < ?").run(project, cutoff).changes));
 }
 
 export function listPendingReverts(store: Store, project: string): PendingRevert[] {

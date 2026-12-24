@@ -45,13 +45,13 @@ test("grace time: not destroyed at first sight; destroyed when still without hol
   r.cleanup();
 });
 
-test("a holder that has no slot id yet (a create in flight) stops every destroy of this tick", async () => {
+test("a slot whose create is in flight is busy for the pool, so it is not destroyed", async () => {
   const r = rig();
   r.state.slots = ["s0"];
-  r.state.unattributed = 1;
+  r.state.creating.add("s0");
   await reconcileTick(r.deps);
   assert.deepEqual(slotLog(r), []);
-  r.state.unattributed = 0;
+  r.state.creating.clear();
   await reconcileTick(r.deps);
   assert.deepEqual(slotLog(r), ["destroy s0"]);
   r.cleanup();
@@ -105,10 +105,10 @@ test("retry only after a person cleared the cause; a failed retry is recorded, n
   r.cleanup();
 });
 
-test("when docker cannot be listed nothing is destroyed", async () => {
+test("when the pool cannot be read nothing is destroyed", async () => {
   const r = rig();
   r.state.slots = ["s0"];
-  r.state.listFails = true;
+  r.state.poolFails = true;
   const rep = await reconcileTick(r.deps);
   assert.deepEqual(slotLog(r), []);
   assert.ok(rep.findings.some((f) => f.phase === "slots" && f.code === "unknown-evidence"));
@@ -131,40 +131,27 @@ test("a full pool is a wait: no event, no counter, no transition; a failed creat
   r.cleanup();
 });
 
-test("a task that claims the slot between the snapshot and the destroy keeps it: the holders are read again under the slot lock", async () => {
+test("a task that claims the slot between the decision and the destroy keeps it: the pool checks the holder again in its own step", async () => {
   const r = rig();
   r.task("proj#1", "RUNNING");
   r.state.slots = ["s0"];
-  r.state.holders = new Map();
-  const inner = r.deps.slots;
-  const claimed: string[] = [];
-  const deps = { ...r.deps, slots: { ...inner, guard: async <T>(fn: () => Promise<T>) => {
-    r.state.holders = new Map([["s0", "proj#1"]]); // the claim lands after the snapshot, before the lock is ours
-    claimed.push("claim");
-    return fn();
-  } } };
-  await reconcileTick(deps);
-  assert.deepEqual(claimed, ["claim"]);
+  const inner = r.deps.slots.pool;
+  // the claim lands after the duty read the holders and before it asks the pool to remove
+  const pool = { ...inner, removeIfIdle: async (id: string, isLive: (t: string) => boolean) => { r.state.holders = new Map([[id, "proj#1"]]); return inner.removeIfIdle(id, isLive); } };
+  await reconcileTick({ ...r.deps, slots: { ...r.deps.slots, pool } });
   assert.deepEqual(slotLog(r), [], "not destroyed");
   assert.deepEqual(r.state.slots, ["s0"]);
   assert.equal(r.quarantine.list().length, 0);
   r.cleanup();
 });
 
-test("the slot lock is held while the destroy runs, and a lock that cannot be taken means not now", async () => {
+test("the duty has no way to destroy by itself: the only calls it makes on the pool are held, removeIfIdle and retryQuarantined", async () => {
   const r = rig();
   r.state.slots = ["s0"];
-  let inside = false;
-  const seen: boolean[] = [];
-  const base = r.deps.slots;
-  const port = { ...base.port, destroy: async (id: string) => { seen.push(inside); return base.port.destroy(id); } };
-  await reconcileTick({ ...r.deps, slots: { ...base, port, guard: async <T>(fn: () => Promise<T>) => { inside = true; try { return await fn(); } finally { inside = false; } } } });
-  assert.deepEqual(seen, [true]);
-  const r2 = rig();
-  r2.state.slots = ["s0"];
-  const rep = await reconcileTick({ ...r2.deps, slots: { ...r2.deps.slots, guard: async () => { throw new Error("LOCK_HELD"); } } });
-  assert.deepEqual(slotLog(r2), []);
-  assert.ok(rep.findings.some((f) => f.phase === "slots" && f.code === "unknown-evidence"));
+  const calls: string[] = [];
+  const inner = r.deps.slots.pool;
+  const pool = new Proxy(inner, { get: (t, k) => { calls.push(String(k)); return Reflect.get(t, k); } });
+  await reconcileTick({ ...r.deps, slots: { ...r.deps.slots, pool } });
+  assert.deepEqual([...new Set(calls)].sort(), ["held", "removeIfIdle"]);
   r.cleanup();
-  r2.cleanup();
 });

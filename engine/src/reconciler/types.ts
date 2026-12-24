@@ -81,23 +81,17 @@ export interface QuarantineStore {
   remove(slotId: string): void;
 }
 
+/** What the duty needs from the project's slot pool (`workspace/pool.ts`; the managed pool of the scheduler also keeps the quarantine list in SQLite). */
 export interface SlotsPort {
-  /** Slots of THIS project found by label. A throw is unknown. */
-  list(): Promise<readonly string[]>;
-  /** slot id to task id, for tasks that hold a slot, and the number of holders that have no slot id yet (a create in flight). */
-  holders(): Promise<{ bySlot: ReadonlyMap<string, string>; unattributed: number }>;
-  /** Remove the slot completely. Reports a failure instead of throwing. */
-  destroy(slotId: string): Promise<{ ok: true } | { ok: false; error: string; leftover: readonly string[] }>;
+  /** slot id to the task that holds it or is creating it. */
+  held(): ReadonlyMap<string, string>;
+  /** One synchronous check-and-mark inside the pool, then the destroy; a failed destroy is quarantined and reported by the pool. */
+  removeIfIdle(slotId: string, isLive: (taskId: string) => boolean): Promise<"removed" | "quarantined" | "busy" | "unknown">;
   retryQuarantined(slotId: string): Promise<boolean>;
 }
 
 export interface SlotDuty {
-  /**
-   * Runs `fn` while holding the project's slot lock, the one a task takes to claim a slot. The duty reads the holders AGAIN
-   * inside and destroys only a slot that still has none. A throw (lock held) means "not now": the slot is looked at next tick.
-   */
-  guard<T>(fn: () => Promise<T>): Promise<T>;
-  port: SlotsPort;
+  pool: SlotsPort;
   quarantine: QuarantineStore;
   /** Tell a person. Called at least once per quarantined slot. */
   notifyHuman(q: Quarantined): void | Promise<void>;
@@ -131,6 +125,8 @@ export interface ReconcilerDeps {
   orphanGraceMs?: number;
   /** A revert that names a merge the store never recorded is reported once after this long. Default one day. */
   pendingRevertReportMs?: number;
+  /** A reported pending revert is deleted this long after the report. Default 30 days. */
+  pendingRevertKeepMs?: number;
   signal: (s: Signal) => void | Promise<void>;
   report: (f: Finding) => void;
 }

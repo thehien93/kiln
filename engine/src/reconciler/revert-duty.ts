@@ -2,7 +2,7 @@ import { T_REVERTED } from "./events.ts";
 import { noted } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
 import { revertedShas } from "../scheduler/index.ts";
-import { addPendingRevert, listPendingReverts, markPendingReported, removePendingRevert } from "../store/index.ts";
+import { MAX_PENDING_REVERTS, addPendingRevert, listPendingReverts, markPendingReported, prunePendingReverts, removePendingRevert } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { emit, step } from "./step.ts";
@@ -57,6 +57,7 @@ export async function matchPendingReverts(d: ReconcilerDeps, shared: TickShared,
     const n = payloadOf(e)["number"];
     if (e.type === "pr.opened" && typeof n === "number") byPr.set(n, e.taskId);
   }
+  prunePendingReverts(d.store, d.project, new Date(d.clock().getTime() - (d.pendingRevertKeepMs ?? 30 * DAY_MS)).toISOString());
   let wrote = false;
   for (const p of listPendingReverts(d.store, d.project)) {
     const pairs = resolve(p.target, owner, byPr);
@@ -96,12 +97,19 @@ export async function revertScan(d: ReconcilerDeps, shared: TickShared, report: 
     emit(d, report, { taskId: null, phase: "revert", code: "unknown-evidence", detail: e instanceof Error ? e.name : "error" });
     return false;
   }
+  let full = false;
   for (const c of read.commits) {
     const t = revertTargets(c.message, d.prs.repo);
-    for (const sha of new Set(t.shas)) addPendingRevert(d.store, d.project, `sha:${sha}`);
-    for (const n of new Set(t.prs)) addPendingRevert(d.store, d.project, `pr:${n}`);
+    for (const target of [...new Set(t.shas.map((s) => `sha:${s}`)), ...new Set(t.prs.map((n) => `pr:${n}`))]) {
+      if (addPendingRevert(d.store, d.project, target) === "full") full = true;
+    }
+  }
+  if (full) {
+    emit(d, report, { taskId: null, phase: "revert", code: "pending-full", detail: `the pending reverts reached ${MAX_PENDING_REVERTS}; the cursor stays so nothing is lost` });
+    await d.signal({ kind: "revert-unmatched", target: "limit" });
   }
   const wrote = await matchPendingReverts(d, shared, report);
+  if (full) return wrote;
   if (!read.complete) emit(d, report, { taskId: null, phase: "revert", code: "truncated", detail: "the base history was not read to the cursor; the cursor stays" });
   else await read.advance();
   return wrote;

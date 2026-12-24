@@ -46,10 +46,10 @@ export class MemQuarantine implements QuarantineStore {
   clear(slotId: string, at: string): void { this.rows = this.rows.map((r) => (r.slotId === slotId ? { ...r, clearedAt: at } : r)); }
 }
 
-export function rig(over: Partial<ReconcilerDeps> = {}) {
-  const db = tempDb("reconciler");
+export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
+  const db = existingDb === undefined ? tempDb("reconciler") : { path: existingDb, cleanup: () => {} };
   const clock = manualClock();
-  const store = Store.open(db.path, { clock: clock.now });
+  const store = Store.open(db.path, { clock: clock.now, ...(existingDb === undefined ? {} : { busyTimeoutMs: 30_000 }) });
   const github = new FakeGithub();
   const log: string[] = [];
   const state = {
@@ -66,25 +66,37 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
     depsFail: undefined as Error | undefined,
     slots: [] as string[],
     holders: new Map<string, string>(),
-    unattributed: 0,
+    creating: new Set<string>(),
+    poolFails: false,
     destroyFails: false,
     retryOk: true,
     notified: [] as Quarantined[],
-    listFails: false,
     /** Replaces the answer of GitHub: throw for a network failure, or return a Response (500, 404, a full page). */
     fetchFault: undefined as ((url: string) => Response | undefined) | undefined,
   };
   const signals: Signal[] = [];
   const findings: Finding[] = [];
   const quarantine = new MemQuarantine();
+  /** Behaves like the pool: the check and the mark are one synchronous step, a failed destroy is quarantined by the pool. */
   const port: SlotsPort = {
-    async list() { log.push("slots.list"); if (state.listFails) throw new Error("docker down"); return state.slots; },
-    async holders() { return { bySlot: state.holders, unattributed: state.unattributed }; },
-    async destroy(id) {
+    held: () => {
+      if (state.poolFails) throw new Error("pool unavailable");
+      // A slot nobody lists as held belongs to a task the store no longer knows.
+      const bad = new Set(quarantine.list().map((q) => q.slotId));
+      return new Map([...state.slots.map((s) => [s, "ghost#9"] as const), ...state.holders].filter(([id]) => !bad.has(id)));
+    },
+    async removeIfIdle(id, isLive) {
+      const holder = state.holders.get(id) ?? (state.slots.includes(id) ? "ghost#9" : undefined);
+      if (holder === undefined) return "unknown";
+      if (state.creating.has(id) || isLive(holder)) return "busy";
+      state.holders.delete(id);
       log.push(`destroy ${id}`);
-      if (state.destroyFails) return { ok: false, error: "busy", leftover: ["network x"] };
-      state.slots = state.slots.filter((s) => s !== id);
-      return { ok: true };
+      if (state.destroyFails) {
+        quarantine.add({ slotId: id, taskId: holder, leftover: ["network x"], error: "busy", at: clock.now().toISOString(), reportedAt: null, clearedAt: null, retriedAt: null });
+        return "quarantined";
+      }
+      state.slots = state.slots.filter((x) => x !== id);
+      return "removed";
     },
     async retryQuarantined(id) { log.push(`retry ${id}`); return state.retryOk; },
   };
@@ -119,7 +131,7 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
       },
     },
     control: { async stop(id) { log.push(`stop ${id}`); } },
-    slots: { guard: async (fn) => fn(), port, quarantine, notifyHuman: (q) => { state.notified.push(q); } },
+    slots: { pool: port, quarantine, notifyHuman: (q) => { state.notified.push(q); } },
     patchIds: { verified: () => undefined, ofMerge: async () => null },
     orphanGraceMs: 0,
     signal: (s) => { signals.push(s); },
@@ -140,7 +152,7 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
     const events = tasks.flatMap((t) => store.listEvents(t.id));
     return JSON.stringify({ tasks, events });
   }
-  return { store, clock, github, deps, state, signals, findings, quarantine, log, task, snapshot, cleanup: () => { store.close(); db.cleanup(); } };
+  return { dbPath: db.path, store, clock, github, deps, state, signals, findings, quarantine, log, task, snapshot, cleanup: () => { store.close(); db.cleanup(); } };
 }
 
 export type Rig = ReturnType<typeof rig>;

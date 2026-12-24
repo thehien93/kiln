@@ -77,7 +77,7 @@ function inject(r: Rig, s: Scenario, kind: string): void {
   if (s.failure === "tracker") r.state.readFails = TRACKER.find(([n]) => n === kind)?.[1];
   if (s.failure === "base") r.state.baseFails = new Error(kind);
   if (s.failure === "deps") r.state.depsFail = new Error(kind);
-  if (s.failure === "docker") r.state.listFails = true;
+  if (s.failure === "docker") r.state.poolFails = true;
 }
 
 const kindsOf = (s: Scenario): string[] =>

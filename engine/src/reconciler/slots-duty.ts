@@ -2,7 +2,7 @@ import type { Store, Task } from "../store/index.ts";
 import { baseContext, decide, applyTransition, taskView } from "../state/index.ts";
 import type { Limits } from "../state/index.ts";
 import { emit } from "./step.ts";
-import type { ReconcilerDeps, SlotDuty, SlotsPort, TickReport } from "./types.ts";
+import type { ReconcilerDeps, TickReport } from "./types.ts";
 
 /** States in which a task holds a slot (spec 4.1). A slot whose task is in another state has no holder. */
 export const SLOT_STATES: readonly string[] = ["PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "MERGE_QUEUED", "LEARNING"];
@@ -25,7 +25,7 @@ async function retries(d: ReconcilerDeps, report: TickReport): Promise<void> {
     }
     if (q.clearedAt === null || (q.retriedAt !== null && q.retriedAt >= q.clearedAt)) continue;
     try {
-      if (await duty.port.retryQuarantined(q.slotId)) duty.quarantine.remove(q.slotId);
+      if (await duty.pool.retryQuarantined(q.slotId)) duty.quarantine.remove(q.slotId);
       else duty.quarantine.noteRetry(q.slotId, now, "still not removable");
     } catch (e) {
       // A failed retry is recorded and not reported again.
@@ -35,53 +35,30 @@ async function retries(d: ReconcilerDeps, report: TickReport): Promise<void> {
   }
 }
 
-type Destroyed = Awaited<ReturnType<SlotsPort["destroy"]>>;
-
 /**
- * The decision above was made on a snapshot; a task may have claimed the slot since. Under the project's slot lock the holders
- * are read again, from the store too, and the slot is destroyed only if it still has none. `undefined`: not destroyed.
+ * Slots against holders (issue #36, L120). The pool of the project owns its slots in this process: it says which slot a task
+ * holds, and the duty asks it to remove those whose task left the slot states. The check "nobody holds it and no create is
+ * in flight" and the mark "being removed" are ONE synchronous step inside the pool (`removeIfIdle`), so a claim cannot get
+ * the slot in between; the duty never destroys anything itself. A failed destroy is quarantined and reported by the pool,
+ * which the managed pool stores in SQLite. Leftover slots of an earlier run, unknown to the pool, are removed at start by
+ * `startupSlots` with its lock proof. A quarantined slot is retried only after a person cleared it.
  */
-async function destroyIfStillFree(d: ReconcilerDeps, duty: SlotDuty, slotId: string, report: TickReport): Promise<Destroyed | undefined> {
-  try {
-    return await duty.guard(async () => {
-      const fresh = await duty.port.holders();
-      const holder = fresh.bySlot.get(slotId);
-      const held = holder !== undefined && SLOT_STATES.includes(d.store.getTask(holder)?.status ?? "");
-      if (held || fresh.unattributed > 0) return undefined;
-      return duty.port.destroy(slotId);
-    });
-  } catch (e) {
-    emit(d, report, { taskId: null, phase: "slots", code: "unknown-evidence", detail: `slot lock: ${e instanceof Error ? e.name : "error"}` });
-    return undefined;
-  }
-}
-
-/**
- * Slots against holders (issue #36, L120). Each tick: slots found by label with no holder are destroyed (after a grace
- * time, and never while a holder has no slot id yet), a failed destroy is quarantined in storage and a person is told once,
- * and a quarantined slot is retried only after a person cleared it. Window: a slot a task is creating, between the start of
- * the create and the holder record, is protected by `unattributed`, not by the grace time alone.
- */
-export async function slotDuty(d: ReconcilerDeps, tasks: readonly Task[], memory: SlotMemory, report: TickReport): Promise<void> {
+export async function slotDuty(d: ReconcilerDeps, _tasks: readonly Task[], memory: SlotMemory, report: TickReport): Promise<void> {
   const duty = d.slots;
   try {
-    const [listed, holders] = await Promise.all([duty.port.list(), duty.port.holders()]);
-    const state = new Map(tasks.map((t) => [t.id, t.status]));
-    const quarantined = new Set(duty.quarantine.list().map((q) => q.slotId));
+    const live = (taskId: string): boolean => SLOT_STATES.includes(d.store.getTask(taskId)?.status ?? "");
     const now = d.clock().getTime();
     const grace = d.orphanGraceMs ?? DEFAULT_GRACE_MS;
     const seenNow = new Set<string>();
-    for (const slotId of listed) {
-      const holder = holders.bySlot.get(slotId);
-      if ((holder !== undefined && SLOT_STATES.includes(state.get(holder) ?? "")) || quarantined.has(slotId)) continue;
+    for (const [slotId, taskId] of duty.pool.held()) {
+      if (live(taskId)) continue;
       seenNow.add(slotId);
       const first = memory.firstSeen.get(slotId) ?? now;
       memory.firstSeen.set(slotId, first);
-      if (holders.unattributed > 0 || now - first < grace) continue;
-      const out = await destroyIfStillFree(d, duty, slotId, report);
-      if (out === undefined) continue;
-      if (out.ok) { memory.firstSeen.delete(slotId); continue; }
-      duty.quarantine.add({ slotId, taskId: holder ?? null, leftover: out.leftover, error: out.error, at: d.clock().toISOString(), reportedAt: null, clearedAt: null, retriedAt: null });
+      if (now - first < grace) continue;
+      const out = await duty.pool.removeIfIdle(slotId, live);
+      if (out === "removed" || out === "unknown" || out === "quarantined") memory.firstSeen.delete(slotId);
+      if (out === "quarantined") report.applied.push({ taskId, event: "slot-quarantined", to: slotId });
     }
     for (const id of [...memory.firstSeen.keys()]) if (!seenNow.has(id)) memory.firstSeen.delete(id);
   } catch (e) {

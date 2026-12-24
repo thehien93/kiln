@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addPendingRevert, listPendingReverts } from "../store/index.ts";
+import { MAX_PENDING_REVERTS, addPendingRevert, listPendingReverts } from "../store/index.ts";
 import { revertTargets } from "./revert-duty.ts";
 import { PROJECT, merged, rig, sha } from "./testkit.ts";
 import type { Rig } from "./testkit.ts";
@@ -155,5 +155,48 @@ test("a revert of a merge that is never recorded stays pending and is reported O
   await reconcileTick(r.deps);
   assert.deepEqual(r.signals, [{ kind: "revert-unmatched", target: `sha:${sha(77)}` }]);
   assert.equal(listPendingReverts(r.store, PROJECT).length, 1, "kept: the merge may still be recorded");
+  r.cleanup();
+});
+
+test("two reverts of ONE sha (in one window, then again in a later one): one task.reverted, one signal, one transition", async () => {
+  const r = rig();
+  merged(r, "proj#1", "MERGED", sha(9));
+  r.state.commits = [revert(sha(9)), { sha: sha(501), message: `Revert "Revert"\n\nThis reverts commit ${sha(9)}.` }];
+  await reconcileTick(r.deps);
+  r.state.commits = [revert(sha(9))];
+  await reconcileTick(r.deps);
+  await reconcileTick(r.deps);
+  assert.deepEqual(revertEvents(r, "proj#1"), [{ sha: sha(9) }]);
+  assert.deepEqual(r.signals.map((s) => s.kind), ["revert"]);
+  assert.equal(r.store.listEvents("proj#1").filter((e) => e.type === "task.transition" && (e.payload as { event: string }).event === "revert-detected").length, 1);
+  assert.deepEqual(listPendingReverts(r.store, PROJECT), []);
+  r.cleanup();
+});
+
+test("the pending list is bounded: at the limit the cursor stays, a finding and a signal say so, and nothing is lost", async () => {
+  const r = rig();
+  for (let i = 0; i < MAX_PENDING_REVERTS; i++) addPendingRevert(r.store, PROJECT, `pr:${i + 1000}`);
+  r.state.commits = [revert(sha(77))];
+  const rep = await reconcileTick(r.deps);
+  assert.equal(r.state.advanced, 0, "the cursor did not move");
+  assert.ok(rep.findings.some((f) => f.code === "pending-full"));
+  assert.deepEqual(r.signals, [{ kind: "revert-unmatched", target: "limit" }]);
+  assert.equal(listPendingReverts(r.store, PROJECT).length, MAX_PENDING_REVERTS, "the new one was not stored");
+  r.cleanup();
+});
+
+test("reported pending rows are deleted after the stated time; an unreported row stays", async () => {
+  const r = rig({ pendingRevertReportMs: 1000, pendingRevertKeepMs: 5000 });
+  r.state.commits = [revert(sha(77))];
+  await reconcileTick(r.deps);
+  addPendingRevert(r.store, PROJECT, `sha:${sha(78)}`);
+  r.clock.advance(2000);
+  r.state.commits = [];
+  await reconcileTick(r.deps); // both are old enough to be reported
+  r.clock.advance(1000);
+  assert.equal(listPendingReverts(r.store, PROJECT).filter((p) => p.reportedAt !== null).length, 2);
+  r.clock.advance(5000);
+  await reconcileTick(r.deps);
+  assert.deepEqual(listPendingReverts(r.store, PROJECT), [], "deleted once reported and kept long enough");
   r.cleanup();
 });
