@@ -17,6 +17,7 @@ function blockEvent(reason: string, status: string, stage: string | null): { eve
   if (CEILING_REASONS.has(reason)) return { event: "limit-check", facts: {} };
   if (reason === "handoff_blocked" && status === "RUNNING") return { event: "blocked", facts: {} };
   if (reason === "setup_failed" && (status === "PREPARING" || status === "EVALUATING" || stage === "implement")) return { event: "setup-fail-env", facts: { oopsUsed: true } };
+  if (reason === "app_failed") return { event: "setup-fail-env", facts: { oopsUsed: true } };
   if (reason === "evaluator_tampered") return { event: "evaluator-tampered", facts: {} };
   return { event: "policy-violation", facts: {} };
 }

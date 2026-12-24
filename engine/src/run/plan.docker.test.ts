@@ -44,6 +44,7 @@ workspace:
 agents:
   implement: { runtime: claude, model: claude-sonnet-4-5 }
   evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -92,7 +93,7 @@ test("no contract and no --plan: a planner run, then the implement run; the file
   assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
   assert.equal(readPlan(rt.deps.dossier)?.steps.length, 3);
   const task = rt.deps.store.getTask("kpln#1")!;
-  assert.equal(task.runs, 2);
+  assert.equal(task.runs, 4);
   assert.equal(task.attempts, 0, "the plan arrived through the plan schema on the first try");
 
   const ref = "refs/heads/kiln/kpln-1";

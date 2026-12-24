@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { runGit } from "../../src/git/index.ts";
 import { initBare } from "../../src/git/test-helpers.ts";
+import { recoverEngine } from "../../src/run/recovery.ts";
 import { openRuntime } from "../../src/run/runtime.ts";
+import { acceptingEvaluator } from "../../src/run/test-kit.ts";
 import type { Runtime } from "../../src/run/runtime.ts";
 import { ensureVerifyImage } from "../../src/verify/index.ts";
 import { buildFixture } from "../../src/verify/test-fixture.ts";
@@ -70,6 +72,7 @@ workspace:
   dependency_paths: [node_modules]
 agents:
   implement: { runtime: claude, model: fake-model }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 3, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -101,6 +104,8 @@ export async function setup(o: Options): Promise<Acceptance> {
         env: { ANTHROPIC_API_KEY: MODEL_KEY }, labels: t.labels, image: t.image, verifyImage, slotId,
       });
       runtimes.push(rt);
+      rt.deps.evaluator = acceptingEvaluator();
+      await recoverEngine(rt.deps);
       const { createClaudeRunner } = await import("../../src/adapters/agent/index.ts");
       rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: "/work/tools/agent.mjs" });
       return rt;

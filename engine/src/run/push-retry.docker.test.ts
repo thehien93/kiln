@@ -47,6 +47,7 @@ workspace:
 agents:
   implement: { runtime: claude, model: claude-sonnet-4-5 }
   evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -100,7 +101,7 @@ test("a push that the remote declines once is pushed again from engine.git: done
   const task = rt.deps.store.getTask("kret#1")!;
   assert.equal(task.status, "PR_OPEN");
   assert.equal(task.infra, 1, "the declined push was one infra retry");
-  assert.equal(task.runs, 1, "the head was pushed again, not rebuilt");
+  assert.equal(task.runs, 2, "the head was pushed again, not rebuilt: one implement run and one evaluate run");
   const ref = "refs/heads/kiln/kret-1";
   const local = (await runGit(["rev-parse", ref], { gitDir: rt.deps.git.engineGit })).stdout.toString();
   assert.equal((await runGit(["rev-parse", ref], { gitDir: remote })).stdout.toString(), local, "the remote has the checkpointed head");

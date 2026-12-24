@@ -125,4 +125,6 @@ export type RunDeps = {
   evaluator?: EvaluatorPort;
   /** Runs the same `setup` again on a clean container at a given commit (recovery/, spec 4.4). Absent: a setup failure blocks as in week 1. */
   setupRunner?: SetupRunner;
+  /** The same, for the app sequence of the evaluator (setup, setup-generate, start, healthcheck). Absent: `app_failed` blocks, unclassified. */
+  appSetupRunner?: SetupRunner;
 };
