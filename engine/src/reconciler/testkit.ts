@@ -90,7 +90,7 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
     store, clock: clock.now, project: PROJECT, limits: { maxAttempts: 3, maxInfra: 3, maxMergeLaps: 3 }, redact: (t) => t, maxRuns: 10,
     prs: createPrClient({
       github: createGithubClient({ token: TOKEN, userAgent: "kiln-reconciler", fetch: async (url, init) => state.fetchFault?.(String(url)) ?? github.fetch(url, init) }),
-      repo: REPO, engineLogins: [ENGINE],
+      repo: REPO, engineLogins: [ENGINE], baseBranch: "main",
     }),
     risk: DEFAULT_RISK_POLICY,
     tickets: {

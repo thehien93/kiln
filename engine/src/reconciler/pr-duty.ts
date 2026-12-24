@@ -1,6 +1,7 @@
 import { effectiveMerges, revertedShas } from "../scheduler/index.ts";
 import type { DepEvent } from "../scheduler/index.ts";
-import { syncPr, taskBranch } from "../pr/index.ts";
+import { syncPr } from "../pr/index.ts";
+import { taskBranch } from "../git/index.ts";
 import type { SyncDecision } from "../pr/index.ts";
 import type { Task } from "../store/index.ts";
 import { T_MERGED } from "./events.ts";

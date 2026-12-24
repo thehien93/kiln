@@ -4,7 +4,7 @@ import { ENGINE, openRead, rig, sha, ticket } from "./testkit.ts";
 import type { Rig } from "./testkit.ts";
 import { reconcileTick } from "./tick.ts";
 
-const BRANCH = "kiln/proj#1";
+const BRANCH = "kiln/proj-1";
 const edited = (o: Partial<ReturnType<typeof ticket>> = {}) => openRead({ ticket: ticket({ title: "A new title", ...o }) });
 const status = (r: Rig, id: string) => r.store.getTask(id)?.status;
 const types = (r: Rig, id: string) => r.store.listEvents(id).map((e) => e.type);
@@ -31,7 +31,7 @@ test("an edited ticket with a PR open: v1 CANCELLED, v2 made from v1's branch in
     const v2 = r.store.getTask("proj#1@v2");
     assert.deepEqual([v2?.status, v2?.version, v2?.attempts, v2?.infra], ["INTAKE", 2, 0, 0], state);
     const created = r.store.listEvents("proj#1@v2").find((e) => e.type === "task.version_created")?.payload as Record<string, string>;
-    assert.deepEqual({ s: created["supersedes"], from: created["fromBranch"], b: created["branch"] }, { s: "proj#1", from: "kiln/proj#1", b: "kiln/proj#1-v2" });
+    assert.deepEqual({ s: created["supersedes"], from: created["fromBranch"], b: created["branch"] }, { s: "proj#1", from: "kiln/proj-1", b: "kiln/proj-1-v2" });
     assert.equal(r.github.prs[0]?.state, "closed", state);
     assert.equal(r.github.comments.length, 1);
     assert.match(r.github.comments[0]?.body ?? "", /proj#1@v2/);

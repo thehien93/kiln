@@ -5,8 +5,8 @@ import { syncPr } from "./sync.ts";
 import type { SyncTask } from "./sync.ts";
 import { ENGINE, FakeGithub, REPO, sha } from "./test-fixtures.ts";
 
-const BRANCH = "kiln/wedding-invite#142";
-const LIST = `GET /repos/${REPO}/pulls?head=acme%3Akiln%2Fwedding-invite%23142&state=all&per_page=100`;
+const BRANCH = "kiln/wedding-invite-142";
+const LIST = `GET /repos/${REPO}/pulls?head=acme%3Akiln%2Fwedding-invite-142&state=all&per_page=100`;
 const PUSHED = sha(1);
 const task = (over: Partial<SyncTask> = {}): SyncTask => ({ state: "PR_OPEN", branch: BRANCH, lastPushedSha: PUSHED, verifiedSha: undefined, superseded: false, engineClosed: false, builtOn: [], ...over });
 const sync = (fake: FakeGithub, t: SyncTask) => syncPr({ client: fake.client(), task: t });
@@ -98,7 +98,7 @@ test("a head on GitHub that is not the last pushed SHA is a foreign push (BLOCKE
   noPr.branches.set(BRANCH, sha(78));
   const b = await sync(noPr, task({ state: "RUNNING" }));
   assert.ok(b.kind === "foreign-push" && b.foreignPush.headSha === sha(78));
-  assert.deepEqual(noPr.log, [LIST, `GET /repos/${REPO}/git/ref/heads/kiln/wedding-invite%23142`]);
+  assert.deepEqual(noPr.log, [LIST, `GET /repos/${REPO}/git/ref/heads/kiln/wedding-invite-142`]);
 });
 
 test("no foreign push when the head is ours, before the first push, when it was reported already, or when the task is settled", async () => {
@@ -189,4 +189,19 @@ test("a merge by the engine's own login is by engine, and the logins come from t
   fake.addPr({ headRef: BRANCH, ...merge, mergedBy: ENGINE });
   const d = await sync(fake, task());
   assert.ok(d.kind === "merged" && d.event.payload.by === "engine");
+});
+
+test("a person's merge of the task branch into ANOTHER base is not the task's merge, whoever opened the PR", async () => {
+  for (const state of NON_TERMINAL) {
+    const fake = new FakeGithub();
+    fake.addPr({ headRef: BRANCH, ...merge, baseRef: "release", author: "mallory" });
+    const d = await sync(fake, task({ state }));
+    assert.equal(d.kind, "none", state);
+    const own = new FakeGithub();
+    own.addPr({ headRef: BRANCH, ...merge, baseRef: "release" });
+    assert.equal((await sync(own, task({ state }))).kind, "none", `${state}: the engine's own PR into another base`);
+  }
+  const ok = new FakeGithub();
+  ok.addPr({ headRef: BRANCH, ...merge });
+  assert.equal((await sync(ok, task())).kind, "merged", "control: a merge into the base branch counts");
 });

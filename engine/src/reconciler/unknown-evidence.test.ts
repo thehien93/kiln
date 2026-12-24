@@ -10,7 +10,7 @@ import { reconcileTick } from "./tick.ts";
 // there and the task changes (so the scenario can fail), then the same facts with every kind of failed read, in which
 // the store (every task and every event) must be exactly as before.
 
-const BRANCH = "kiln/proj#1";
+const BRANCH = "kiln/proj-1";
 const closedTicket = openRead({
   ticket: ticket({ open: false, stateReason: "not_planned", closedAt: "2026-02-01T00:00:00Z" }),
   closure: { open: false, closedAt: "2026-02-01T00:00:00Z", stateReason: "not_planned", viaCommit: false },

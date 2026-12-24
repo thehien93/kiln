@@ -122,7 +122,7 @@ export class FakeGithub {
   }
 
   client(): PrClient {
-    return createPrClient({ github: createGithubClient({ token: TOKEN, fetch: this.fetch, userAgent: "kiln-pr" }), repo: REPO, engineLogins: [ENGINE] });
+    return createPrClient({ github: createGithubClient({ token: TOKEN, fetch: this.fetch, userAgent: "kiln-pr" }), repo: REPO, engineLogins: [ENGINE], baseBranch: BASE });
   }
 
   posts(): string[] {

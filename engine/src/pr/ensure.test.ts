@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PrError } from "./errors.ts";
-import { ensureDraftPr, taskBranch } from "./ensure.ts";
+import { ensureDraftPr } from "./ensure.ts";
 import { assertTaskBranch } from "./client.ts";
 import type { EnsureResult } from "./ensure.ts";
 import { BASE, FakeGithub, TOKEN, REPO, sha } from "./test-fixtures.ts";
 
-const BRANCH = "kiln/wedding-invite#142";
-const LIST = `GET /repos/${REPO}/pulls?head=acme%3Akiln%2Fwedding-invite%23142&state=all&per_page=100`;
+const BRANCH = "kiln/wedding-invite-142";
+const LIST = `GET /repos/${REPO}/pulls?head=acme%3Akiln%2Fwedding-invite-142&state=all&per_page=100`;
 const POST = `POST /repos/${REPO}/pulls`;
-const REF = `GET /repos/${REPO}/git/ref/heads/kiln/wedding-invite%23142`;
+const REF = `GET /repos/${REPO}/git/ref/heads/kiln/wedding-invite-142`;
 const VERIFIED = sha(1);
 /** The branch is pushed at the verified SHA, as it is when the engine asks for a PR. */
 const pushed = (fake: FakeGithub, at = VERIFIED): FakeGithub => (fake.branches.set(BRANCH, at), fake);
-const input = (fake: FakeGithub) => ({ client: fake.client(), branch: BRANCH, base: BASE, title: "[kiln] t", body: "b", verifiedSha: VERIFIED });
+const input = (fake: FakeGithub) => ({ client: fake.client(), branch: BRANCH, title: "[kiln] t", body: "b", verifiedSha: VERIFIED });
 function opened(r: EnsureResult) {
   assert.equal(r.kind, "opened", JSON.stringify(r));
   if (r.kind !== "opened") throw new Error("unreachable");
@@ -140,7 +140,7 @@ test("a PR of a fork with the same branch name is not ours: it is ignored, ours 
   elsewhere.addPr({ headRef: BRANCH, headRepo: "mallory/app", baseRepo: "mallory/app" });
   assert.equal(opened(await ensureDraftPr(input(elsewhere))).created, true, "a PR inside another repository is not ours either");
   const other = pushed(new FakeGithub());
-  other.addPr({ headRef: "kiln/other#1" });
+  other.addPr({ headRef: "kiln/other-1" });
   assert.equal(opened(await ensureDraftPr(input(other))).created, true, "another branch is not ours");
 });
 
@@ -152,16 +152,8 @@ test("two PRs for one key are refused, not guessed between", async () => {
   assert.equal(fake.posts().length, 0);
 });
 
-test("the key is kiln/<task_id>, and kiln/<task_id>-vN from version 2", () => {
-  assert.equal(taskBranch("wedding-invite#142"), "kiln/wedding-invite#142");
-  assert.equal(taskBranch("wedding-invite#142@v1"), "kiln/wedding-invite#142");
-  assert.equal(taskBranch("wedding-invite#142@v2"), "kiln/wedding-invite#142-v2");
-  assert.equal(taskBranch("wedding-invite#142@v12"), "kiln/wedding-invite#142-v12");
-  assert.throws(() => taskBranch("wedding-invite#142@v0"), PrError);
-});
-
 test("a branch outside kiln/ or with path tricks is refused before any request", async () => {
-  for (const bad of ["main", "kiln/", "kiln/../x", "kiln/a b", "kiln/a?x=1", "kiln/a&b", "kiln/x.lock", "kiln/x.", "kiln//x", "kiln/.x", "refs/heads/kiln/x", "kiln/x\n"]) {
+  for (const bad of ["main", "kiln/", "kiln/../x", "kiln/a b", "kiln/a?x=1", "kiln/a&b", "kiln/x.lock", "kiln/x.", "kiln//x", "kiln/.x", "refs/heads/kiln/x", "kiln/x\n", "kiln/a/b", "kiln/a#1", "kiln/a@v2"]) {
     assert.throws(() => assertTaskBranch(bad), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT", bad);
     const fake = pushed(new FakeGithub());
     await assert.rejects(async () => ensureDraftPr({ ...input(fake), branch: bad }), PrError);
@@ -203,4 +195,26 @@ test("a PR created while the branch moves in between is judged by the head GitHu
 
 test("verifiedSha must be a full SHA", () => {
   assert.throws(() => ensureDraftPr({ ...input(new FakeGithub()), verifiedSha: "abc" }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
+});
+
+test("an open PR on the task branch that a person opened (or with another base) is foreign-pr: never pr.opened, never written to", async () => {
+  for (const over of [{ author: "alice" }, { author: null }, { baseRef: "release" }]) {
+    const fake = pushed(new FakeGithub());
+    const pr = fake.addPr({ headRef: BRANCH, ...over });
+    const r = await ensureDraftPr(input(fake));
+    assert.ok(r.kind === "foreign-pr" && r.pr.number === pr.number, JSON.stringify(over));
+    assert.equal("event" in r, false);
+    assert.deepEqual(fake.log, [LIST]);
+  }
+  const closed = pushed(new FakeGithub());
+  closed.addPr({ headRef: BRANCH, author: "alice", state: "closed" });
+  assert.equal((await ensureDraftPr(input(closed))).kind, "settled", "a closed PR is settled whoever opened it");
+});
+
+test("a person's PR that wins the race against our create is foreign-pr too", async () => {
+  const fake = pushed(new FakeGithub());
+  fake.afterNextList = () => void fake.addPr({ headRef: BRANCH, author: "alice" });
+  const r = await ensureDraftPr(input(fake));
+  assert.equal(r.kind, "foreign-pr");
+  assert.equal(fake.prs.length, 1);
 });

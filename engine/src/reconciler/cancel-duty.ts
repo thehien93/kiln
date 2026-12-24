@@ -1,4 +1,5 @@
-import { PrError, taskBranch } from "../pr/index.ts";
+import { PrError } from "../pr/index.ts";
+import { taskBranch } from "../git/index.ts";
 import type { Task } from "../store/index.ts";
 import { intakeTaskId } from "./ids.ts";
 import { T_PR_CLOSED_BY_ENGINE, T_PR_CLOSE_COMMENTED, T_PR_CLOSE_REQUESTED, T_TICKET_SEEN, T_VERSION_CREATED } from "./events.ts";

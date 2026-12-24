@@ -1,4 +1,4 @@
-import { StoreError, assertCleanText, type Store, type Task } from "../store/index.ts";
+import { StoreError, assertCleanText, type Store, type Task, type TransitionCommit } from "../store/index.ts";
 import { EVENTS, FAILURE_CLASSES, RESUME_STAGES, STAGES, STATES, TRANSITION_EVENT, type TaskView, type Transition, type TransitionPayload } from "./types.ts";
 
 const bad = (message: string): StoreError => new StoreError("INVALID_ARGUMENT", message);
@@ -38,14 +38,13 @@ export function transitionPayload(t: Transition): TransitionPayload {
 }
 
 /**
- * Apply a decided transition: state, stage, counters and the event `task.transition` in one sqlite transaction.
- * `seen` is the TaskView the decision was made on; if the task changed since (another writer, another tick), this
- * throws StoreError STALE_TRANSITION and writes nothing. The caller decides again from the fresh row.
+ * The store commit of a decided transition, checked but not written. For a caller that must write more in the same
+ * transaction (the scheduler's lease change): `applyTransition` is this followed by `store.commitTransition`.
  */
-export function applyTransition(store: Store, taskId: string, seen: TaskView, t: Transition): Task {
+export function transitionCommit(taskId: string, seen: TaskView, t: Transition): TransitionCommit {
   assertTransition(t);
   if (seen.state !== t.from) throw new TypeError(`transition from ${t.from} does not fit the task seen in ${seen.state}`);
-  return store.commitTransition({
+  return {
     taskId,
     expected: {
       status: seen.state, stage: seen.stage, resumeStage: seen.resumeStage, attempts: seen.attempts, infra: seen.infra,
@@ -54,5 +53,14 @@ export function applyTransition(store: Store, taskId: string, seen: TaskView, t:
     next: { status: t.to, stage: t.stage, resumeStage: t.resumeStage, attempts: t.attempts, infra: t.infra, mergeLaps: t.mergeLaps, maxRuns: t.maxRuns },
     eventType: TRANSITION_EVENT,
     payload: transitionPayload(t),
-  });
+  };
+}
+
+/**
+ * Apply a decided transition: state, stage, counters and the event `task.transition` in one sqlite transaction.
+ * `seen` is the TaskView the decision was made on; if the task changed since (another writer, another tick), this
+ * throws StoreError STALE_TRANSITION and writes nothing. The caller decides again from the fresh row.
+ */
+export function applyTransition(store: Store, taskId: string, seen: TaskView, t: Transition): Task {
+  return store.commitTransition(transitionCommit(taskId, seen, t));
 }

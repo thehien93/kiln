@@ -1,4 +1,5 @@
 import { GithubError, encodeRef } from "../doctor/github.ts";
+import { GitError, assertBaseBranch, assertRefName } from "../git/index.ts";
 import type { GithubMethod, GithubResponse, GithubWriteClient } from "../doctor/github.ts";
 import { PrError } from "./errors.ts";
 import { MAX_LIST, assertRepo, isSha, parsePull, parsePullList } from "./shapes.ts";
@@ -6,26 +7,26 @@ import type { PullRequest } from "./shapes.ts";
 
 export type { PullRequest } from "./shapes.ts";
 
-const BRANCH_RE = /^kiln\/[A-Za-z0-9][A-Za-z0-9._#-]{0,200}$/;
 const MAX_COMMENT_CHARS = 60_000;
 const MAX_TITLE_CHARS = 256;
 const MAX_BODY_CHARS = 65_000;
 
-/**
- * Spec 4.3 names the branch `kiln/<task_id>` and a task id holds `#`. The git layer's own ref check refuses `#`
- * (engine/src/git/validate.ts), so a push of such a branch cannot work yet: this check follows the spec.
- */
+/** `kiln/<one component>`, checked with the git layer's own ref rules. Made by `taskBranch()` in `engine/src/git/`. */
 export function assertTaskBranch(v: unknown): string {
-  if (typeof v !== "string" || !BRANCH_RE.test(v) || v.includes("..") || v.endsWith(".") || v.endsWith(".lock") || v.includes("/.")) {
-    throw new PrError("BAD_ARGUMENT", "branch must be kiln/<task id>");
+  try {
+    const name = assertRefName(v, "branch");
+    if (!/^kiln\/[^/]+$/.test(name)) throw new PrError("BAD_ARGUMENT", "branch must be kiln/<task branch>");
+    return name;
+  } catch (e) {
+    if (e instanceof GitError) throw new PrError("BAD_ARGUMENT", "branch must be kiln/<task branch>");
+    throw e;
   }
-  return v;
 }
 
 declare const ownedBrand: unique symbol;
 /**
  * A PR that passed the ownership check (`PrClient.own`): this repository is its head and base, its head branch is
- * the task's, and the engine opened it. Only `own` makes one; `close`, `comment` and `markReady` take nothing else.
+ * the task's, its base is the project's base branch, and the engine opened it. Only `own` makes one; `close`, `comment` and `markReady` take nothing else.
  */
 export type OwnedPr = PullRequest & { readonly [ownedBrand]: true };
 
@@ -33,6 +34,8 @@ export interface PrClient {
   readonly repo: string;
   /** The logins the engine's own token acts as (`<app>[bot]`). */
   readonly engineLogins: readonly string[];
+  /** The project's base branch: the only base an engine PR has. */
+  readonly baseBranch: string;
   /** The ownership check. Throws NOT_OWNED for a fork's PR, another branch, or a PR a person opened: no request is made. */
   own(pr: PullRequest, branch: string): OwnedPr;
   /** Pull requests in every state whose head branch is `branch` of THIS repository and whose base is this repository. */
@@ -57,10 +60,17 @@ function failure(res: GithubResponse, write: boolean): PrError {
   return new PrError("GITHUB_REFUSED", `GitHub answered ${s}`, s);
 }
 
-export function createPrClient(opts: { github: GithubWriteClient; repo: string; engineLogins: readonly string[] }): PrClient {
+export function createPrClient(opts: { github: GithubWriteClient; repo: string; engineLogins: readonly string[]; baseBranch: string }): PrClient {
   const repo = assertRepo(opts.repo);
   if (opts.engineLogins.length === 0 || !opts.engineLogins.every((l) => l.length > 0 && l.length <= 100)) throw new PrError("BAD_ARGUMENT", "engineLogins must name the engine's own account");
   const engineLogins = [...opts.engineLogins];
+  let baseBranch: string;
+  try {
+    baseBranch = assertBaseBranch(opts.baseBranch);
+  } catch (e) {
+    if (e instanceof GitError) throw new PrError("BAD_ARGUMENT", "baseBranch is not a valid base branch");
+    throw e;
+  }
   // Runtime proof of the type brand: a forged object is not in this set.
   const issued = new WeakSet<object>();
   const requireOwned = (pr: OwnedPr): void => {
@@ -101,9 +111,10 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string; 
   return {
     repo,
     engineLogins,
+    baseBranch,
     own(pr, branch) {
       assertTaskBranch(branch);
-      const mine = pr.headRepo === repo && pr.baseRepo === repo && pr.headRef === branch && pr.author !== null && engineLogins.includes(pr.author);
+      const mine = pr.headRepo === repo && pr.baseRepo === repo && pr.headRef === branch && pr.baseRef === baseBranch && pr.author !== null && engineLogins.includes(pr.author);
       if (!mine) throw new PrError("NOT_OWNED", `pull request ${pr.number} is not the engine's pull request for this branch`);
       const owned = Object.freeze({ ...pr }) as OwnedPr;
       issued.add(owned);

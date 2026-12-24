@@ -4,7 +4,7 @@ import { ENGINE, PROJECT, REPO, rig, sha } from "./testkit.ts";
 import type { Rig } from "./testkit.ts";
 import { reconcileTick } from "./tick.ts";
 
-const BRANCH = "kiln/proj#1";
+const BRANCH = "kiln/proj-1";
 const REF = `refs/heads/${BRANCH}`;
 const PRE_MERGE = ["QUEUED", "PREPARING", "RUNNING", "VERIFYING", "EVALUATING", "PR_OPEN", "AWAIT_HUMAN", "MERGE_QUEUED", "BLOCKED"] as const;
 const merged = { state: "closed" as const, mergedAt: "2026-12-01T00:00:00Z", mergeSha: sha(9), mergedBy: "alice", headSha: sha(2) };
@@ -62,7 +62,7 @@ test("`by` is engine for the engine's own login and builtOn lists only unreverte
   r.store.appendEvent({ taskId: "proj#1", type: "task.merged", payload: { mergeSha: sha(21), prHeadSha: sha(3), builtOn: [], by: "human" } });
   r.store.appendEvent({ taskId: "proj#1", type: "task.reverted", payload: { sha: sha(21) } });
   r.task("proj#1@v2", "PR_OPEN", { claimed: true, pr: 102 });
-  r.github.addPr({ headRef: "kiln/proj#1-v2", ...merged, mergedBy: ENGINE });
+  r.github.addPr({ headRef: "kiln/proj-1-v2", ...merged, mergedBy: ENGINE });
   await reconcileTick(r.deps);
   const ev = r.store.listEvents("proj#1@v2").find((e) => e.type === "task.merged");
   assert.deepEqual(ev?.payload, { mergeSha: sha(9), prHeadSha: sha(2), builtOn: [sha(20)], by: "engine" });
