@@ -8,7 +8,7 @@ import type { ContainerHandle, Limits, Slot } from "../workspace/index.ts";
 import { docker, runDocker } from "../workspace/docker-cli.ts";
 import { sanitize } from "../context/fence.ts";
 import { EVAL_APP_ALIAS } from "./config.ts";
-import { EvaluateFailure } from "./errors.ts";
+import { EvaluateFailure, withCleanup } from "./errors.ts";
 import { waitHealthy } from "./app-health.ts";
 import type { HealthProbe } from "./app-health.ts";
 
@@ -78,6 +78,8 @@ export type AppResult = { ok: true; app: AppHandle } | { ok: false; failure: App
 
 const MIN = 60_000;
 const HEALTH_TRY_MS = 15_000;
+/** The healthcheck is bounded inside the container too: a `docker exec` that timed out on the host would leave its process in the app container. */
+const HEALTH_IN_CONTAINER_S = 10;
 
 export type AppTiming = Pick<HealthProbe, "now" | "sleep">;
 const REAL_TIME: AppTiming = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
@@ -92,12 +94,12 @@ function failureOf(r: VerifyReport): AppFailure {
 
 /** An error of the verify layer is not a verdict and not a failed app: a bad argument is for a person, the rest is the machine. */
 function asEvaluateFailure(e: unknown): unknown {
-  if (e instanceof VerifyInputError) return new EvaluateFailure("app_not_configured", e.message);
-  if (e instanceof VerifyInfraError) return new EvaluateFailure("docker_failed", e.message);
+  if (e instanceof VerifyInputError) return new EvaluateFailure("app_not_configured", e.message, undefined, e.cleanupFailed);
+  if (e instanceof VerifyInfraError) return new EvaluateFailure("docker_failed", e.message, undefined, e.cleanupFailed);
   return e;
 }
 
-function appPort(o: AppStartOptions): number {
+function appPort(o: Pick<AppStartOptions, "slot">): number {
   const port = o.slot.graderPorts["app"];
   if (port === undefined) throw new EvaluateFailure("app_not_configured", `slot ${o.slot.key} has no "app" port: the project declares no workspace.ports.app`);
   return port;
@@ -127,9 +129,16 @@ export async function startEvalApp(o: AppStartOptions, time: AppTiming = REAL_TI
   return r.ok ? r : { ok: false, failure: { ...r.failure, reason: sanitize(r.failure.reason), logTail: sanitize(r.failure.logTail) } };
 }
 
+/** The port of the evaluator's lane and the three command lines, or `app_not_configured`. No docker is called: `evaluateHead` runs this before it touches anything. */
+export function appConfig(o: Pick<AppStartOptions, "slot" | "commands">): { port: number; argv: { generate: string[]; start: string[]; health: string[] } } {
+  return {
+    port: appPort(o),
+    argv: { generate: words(o.commands.setupGenerate, "setup_generate"), start: words(o.commands.start, "start"), health: words(o.commands.healthcheck, "healthcheck") },
+  };
+}
+
 async function startRaw(o: AppStartOptions, time: AppTiming): Promise<AppResult> {
-  const port = appPort(o);
-  const argv = { generate: words(o.commands.setupGenerate, "setup_generate"), start: words(o.commands.start, "start"), health: words(o.commands.healthcheck, "healthcheck") };
+  const { port, argv } = appConfig(o);
   const prepared = await prepareHead({
     slot: o.slot, project: o.project, sha: o.sha, commands: { setupInstall: o.commands.setupInstall }, writablePaths: o.writablePaths,
     ...(o.dependencyPaths ? { dependencyPaths: o.dependencyPaths } : {}), ...(o.rebuild ? { rebuild: o.rebuild } : {}),
@@ -151,8 +160,8 @@ async function startRaw(o: AppStartOptions, time: AppTiming): Promise<AppResult>
     await startContainer(app);
     return await finishStart(o, prepared, app, argv.health, port, time);
   } catch (e) {
-    await prepared.cleanup();
-    throw e instanceof EvaluateFailure ? e : new EvaluateFailure("docker_failed", `the app container failed: ${e instanceof Error ? e.message : String(e)}`);
+    const cleaned = await prepared.cleanup();
+    throw withCleanup(e instanceof EvaluateFailure ? e : new EvaluateFailure("docker_failed", `the app container failed: ${e instanceof Error ? e.message : String(e)}`), !cleaned);
   }
 }
 
@@ -169,7 +178,7 @@ async function finishStart(o: AppStartOptions, prepared: { ctx: RunCtx; cleanup:
     ...time,
     running: async () => (await docker(["inspect", "--format", "{{.State.Running}}", app.name], { bin: ctx.bin })) === "true",
     check: async () => {
-      const r = await runDocker(["exec", app.name, ...health], { bin: ctx.bin, timeoutMs: HEALTH_TRY_MS, maxOutputBytes: 64 * 1024 });
+      const r = await runDocker(["exec", app.name, "timeout", "-k", "2", String(HEALTH_IN_CONTAINER_S), ...health], { bin: ctx.bin, timeoutMs: HEALTH_TRY_MS, maxOutputBytes: 64 * 1024 });
       return !r.timedOut && r.exitCode === 0;
     },
   };

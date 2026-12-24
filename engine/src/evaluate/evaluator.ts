@@ -9,11 +9,12 @@ import { cloneEvalCheckout, containerExec, installKit, removeBoxFiles, startEval
 import type { EvalBox } from "./container.ts";
 import { evalCliEnv } from "./container.ts";
 import { makeRedactor } from "../git/env.ts";
-import { withCost } from "./errors.ts";
+import { withCleanup, withCost } from "./errors.ts";
 import { makeFileList } from "./filelist.ts";
 import { assertEvaluatorDiffers } from "./models.ts";
 import type { AgentIdentity } from "./models.ts";
 import { readVerdict, runEvaluatorCli } from "./run-cli.ts";
+import type { CliOutput } from "./run-cli.ts";
 import type { ExecFn } from "../adapters/agent/index.ts";
 export type { AppFailure, AppHandle, AppPlan, AppResult, AppStage, AppStartOptions } from "./app.ts";
 
@@ -68,8 +69,9 @@ export async function runEvaluator(i: EvaluatorRunInput): Promise<EvaluatorRunOu
   try {
     return await runInBox(i, box);
   } catch (e) {
-    await removeBoxFiles(box); // the box is lost with the error; on success it stays: a later start of the container needs the mount
-    throw e;
+    // The box is lost with the error; on success it stays: a later start of the container needs the mount.
+    const filesGone = await removeBoxFiles(box).then(() => true, () => false);
+    throw withCleanup(e, !filesGone);
   }
 }
 
@@ -84,8 +86,18 @@ async function runInBox(i: EvaluatorRunInput, box: EvalBox): Promise<EvaluatorRu
   const out = await runEvaluatorCli(exec, {
     argv: i.prepareArgv?.(argv) ?? argv, env: evalCliEnv(), redact, stdin: i.brief, cwd: EVAL_CHECKOUT, timeoutMs: i.timeoutMs, stallMs: i.stallMs,
   });
+  return await settleRun(i, out, () => checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image, ...(i.walkLimits === undefined ? {} : { walkLimits: i.walkLimits }) }).then(() => ({ box })), redact);
+}
+
+/**
+ * After the paid run: the checkout is checked from outside, then the verdict is read. Whatever fails here fails AFTER the
+ * money was spent, so the failure carries the cost the CLI reported. `check` resolves to what the result adds (the box).
+ */
+export async function settleRun(
+  i: Pick<EvaluatorRunInput, "task" | "headSha" | "evaluator">, out: CliOutput, check: () => Promise<{ box: EvalBox }>, redact: (t: string) => string,
+): Promise<EvaluatorRunOutput> {
   try {
-    await checkEvalCheckout(i.project, box, { sha: i.headSha, image: i.image, ...(i.walkLimits === undefined ? {} : { walkLimits: i.walkLimits }) });
+    const { box } = await check();
     // The `agent` field of the verdict was written by the model; the engine's own record replaces it.
     const verdict = { ...readVerdict(out.verdictText, i.task, i.headSha, redact), agent: { runtime: i.evaluator.runtime as Verdict["agent"]["runtime"], model: i.evaluator.model } }; // runtime is "claude" or "codex" here
     return { verdict, ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }), box };

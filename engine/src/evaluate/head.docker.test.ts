@@ -104,6 +104,12 @@ async function go(files: FixtureFiles = {}, mode = "ok", over: Partial<EvaluateH
   });
 }
 const roles = async (): Promise<string[]> => (await docker(["ps", "-a", "--filter", `label=kiln.slot=${slot.key}`, "--format", "{{.Label \"kiln.role\"}}"])).split("\n").filter(Boolean);
+/** The eval container holds the API key: after any evaluation neither it nor its volume may exist. */
+const noBox = async (what: string): Promise<void> => {
+  assert.ok(!(await roles()).includes("eval"), `${what}: the eval container is gone`);
+  const vols = (await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval-work"])).trim();
+  assert.equal(vols, "", `${what}: the eval volume is gone`);
+};
 const failure = async (p: Promise<unknown>): Promise<EvaluateFailure> => {
   try { await p; } catch (e) { assert.ok(e instanceof EvaluateFailure, String(e)); return e; }
   return assert.fail("expected a failure");
@@ -123,6 +129,7 @@ test("end to end: the evaluator, in its own container, reaches the running app b
   assert.equal(r.cleanupFailed, false);
   assert.ok(r.healthchecks >= 1);
   assert.ok(!(await roles()).some((x) => x.startsWith("verify-")), "no grading container or volume holder of the app is left");
+  await noBox("verdict");
 });
 
 test("an app that does not start is data, no evaluator is created and nothing is paid (the CLI never ran)", async () => {
@@ -144,6 +151,7 @@ test("an evaluator that changes its checkout loses its verdict: BLOCKED (policy)
   assert.equal(e.class, "policy");
   assert.equal(e.costUsd, 0.01, "the run was paid: the failure carries the cost of its result event");
   assert.ok(!(await roles()).some((x) => x.startsWith("verify-")), "the app is stopped on the failure path too");
+  await noBox("checkout changed");
 });
 
 test("the same model as an implementer is BLOCKED before the app or any container exists", async () => {
