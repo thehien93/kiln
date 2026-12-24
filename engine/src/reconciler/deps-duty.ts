@@ -1,6 +1,7 @@
 import { markerOf } from "./ids.ts";
 import { createHash } from "node:crypto";
 import { effectiveMerges, revertedShas } from "../scheduler/index.ts";
+import { pendingCapReached } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
 import { T_DEPS_NOTIFIED } from "./events.ts";
 import { baseOf, hasMarker, ticketRefOf } from "./facts.ts";
@@ -21,8 +22,10 @@ export type DepLoss = { kind: "lost" | "dead"; key: string };
  * in `built_on` was reverted). `dead`: it never merged and every version is terminal. A v1 that is CANCELLED while v2 lives is not dead.
  * The key names the cause, so a new revert gives a new key and a repeated tick gives the same one.
  */
-export function depLoss(dep: string, shared: TickShared): DepLoss | undefined {
+export function depLoss(dep: string, shared: TickShared, capReached = false): DepLoss | undefined {
   const base = baseOf(dep);
+  // Safe side: the list of reverts overflowed and a person has not looked, so no merge is known to be in effect.
+  if (capReached && shared.mergeEvents.some((e) => e.type === "task.merged" && baseOf(e.taskId) === base)) return { kind: "lost", key: `${base}|cap` };
   const reverted = revertedShas(shared.mergeEvents);
   if (effectiveMerges(dep, shared.mergeEvents, reverted).length > 0) return undefined;
   const mine = shared.mergeEvents.filter((e) => e.type === "task.merged" && baseOf(e.taskId) === base);
@@ -60,7 +63,7 @@ export async function depsPhase(d: ReconcilerDeps, task: Task, facts: TaskFacts,
     return false;
   }
   for (const dep of deps) {
-    const loss = depLoss(dep, shared);
+    const loss = depLoss(dep, shared, pendingCapReached(d.store, d.project));
     if (loss === undefined || hasMarker(facts.events, T_DEPS_NOTIFIED, "key", loss.key)) continue;
     let changed = false;
     if (BLOCKS.includes(task.status)) {

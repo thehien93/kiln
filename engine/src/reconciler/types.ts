@@ -37,6 +37,11 @@ export interface BaseCommit {
  */
 export interface RevertSource {
   read(): Promise<{ commits: readonly BaseCommit[]; complete: boolean; advance: () => void | Promise<void> }>;
+  /**
+   * Whether `sha` is a commit in the history of the base branch (the mirror or the API). A sha that is not can never match
+   * a merge, so a revert that names it is dropped at once. A throw means "cannot tell": the cursor stays and nothing is dropped.
+   */
+  contains(sha: string): Promise<boolean>;
 }
 
 /** What the run loop and the merge queue need to hear when a task leaves a state that runs. Idempotent. */

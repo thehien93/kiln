@@ -222,7 +222,7 @@ function crashing(r: Rig, k: number): { deps: Rig["deps"]; fired: () => boolean 
   const deps = {
     ...r.deps,
     tickets: { ...r.deps.tickets, read: wrap(r.deps.tickets.read), commentOnce: wrap(r.deps.tickets.commentOnce) },
-    base: { read: wrap(r.deps.base.read) },
+    base: { ...r.deps.base, read: wrap(r.deps.base.read) },
     prs: { ...prs, listByBranch: wrap(prs.listByBranch), commentOnce: wrap(prs.commentOnce), close: wrap(prs.close), read: wrap(prs.read) },
   };
   return { deps, fired: () => n >= k };

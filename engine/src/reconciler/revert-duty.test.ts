@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_PENDING_REVERTS, addPendingRevert, listPendingReverts } from "../store/index.ts";
+import { MAX_PENDING_REVERTS, addPendingRevert, clearPendingCap, listPendingReverts, markPendingReported, pendingCapReached } from "../store/index.ts";
 import { revertTargets } from "./revert-duty.ts";
 import { PROJECT, merged, rig, sha } from "./testkit.ts";
 import type { Rig } from "./testkit.ts";
@@ -198,5 +198,82 @@ test("reported pending rows are deleted after the stated time; an unreported row
   r.clock.advance(5000);
   await reconcileTick(r.deps);
   assert.deepEqual(listPendingReverts(r.store, PROJECT), [], "deleted once reported and kept long enough");
+  r.cleanup();
+});
+
+const fake = (n: number, from = 10_000): string => Array.from({ length: n }, (_, i) => `This reverts commit ${(from + i).toString(16).padStart(40, "0")}.`).join("\n");
+
+async function attack(r: Rig, commits: { sha: string; message: string }[]): Promise<void> {
+  merged(r, "proj#1", "MERGED", sha(9));
+  r.state.history = new Set([sha(9)]);
+  r.state.commits = [...commits, revert(sha(9))];
+  await reconcileTick(r.deps);
+}
+
+test("the attack, 2000 invented lines in ONE commit: nothing is stored, one finding, the real revert after it is still seen", async () => {
+  const r = rig();
+  await attack(r, [{ sha: sha(600), message: `Squash\n\n${fake(2000)}` }]);
+  assert.deepEqual(listPendingReverts(r.store, PROJECT), []);
+  assert.equal(r.findings.filter((f) => f.code === "revert-target-not-in-history").length, 1);
+  assert.deepEqual(revertEvents(r, "proj#1"), [{ sha: sha(9) }], "the real revert was written in the same tick");
+  await reconcileTick(r.deps);
+  assert.equal(status(r, "proj#1"), "REVERTED");
+  assert.ok(r.state.advanced >= 1, "the cursor moved");
+  r.cleanup();
+});
+
+test("the attack spread over 2500 commits: nothing is stored, one finding per commit, the real revert is still seen", async () => {
+  const r = rig();
+  await attack(r, Array.from({ length: 2500 }, (_, i) => ({ sha: sha(700 + i), message: `Squash\n\n${fake(1, 20_000 + i)}` })));
+  assert.deepEqual(listPendingReverts(r.store, PROJECT), []);
+  assert.equal(r.findings.filter((f) => f.code === "revert-target-not-in-history").length, 2500);
+  await reconcileTick(r.deps);
+  assert.equal(status(r, "proj#1"), "REVERTED");
+  r.cleanup();
+});
+
+test("when the history cannot be asked nothing is dropped and the cursor stays; the next tick asks again", async () => {
+  const r = rig();
+  merged(r, "proj#1", "MERGED", sha(9));
+  r.state.history = new Set([sha(9), sha(55)]);
+  r.state.commits = [{ sha: sha(600), message: fake(1, 55) }];
+  r.state.historyFails = true;
+  await reconcileTick(r.deps);
+  assert.equal(r.state.advanced, 0, "the cursor stays");
+  assert.deepEqual(listPendingReverts(r.store, PROJECT), []);
+  r.state.historyFails = false;
+  await reconcileTick(r.deps);
+  assert.ok(r.state.advanced >= 1);
+  assert.deepEqual(listPendingReverts(r.store, PROJECT).map((p) => p.target), [`sha:${sha(55)}`], "the real target is kept pending once the history answers");
+  r.cleanup();
+});
+
+test("the cap: oldest reported rows go first, a person is told ONCE, and while nobody looked a dependent counts as not satisfied", async () => {
+  const r = rig();
+  merged(r, "proj#5", "MERGED", sha(5));
+  r.task("proj#6", "RUNNING", { claimed: true });
+  r.state.deps.set("proj#6", ["proj#5"]);
+  for (let i = 0; i < MAX_PENDING_REVERTS; i++) addPendingRevert(r.store, PROJECT, `pr:${i + 1000}`);
+  r.state.commits = [revert(sha(77))];
+  r.state.history = new Set([sha(77), sha(5)]);
+  await reconcileTick(r.deps);
+  await reconcileTick(r.deps);
+  assert.equal(r.signals.filter((s) => s.kind === "revert-unmatched").length, 1, "once, not at every tick");
+  assert.ok(pendingCapReached(r.store, PROJECT));
+  assert.equal(status(r, "proj#6"), "BLOCKED", "the dependent is not left running on a merge nobody can vouch for");
+  // a person looked: the list has room (a reported row), the flag is cleared
+  clearPendingCap(r.store, PROJECT);
+  assert.ok(!pendingCapReached(r.store, PROJECT));
+  r.cleanup();
+});
+
+test("at the cap a REPORTED row makes room for a new one", () => {
+  const r = rig();
+  for (let i = 0; i < MAX_PENDING_REVERTS; i++) addPendingRevert(r.store, PROJECT, `pr:${i + 1000}`);
+  assert.equal(addPendingRevert(r.store, PROJECT, "pr:1"), "full");
+  markPendingReported(r.store, PROJECT, "pr:1005");
+  assert.equal(addPendingRevert(r.store, PROJECT, "pr:1"), "stored");
+  assert.equal(listPendingReverts(r.store, PROJECT).length, MAX_PENDING_REVERTS);
+  assert.ok(!listPendingReverts(r.store, PROJECT).some((p) => p.target === "pr:1005"));
   r.cleanup();
 });

@@ -2,7 +2,7 @@ import { T_REVERTED } from "./events.ts";
 import { noted } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
 import { revertedShas } from "../scheduler/index.ts";
-import { MAX_PENDING_REVERTS, addPendingRevert, listPendingReverts, markPendingReported, prunePendingReverts, removePendingRevert } from "../store/index.ts";
+import { MAX_PENDING_REVERTS, addPendingRevert, flagPendingCap, listPendingReverts, markPendingReported, prunePendingReverts, removePendingRevert } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { emit, step } from "./step.ts";
@@ -81,6 +81,62 @@ export async function matchPendingReverts(d: ReconcilerDeps, shared: TickShared,
   return wrote;
 }
 
+const MAX_MESSAGE_CHARS = 65_536;
+
+interface Collected { full: boolean; unknown: boolean; wrote: boolean }
+
+/**
+ * Every target of a commit message is matched against the merges the store knows FIRST (no limit: the message is bounded).
+ * Only a target without a match can become pending, and only when it is real: a sha must be a commit of the base history, a
+ * PR number a merged PR of this repository. What is not is dropped at once and counted in ONE finding per commit, so a
+ * stranger's text with thousands of invented lines fills nothing. When the question cannot be answered the target is kept
+ * out, the cursor stays and the next tick asks again.
+ */
+async function collectTargets(d: ReconcilerDeps, shared: TickShared, commits: readonly { sha: string; message: string }[], report: TickReport): Promise<Collected> {
+  const owner = mergeShasByTask(shared);
+  const already = revertedShas(shared.mergeEvents);
+  const byPr = new Map<number, string>();
+  for (const e of shared.prEvents) {
+    const n = payloadOf(e)["number"];
+    if (e.type === "pr.opened" && typeof n === "number") byPr.set(n, e.taskId);
+  }
+  const verdict = new Map<string, boolean | undefined>();
+  const real = async (target: string): Promise<boolean | undefined> => {
+    if (verdict.has(target)) return verdict.get(target);
+    let v: boolean | undefined;
+    try {
+      v = target.startsWith("sha:") ? await d.base.contains(target.slice(4)) : (await d.prs.read(Number(target.slice(3)))).merged;
+    } catch (e) {
+      emit(d, report, { taskId: null, phase: "revert", code: "unknown-evidence", detail: `history check: ${e instanceof Error ? e.name : "error"}` });
+    }
+    verdict.set(target, v);
+    return v;
+  };
+  const out: Collected = { full: false, unknown: false, wrote: false };
+  for (const c of commits) {
+    const t = revertTargets(c.message.slice(0, MAX_MESSAGE_CHARS), d.prs.repo);
+    let dropped = 0;
+    for (const target of [...new Set(t.shas.map((x) => `sha:${x}`)), ...new Set(t.prs.map((n) => `pr:${n}`))]) {
+      const pairs = resolve(target, owner, byPr);
+      if (pairs.length > 0) {
+        for (const { taskId, sha } of pairs) {
+          if (already.has(sha)) continue;
+          d.store.appendEvent({ taskId, type: T_REVERTED, payload: { sha } });
+          already.add(sha);
+          out.wrote = true;
+        }
+        continue;
+      }
+      const ok = await real(target);
+      if (ok === undefined) out.unknown = true;
+      else if (!ok) dropped++;
+      else if (addPendingRevert(d.store, d.project, target) === "full") out.full = true;
+    }
+    if (dropped > 0) emit(d, report, { taskId: null, phase: "revert", code: "revert-target-not-in-history", detail: `${dropped} revert target(s) of commit ${c.sha.slice(0, 12)} are not in the base history and were dropped` });
+  }
+  return out;
+}
+
 /**
  * Reads the base branch for reverts (spec 8.1). Every target it names is stored as pending FIRST, then matched, and only
  * then does the source's cursor move: a crash in between rescans the window and the insert is a no-op, so a revert of a
@@ -97,19 +153,13 @@ export async function revertScan(d: ReconcilerDeps, shared: TickShared, report: 
     emit(d, report, { taskId: null, phase: "revert", code: "unknown-evidence", detail: e instanceof Error ? e.name : "error" });
     return false;
   }
-  let full = false;
-  for (const c of read.commits) {
-    const t = revertTargets(c.message, d.prs.repo);
-    for (const target of [...new Set(t.shas.map((s) => `sha:${s}`)), ...new Set(t.prs.map((n) => `pr:${n}`))]) {
-      if (addPendingRevert(d.store, d.project, target) === "full") full = true;
-    }
+  const outcome = await collectTargets(d, shared, read.commits, report);
+  if (outcome.full) {
+    emit(d, report, { taskId: null, phase: "revert", code: "pending-full", detail: `the pending reverts reached ${MAX_PENDING_REVERTS}; the cursor stays` });
+    if (flagPendingCap(d.store, d.project)) await d.signal({ kind: "revert-unmatched", target: "limit" });
   }
-  if (full) {
-    emit(d, report, { taskId: null, phase: "revert", code: "pending-full", detail: `the pending reverts reached ${MAX_PENDING_REVERTS}; the cursor stays so nothing is lost` });
-    await d.signal({ kind: "revert-unmatched", target: "limit" });
-  }
-  const wrote = await matchPendingReverts(d, shared, report);
-  if (full) return wrote;
+  const wrote = (await matchPendingReverts(d, shared, report)) || outcome.wrote;
+  if (outcome.full || outcome.unknown) return wrote;
   if (!read.complete) emit(d, report, { taskId: null, phase: "revert", code: "truncated", detail: "the base history was not read to the cursor; the cursor stays" });
   else await read.advance();
   return wrote;

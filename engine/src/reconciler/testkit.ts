@@ -68,6 +68,9 @@ export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
     holders: new Map<string, string>(),
     creating: new Set<string>(),
     poolFails: false,
+    /** SHAs that are in the history of the base branch; undefined: every sha is. */
+    history: undefined as Set<string> | undefined,
+    historyFails: false,
     destroyFails: false,
     retryOk: true,
     notified: [] as Quarantined[],
@@ -128,6 +131,10 @@ export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
       async read() {
         if (state.baseFails) throw state.baseFails;
         return { commits: state.commits, complete: state.complete, advance: () => { state.advanced++; } };
+      },
+      async contains(sha) {
+        if (state.historyFails) throw new Error("history unavailable");
+        return state.history === undefined || state.history.has(sha);
       },
     },
     control: { async stop(id) { log.push(`stop ${id}`); } },
