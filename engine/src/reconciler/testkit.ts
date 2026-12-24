@@ -1,4 +1,4 @@
-import { Store } from "../store/index.ts";
+import { Store, listTasks } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
 import { createGithubClient } from "../doctor/github.ts";
 import { createPrClient } from "../pr/index.ts";
@@ -130,7 +130,7 @@ export function rig(over: Partial<ReconcilerDeps> = {}) {
   }
   /** Everything a tick may change: states, counters and every event, to assert that a tick did nothing. */
   function snapshot(): string {
-    const tasks = store.listTasks().map((t) => ({ ...t, updatedAt: "" }));
+    const tasks = listTasks(store).map((t) => ({ ...t, updatedAt: "" }));
     const events = tasks.flatMap((t) => store.listEvents(t.id));
     return JSON.stringify({ tasks, events });
   }

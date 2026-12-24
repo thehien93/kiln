@@ -11,13 +11,14 @@ import { writeTransition, type TransitionCommit } from "./transition.ts";
 
 interface LeaseRow {
   status: string;
+  not_before: string | null;
   lease_owner: string | null;
   lease_until: string | null;
   fence: number;
 }
 
 function leaseRow(db: DatabaseSync, taskId: string): LeaseRow {
-  const r = db.prepare("SELECT status, lease_owner, lease_until, fence FROM tasks WHERE id = ?").get(taskId) as LeaseRow | undefined;
+  const r = db.prepare("SELECT status, not_before, lease_owner, lease_until, fence FROM tasks WHERE id = ?").get(taskId) as LeaseRow | undefined;
   if (!r) throw new StoreError("TASK_NOT_FOUND", `task ${taskId} not found`, { taskId });
   return r;
 }
@@ -39,6 +40,9 @@ export function claimLease(db: DatabaseSync, input: ClaimInput, now: string): nu
   if (live(r, now)) {
     throw new StoreError("LEASE_HELD", `task ${input.taskId} is leased to ${r.lease_owner} until ${r.lease_until}`, { taskId: input.taskId, owner: r.lease_owner, leaseUntil: r.lease_until });
   }
+  if (r.not_before !== null && r.not_before > now) {
+    throw new StoreError("NOT_BEFORE", `task ${input.taskId} is not to run before ${r.not_before}`, { taskId: input.taskId, notBefore: r.not_before });
+  }
   if (!input.transition && r.status === "QUEUED") throw new StoreError("INVALID_ARGUMENT", "claiming a QUEUED task needs its transition");
   if (input.transition) writeTransition(db, input.transition, now);
   const fence = r.fence + 1;
@@ -51,8 +55,8 @@ export function claimLease(db: DatabaseSync, input: ClaimInput, now: string): nu
 
 export type ReapExpect = { kind: "expired" } | { kind: "fence"; fence: number };
 
-/** Take the lease away and write the transition that says what the loss means (a crash), in one transaction. */
-export function reapLease(db: DatabaseSync, input: { transition: TransitionCommit; expect: ReapExpect }, now: string): void {
+/** Take the lease away and write the transition that says what the loss means (a crash), in one transaction. `notBefore` is the backoff. */
+export function reapLease(db: DatabaseSync, input: { transition: TransitionCommit; expect: ReapExpect; notBefore?: string }, now: string): void {
   const taskId = input.transition.taskId;
   const r = leaseRow(db, taskId);
   if (input.expect.kind === "expired") {
@@ -61,7 +65,7 @@ export function reapLease(db: DatabaseSync, input: { transition: TransitionCommi
     throw new StoreError("LEASE_LOST", `task ${taskId} is no longer leased with token ${input.expect.fence}`, { taskId });
   }
   writeTransition(db, input.transition, now);
-  db.prepare("UPDATE tasks SET lease_owner = NULL, lease_until = NULL, fence = ?, updated_at = ? WHERE id = ?").run(r.fence + 1, now, taskId);
+  db.prepare("UPDATE tasks SET lease_owner = NULL, lease_until = NULL, fence = ?, not_before = ?, updated_at = ? WHERE id = ?").run(r.fence + 1, input.notBefore ?? null, now, taskId);
 }
 
 /** The write check: the token is the current one and the lease has not run out. */

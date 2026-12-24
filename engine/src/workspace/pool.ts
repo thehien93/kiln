@@ -27,6 +27,8 @@ export interface PoolOptions {
   create?: (opts: SlotOptions) => Promise<Slot>;
   destroy?: (projectId: string, slotId: string, opts: { bin?: string }) => Promise<void>;
   now?: () => Date;
+  /** Slots quarantined before this pool existed (read from storage after a restart): their numbers stay out of use. */
+  initialQuarantine?: readonly Quarantine[];
 }
 
 /**
@@ -68,6 +70,9 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
   /** Creates in flight by task; each promise settles (never rejects) after the create and, on a failure, its quarantine. */
   const creating = new Map<string, Promise<void>>();
   const bad = new Map<number, Quarantine>();
+  for (const q of opts.initialQuarantine ?? []) {
+    if (q.slotIndex >= 0 && q.slotIndex < opts.size) { bad.set(q.slotIndex, q); taken.add(q.slotIndex); }
+  }
   const slotId = (index: number): string => `s${index}`;
   const bin = opts.slot.bin;
 

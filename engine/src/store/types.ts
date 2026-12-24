@@ -36,6 +36,8 @@ export interface Task {
   fence: number;
   /** Higher is dispatched first. */
   priority: number;
+  /** Not dispatched before this time (backoff); null when free. */
+  notBefore: string | null;
   prNumber: number | null;
   createdAt: string;
   updatedAt: string;
@@ -100,6 +102,7 @@ export function toTask(r: Row): Task {
     ticketHash: (r.ticket_hash as string | null) ?? null,
     fence: r.fence as number,
     priority: r.priority as number,
+    notBefore: (r.not_before as string | null) ?? null,
     prNumber: (r.pr_number as number | null) ?? null,
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,

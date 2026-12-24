@@ -2,7 +2,6 @@ import { DatabaseSync } from "node:sqlite";
 import { StoreError, wrapSqliteError } from "./errors.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { acquireLock, assertLockHeld, releaseLock, renewLock, type TaskLock } from "./lock.ts";
-import { assertFence, claimLease, reapLease, releaseLease, renewLease, type ClaimInput, type ReapExpect } from "./lease.ts";
 import { writeTransition, type TransitionCommit } from "./transition.ts";
 import { requireText, taskSelect, toPush, toRun, toTask, type Row } from "./types.ts";
 import type { Clock, HandoffRecord, OpenStoreOptions, PushState, ReconcileOutcome, Run, StoreEvent, Task } from "./types.ts";
@@ -144,22 +143,6 @@ export class Store {
       }
       return this.#requireTask(input.id);
     });
-  }
-
-  /** Every task, oldest first. The scheduler reads this to pick; it writes nothing. */
-  listTasks(): Task[] {
-    return this.#call(() => (this.#db.prepare(`${taskSelect} ORDER BY t.created_at, t.id`).all() as Row[]).map(toTask));
-  }
-
-  /** Events of the given types across all tasks (the scheduler reads `task.merged` and `task.reverted` from every task). */
-  listEventsOfTypes(types: readonly string[]): StoreEvent[] {
-    if (types.length === 0) return [];
-    return this.#call(() =>
-      (this.#db.prepare(`SELECT * FROM events WHERE type IN (${types.map(() => "?").join(",")}) ORDER BY seq`).all(...types) as Row[]).map((r) => ({
-        seq: r.seq as number, taskId: r.task_id as string, runId: (r.run_id as number | null) ?? null, type: r.type as string,
-        payload: JSON.parse(r.payload as string), at: r.at as string,
-      })),
-    );
   }
 
   #requireTask(id: string): Task {
@@ -496,42 +479,11 @@ export class Store {
     }
   }
 
-  // lease and fencing token (spec 4.3); see lease.ts
-
-  /** Grant the lease (and, for a QUEUED task, the claim transition) in one transaction. LEASE_HELD while a live lease exists. */
-  claimLease(input: ClaimInput): Task {
-    return this.#tx(() => {
-      claimLease(this.#db, input, this.#now());
-      return this.#requireTask(input.taskId);
-    });
-  }
-
-  /** Take the lease away with the transition that records the crash. `expired`: only if the lease ran out; `fence`: the holder gives up. */
-  reapLease(input: { transition: TransitionCommit; expect: ReapExpect }): Task {
-    return this.#tx(() => {
-      reapLease(this.#db, input, this.#now());
-      return this.#requireTask(input.transition.taskId);
-    });
-  }
-
-  /** Extend the lease. LEASE_LOST when the token is stale or the lease already ran out. */
-  renewLease(taskId: string, fence: number, leaseUntil: string): void {
-    this.#tx(() => renewLease(this.#db, taskId, fence, leaseUntil, this.#now()));
-  }
-
-  releaseLease(taskId: string, fence: number): boolean {
-    return this.#tx(() => releaseLease(this.#db, taskId, fence));
-  }
-
   /**
-   * Run `fn` (store writes for this task) in one transaction that first checks the fencing token. A worker whose lease
-   * ran out or was taken over gets LEASE_LOST and nothing is written: check and writes cannot be separated by another
-   * process. `fn` must be synchronous and only touch the store.
+   * Run `fn` in one IMMEDIATE transaction (joined when one is open) with the raw handle and the store's clock. For the
+   * modules next to the store (lease, quarantine) that keep their SQL in their own files; not for callers outside store/.
    */
-  withFence<T>(taskId: string, fence: number, fn: () => T): T {
-    return this.#tx(() => {
-      assertFence(this.#db, taskId, fence, this.#now());
-      return fn();
-    });
+  transaction<T>(fn: (db: DatabaseSync, now: string) => T): T {
+    return this.#tx(() => fn(this.#db, this.#now()));
   }
 }

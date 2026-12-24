@@ -125,6 +125,39 @@ ALTER TABLE tasks ADD COLUMN fence INTEGER NOT NULL DEFAULT 0 CHECK (fence >= 0)
 ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    version: 4,
+    // `not_before`: the task is not dispatched before this time (backoff after a crash, spec 4.3), so a restart keeps it.
+    // `slot_quarantine`: slots that could not be removed; a restart must not hand their number to a task again (spec 7.4).
+    sql: `
+ALTER TABLE tasks ADD COLUMN not_before TEXT;
+CREATE TABLE slot_quarantine (
+  project_id TEXT NOT NULL,
+  slot_id    TEXT NOT NULL,
+  slot_index INTEGER NOT NULL CHECK (slot_index >= 0),
+  task_id    TEXT NOT NULL,
+  leftover   TEXT NOT NULL,
+  error      TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  PRIMARY KEY (project_id, slot_id)
+) STRICT;
+`,
+  },
+  {
+    version: 5,
+    // What the reconciler records about a quarantined slot: told, cleared by a person, retried (spec 7.4, #36).
+    sql: `
+CREATE TABLE slot_quarantine_state (
+  project_id  TEXT NOT NULL,
+  slot_id     TEXT NOT NULL,
+  reported_at TEXT,
+  cleared_at  TEXT,
+  retried_at  TEXT,
+  retry_error TEXT,
+  PRIMARY KEY (project_id, slot_id)
+) STRICT;
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

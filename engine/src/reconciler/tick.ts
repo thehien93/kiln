@@ -1,4 +1,4 @@
-import { StoreError } from "../store/index.ts";
+import { StoreError, listEventsOfTypes, listTasks } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
 import { closePrDuty, versionDuty } from "./cancel-duty.ts";
 import { depsPhase } from "./deps-duty.ts";
@@ -16,9 +16,9 @@ import type { ReconcilerDeps, TickReport } from "./types.ts";
 const NO_PR_CHECK = ["MERGED", "LEARNING", "DONE", "REVERTED"];
 
 function load(d: ReconcilerDeps): TickShared {
-  const events = d.store.listEventsOfTypes([T_MERGED, T_REVERTED, T_PR_OPENED]);
+  const events = listEventsOfTypes(d.store, [T_MERGED, T_REVERTED, T_PR_OPENED]);
   return {
-    tasks: d.store.listTasks().filter((t) => t.project === d.project),
+    tasks: listTasks(d.store).filter((t) => t.project === d.project),
     mergeEvents: events.filter((e) => e.type !== T_PR_OPENED),
     prEvents: events.filter((e) => e.type === T_PR_OPENED),
   };

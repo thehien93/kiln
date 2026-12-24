@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { baseTaskId, depsSatisfied, type DepEvent } from "./deps.ts";
 
 const merged = (taskId: string, mergeSha: string, builtOn: string[] = []): DepEvent => ({
-  taskId, type: "task.merged", payload: { mergeSha, prHeadSha: "h", builtOn, by: "engine" },
+  taskId, type: "task.merged", payload: { mergeSha, prHeadSha: "h", builtOn, by: "human" },
 });
 const reverted = (taskId: string, sha: string): DepEvent => ({ taskId, type: "task.reverted", payload: { sha } });
 
@@ -55,6 +55,16 @@ test("a merged event that does not parse never satisfies; a revert without a sha
   ];
   assert.equal(depsSatisfied(["p#1"], bad), false);
   assert.equal(depsSatisfied(["p#1"], [merged("p#1", "a1"), { taskId: "p#1", type: "task.reverted", payload: {} }]), true);
+});
+
+test("an engine merge without acVerifiedPatchId is not a merge (closed by default); with it, or by a person, it is", () => {
+  const engine = (extra: object): DepEvent => ({ taskId: "p#1", type: "task.merged", payload: { mergeSha: "a1", prHeadSha: "h", builtOn: [], by: "engine", ...extra } });
+  assert.equal(depsSatisfied(["p#1"], [engine({})]), false);
+  assert.equal(depsSatisfied(["p#1"], [engine({ acVerifiedPatchId: "" })]), false);
+  assert.equal(depsSatisfied(["p#1"], [engine({ acVerifiedPatchId: "pid1" })]), true);
+  assert.equal(depsSatisfied(["p#1"], [merged("p#1", "a1")]), true, "a person's merge follows spec 3");
+  const unknownBy: DepEvent = { taskId: "p#1", type: "task.merged", payload: { mergeSha: "a1", builtOn: [], by: "robot" } };
+  assert.equal(depsSatisfied(["p#1"], [unknownBy]), false);
 });
 
 test("baseTaskId strips only a trailing @vN", () => {

@@ -1,7 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { StoreError, type Task } from "../store/index.ts";
-import { abandonOwn, dispatchNext, reapExpired } from "./claim.ts";
+import { StoreError, type Task, releaseLease, renewLease, withFence } from "../store/index.ts";
+import type { Slot, SlotPool } from "../workspace/index.ts";
+import { abandonOwn, dispatchNext, isActive, reapExpired } from "./claim.ts";
 import { createHeartbeat } from "./heartbeat.ts";
+import { releaseLeft, type SlotAlert } from "./slots.ts";
 import type { DispatchDeps } from "./types.ts";
 
 export const MAX_CONCURRENCY = 3;
@@ -19,6 +21,8 @@ export interface RunContext {
   event(): void;
   /** Run synchronous store writes for this task under the fencing token. Throws LEASE_LOST, writing nothing, when the lease is gone. */
   write<T>(fn: () => T): T;
+  /** The task's slot, when the workers run with a slot pool. */
+  slot?: Slot;
 }
 
 export interface WorkerOptions {
@@ -39,6 +43,8 @@ export interface WorkerOptions {
   heartbeatMs?: number;
   stallMs?: number;
   stallCheckMs?: number;
+  /** The slot pool of the project. Without it the workers hand out no slots. `alert` is told of a slot that could not be removed. */
+  slots?: { pool: SlotPool; alert: (a: SlotAlert) => void | Promise<void> };
   /** Every failure of a worker or of a task. Required: nothing is swallowed. */
   onError: (err: unknown, info: { worker: string; taskId?: string }) => void;
 }
@@ -74,6 +80,7 @@ async function workerLoop(o: WorkerOptions, worker: string, heartbeatMs: number,
     let ran = false;
     try {
       reapExpired(o.deps);
+      if (o.slots) await releaseLeft({ store: o.deps.store, ...o.slots });
       const { claimed } = dispatchNext(o.deps, worker);
       if (claimed) {
         ran = true;
@@ -95,7 +102,7 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
   let stalled = false;
   const hb = createHeartbeat({
     now: nowMs, heartbeatMs, stallMs,
-    renew: () => deps.store.renewLease(task.id, fence, new Date(deps.now().getTime() + deps.leaseMs).toISOString()),
+    renew: () => renewLease(deps.store, task.id, fence, new Date(deps.now().getTime() + deps.leaseMs).toISOString()),
     onRenewError: (err) => {
       o.onError(err, { worker, taskId: task.id });
       if (err instanceof StoreError && err.code === "LEASE_LOST") ctl.abort(err);
@@ -107,15 +114,33 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
       ctl.abort(new Error(`task ${task.id} produced no event for ${stallMs} ms`));
     }
   });
-  const ctx: RunContext = { task, worker, signal, event: hb.event, write: (fn) => deps.store.withFence(task.id, fence, fn) };
+  const ctx: RunContext = { task, worker, signal, event: hb.event, write: (fn) => withFence(deps.store, task.id, fence, fn) };
   try {
+    if (o.slots && !o.slots.pool.holders().includes(task.id)) {
+      const got = await o.slots.pool.acquire(task.id);
+      // Full is a wait, not a failure: give the lease back and let the task come again when a slot is free.
+      if (got.kind === "full") { releaseLease(deps.store, task.id, fence); return; }
+      ctx.slot = got.slot;
+    }
     await o.runTask(ctx);
     if (stalled) abandonOwn(deps, task.id, fence, `stalled: no event for ${stallMs} ms`);
-    else deps.store.releaseLease(task.id, fence);
+    else if (!o.signal.aborted && noProgress(deps, task)) abandonOwn(deps, task.id, fence, "runTask returned and the task did not move");
+    else releaseLease(deps.store, task.id, fence);
   } catch (err) {
     o.onError(err, { worker, taskId: task.id });
     abandonOwn(deps, task.id, fence, `runTask failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     stopWatch();
+    if (o.slots) await releaseLeft({ store: deps.store, ...o.slots }).catch((err: unknown) => o.onError(err, { worker, taskId: task.id }));
   }
+}
+
+/**
+ * A runner that returns while the task is still in the state, stage and counters it was claimed with did nothing: running it
+ * again at once would spend without end. It is a failure of the runner (the crash row, one infra retry, a backoff).
+ */
+function noProgress(deps: DispatchDeps, claimed: Task): boolean {
+  const t = deps.store.getTask(claimed.id);
+  return t !== undefined && isActive(t) && t.status === claimed.status && t.stage === claimed.stage
+    && t.attempts === claimed.attempts && t.infra === claimed.infra && t.runs === claimed.runs;
 }

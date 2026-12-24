@@ -13,6 +13,7 @@ export type StoreErrorCode =
   | "LOCK_LOST"
   | "LEASE_HELD"
   | "LEASE_LOST"
+  | "NOT_BEFORE"
   | "BUSY"
   | "INVALID_ARGUMENT"
   | "SQLITE";
