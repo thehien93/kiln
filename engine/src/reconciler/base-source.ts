@@ -129,6 +129,9 @@ export function gitRevertSource(o: GitRevertSourceOptions): RevertSource {
       const tip = await resolveCommit(o.gitDir, ref);
       pinned = tip;
       const cursor = readBaseCursor(o.store, o.project);
+      if (cursor === undefined) {
+        o.notify({ kind: "base-baseline", key: `base-baseline:${tip}`, text: `Kiln watches the base branch ${base} for reverts from commit ${tip} on. A revert that landed before this first read is not seen.` });
+      }
       if (cursor === undefined) return { commits: [], complete: true, advance: () => { setBaseCursor(o.store, o.project, null, tip); } };
       if (cursor === tip) return { commits: [], complete: true, advance: () => {} };
       const known = await hasCommit(o.gitDir, cursor);
@@ -156,4 +159,16 @@ export function gitRevertSource(o: GitRevertSourceOptions): RevertSource {
       return await isAncestor(o.gitDir, sha, pinned);
     },
   };
+}
+
+export type SkipReport = { from: string | null; to: string; commits: number; reverts: number };
+
+/** What `kiln reverts reset-cursor` would skip: the commits between the cursor and the tip, and how many look like reverts. Reads only. */
+export async function describeSkip(store: Store, project: string, gitDir: string, baseBranch: string): Promise<SkipReport> {
+  const to = await resolveCommit(gitDir, `refs/heads/${assertBaseBranch(baseBranch)}`);
+  const from = readBaseCursor(store, project) ?? null;
+  const range = from !== null && (await hasCommit(gitDir, from)) ? `${from}..${to}` : to;
+  const count = async (extra: readonly string[]): Promise<number> =>
+    Number((await run(gitDir, ["rev-list", "--count", ...extra, range, "--"], { maxOutputBytes: 64 })).stdout.toString().trim());
+  return { from, to, commits: await count([]), reverts: await count(["--grep=This reverts commit", "--grep=^Reverts "]) };
 }

@@ -90,7 +90,7 @@ test("a base branch that was force-pushed: a person is told, every commit the cu
   await e.repo.forcePoint("main", rewritten);
   const rd = await e.r.deps.base.read();
   assert.deepEqual(rd.commits.map((c) => c.sha), [rewritten]);
-  assert.deepEqual(kinds(e.r), ["base-rewritten"]);
+  assert.deepEqual(kinds(e.r), ["base-rewritten", "base-baseline"], "the baseline notice of the first read, then the rewrite");
   await reconcileTick(e.r.deps);
   assert.equal(e.r.store.getTask("proj#1")?.status, "REVERTED");
   assert.equal(cursor(e.r), rewritten);
@@ -126,16 +126,32 @@ test("a cursor that is not in the repository: the whole history is read while it
   assert.equal(cursor(e.r), "f".repeat(40), "a cut read never moves it");
   const text = listNotices(e.r.store, PROJECT, 10).notices.find((x) => x.kind === "base-read-cut")?.text ?? "";
   assert.match(text, /kiln reverts reset-cursor --project <id>/);
-  const out: string[] = [];
+  // The project's repositories live under the home: `projects/<id>/repos/mirror.git`.
   const home = e.r.dbPath.replace(/db\.sqlite$/, "");
+  const mirror = await new Repo().init(`${home}projects/${PROJECT}/repos/mirror.git`);
+  const m1 = await mirror.commit("one", { f: "1" });
+  await mirror.commit(`Revert "one"\n\nThis reverts commit ${m1}.`, { f: "2" });
   e.r.store.close();
   const { renameSync } = await import("node:fs");
   renameSync(e.r.dbPath, `${home}kiln.sqlite`);
-  const code = await runCli(["reverts", "reset-cursor", "--project", PROJECT, "--home", home], { stdout: (s) => void out.push(s), stderr: (s) => void out.push(s) }, { env: { USER: "pat" }, cwd: "/nowhere", clock: () => new Date(0) });
-  assert.equal(code, 0, out.join(""));
+  const kiln = async (...a: string[]): Promise<{ code: number; text: string }> => {
+    const out: string[] = [];
+    const code = await runCli(["reverts", "reset-cursor", "--project", PROJECT, "--home", home, ...a], { stdout: (s) => void out.push(s), stderr: (s) => void out.push(s) }, { env: { USER: "pat" }, cwd: "/nowhere", clock: () => new Date(0) });
+    return { code, text: out.join("") };
+  };
+  const dry = await kiln();
+  assert.equal(dry.code, 0, dry.text);
+  assert.match(dry.text, /ffffffffffffffffffffffffffffffffffffffff -> tip [0-9a-f]{40}: 2 commit\(s\) would not be read, 1 of them look like reverts\. Nothing was changed/);
+  const peek = Store.open(`${home}kiln.sqlite`, { clock: () => new Date(0) });
+  assert.equal(readBaseCursor(peek, PROJECT), "f".repeat(40), "without --yes nothing changed");
+  peek.close();
+  const done = await kiln("--yes");
+  assert.equal(done.code, 0, done.text);
+  assert.match(done.text, /Reset by pat at 1970-01-01T00:00:00\.000Z/);
   const reopened = Store.open(`${home}kiln.sqlite`, { clock: () => new Date(0) });
   assert.equal(readBaseCursor(reopened, PROJECT), undefined, "the next read starts at the tip");
   reopened.close();
+  await mirror.done();
   await e.repo.done();
 });
 
@@ -214,5 +230,34 @@ test("a message is cleaned (terminal escapes gone) and one over the cap is repor
   const rep = await reconcileTick({ ...e.r.deps, base: failing });
   assert.ok(rep.findings.some((f) => f.code === "unknown-evidence" && f.phase === "revert"));
   assert.equal(cursor(e.r), before);
+  await e.done();
+});
+
+test("contains uses the tip that read() pinned: a commit pushed after the read is not in the history this tick uses", async () => {
+  const e = await env();
+  await e.repo.commit("a", { f: "1" });
+  const src = e.r.deps.base as RevertSource;
+  await src.read();
+  const late = await e.repo.commit("pushed after the read", { f: "2" });
+  assert.equal(await src.contains(late), false);
+  await src.read();
+  assert.equal(await src.contains(late), true, "the next read pins the new tip");
+  await e.done();
+});
+
+test("the first read tells a person from which commit the engine watches, and kiln status shows it", async () => {
+  const e = await env();
+  const a = await e.repo.commit("a", { f: "1" });
+  await e.r.deps.base.read();
+  const n = listNotices(e.r.store, PROJECT).notices;
+  assert.deepEqual(n.map((x) => x.kind), ["base-baseline"]);
+  assert.ok(n[0]!.text.includes(a) && /before this first read is not seen/.test(n[0]!.text));
+  await e.r.deps.base.read();
+  assert.equal(listNotices(e.r.store, PROJECT).notices[0]?.count, 2, "a repeat is the same row");
+  const { noticeLines } = await import("../cli/status-notices.ts");
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(e.r.dbPath, { readOnly: true });
+  assert.match(noticeLines(db).join("\n"), /base-baseline \(x2\): Kiln watches the base branch main for reverts from commit/);
+  db.close();
   await e.done();
 });

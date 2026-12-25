@@ -62,7 +62,7 @@ export function clearBaseCursor(store: Store, project: string, by: string): bool
 export const NOTICE_KINDS = [
   "deps-unsatisfiable", "ticket-edited-untrusted", "ticket-closed-untrusted", "ticket-edited-after-merge", "revert", "revert-unmatched",
   "revert-cap", "ac-mismatch", "quarantine", "base-rewritten", "base-cursor-lost", "base-read-cut", "base-commit-too-large",
-  "comment-undecided",
+  "comment-undecided", "base-baseline",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 

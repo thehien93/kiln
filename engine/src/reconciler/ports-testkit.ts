@@ -5,6 +5,7 @@ import { createGithubClient } from "../doctor/github.ts";
 import { createGithubIssuesAdapter } from "../tracker/index.ts";
 import type { TrackerAdapter } from "../tracker/index.ts";
 import { commitFiles, initBare, tmp, cleanup } from "../git/test-helpers.ts";
+import type { Files } from "../git/test-helpers.ts";
 import { runGit } from "../git/index.ts";
 
 // Helpers of the tests of the production ports (#168). Not a test.
@@ -110,13 +111,13 @@ export class FakeIssues {
 export class Repo {
   dir = "";
   tip = "";
-  async init(): Promise<this> {
-    this.dir = await tmp();
+  async init(dir?: string): Promise<this> {
+    this.dir = dir ?? (await tmp());
     await initBare(this.dir);
     return this;
   }
   /** One commit on top of `parent` (default: the tip) and the branch moves to it. */
-  async commit(message: string, files: Record<string, string>, opts: { parent?: string | null; branch?: string } = {}): Promise<string> {
+  async commit(message: string, files: Files, opts: { parent?: string | null; branch?: string } = {}): Promise<string> {
     const parent = opts.parent === undefined ? (this.tip === "" ? undefined : this.tip) : (opts.parent ?? undefined);
     const sha = await commitFiles(this.dir, files, { ...(parent === undefined ? {} : { parent }), message, branch: opts.branch ?? "main", date: `2026-01-${String(10 + this.n++).padStart(2, "0")}T00:00:00Z` });
     if ((opts.branch ?? "main") === "main") this.tip = sha;
