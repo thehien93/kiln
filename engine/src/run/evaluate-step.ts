@@ -63,6 +63,8 @@ function pendingVerdict(d: RunDeps, head: string): FindingsPayload | undefined {
 function apply(d: RunDeps, p: FindingsPayload): TaskEnd | undefined {
   if (p.decision === "accept") {
     move(d, "accept");
+    // With a Finalize port the task is PR_OPEN and the next turn of the loop opens the draft PR; without one, this is the end.
+    if (d.finalize !== undefined) return undefined;
     return recordEnd(d, { status: "done", reason: "complete", detail: say`every plan step is done, ${word(p.headSha.slice(0, 8))} passed verify and the evaluator accepted it` });
   }
   noteFixOwed(d, p.headSha, say`evaluator rejected`);

@@ -7,6 +7,7 @@ import { replanPending } from "./replan.ts";
 import { hasPlan, planStage } from "./plan-stage.ts";
 import { classifyFor, recordEnd, storedEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
+import { finalizeStep } from "./finalize.ts";
 import { evaluateStep } from "./evaluate-step.ts";
 import { move } from "./transition.ts";
 import { fixOwed, verifyStep } from "./verify-step.ts";
@@ -41,6 +42,8 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
       return await verifyStep(d);
     case "EVALUATING":
       return await evaluateStep(d);
+    case "PR_OPEN":
+      return await finalizeStep(d);
     default:
       return recordEnd(d, { status: "blocked", reason: "policy", detail: say`the task is in ${word(t.status)}, which this loop does not run` });
   }

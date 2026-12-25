@@ -64,6 +64,8 @@ export function storedEnd(store: Pick<Store, "getTask" | "listEvents">, taskId: 
   if (status !== "BLOCKED" && !done) return undefined;
   const events = store.listEvents(taskId);
   const e = events.filter((x) => x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
+  // PR_OPEN without `task.completed`: the evaluator accepted, Finalize has not finished (a crash, or the next turn): not an end yet.
+  if (e === undefined && status === "PR_OPEN") return undefined;
   if (e === undefined && !done) {
     const t = events.filter((x) => x.type === "task.transition" && (x.payload as { to?: string }).to === "BLOCKED").at(-1)?.payload as { reason?: string; detail?: string } | undefined;
     return { status: "blocked", reason: t?.reason ?? "unknown", detail: cleanPlain(t?.detail ?? "", 2000) };

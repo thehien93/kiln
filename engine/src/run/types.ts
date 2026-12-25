@@ -100,6 +100,9 @@ export interface Workspace {
   destroy(): Promise<void>;
 }
 
+/** Finalize (spec 4.1): the port that opens the draft PR after an accept. See `finalize.ts`. */
+export type { FinalizePort } from "./finalize.ts";
+
 export type RunDeps = {
   cfg: RunConfig;
   store: FencedStore;
@@ -122,6 +125,8 @@ export type RunDeps = {
   tokenProvider?: TokenProvider;
   /** Spec 7.2: a set switch stops the next spawn. */
   activeSwitch: () => SwitchInfo | undefined;
+  /** Absent: the loop ends at the accept. Present: Finalize opens the draft PR and links it in the tracker. */
+  finalize?: import("./finalize.ts").FinalizePort;
   sleep: (ms: number) => Promise<void>;
   /** Milliseconds, monotonic enough for deadlines. */
   now: () => number;
