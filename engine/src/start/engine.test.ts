@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { listEngineEvents } from "../store/index.ts";
 import { makeRunning, queued } from "../scheduler/testkit.ts";
@@ -142,5 +143,28 @@ test("through the engine, the workers give back the slot (releaseLeft is called 
   assert.deepEqual(seen, ["p#2"], "before the second pass only the running task holds a slot");
   const events = listEngineEvents(k.store, "p", 20).events.map((e) => e.kind);
   assert.ok(!events.includes("slots.release-failed"), events.join(","));
+  k.store.close();
+});
+
+test("many passes do not leave a listener behind on the signal of the engine, (the finished passes are not kept either)", async () => {
+  const k = makeKit();
+  const targets = new Set<AbortSignal>();
+  const original = AbortSignal.prototype.addEventListener;
+  AbortSignal.prototype.addEventListener = function (this: AbortSignal, ...a: Parameters<AbortSignal["addEventListener"]>) { if (a[0] === "abort") targets.add(this); return original.apply(this, a); };
+  const counts: number[] = [];
+  let n = 0;
+  try {
+    await bounded(run(k.options({
+      finalizePass: async () => {
+        if (++n % 100 === 0) counts.push(Math.max(0, ...[...targets].map((t) => getEventListeners(t, "abort").length)));
+        if (n === 300) k.ctl.abort();
+      },
+      runTask: async () => undefined,
+    })), "engine");
+  } finally {
+    AbortSignal.prototype.addEventListener = original;
+  }
+  assert.ok(n >= 300);
+  assert.ok(counts.length >= 3 && counts[2]! <= counts[0]!, `listeners on the engine's signal after 100, 200, 300 passes: ${counts.join(", ")} (it must not grow with the passes)`);
   k.store.close();
 });

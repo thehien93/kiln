@@ -106,11 +106,23 @@ async function tickLoop(o: EngineOptions, rep: Reporter, signal: AbortSignal, pa
   while (!signal.aborted) {
     await sleep(o.tickMs ?? DEFAULT_TICK_MS, signal);
     if (signal.aborted) return;
-    await Promise.race([pass(o, rep, passes), whenAborted(signal)]);
+    await raceStop(signal, pass(o, rep, passes));
   }
 }
 
-const whenAborted = (signal: AbortSignal): Promise<void> => new Promise((r) => { if (signal.aborted) r(); else signal.addEventListener("abort", () => r(), { once: true }); });
+/**
+ * Waits for `p`, or for `signal` to abort, whichever is first. The listener is taken off again: the signal lives as long as the
+ * engine and a pass comes every tick, so a listener left behind per pass would only grow.
+ */
+async function raceStop(signal: AbortSignal, p: Promise<void>): Promise<void> {
+  const off = new AbortController();
+  const stopped = new Promise<void>((r) => { if (signal.aborted) r(); else signal.addEventListener("abort", () => r(), { once: true, signal: off.signal }); });
+  try {
+    await Promise.race([p, stopped]);
+  } finally {
+    off.abort();
+  }
+}
 
 /**
  * One pass: the tick, then the unfinished finalizations. Each failure is its own event; one does not skip the other.
@@ -181,7 +193,7 @@ export async function startEngine(o: EngineOptions): Promise<number> {
     } catch (e) {
       throw new EngineStartError("RECOVERY", `recovery failed, nothing was dispatched: ${cleanText(e instanceof Error ? e.message : String(e), o.redact, 300)}`, { cause: e });
     }
-    await Promise.race([pass(o, rep, passes), whenAborted(signal)]); // a stop during a call that hangs is not held back by it
+    await raceStop(signal, pass(o, rep, passes)); // a stop during a call that hangs is not held back by it
     o.stage?.("first-tick");
     if (signal.aborted) {
       if (!(await settleWithin(passes, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep))) rep.event("shutdown.late", cleanText(`a tick did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: it is left, and what it still writes is dropped`, o.redact, 200));
