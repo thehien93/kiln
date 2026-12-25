@@ -1,5 +1,5 @@
-// The acceptance test of `kiln start` (#155): the real process, the real intake, loop, slot pool, verify, evaluation and Finalize, with only the
-// outer edge fake: GitHub and the model behind `fetch` (fake-net.ts) and the agent CLI inside the runner (a script that writes five files). The
+// The acceptance test of `kiln start` (#155): the real process, the real intake, planner, loop, slot pool, verify, evaluator port and container, and Finalize, with only the
+// outer edge fake: GitHub and the model behind `fetch` (fake-net.ts) and the model CLIs inside the runner and the evaluator container (scripts). The
 // branch is pushed to a local bare repository, and the fake GitHub reads the head of its branches from there.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { initBare } from "../git/test-helpers.ts";
+import { ensureEvalImage } from "../evaluate/image.ts";
 import { ensureVerifyImage } from "../verify/index.ts";
 import { docker } from "../workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
@@ -17,12 +18,9 @@ import { PROJECT, lines, rig, start, status, wait } from "./process-kit.ts";
 import type { Rig } from "./process-kit.ts";
 
 const sh = promisify(execFile);
-const read = (name: string): string => readFileSync(new URL(`../../test/acceptance/${name}`, import.meta.url), "utf8");
-const PLAN = {
-  task_id: "site#1", definition_of_done: "Five files exist.",
-  steps: [1, 2, 3, 4, 5].map((i) => ({ id: `plan#${i}`, title: `Step ${i}`, description: `Write src/step${i}.txt` })),
-  ac_map: [{ ac_index: 1, verification: "src/step1.txt exists", step_ids: ["plan#1"] }, { ac_index: 2, verification: "src/step5.txt exists", step_ids: ["plan#5"] }],
-};
+const read = (name: string): string => readFileSync(new URL(`../run/${name}`, import.meta.url), "utf8");
+const APP = `import http from "node:http";\nhttp.createServer((q, r) => r.end("ok")).listen(Number(process.env.PORT), "0.0.0.0");\n`;
+const HEALTH = `fetch("http://127.0.0.1:" + process.env.PORT + "/").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1));\n`;
 const YAML = PROJECT.replace(/^commands:.*$/m, `commands: { setup: make -f Makefile setup, setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, start: make -f Makefile start, healthcheck: make -f Makefile healthcheck, verify: scripts/verify }`)
   .replace(/^workspace:.*$/m, "workspace: { ports: { app: 3000 }, writable_paths: [.cache, coverage, test-results], dependency_paths: [node_modules] }")
   .concat("knowledge: { index: AGENTS.md }\n");
@@ -32,17 +30,19 @@ const pullsOf = (): NonNullable<ReturnType<typeof readNet>["pulls"]> => { try { 
 
 let t: TestEnv;
 let verifyImage: string;
+let evalImage: string;
 let r: Rig;
 let remote: string;
 
 before(async () => {
   t = await setupTestEnv();
   verifyImage = await ensureVerifyImage({ tag: `kiln-verify-test:${t.id}`, labels: t.labels });
+  evalImage = await ensureEvalImage({ tag: `kiln-eval-test:${t.id}`, labels: t.labels });
   remote = await initBare(join(t.dir, "remote.git"));
-  r = await rig([1], {}, YAML, { "tools/agent.mjs": ["100755", read("done-agent.mjs")], "tools/agent-lib.mjs": read("agent-lib.mjs"), "tools/probe.json": "{}" });
-  const planFile = join(r.net, "plan.json");
-  writeFileSync(planFile, JSON.stringify(PLAN));
-  r.scenario.docker = { labels: t.labels, image: t.image, verifyImage, planFile, remote, agentBinary: "/work/tools/agent.mjs" };
+  const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = true\nGENERATE_CMD = true\nSTART_CMD = node tools/app.mjs\nHEALTHCHECK_CMD = node tools/health.mjs\n`;
+  // The scripted agent CLI of the e2e test of `kiln run`: a plan run answers with a plan (the real planner stage runs), an implement run writes three files.
+  r = await rig([1], {}, YAML, { Makefile: makefile, "tools/app.mjs": APP, "tools/health.mjs": HEALTH, "tools/e2e-agent.mjs": ["100755", read("e2e-agent.mjs")] });
+  r.scenario.docker = { labels: t.labels, image: t.image, verifyImage, evalImage, remote, agentBinary: "/work/tools/e2e-agent.mjs" };
   // The runner's user must read the mirror under the home of the engine.
   await sh("mkdir", ["-p", r.home]);
   await sh("chmod", ["-R", "a+rX", dirname(r.home), remote]);
@@ -50,6 +50,7 @@ before(async () => {
 
 after(async () => {
   await docker(["image", "rm", verifyImage], { timeoutMs: 120_000 }).catch(() => undefined);
+  await docker(["image", "rm", evalImage], { timeoutMs: 120_000 }).catch(() => undefined);
   await r?.cleanup();
   await t?.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");

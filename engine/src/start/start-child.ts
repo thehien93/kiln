@@ -13,9 +13,11 @@ import type { DecideContext } from "../state/index.ts";
 import { LIMITS } from "../scheduler/testkit.ts";
 import { createClaudeRunner } from "../adapters/agent/index.ts";
 import { openRuntime } from "../run/runtime.ts";
-import type { RuntimeOptions } from "../run/runtime.ts";
+import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import type { SlotOptions } from "../workspace/index.ts";
-import { acceptingEvaluator } from "../run/test-kit.ts";
+import { refTip } from "../run/facts.ts";
+import { containerExec, putHomeFile } from "../evaluate/container.ts";
+import { acceptVerdict, resultLine } from "../evaluate/test-fixtures.ts";
 import { fakeNet } from "./fake-net.ts";
 import { fakeSlot } from "./testkit.ts";
 
@@ -30,7 +32,7 @@ type Scenario = {
   hold?: boolean;
   fence?: boolean;
   /** The real loop in the real docker pool (an acceptance test): the labels and images of the test, the plan, the bare repository the branches go to, the scripted agent CLI inside the runner. */
-  docker?: { labels: Record<string, string>; image: string; verifyImage: string; planFile: string; remote: string; agentBinary: string };
+  docker?: { labels: Record<string, string>; image: string; verifyImage: string; evalImage: string; remote: string; agentBinary: string };
   keyFile: string;
   /** Environment of the engine: explicit names and values, like a person's shell. */
   env?: Record<string, string>;
@@ -115,24 +117,37 @@ const net = fakeNet({
   },
 });
 const env = { ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_GITHUB_INSTALLATION_ID: "9", KILN_GITHUB_APP_KEY_FILE: sc.keyFile, KILN_GITHUB_APP_LOGIN: "kiln-app[bot]", ...(sc.env ?? {}) };
+/** The model CLI inside the evaluator container: it prints the line the test put in its HOME, like `claude -p` would. */
+const FAKE_CLI = `import { readFileSync } from "node:fs";\nreadFileSync(0, "utf8");\nconsole.log(readFileSync("/home/kiln/fake-result.json", "utf8"));\n`;
+let evalCalls = 0;
+
 /** The seams of a start: scripted agent and fake docker, or (an acceptance test) the real loop in the real pool with only the agent CLI inside the runner scripted. */
 function seams(): Record<string, unknown> {
   const d = sc.docker;
   if (d === undefined) return { run, dockerBin: docker, slotRunner: { create: (o: SlotOptions) => { log("slots.log", `create ${o.slotId} database=${o.database === true}`); return fakeSlot(o); }, destroy: async () => undefined } };
   return {
     slot: { labels: d.labels, image: d.image },
-    runtime: { labels: d.labels, image: d.image, verifyImage: d.verifyImage, planFile: d.planFile, pushUrl: d.remote },
+    runtime: { labels: d.labels, image: d.image, verifyImage: d.verifyImage, pushUrl: d.remote },
     open: async (o: RuntimeOptions) => {
-      const rt = await openRuntime(o);
-      const verdictFor = (headSha: string) => ({
-        task_id: "site#1", head_sha: headSha, agent: { runtime: "codex", model: "gpt-5" }, decision: "accept",
-        criteria: { functional: "pass", scope: "pass", tests: "pass", code_quality: "pass" },
-        acceptance_criteria: [1, 2].map((i) => ({ ac_index: i, status: "pass", evidence: "seen in the app" })), findings: [],
+      let rt: Runtime | undefined;
+      const rt0 = await openRuntime({
+        ...o, evaluatorApi: { ensureEvalImage: async () => d.evalImage },
+        // The real evaluator port, eval container, app, checkout and verdict parser: only the model CLI inside the container is scripted. The first call is the contract review, the others judge the head.
+        evaluatorForTests: {
+          prepareArgv: (argv) => ["node", "/home/kiln/fake.mjs", ...argv.slice(1)],
+          execFor: (box) => async (req) => {
+            const first = evalCalls++ === 0;
+            const head = (await refTip(rt!.deps.git.engineGit, rt!.deps.cfg.ref)) ?? "";
+            const answer = first ? { decision: "agree", objections: [] } : { ...acceptVerdict(head), task_id: rt!.deps.cfg.task.task_id };
+            await putHomeFile(box.container, "/home/kiln/fake.mjs", FAKE_CLI);
+            await putHomeFile(box.container, "/home/kiln/fake-result.json", resultLine(answer));
+            return containerExec(box.container)(req);
+          },
+        },
       });
-      // The evaluator accepts every head, with a verdict that names this task (Finalize reads it back from the dossier).
-      rt.deps.evaluator = { ...acceptingEvaluator(), evaluate: async (req) => ({ kind: "verdict", verdict: verdictFor(req.headSha) as never, healthchecks: 1, cleanupFailed: false }) };
-      rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: d.agentBinary });
-      return rt;
+      rt = rt0;
+      rt0.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: d.agentBinary });
+      return rt0;
     },
   };
 }
