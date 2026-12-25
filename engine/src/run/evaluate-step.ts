@@ -28,7 +28,7 @@ export function implementersOf(d: RunDeps): AgentIdentity[] {
   for (const e of d.store.listEvents(d.cfg.task.task_id)) {
     if (e.type !== ASSIGNED_EVENT) continue;
     const a = e.payload as { role?: string; agent?: AgentIdentity };
-    if ((a.role === "implement" || a.role === "oops") && a.agent !== undefined) seen.set(`${a.agent.runtime}/${a.agent.model}`, { runtime: a.agent.runtime, model: a.agent.model });
+    if (a.role === "implement" && a.agent !== undefined) seen.set(`${a.agent.runtime}/${a.agent.model}`, { runtime: a.agent.runtime, model: a.agent.model });
   }
   return [...seen.values()];
 }

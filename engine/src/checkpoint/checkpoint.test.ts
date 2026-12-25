@@ -194,6 +194,30 @@ describe("checkpoint commit", () => {
   });
 });
 
+describe("beforePush", () => {
+  test("is called with the commit before anything is pushed; a throw stops the push and leaves the commit at the ref", async () => {
+    const f = await fx();
+    await put(f.work, "src/b.ts", "two\n");
+    let seen: string | undefined;
+    let remoteAtCall: string | null | undefined;
+    await assert.rejects(
+      checkpointRun(f.ctx, f.req({ handoff: handoff(), beforePush: async (head) => { seen = head; remoteAtCall = await remoteHead(f); throw new Error("refused by the caller"); } })),
+      /refused by the caller/,
+    );
+    assert.equal(remoteAtCall, null, "nothing was on the remote when the hook ran");
+    assert.equal(await remoteHead(f), null, "and nothing after the throw");
+    const tip = (await runGit(["rev-parse", REF], { gitDir: f.project.engineGit })).stdout.toString("utf8").trim();
+    assert.equal(tip, seen, "the commit the hook saw is at the ref");
+  });
+
+  test("without a hook the push happens as before", async () => {
+    const f = await fx();
+    await put(f.work, "src/b.ts", "two\n");
+    const res = await checkpointRun(f.ctx, f.req({ handoff: handoff() }));
+    assert.equal(await remoteHead(f), res.head);
+  });
+});
+
 describe("request checks", () => {
   test("only plan and implement runs are checkpointed", async () => {
     const f = await fx();

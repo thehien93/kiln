@@ -49,7 +49,15 @@ describe("the oops run (spec 4.4 class env)", () => {
     assert.equal(e.calls.prepareSetups[1], undefined, "the repair workspace is prepared without `setup`: it is known to fail");
     const adopted = events(e, OOPS_EVENT).map((x) => x.payload as { phase: string; paths: string[] });
     assert.deepEqual(adopted.map((x) => [x.phase, x.paths]), [["adopted", ["package.json", "pnpm-lock.yaml"]]]);
-    assert.equal(e.calls.pushes.length + e.calls.checkpoints.length > 0, true);
+    assert.equal(e.store.listRuns(TASK_ID).every((r) => r.endedAt !== null), true, "every run is closed");
+  });
+
+  test("the cost of the repair run is recorded on that run, so the task budget counts it", async () => {
+    const e = await broken();
+    e.script = ((i) => resultOf({ costUsd: 0.37, handoff: handoffOf(i, i.brief.includes("# Repair run") ? {} : { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) })) as Script;
+    await runTask(e.deps);
+    const first = e.store.listRuns(TASK_ID)[0]!;
+    assert.deepEqual(events(e, "run.cost").filter((x) => x.runId === first.id).map((x) => x.payload), [{ usd: 0.37 }]);
   });
 
   test("the repair run is reserved through the budget gate and its start is recorded as the role oops (so recovery discards it and never pushes it)", async () => {
@@ -142,6 +150,7 @@ describe("the oops run (spec 4.4 class env)", () => {
     if (used.allowed) e.store.finishRun(used.run.id, "x");
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "max_runs"]);
+    assert.equal(e.calls.prepareSetups.includes(undefined), false, "no repair workspace was made: the table refused first");
     assert.equal(roles(e).includes(OOPS_ROLE), false);
     assert.equal(e.calls.agent.length, 0);
     assert.match(end.detail, /A person can/);
@@ -151,7 +160,8 @@ describe("the oops run (spec 4.4 class env)", () => {
     const e = await broken();
     e.onPrepare = () => e.setSwitch({ name: "pause", source: "test", at: "now" } as never);
     const end = await runTask(e.deps);
-    assert.equal(end.status, "paused");
+    assert.deepEqual([end.status, end.reason, e.calls.prepare.length], ["paused", "kill_switch", 1]);
+    assert.equal(task(e).infra, 0, "the pause was returned as it is, not turned into an error that the loop counted as infra");
     assert.equal(roles(e).includes(OOPS_ROLE), false);
   });
 
@@ -163,11 +173,6 @@ describe("the oops run (spec 4.4 class env)", () => {
     assert.equal(roles(e).length, 0);
   });
 
-  test("the evaluator is told the repair run's agent is an implementer of the task", async () => {
-    const e = await broken();
-    await runTask(e.deps);
-    assert.equal(e.evalCalls[0]?.implementers.length, 1);
-  });
 });
 
 describe("the oops run for an app that does not start (EVALUATING)", () => {
