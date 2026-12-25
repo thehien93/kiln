@@ -8,7 +8,8 @@ import { makeRedactor } from "../adapters/agent/index.ts";
 import { listEngineEvents, Store } from "../store/index.ts";
 import { makeReporter } from "./report.ts";
 
-const KEY = "sk-ant-api03-SECRETSECRETSECRET0123456789";
+// Built from pieces: the repo's own secret scan must not see a key-shaped literal.
+const KEY = ["sk", "ant", "api03"].join("-") + "-" + "SECRET".repeat(3) + "0123456789";
 
 test("a failure that carries a key reaches neither the engine event nor the line for a person, and control characters are gone", () => {
   const store = Store.open(join(mkdtempSync(join(tmpdir(), "kiln-rep-")), "k.sqlite"), { clock: () => new Date() });

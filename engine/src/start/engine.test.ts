@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { listEngineEvents } from "../store/index.ts";
-import { queued } from "../scheduler/testkit.ts";
+import { makeRunning, queued } from "../scheduler/testkit.ts";
 import { EngineStartError, bounded, makeKit, run, until } from "./testkit.ts";
 
 test("start order: config, lock, recovery, leftover slots, the first tick, and only then the first dispatch", async () => {
@@ -127,5 +127,20 @@ test("each pass runs the unfinished finalizations after the tick, also before th
   assert.ok(first < k.log.indexOf("dispatch"), "before the first dispatch");
   assert.ok(n >= 3, "the pass came again after a failure");
   assert.ok(listEngineEvents(k.store, "p", 20).events.some((e) => e.kind === "finalize.failed" && /github is down/.test(e.text)));
+  k.store.close();
+});
+
+test("each pass gives back the slot of a task that left the slot states, and keeps the slot of one that still needs it", async () => {
+  const k = makeKit();
+  k.store.createTask({ id: "p#1", project: "p", maxRuns: 5 }); // INTAKE: no slot needed, and nobody claims it
+  makeRunning(k.store, "p#2"); // RUNNING: keeps its slot
+  assert.equal((await k.pool.acquire("p#1")).kind, "acquired");
+  assert.equal((await k.pool.acquire("p#2")).kind, "acquired");
+  let ticks = 0;
+  let seen: string[] = [];
+  await bounded(run(k.options({ tick: async () => { if (++ticks === 2) { seen = [...k.pool.holders()]; k.ctl.abort(); } }, runTask: async () => undefined, workers: { concurrency: 1 }, stopMs: 500 })), "engine");
+  assert.deepEqual(seen, ["p#2"], "before the second pass only the running task holds a slot");
+  const events = listEngineEvents(k.store, "p", 20).events.map((e) => e.kind);
+  assert.ok(!events.includes("slots.release-failed"), events.join(","));
   k.store.close();
 });
