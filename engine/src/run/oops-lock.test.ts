@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { integrityOf, pnpmLock } from "./oops-fixtures.ts";
-import { lockfileProblem, lockfileReview } from "./oops-lock.ts";
+import { lockfileReview } from "./oops-lock.ts";
+
+type ManifestOf = (importer: string) => Promise<unknown>;
+/** Undefined when the lockfile change is allowed; else the reason. */
+const lockfileProblem = async (before: Buffer, after: Buffer, manifestOf: ManifestOf): Promise<string | undefined> => (await lockfileReview(before, after, manifestOf)).problem;
 
 /** The `package.json` that matches `pnpmLock`: the importer `.` declares `left` at the caret of its version. */
 const manifestFor = (version = "1.0.1"): unknown => ({ name: "app", dependencies: { left: `^${version}` } });

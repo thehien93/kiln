@@ -47,6 +47,7 @@ test("the scan counts a call, an import, a shorthand property and a namespace us
     "engine/src/b/index.ts": 'export { onlyReexport } from "../a/lib.ts";\n',
     "engine/src/b/use.test.ts": 'import { onlyTest } from "../a/lib.ts";\nonlyTest();\n',
     "engine/src/b/fixtures/f.ts": 'import { onlyFixture } from "../../a/lib.ts";\nexport const x = onlyFixture();\n',
+    "engine/src/budget/kit.ts": "export function budgetHelper(): number { return 13; }\n",
     "engine/src/b/y-kit.ts": 'import { onlyKit } from "../a/lib.ts";\nonlyKit();\n',
     "engine/src/b/x-child.ts": 'import { alone } from "../a/lib.ts";\nalone();\n',
     "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: "es2024", module: "nodenext", moduleResolution: "nodenext", allowImportingTsExtensions: true, types: [] }, include: ["engine/**/*.ts"] }),

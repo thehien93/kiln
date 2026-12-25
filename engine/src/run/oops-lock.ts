@@ -182,8 +182,3 @@ export async function lockfileReview(before: Buffer, after: Buffer, manifestOf: 
   const all = [...new Set(listed)].sort();
   return { packages: all.length > OOPS_LIST_MAX ? [...all.slice(0, OOPS_LIST_MAX), `and ${all.length - OOPS_LIST_MAX} more`] : all };
 }
-
-/** Undefined when the lockfile change is allowed (see `lockfileReview`); else the reason. */
-export async function lockfileProblem(before: Buffer, after: Buffer, manifestOf: ManifestOf): Promise<string | undefined> {
-  return (await lockfileReview(before, after, manifestOf)).problem;
-}

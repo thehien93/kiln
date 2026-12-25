@@ -1,9 +1,5 @@
 {
   "engine/src/adapters/agent/host-exec.ts#createHostExec": "no production caller on main on 2026-12-25; wire it or delete it",
-  "engine/src/budget/kit.ts#costedRun": "no production caller on main on 2026-12-25; wire it or delete it",
-  "engine/src/budget/kit.ts#limits": "no production caller on main on 2026-12-25; wire it or delete it",
-  "engine/src/budget/kit.ts#openStore": "no production caller on main on 2026-12-25; wire it or delete it",
-  "engine/src/budget/kit.ts#rawEvent": "no production caller on main on 2026-12-25; wire it or delete it",
   "engine/src/context/diff-lines.ts#diffProblem": "no production caller on main on 2026-12-25; wire it or delete it",
   "engine/src/contract/load.ts#assertWritablePathsAvoidGuardrails": "no production caller on main on 2026-12-25; wire it or delete it",
   "engine/src/dossier/checksum.ts#verifyDossier": "no production caller on main on 2026-12-25; wire it or delete it",
@@ -35,7 +31,6 @@
   "engine/src/run/facts.ts#gradingOfHead": "new on main with PR #179; no production caller on main yet",
   "engine/src/run/finalize-pass.ts#finalizeOnly": "new on main with PR #173; waits for `kiln start` (#176)",
   "engine/src/run/finalize-pass.ts#unfinalizedTasks": "new on main with PR #173; waits for `kiln start` (#176)",
-  "engine/src/run/oops-lock.ts#lockfileProblem": "new on main with PR #181; no production caller on main yet",
   "engine/src/scheduler/gate.ts#breakerHook": "waits for `kiln start`, which composes the engine (#176)",
   "engine/src/scheduler/slots.ts#createManagedPool": "waits for `kiln start`, which composes the engine (#176)",
   "engine/src/scheduler/slots.ts#startupSlots": "waits for `kiln start`, which composes the engine (#176)",
