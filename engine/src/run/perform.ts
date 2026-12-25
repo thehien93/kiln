@@ -41,7 +41,7 @@ export async function prepareRun(d: RunDeps, head: string, role: "implement" | "
   writeEvent(d, { taskId: d.cfg.task.task_id, type: "run.prepared", payload: { sha: head, steps: r.steps, ...(r.ok ? { restored: r.restored } : { failed: r.kind }) } });
   if (!r.ok && r.kind === "setup_failed") {
     const end = await classifyPrepareFailure(d, head, cleanFor(d, r.detail, 1000));
-    return end === undefined ? PREPARE_RETRY : block(d, end.reason, end.detail);
+    return end === undefined ? PREPARE_RETRY : end.status === "blocked" ? block(d, end.reason, end.detail) : end;
   }
   if (!r.ok) return block(d, "policy", cleanFor(d, r.detail, 1000));
   const sw = d.activeSwitch();
@@ -150,7 +150,7 @@ async function execute(d: RunDeps, run: Run, head: string, prog: Progress, start
  * reservation are one transaction (budget/gate.ts). A refusal is a decision: out of task budget blocks the task
  * (spec 4.2), out of daily budget, too many runs to add up, or a pause flag stops this spawn and leaves the task as it is.
  */
-export function reserve(d: RunDeps, role: "implement" | "plan" | "evaluate" = "implement"): Run | TaskEnd {
+export function reserve(d: RunDeps, role: "implement" | "plan" | "evaluate" | "oops" = "implement"): Run | TaskEnd {
   try {
     const r = reserveWithBudget({ store: d.store, limits: d.cfg.limits, project: d.cfg.project.id, taskId: d.cfg.task.task_id, role, now: d.clock(), activeSwitch: d.activeSwitch });
     if (r.allowed) return r.run;

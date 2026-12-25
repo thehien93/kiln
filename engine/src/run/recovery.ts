@@ -6,6 +6,7 @@ import { sweepFileListDirs } from "../evaluate/index.ts";
 import type { SweepOptions, SweepResult } from "../evaluate/index.ts";
 import { classifyFor, writeEvent } from "./state.ts";
 import { countInfra } from "./steps.ts";
+import { settleOops } from "./oops.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 export const RECOVERED_EVENT = "run.recovered";
@@ -37,6 +38,7 @@ type Recovered = { runId: number; action: string; kind?: string; message?: strin
 
 /** What recovery found for THIS task and this task has not read yet. Spec 4.2: a crash while RUNNING is infra+1; each run counts once. */
 export async function ownRecovery(d: RunDeps): Promise<TaskEnd | undefined> {
+  await settleOops(d);
   const id = d.cfg.task.task_id;
   const events = d.store.listEvents(id);
   const seen = new Set(events.filter((e) => e.type === RECOVERY_SEEN_EVENT).map((e) => (e.payload as { runId: number }).runId));
