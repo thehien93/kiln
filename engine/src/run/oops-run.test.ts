@@ -10,32 +10,12 @@ import { clientOf } from "./finalize-kit.ts";
 import { refTip, verifiedBySha } from "./facts.ts";
 import { runTask } from "./loop.ts";
 import { OOPS_EVENT, OOPS_ROLE } from "./oops.ts";
-import { pnpmLock } from "./oops-fixtures.ts";
+import { broken, events, isRepair, open, snap } from "./oops-kit.ts";
 import { recoverEngine } from "./recovery.ts";
-import { FAIL, PASS, REF, TASK_ID, handoffOf, makeEnv, resultOf, verdictOf } from "./test-kit.ts";
-import type { Env, Options, Script } from "./test-kit.ts";
+import { FAIL, PASS, REF, TASK_ID, handoffOf, resultOf, verdictOf } from "./test-kit.ts";
+import type { Env, Script } from "./test-kit.ts";
 
-const open: Env[] = [];
 afterEach(() => { for (const e of open.splice(0)) e.close(); });
-
-const pkg = (v = "^1.0.0"): string => `${JSON.stringify({ name: "x", version: "1.0.0", dependencies: { left: v } }, null, 2)}\n`;
-const BASE_FILES = { "package.json": pkg(), "pnpm-lock.yaml": pnpmLock("1.0.0"), Makefile: "setup:\n\ttrue\n" };
-const isRepair = (brief: string): boolean => brief.includes("# Repair run");
-const events = (e: Env, type: string) => e.store.listEvents(TASK_ID).filter((x) => x.type === type);
-const snap = (e: Env): string => JSON.stringify([e.store.listEvents(TASK_ID), e.store.getTask(TASK_ID), e.store.listRuns(TASK_ID)]);
-
-/** A project whose `setup` fails at base and passes on every other commit; the repair run bumps `left`. */
-async function broken(o: Options = {}): Promise<{ e: Env; ctl: AbortController }> {
-  const e = await makeEnv({ steps: 3, setup: "make setup", baseFiles: BASE_FILES, limits: { setup_infra_retries: 0 } as Options["limits"], ...o });
-  open.push(e);
-  const ctl = new AbortController();
-  e.deps.signal = ctl.signal;
-  e.setupFails = (sha) => sha === e.base;
-  e.deps.setupRunner = async (req) => ({ passed: req.sha !== e.base, logTail: "ERR 404 left@1.0.0 is not in the registry" });
-  e.script = ((i) => resultOf({ handoff: handoffOf(i, isRepair(i.brief) ? {} : { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) })) as Script;
-  e.checkpointFiles = (req) => (req.handoff?.summary === "environment repair" ? { "package.json": pkg("^1.0.1"), "pnpm-lock.yaml": pnpmLock("1.0.1") } : { [`f-${req.runId}`]: "x\n" });
-  return { e, ctl };
-}
 
 /** The scheduler stops the task while the repair agent runs. */
 async function killedInRepair(): Promise<Env> {
@@ -89,7 +69,7 @@ describe("the oops run under the scheduler (signal, recovery, graded heads, Fina
     assert.equal(verifiedBySha(e.store, TASK_ID, e.base).get(repaired)?.passed, true, "and the verdict is a graded one for this base");
   });
 
-  test("Finalize opens a PR only for a head with a graded passing verdict: after a repair that passes it does, after a repair that fails verify it does not", async () => {
+  test("through runTask: after a repair that passes verify a PR is opened for a graded head; after one that fails verify the task is BLOCKED before Finalize (the guard in Finalize itself is tested in oops-final.test.ts)", async () => {
     const good = await broken();
     const gh = new FakeGithub();
     good.e.deps.finalize = { client: clientOf(good.e, gh), knownSecrets: [] };
