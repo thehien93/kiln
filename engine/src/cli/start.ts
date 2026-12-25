@@ -1,0 +1,132 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { loadProject, resolveLimits } from "../contract/index.ts";
+import type { Project } from "../contract/index.ts";
+import type { Io } from "../entry.ts";
+import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
+import { EVALUATOR_KEY_NAME, evaluatorProblems } from "../run/evaluator-config.ts";
+import { remoteUrlOf } from "../run/runtime.ts";
+import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/index.ts";
+import { makeRedactor } from "../adapters/agent/index.ts";
+import { dispatchGates } from "../start/gates.ts";
+import { EngineStartError, startEngine } from "../start/engine.ts";
+import { makeReporter } from "../start/report.ts";
+import { installShutdown } from "../start/signals.ts";
+import type { SignalHost } from "../start/signals.ts";
+import { appEnvOf } from "../start/tokens.ts";
+import { Store } from "../store/index.ts";
+import { cleanText } from "../state/clean.ts";
+import type { RunControl } from "../reconciler/index.ts";
+import { runRegistry, taskRunner } from "../start/task-runner.ts";
+import type { CliContext } from "./commands.ts";
+import type { Task } from "../store/index.ts";
+import type { SlotPool } from "../workspace/index.ts";
+import type { Reporter } from "../start/report.ts";
+
+export const START_USAGE = `  start --project <dir> [--home <dir>] [--base <branch>]   One process for a project: intake, scheduler, loop and reconciler, until SIGTERM or SIGINT
+      The project holds .kiln/project.yaml. Exit 0 after a clean stop; 1 when it could not start (the message says why)`;
+
+/** What `kiln start` still needs from the parts that build the tick (intake #167, reconciler #168). They get the pieces that only this process has. */
+export type StartParts = {
+  tick: () => Promise<void>;
+  /** `recoverEngine` over the project's repos, scanner and token (the project-level part of `openRuntime`): runs once, under the project lock, before slots are touched. */
+  recover: () => Promise<void>;
+};
+export type PartsInput = { project: Project; home: string; store: Store; pool: SlotPool; control: RunControl; rep: Reporter; clock: () => Date; env: CliContext["env"]; remoteUrl: string };
+export type BuildParts = (i: PartsInput) => Promise<StartParts>;
+
+/** Test seams of `kiln start`. */
+export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number; dependsOn?: (t: Task) => readonly string[] };
+
+const KEY_NAME = { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY" } as const;
+
+/** Everything `kiln doctor` would refuse that the engine itself needs, one line each. Keys are tested for presence only. */
+export function startProblems(project: Project, env: CliContext["env"], remoteUrl: string): string[] {
+  const out: string[] = [];
+  if (project.agents.implement.runtime === "codex") out.push("agents.implement is codex: `kiln start` does not pass the codex prices yet (use `kiln run --codex-pricing` for now)");
+  const key = KEY_NAME[project.agents.implement.runtime];
+  if ((env[key] ?? "") === "") out.push(`set ${key}: the ${project.agents.implement.runtime} agent needs a spend-limited model key`);
+  out.push(...evaluatorProblems(project, env).filter((p) => p.code !== "evaluator_key_missing" || (env[EVALUATOR_KEY_NAME] ?? "") === "").map((p) => p.message));
+  const limit = resolveLimits(project).max_concurrency;
+  if (limit > MAX_CONCURRENCY) out.push(`limits.max_concurrency is ${limit}: this engine runs at most ${MAX_CONCURRENCY} tasks at once`);
+  if (/^https:\/\/github\.com\//.test(remoteUrl) && appEnvOf(env) === undefined) out.push("the remote is on GitHub: set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE and KILN_GITHUB_INSTALLATION_ID");
+  return out;
+}
+
+const NOT_BUILT: BuildParts = async () => {
+  throw new Error("this build has no intake pass (#167) and no reconciler ports (#168): `kiln start` cannot dispatch without them");
+};
+
+/** Slot options of the pool: the mirror of the project and the model key of the implementer (the workspace uses the same). */
+function poolFor(store: Store, project: Project, home: string, size: number, rep: Reporter, env: CliContext["env"], redact: (t: string) => string): SlotPool {
+  const c = (t: string) => cleanText(t, redact, 300);
+  const runtime = project.agents.implement.runtime;
+  return createManagedPool({
+    store, projectId: project.id, size,
+    slot: {
+      mirrorPath: join(home, "projects", project.id, "repos", "mirror.git"), env: { [KEY_NAME[runtime]]: env[KEY_NAME[runtime]] ?? "" },
+      allowlist: [runtime === "claude" ? "api.anthropic.com:443" : "api.openai.com:443", "registry.npmjs.org:443"],
+      ...(project.workspace?.ports === undefined ? {} : { ports: project.workspace.ports }),
+    },
+    report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId} could not be removed (${q.error}): \`kiln slots\` lists it, \`kiln slots clear ${q.slotId}\` clears it`), q.taskId),
+  });
+}
+
+export async function startCommand(args: string[], io: Io, ctx: CliContext): Promise<number> {
+  const { values } = parseArgs({ args, options: { project: { type: "string" }, home: { type: "string" }, base: { type: "string" } } });
+  if (values.project === undefined) {
+    io.stderr("kiln start: --project <dir> is required\n");
+    return 2;
+  }
+  const dir = resolve(ctx.cwd, values.project);
+  const home = values.home ?? ctx.env["KILN_HOME"] ?? join(homedir(), ".kiln");
+  const seams = ctx.start ?? {};
+  const project = loadProject(readFileSync(join(dir, ".kiln", "project.yaml"), "utf8"), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
+  const remoteUrl = remoteUrlOf(project, dir);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const store = Store.open(join(home, "kiln.sqlite"), { clock: ctx.clock });
+  const limits = resolveLimits(project);
+  const secrets = Object.fromEntries(Object.entries(ctx.env).filter(([k, v]) => v !== undefined && /KEY|TOKEN|SECRET/.test(k)) as [string, string][]);
+  const redact = makeRedactor(secrets);
+  const rep = makeReporter({ store, project: project.id, redact, line: io.stderr });
+  const c = (t: string) => cleanText(t, redact, 300);
+  const ctl = new AbortController();
+  const unhook = installShutdown(ctl, seams.host ?? process, io.stderr);
+  try {
+    const registry = runRegistry();
+    const pool = poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact);
+    // Built after the configuration check and the project lock (startEngine asks for it at recovery), never before.
+    let built: Promise<StartParts> | undefined;
+    const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? NOT_BUILT)({ project, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl }));
+    const code = await startEngine({
+      project: project.id, store, signal: ctl.signal, redact, line: io.stderr,
+      checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
+      recover: async () => await (await parts()).recover(),
+      leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set() }); },
+      tick: async () => await (await parts()).tick(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }),
+      workers: {
+        deps: {
+          store, dependsOn: seams.dependsOn ?? (() => []), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },
+          decideLimits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps }, redact, leaseMs: 7 * 60_000,
+          ...dispatchGates({ store, project: project.id, home, limits, clock: ctx.clock, redact, rep }),
+        },
+        concurrency: Math.min(limits.max_concurrency, MAX_CONCURRENCY),
+        runTask: taskRunner({ store, home, repo: dir, baseBranch: values.base ?? project.repo.base_branch, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry }),
+        slots: { pool, alert: (a) => rep.event("slot.quarantined", c(`the slot of ${a.taskId} could not be removed: \`kiln slots\` lists it`), a.taskId) },
+      },
+    });
+    io.stdout(`kiln: stopped project ${project.id}\n`);
+    return code;
+  } catch (e) {
+    if (e instanceof EngineStartError) {
+      io.stderr(`kiln start: ${e.message}\n`);
+      return 1;
+    }
+    throw e;
+  } finally {
+    unhook();
+    store.close();
+  }
+}

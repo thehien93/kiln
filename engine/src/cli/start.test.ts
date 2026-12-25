@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { SignalHost } from "../start/signals.ts";
+import { runCli } from "./commands.ts";
+import type { StartSeams } from "./start.ts";
+
+const YAML = (extra = "") => `kiln: 1
+id: krun
+repo: { path: /x, base_branch: main }
+commands: { setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, start: make start, healthcheck: make health, verify: scripts/verify }
+workspace: { ports: { app: 3000 } }
+agents: { implement: { runtime: claude, model: claude-opus-4-5 }, evaluate: { runtime: claude, model: claude-sonnet-4-5 } }
+${extra}`;
+const ENV = { ANTHROPIC_API_KEY: "k-0123456789", KILN_HOME: "" };
+
+function fixture(yaml = YAML()) {
+  const dir = mkdtempSync(join(tmpdir(), "kiln-start-cli-"));
+  mkdirSync(join(dir, "project", ".kiln"), { recursive: true });
+  writeFileSync(join(dir, "project", ".kiln", "project.yaml"), yaml);
+  const handlers: Record<string, () => void> = {};
+  const host: SignalHost = { on: (s, fn) => { handlers[s] = fn; }, off: () => undefined, exit: () => { throw new Error("exit"); } };
+  const out: string[] = [];
+  const err: string[] = [];
+  const run = (seams: StartSeams, env: Record<string, string | undefined> = ENV, ...extra: string[]) =>
+    runCli(["start", "--project", join(dir, "project"), "--home", join(dir, "home"), ...extra], { stdout: (s) => void out.push(s), stderr: (s) => void err.push(s) }, { env, cwd: dir, clock: () => new Date(), start: { host, tickMs: 5, stopMs: 500, ...seams } });
+  return { dir, home: join(dir, "home"), handlers, out, err, run };
+}
+const until = async (c: () => boolean): Promise<void> => { for (let i = 0; i < 1000 && !c(); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(c(), "condition not reached"); };
+
+test("kiln start composes the engine: parts are built with the process's own pieces, the tick runs, SIGTERM stops it with 0", async () => {
+  const f = fixture();
+  let ticks = 0;
+  let recovered = 0;
+  const done = f.run({ buildParts: async (i) => { assert.equal(i.project.id, "krun"); return { tick: async () => { ticks++; }, recover: async () => { recovered++; } }; } });
+  await until(() => ticks >= 2);
+  assert.equal(recovered, 1);
+  f.handlers["SIGTERM"]!();
+  assert.equal(await done, 0, f.err.join(""));
+  assert.match(f.out.join(""), /stopped project krun/);
+});
+
+test("without the key the start is refused with the name of the variable, before anything is built or locked", async () => {
+  const f = fixture();
+  let built = 0;
+  const code = await f.run({ buildParts: async () => { built++; return { tick: async () => undefined, recover: async () => undefined }; } }, {});
+  assert.equal(code, 1);
+  assert.match(f.err.join(""), /set ANTHROPIC_API_KEY/);
+  assert.equal(built, 0, "nothing was built");
+  assert.ok(!f.err.join("").includes("k-0123456789"));
+});
+
+test("a project that asks for more than the engine runs at once is refused at the boundary", async () => {
+  const f = fixture(YAML("limits: { max_concurrency: 4 }"));
+  const code = await f.run({ buildParts: async () => ({ tick: async () => undefined, recover: async () => undefined }) });
+  assert.equal(code, 1);
+  assert.match(f.err.join(""), /max_concurrency is 4: this engine runs at most 3/);
+});
+
+test("without the intake pass and the reconciler ports the command says what is missing and exits 1", async () => {
+  const f = fixture();
+  assert.equal(await f.run({}), 1);
+  assert.match(f.err.join(""), /kiln start: .*#167.*#168/s);
+});
+
+test("a second start on the same home is refused and names the holder", async () => {
+  const f = fixture();
+  let ticks = 0;
+  const parts = { buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) };
+  const first = f.run(parts);
+  await until(() => ticks >= 1);
+  const second = fixture();
+  const code = await runCli(["start", "--project", join(f.dir, "project"), "--home", f.home], { stdout: () => undefined, stderr: (s) => void second.err.push(s) }, { env: ENV, cwd: f.dir, clock: () => new Date(), start: { ...parts, host: { on: () => undefined, off: () => undefined, exit: () => { throw new Error("exit"); } } } });
+  assert.equal(code, 1);
+  assert.match(second.err.join(""), /project krun is already run by another engine or `kiln run` \(pid \d+ on /);
+  f.handlers["SIGTERM"]!();
+  assert.equal(await first, 0);
+});
