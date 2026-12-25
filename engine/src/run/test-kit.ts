@@ -115,6 +115,8 @@ export type Env = {
   prepareResult: PrepareResult | undefined;
   /** When it returns true for the sha, the fake `prepare` fails the `setup` command (only when setup is asked for). */
   setupFails: ((sha: string) => boolean) | undefined;
+  /** The files (root level, whole content) the fake checkpoint puts in its commit; default: one new file `f-<run>`. */
+  checkpointFiles: ((req: CheckpointRequest) => Record<string, string>) | undefined;
   /** What the fake `changedFiles` reports for the workspace (a planner that wrote files). */
   changed: string[];
   /** When set, the fake `changedFiles` throws it (a planner that broke `.git`). */
@@ -133,7 +135,7 @@ export type Env = {
   onPrepare: (() => void) | undefined;
   /** Called at the start of every push (checkpoint push or head push), before it works or fails. */
   onPush: (() => void) | undefined;
-  pushStatus: "pushed" | "foreign";
+  pushStatus: "pushed" | "unchanged" | "foreign" | "missing" | "lease_failed";
   /** Thrown by the fake checkpoint after the commit is made and the ref moved, as the real push guard does (#80). */
   pushError: Error | undefined;
   /** How many pushes throw `pushError` before they work (default: all of them). */
@@ -146,7 +148,7 @@ export type Env = {
   close(): void;
 };
 
-export type Options = { /** Files of the base commit (default: `a.txt`). */ baseFiles?: Record<string, string>; /** The body of the frozen contract.md. */ contract?: string; /** Changes the frozen plan (steps, descriptions) before it is frozen. */ plan?: (p: Plan) => Plan; /** false: no frozen contract, so the loop runs the Plan stage. */ frozen?: boolean; steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
+export type Options = { /** Extra files of the base commit, by path (with directories), added to `a.txt`. */ baseFiles?: Record<string, string>; /** The body of the frozen contract.md. */ contract?: string; /** Changes the frozen plan (steps, descriptions) before it is frozen. */ plan?: (p: Plan) => Plan; /** false: no frozen contract, so the loop runs the Plan stage. */ frozen?: boolean; steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
 
 function project(o: Options): Project {
   return {
@@ -199,15 +201,21 @@ export function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<stri
     async checkpoint(req): Promise<CheckpointResult> {
       e.calls.checkpoints.push(req);
       const steps = req.handoff === null ? [WIP_CRASH_STEP] : req.handoff.completed_steps;
-      env.files[`f-${req.runId}`] = "x\n";
+      Object.assign(env.files, e.checkpointFiles?.(req) ?? { [`f-${req.runId}`]: "x\n" });
       const head = await commitFiles(git.engineGit, nest(env.files), { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
       await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
+      await req.beforePush?.(head);
       failPush(e);
-      if (e.pushStatus === "pushed") {
+      if (e.pushStatus === "pushed" || e.pushStatus === "unchanged") {
         e.store.beginPush("proj", req.ref, head);
         e.store.promotePush("proj", req.ref);
       }
-      const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const } : { status: "foreign" as const, remoteHead: null, state: { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null } };
+      const state = { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null };
+      const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const }
+        : e.pushStatus === "unchanged" ? { status: "unchanged" as const, head, reconcile: "clean" as const }
+        : e.pushStatus === "missing" ? { status: "missing" as const, state }
+        : e.pushStatus === "lease_failed" ? { status: "lease_failed" as const, remoteHead: null, state }
+        : { status: "foreign" as const, remoteHead: null, state };
       return { head, assignedSha: req.assignedSha, reused: false, steps, restores: e.restores, changed: [`f-${req.runId}`], push };
     },
     async push(req, head) {
@@ -231,8 +239,8 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
   const git = await createProjectRepos(join(dir, "repos"));
-  const baseFiles = o.baseFiles ?? { "a.txt": "one\n" };
-  const base = await commitFiles(git.engineGit, nest(baseFiles), { branch: "main" });
+  const files0: Record<string, string> = { "a.txt": "one\n", ...o.baseFiles };
+  const base = await commitFiles(git.engineGit, nest(files0), { branch: "main" });
   const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => NOW });
   const lease = { lost: false };
   const taskYaml = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
@@ -240,7 +248,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   if (o.frozen !== false) freezeContract(dossier, o.plan?.(planWith(o.steps ?? 5)) ?? planWith(o.steps ?? 5), o.contract ?? "# contract\n");
   const prj = project(o);
   const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
-  const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };
+  const env = { sw: undefined as SwitchInfo | undefined, files: { ...files0 } };
   const e = {
     dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], prepareSetups: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
     prepareResult: undefined, setupFails: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(), loseLease: () => { lease.lost = true; }, regainLease: () => { lease.lost = false; },
@@ -251,10 +259,6 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   } as unknown as Env;
   e.files = env.files;
   e.dropFacts = false;
-  if (o.baseFiles !== undefined) {
-    for (const k of Object.keys(e.files)) delete e.files[k];
-    Object.assign(e.files, o.baseFiles);
-  }
   const workspace = fakeWorkspace(e, git, env);
   const agent = (): AgentRunner => ({ runtime: "claude", run: async (input) => { e.calls.agent.push(input); return await e.script(input, e.calls.agent.length); } });
   e.deps = {

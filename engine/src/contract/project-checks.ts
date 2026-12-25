@@ -83,10 +83,22 @@ function checkLimits(project: Project): void {
   }
 }
 
+/** The services the engine can start for a slot (`workspace.services`). Only postgres: an unknown name is refused before any paid call. */
+export const KNOWN_SERVICES: readonly string[] = ["postgres"];
+
+function checkServices(project: Project): void {
+  const issues: ContractIssue[] = [];
+  (project.workspace?.services ?? []).forEach((name, index) => {
+    if (!KNOWN_SERVICES.includes(name)) issues.push({ path: `/workspace/services/${index}`, message: `unknown service ${JSON.stringify(name.slice(0, 40))}: the engine starts only ${KNOWN_SERVICES.join(", ")}` });
+  });
+  if (issues.length > 0) throw new ContractError("unknown_service", issues);
+}
+
 export function checkProject(project: Project, guardrailGlobs: readonly string[] | undefined): void {
   checkAgents(project);
   checkSecretRef(project);
   checkPaths(project);
+  checkServices(project);
   checkLimits(project);
   if (guardrailGlobs !== undefined) {
     const issues = findWritableGuardrailConflicts(project.workspace?.writable_paths ?? [], guardrailGlobs);
