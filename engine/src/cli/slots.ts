@@ -4,7 +4,9 @@ import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
 import { oneLine } from "../run/switches.ts";
 import { SlotNotQuarantined, clearQuarantinedSlot, lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
-import { Store, StoreError, listQuarantine } from "../store/index.ts";
+import { openReadOnly } from "../metrics/index.ts";
+import { Store, StoreError } from "../store/index.ts";
+import { quarantineOf } from "./readonly.ts";
 import { SlotDestroyError } from "../workspace/index.ts";
 import type { ReadContext } from "./status.ts";
 import { homeFor } from "./status.ts";
@@ -31,20 +33,33 @@ export async function slotsCommand(args: string[], io: Io, ctx: SlotsContext, de
     io.stderr(`kiln slots: no database at ${oneLine(path)}: nothing has run in this home\n`);
     return 1;
   }
-  const store = Store.open(path, { clock: ctx.clock });
-  try {
-    if (positionals[0] === "clear") return await clear(store, positionals.slice(1), values.project, io, ctx);
-    if (positionals.length > 0) {
-      io.stderr(`kiln slots: unexpected argument ${JSON.stringify(oneLine(positionals[0]!))}\n`);
-      return 2;
+  if (positionals[0] === "clear") {
+    const store = Store.open(path, { clock: ctx.clock });
+    try {
+      return await clear(store, positionals.slice(1), values.project, io, ctx);
+    } finally {
+      store.close();
     }
-    const rows = listQuarantine(store, values.project);
+  }
+  if (positionals.length > 0) {
+    io.stderr(`kiln slots: unexpected argument ${JSON.stringify(oneLine(positionals[0]!))}\n`);
+    return 2;
+  }
+  let db;
+  try {
+    db = openReadOnly(path); // listing never migrates or changes the file
+  } catch (e) {
+    io.stderr(`kiln slots: ${oneLine(e instanceof Error ? e.message : String(e))}\n`);
+    return 1;
+  }
+  try {
+    const rows = quarantineOf(db, values.project);
     io.stdout(`kiln slots: ${rows.length} slot(s) in quarantine\n`);
     for (const q of rows) io.stdout(`  ${oneLine(q.projectId)} ${oneLine(q.slotId)}  ${ageOf(q.at, ctx.clock()).padStart(6)}  task ${oneLine(q.taskId === "" ? "unknown" : q.taskId)}  ${oneLine(q.error)}${q.leftover.length === 0 ? "" : `  left: ${q.leftover.map(oneLine).join(", ")}`}\n`);
     if (rows.length > 0) io.stdout("  clear one with: kiln slots clear <slot> --project <id> (stop the engine of the project first)\n");
     return 0;
   } finally {
-    store.close();
+    db.close();
   }
 }
 

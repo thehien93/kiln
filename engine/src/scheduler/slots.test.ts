@@ -311,3 +311,11 @@ test("a removal that leaves something behind keeps the row", async () => {
   await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "s1", destroy: async () => { throw new SlotDestroyError(["container abc"]); } }), SlotDestroyError);
   assert.deepEqual(listed(), ["s1"]);
 });
+
+test("a stored row whose name is not s<N> is refused too: the name check is its own guard", async () => {
+  saveQuarantine(store, { projectId: "p", slotId: "x1", slotIndex: 1, taskId: "p#1", leftover: [], error: "x", at: "2026-12-25T00:00:00.000Z" });
+  const proof = lockProjectSlots(store, "p");
+  let called = false;
+  await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "x1", destroy: async () => { called = true; } }), SlotNotQuarantined);
+  assert.equal(called, false);
+});

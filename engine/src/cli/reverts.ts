@@ -54,10 +54,23 @@ export function revertsCommand(args: string[], io: Io, ctx: ReadContext, default
 /** What an argument of `kiln reverts clear` may look like: a sha (7 to 40 hex) or a target as the store writes it. Anything else is a mistake, not "nothing to clear". */
 const TARGET_ARG = /^(?:[0-9a-f]{7,40}|(?:sha|commit):[0-9a-f]{40}(?::\d+)?|pr:\d+)$/;
 
-/** `kiln reverts clear <commit>`: an argument names a row by its target, or by a commit or sha (7 or more hex characters) that the row holds. */
-function chosen(store: Store, project: string, args: string[]): string[] {
+const commitOf = (target: string): string => target.replace(/^[a-z]+:/, "");
+
+/**
+ * `kiln reverts clear <commit>`: an argument names a row by its whole target, or by the START of a commit sha (7 or more hex
+ * characters). A prefix that fits several different commits is refused, never guessed; one commit with several rows clears them all.
+ */
+function chosen(store: Store, project: string, args: string[]): { targets: string[] } | { ambiguous: string; commits: string[] } {
   const rows = listAllPendingReverts(store, project).map((r) => r.target);
-  return rows.filter((t) => args.some((a) => t === a || (/^[0-9a-f]{7,40}$/.test(a) && t.includes(a))));
+  const picked = new Set<string>();
+  for (const a of args) {
+    const prefix = /^[0-9a-f]{7,40}$/.test(a);
+    const hits = rows.filter((t) => t === a || (prefix && commitOf(t).startsWith(a)));
+    const commits = [...new Set(hits.map(commitOf))];
+    if (prefix && commits.length > 1) return { ambiguous: a, commits };
+    for (const t of hits) picked.add(t);
+  }
+  return { targets: [...picked] };
 }
 
 function clear(store: Store, targets: string[], values: { project?: string | undefined; all?: boolean | undefined }, io: Io, ctx: ReadContext): number {
@@ -86,7 +99,12 @@ function clear(store: Store, targets: string[], values: { project?: string | und
     throw e;
   }
   try {
-    const picked = values.all === true ? "all" : chosen(store, values.project, targets);
+    const found = values.all === true ? undefined : chosen(store, values.project, targets);
+    if (found !== undefined && "ambiguous" in found) {
+      io.stderr(`kiln reverts clear: ${JSON.stringify(oneLine(found.ambiguous))} fits ${found.commits.length} different commits, nothing was cleared; give more characters:\n${found.commits.map((c) => `  ${oneLine(c)}\n`).join("")}`);
+      return 1;
+    }
+    const picked = found === undefined ? "all" : found.targets;
     if (picked !== "all" && picked.length === 0) {
       io.stderr(`kiln reverts clear: no row holds ${targets.map((t) => JSON.stringify(oneLine(t))).join(", ")} for project ${oneLine(values.project)}: nothing was cleared\n`);
       return 1;

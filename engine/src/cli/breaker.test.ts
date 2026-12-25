@@ -47,3 +47,13 @@ test("reset needs a project that exists, and an extra argument is a usage error"
   assert.equal((await k.run("reset", "now", "--project", "p")).code, 2);
   assert.equal(projectBreaker(k.store, "p").status, "open", "nothing was written");
 });
+
+test("reset on a closed breaker writes no event and says so", async () => {
+  const k = setup();
+  await k.run("reset", "--project", "p"); // opens, then closes it
+  const before = k.store.listProjectEvents("p", ["human.intervention"], 20).length;
+  const again = await k.run("reset", "--project", "p");
+  assert.equal(again.code, 0);
+  assert.match(again.out, /is closed: nothing to reset, nothing was written/);
+  assert.equal(k.store.listProjectEvents("p", ["human.intervention"], 20).length, before);
+});
