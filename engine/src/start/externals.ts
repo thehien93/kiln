@@ -1,6 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { makeRedactor } from "../adapters/agent/index.ts";
 import type { PartsInput } from "../cli/start.ts";
 import { gitBaseReader } from "../context/index.ts";
 import { APP_LOGIN_ENV } from "../doctor/app-login.ts";
@@ -12,10 +11,13 @@ import { readinessFromConfig } from "../intake/index.ts";
 import { createPrClient } from "../pr/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
 import { fencedStore, lockedWrite } from "../run/fenced-store.ts";
+import { sweepStaleGraderRefs } from "../run/grader-sweep.ts";
 import { recoverCrashed } from "../run/recovery.ts";
 import { scannerFor } from "../run/runtime.ts";
 import { createGithubIssuesAdapter } from "../tracker/index.ts";
+import { cleanText } from "../state/clean.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
+import { redactorOf } from "./parts.ts";
 import type { Externals } from "./parts.ts";
 import { appEnvOf, tokenProviders } from "./tokens.ts";
 
@@ -63,6 +65,7 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const tmpDir = join(i.home, "tmp");
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   const secrets = secretsOf(i.env);
+  const redact = redactorOf(secrets);
   const evaluate = i.project.agents.evaluate;
   return {
     tracker, prs, gitDir: git.engineGit, fetchBase: fetch, secrets,
@@ -71,8 +74,10 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
       const baseSha = await fetchBase(git, { url: i.repo, base });
       const scanner = await scannerFor(kitDir, await gitBaseReader(git.engineGit, baseSha));
       await sweepQuarantine(git, { tmpDir });
+      // No task of this engine runs yet, so only a live lease, an open run or a held slot keeps a grader ref (the engine has no "own" task).
+      await sweepStaleGraderRefs({ store: i.store, git, projectId: i.project.id, ownTask: "", baseBranch: base, notify: (line) => i.rep.event("grader.sweep", cleanText(line, redact, 300)) });
       return await recoverCrashed({
-        project: git, store: fencedStore(i.store, lockedWrite(i.store, lock.lock)), clock: i.clock, tmpDir, home: i.home, redact: makeRedactor(Object.fromEntries(secrets.map((s, n) => [`SECRET_${n}`, s]))),
+        project: git, store: fencedStore(i.store, lockedWrite(i.store, lock.lock)), clock: i.clock, tmpDir, home: i.home, redact,
         pushFor: () => ({ remoteUrl: i.remoteUrl, base: baseSha, scanner, tokenProvider: providers.publish }),
       });
     },
