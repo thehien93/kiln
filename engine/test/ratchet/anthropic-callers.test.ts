@@ -12,6 +12,8 @@ const ROOT = new URL("../../../", import.meta.url).pathname;
 const ALLOWED: readonly string[] = [
   "engine/src/intake/anthropic.ts", "engine/src/intake/anthropic.test.ts", "engine/src/intake/driver.test.ts",
   "engine/src/adapters/agent/fixtures/capture/claude-mock.mjs", "engine/src/evaluate/fixtures/mock-api.mjs",
+  // Re-exports the factory for `kiln start` (#155); it names it and sends nothing.
+  "engine/src/intake/index.ts",
 ];
 const SELF = "engine/test/ratchet/anthropic-callers.test.ts";
 
@@ -39,7 +41,7 @@ export function offenders(list: readonly string[], text: (rel: string) => string
 
 test("only the intake model client names the API path, the key header or the version header", () => {
   // The factory is also used by `kiln start` (#155) through `readinessFromConfig`; it must be added here by name when it does.
-  const extra = offenders(files).filter((r) => r !== "engine/src/intake/index.ts" && r !== "engine/src/intake/driver-testkit.ts");
+  const extra = offenders(files);
   assert.deepEqual(extra, [], "call the model only through engine/src/intake/anthropic.ts");
 });
 
