@@ -113,3 +113,12 @@ test("`kiln run` with a database service: the slot of its pool is made with its 
     await s.fixture.cleanup();
   }
 });
+
+test("a slot id that is not the borrowed slot's is refused: the task never works under another name than the pool's", async () => {
+  const s = await setup();
+  const store = Store.open(join(s.home.replace(/home$/, ""), "kiln.sqlite"), { clock: () => new Date() });
+  store.createTask({ id: "krun#1", project: "krun", maxRuns: 5 });
+  await assert.rejects(openRuntime({ ...s.base, store, slot: poolSlot, slotId: "s9", slotIndex: 9, write: (fn) => store.transaction(() => fn()) }), /borrowed slot is s1, the workspace was given slotId s9/);
+  store.close();
+  await s.fixture.cleanup();
+});

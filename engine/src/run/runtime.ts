@@ -231,8 +231,8 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     const source = o.slot !== undefined ? { slot: o.slot } : ownPool({ slotId: o.slotId ?? "s1", store: rawStore, project: projectLock, cfg, git, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])], o });
     const workspace = dockerWorkspace({
       ...source,
-      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slot?.slotId ?? o.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
-      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slot?.slotId ?? o.slotId ?? "s1"),
+      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? o.slot?.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? o.slot?.slotId ?? "s1"),
       ...(o.runApi?.workspace === undefined ? {} : { api: o.runApi.workspace }),
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
     });
