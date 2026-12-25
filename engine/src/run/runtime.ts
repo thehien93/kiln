@@ -3,7 +3,7 @@ import type { RecoverContext } from "../checkpoint/index.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
 import { keepLocks } from "./lock-keeper.ts";
 import type { WriteFn } from "./fenced-store.ts";
-import { redactorOf } from "./clean.ts";
+import { cleanPlain, redactorOf } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,7 @@ import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { Store, StoreError } from "../store/index.ts";
 import type { TaskLock } from "../store/index.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
+import { sweepStaleGraderRefs } from "./grader-sweep.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
 import { evaluatorProblems, EVALUATOR_KEY_NAME } from "./evaluator-config.ts";
 import { createEvaluatorPort } from "./evaluator-port.ts";
@@ -226,6 +227,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
       activeSwitch: () => (lostLock === undefined ? activeSwitch(o.home, cfg.project.id) : { name: "pause.lock-lost", source: "engine", at: clock().toISOString(), by: "engine" }), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
       startup: async () => {
         await sweepQuarantine(git, { tmpDir });
+        await sweepStaleGraderRefs({ store, git, projectId: cfg.project.id, ownTask: cfg.task.task_id, baseBranch: cfg.project.repo.base_branch, notify: (line) => (o.notify ?? ((l) => void process.stderr.write(l)))(cleanPlain(line, 600)) });
         return await recoverCrashed({
           project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
           pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),

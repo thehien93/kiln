@@ -200,3 +200,17 @@ test("withTaskLock releases on success and on error", async () => {
   await assert.rejects(store.withTaskLock("T1", () => { throw new Error("boom"); }), /boom/);
   store.releaseTaskLock(store.acquireTaskLock("T1"));
 });
+
+test("listBusyTaskIds: a live lease, an open run and a busy status each count; an expired lease, a finished run, an idle task and another project do not", () => {
+  for (const id of ["lease-live", "lease-old", "run-open", "run-done", "idle", "status"]) store.createTask({ id, project: "p", maxRuns: 5 });
+  store.createTask({ id: "other", project: "q", maxRuns: 5 });
+  store.reserveRun("run-open", "implementer");
+  store.finishRun(store.reserveRun("run-done", "implementer").id, "done");
+  store.reserveRun("other", "implementer");
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE tasks SET lease_owner = 'w', lease_until = '2099-01-01T00:00:00.000Z' WHERE id = 'lease-live'");
+  db.exec("UPDATE tasks SET lease_owner = 'w', lease_until = '2000-01-01T00:00:00.000Z' WHERE id = 'lease-old'");
+  db.exec("UPDATE tasks SET status = 'VERIFYING' WHERE id = 'status'");
+  db.close();
+  assert.deepEqual(store.listBusyTaskIds("p"), ["lease-live", "run-open", "status"]);
+});
