@@ -154,7 +154,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const tmpDir = join(o.home, "tmp");
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   const rawStore = o.store ?? Store.open(join(o.home, "kiln.sqlite"), { clock });
-  // `kiln run` has no scheduler: it holds the lock of the task and every write checks it. A scheduler passes its own `write` (the lease).
+  // `kiln run` has no scheduler: it holds the lock `run:<task>` and every write checks it. NOT the lock `<task>`: a push and a crash recovery take that one themselves, and it is not reentrant. A scheduler passes its own `write` (the lease).
   // The project lock is shared with `kiln start`: only one of them works on a project at a time, and the second says who holds it.
   let lock: TaskLock | undefined;
   let projectLock: ProjectSlotsLock | undefined;
@@ -168,7 +168,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
       throw new Error(`project ${cfg.project.id} is already run by another engine or \`kiln run\` (pid ${String(d?.pid)} on ${String(d?.host)}): stop it first`, { cause: e });
     }
     try {
-      lock = rawStore.acquireTaskLock(cfg.task.task_id);
+      lock = rawStore.acquireTaskLock(`run:${cfg.task.task_id}`);
     } catch (e) {
       unlockProjectSlots(rawStore, projectLock);
       rawStore.close();
