@@ -133,3 +133,32 @@ test("a login that is not <slug>[bot] is refused at the start, a right one is no
   assert.equal(problems("kiln-app").length, 1);
   assert.equal(problems("kiln-app[bot]").length, 0);
 });
+
+test("through the real entry: once the project lock is lost, the engine makes no slot for a task it claims", async () => {
+  const f = fixture();
+  mkdirSync(f.home, { recursive: true });
+  const seed = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
+  queued(seed, { id: "krun#1", project: "krun", maxRuns: 5 });
+  seed.close();
+  let ticks = 0;
+  const done = f.run({ tickMs: 10, buildParts: async () => ({
+    recover: async () => undefined,
+    tick: async () => {
+      ticks++;
+      if (ticks !== 1) return;
+      const other = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
+      other.transaction((db) => { db.exec("UPDATE locks SET token = token + 1 WHERE task_id = 'slots:krun'"); }); // another engine took the project
+      other.close();
+    },
+  }) });
+  await until(() => ticks >= 4);
+  f.handlers["SIGTERM"]!();
+  await done;
+  const store = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
+  try {
+    const text = listEngineEvents(store, "krun", 50).events.map((e) => e.text).join("\n");
+    assert.match(text, /project lock is not held/, "the pool refused to make a slot");
+  } finally {
+    store.close();
+  }
+});

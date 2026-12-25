@@ -24,9 +24,9 @@ export type Kit = {
   deps: () => DispatchDeps;
 };
 
-export function makeKit(project = "p", size = 3): Kit {
+export function makeKit(project = "p", size = 3, lockTtlMs?: number): Kit {
   const dir = mkdtempSync(join(tmpdir(), "kiln-start-"));
-  const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => new Date() });
+  const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => new Date(), ...(lockTtlMs === undefined ? {} : { lockTtlMs }) });
   const log: string[] = [];
   const lines: string[] = [];
   const ctl = new AbortController();

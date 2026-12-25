@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { listEngineEvents } from "../store/index.ts";
+import { queued } from "../scheduler/testkit.ts";
 import { EngineStartError, bounded, makeKit, run } from "./testkit.ts";
 
 const CHILD = fileURLToPath(new URL("./hold-lock-child.ts", import.meta.url));
@@ -22,6 +24,32 @@ test("AN: while another process owns the project, an engine is refused with that
     assert.deepEqual(k.log.filter((l) => l === "recover" || l === "slots" || l === "tick"), [], "nothing ran against the other process's project");
   } finally {
     child.kill("SIGKILL");
+    k.ctl.abort();
+    k.store.close();
+  }
+});
+
+// Lesson AN, the engine's own lock: when it is lost another engine may own the project, and its slots carry the same names.
+test("AN: a lost project lock stops the running task, leaves the slots alone, says so, and exits 1", async () => {
+  const k = makeKit("p", 3, 150);
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  let aborted = false;
+  let started!: () => void;
+  const running = new Promise<void>((r) => { started = r; });
+  const engine = run(k.options({ runTask: async (c) => {
+    started();
+    await new Promise<void>((r) => c.signal.addEventListener("abort", () => r(), { once: true }));
+    aborted = true;
+  } }));
+  try {
+    await bounded(running, "the task started");
+    k.store.transaction((db) => { db.exec("UPDATE locks SET token = token + 1 WHERE task_id = 'slots:p'"); }); // another engine took the project
+    assert.equal(await bounded(engine, "the engine ends by itself"), 1);
+    assert.ok(aborted, "the running task was told to stop");
+    assert.deepEqual(k.pool.holders(), ["p#1"], "the engine did not remove the slots: they may belong to the new owner");
+    const kinds = listEngineEvents(k.store, "p", 20).events.map((e) => e.kind);
+    assert.ok(kinds.includes("lock.lost") && kinds.includes("slots.left"), kinds.join(","));
+  } finally {
     k.ctl.abort();
     k.store.close();
   }

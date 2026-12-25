@@ -11,6 +11,8 @@ import { remoteUrlOf } from "../run/runtime.ts";
 import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/index.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
+import { ownedPool } from "../start/owned-pool.ts";
+import type { PoolOwner } from "../start/owned-pool.ts";
 import { appLoginProblem } from "../doctor/app-login.ts";
 import { APP_LOGIN_ENV, externalsFromEnv } from "../start/externals.ts";
 import { dispatchGates } from "../start/gates.ts";
@@ -108,14 +110,15 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
   const unhook = installShutdown(ctl, seams.host ?? process, io.stderr);
   try {
     const registry = runRegistry();
-    const pool = poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact);
+    const owner: PoolOwner = { lock: undefined };
+    const pool = ownedPool(poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact), store, owner);
     // Built after the configuration check and the project lock (startEngine asks for it at recovery), never before.
     let built: Promise<StartParts> | undefined;
     const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? buildFromEnv)({ project, repo: dir, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl }));
     const code = await startEngine({
       project: project.id, store, signal: ctl.signal, redact, line: io.stderr,
       checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
-      recover: async (lock) => await (await parts()).recover(lock),
+      recover: async (lock) => { owner.lock = lock; await (await parts()).recover(lock); },
       leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set() }); },
       tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass?.(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }),
       workers: {

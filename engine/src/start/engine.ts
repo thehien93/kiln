@@ -136,7 +136,8 @@ export async function startEngine(o: EngineOptions): Promise<number> {
   o.stage?.("lock");
   const stopCtl = new AbortController();
   const signal = AbortSignal.any([o.signal, stopCtl.signal]);
-  const unkeep = keepLock(o, lock, rep, (r) => stopCtl.abort(r));
+  let lost = false;
+  const unkeep = keepLock(o, lock, rep, (r) => { lost = true; stopCtl.abort(r); });
   try {
     try {
       await o.recover(lock);
@@ -158,9 +159,11 @@ export async function startEngine(o: EngineOptions): Promise<number> {
     const winner = await Promise.race([done, lateAfter(signal, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep, end.signal)]);
     end.abort();
     if (winner === "late") rep.event("shutdown.late", cleanText(`running work did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: its slots are removed`, o.redact, 200));
-    await releaseSlots(o, rep);
+    // A lost lock means another engine may own the slots now: they are not ours to remove (lesson AN).
+    if (lost) rep.event("slots.left", cleanText("the project lock was lost: the slots of this engine were left alone, the engine that owns the project now cleans them", o.redact, 200));
+    else await releaseSlots(o, rep);
     o.stage?.("stopped");
-    return 0;
+    return lost ? 1 : 0;
   } finally {
     unkeep();
     unlockProjectSlots(o.store, lock);
