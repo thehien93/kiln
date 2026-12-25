@@ -80,7 +80,8 @@ export async function followCommand(ctx: Ctx, argv: readonly string[], from: Ite
   }
   for (const f of files) {
     if (f.path.startsWith("../") || f.path.startsWith("/") || f.path.startsWith("node_modules/")) continue;
-    const candidates = new Set(["", ...bases].map((b) => joinIn(b, f.path)).filter((c): c is string => c !== undefined && ctx.files.has(c)));
+    const lookup = refs.folder?.tool === "pm" ? [...bases, refs.folder.dir] : bases;
+    const candidates = new Set(["", ...lookup].map((b) => joinIn(b, f.path)).filter((c): c is string => c !== undefined && ctx.files.has(c)));
     for (const c of candidates) if (c !== from.path) reachRun(ctx, c, from);
     if (candidates.size === 0 && strict && f.required) push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)} runs ${label(f.path)}, which is not in the base commit`));
   }

@@ -485,3 +485,12 @@ test("a folder named in a command that is not understood is an error for the fol
     assert.match(lines(r, "guardrail_unguarded")[0] ?? "", /a command that uses it is not understood/);
   }
 });
+
+test("after a folder option, exec, x and dlx check the command that follows with that folder as base", async () => {
+  for (const body of ["pnpm -C tools exec node n.js", "npm --prefix tools exec -- node n.js", "yarn --cwd tools exec node n.js", "pnpm --dir tools dlx node n.js", "pnpm --dir=tools exec python3 x.py"]) {
+    const r = await run({ ...lint(body), ...extra, "tools/n.js": "x" });
+    assert.ok(msgs(r, "guardrail_unguarded").some((m) => m === "tools/n.js" || m === "tools/**"), body);
+  }
+  const bad = await run({ ...lint("pnpm -C tools exec python3 -m x"), ...extra });
+  assert.match(unresolved(bad), /python3 -m/);
+});

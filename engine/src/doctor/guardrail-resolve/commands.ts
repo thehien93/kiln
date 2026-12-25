@@ -202,7 +202,8 @@ function managerRefs(name: string, rest: readonly string[], nest: number, r: Com
   const word = rest[k];
   if (word === undefined) return;
   if (name === "npx" || word === "exec" || word === "dlx" || word === "x") {
-    const inner = name === "npx" ? rest.slice(k) : rest.slice(k + 1);
+    const after = name === "npx" ? rest.slice(k) : rest.slice(k + 1);
+    const inner = after[0] === "--" ? after.slice(1) : after;
     if (nest >= MAX_NEST) r.unknown.push("commands nested too deep");
     else merge(r, refsOfArgv(inner, nest + 1));
   } else if (word === "run" || word === "run-script") {
