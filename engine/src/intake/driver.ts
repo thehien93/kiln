@@ -12,7 +12,7 @@ import { ModelCallError, usageUsd } from "./anthropic.ts";
 import type { ReadinessModel } from "./anthropic.ts";
 import { taskIdOf } from "./contract.ts";
 import {
-  FAILURES_BEFORE_SIGNAL, MAX_DRIVER_EVENTS, RUN_ROLE, T_ANSWER, T_FAILED, T_SEEN, backoffMs, everClaimed, failuresSince, lastSeen, storedAnswer,
+  FAILURES_BEFORE_SIGNAL, MAX_DRIVER_EVENTS, MAX_PAID_FAILURES, PARK_MS, RUN_ROLE, T_ANSWER, T_FAILED, T_PARKED, T_SEEN, backoffMs, everClaimed, failuresSince, lastSeen, paidFailures, storedAnswer,
 } from "./driver-events.ts";
 import type { FailureKind } from "./driver-events.ts";
 import { readinessAnswerKey } from "./driver-keys.ts";
@@ -31,7 +31,7 @@ export const DEFAULT_MAX_PAID_CALLS = 10;
 /** Most INTAKE rows of a project that one pass reads before it orders them. */
 export const MAX_CANDIDATES = 500;
 
-export type IntakeSignal = { kind: "intake-failing"; taskId: string; detail: string };
+export type IntakeSignal = { kind: "intake-failing" | "intake-parked"; taskId: string; detail: string };
 
 export type IntakePassDeps = {
   store: Store;
@@ -59,7 +59,8 @@ export type TaskOutcome =
   | { taskId: string; outcome: "queued" | "needs-clarification"; paid: boolean }
   | { taskId: string; outcome: "waiting"; reason: string }
   | { taskId: string; outcome: "skipped"; reason: string }
-  | { taskId: string; outcome: "failed"; kind: FailureKind; count: number };
+  /** `cause` tells the failures apart for a person: `http 429`, `http 529`, `truncated` (max_tokens), `refused`, `timeout`, `bad-answer`... */
+  | { taskId: string; outcome: "failed"; kind: FailureKind; count: number; cause?: string };
 
 /** Data for the caller (`kiln start`): nothing here is thrown for one bad ticket. */
 export type IntakePassReport = {
@@ -94,6 +95,10 @@ function guardedLlm(d: IntakePassDeps, task: Task, hash: string, events: ReturnT
     if (stored !== undefined) { box.replayed = true; return stored; }
     const fail = (w: string): never => { box.wait = { reason: w }; throw new IntakeError("READINESS_LLM_FAILED", "waiting"); };
     if (calls.left <= 0) return fail("call-limit");
+    const pf = paidFailures(events, hash);
+    if (pf.count >= MAX_PAID_FAILURES && pf.lastAt !== undefined && d.clock().getTime() < Date.parse(pf.lastAt) + PARK_MS) {
+      return fail(`parked: ${pf.count} paid calls failed for this text; edit the ticket to try again at once, or it is tried again a day after the last failure`);
+    }
     const upper = d.model.upperBoundUsd(req);
     const spawn = { store: d.store, limits: d.limits, project: d.project, taskId: task.id, now: d.clock(), activeSwitch: d.activeSwitch };
     const pre = maySpawn(spawn);
@@ -181,17 +186,23 @@ async function apply(d: IntakePassDeps, task: Task, ref: string, result: IntakeR
   return "needs-clarification";
 }
 
-function recordFailure(d: IntakePassDeps, task: Task, kind: FailureKind, hash: string | null, events: ReturnType<Store["listEvents"]>): TaskOutcome {
+function recordFailure(d: IntakePassDeps, task: Task, kind: FailureKind, hash: string | null, events: ReturnType<Store["listEvents"]>, box?: Box): TaskOutcome {
   const count = failuresSince(events).count + 1;
+  const cause = box?.error === undefined ? undefined : `${box.error.kind}${box.error.status === undefined ? "" : ` ${box.error.status}`}`;
+  const paid = box?.paid === true;
   try {
-    d.store.appendEvent({ taskId: task.id, type: T_FAILED, payload: { kind, hash } });
+    d.store.appendEvent({ taskId: task.id, type: T_FAILED, payload: { kind, hash, paid, ...(cause === undefined ? {} : { cause }) } });
+    if (paid && hash !== null && paidFailures(events, hash).count + 1 === MAX_PAID_FAILURES) {
+      d.store.appendEvent({ taskId: task.id, type: T_PARKED, payload: { hash, cause: cause ?? kind } });
+      d.signal({ kind: "intake-parked", taskId: task.id, detail: `${MAX_PAID_FAILURES} paid readiness calls failed for this text (${cause ?? kind}); no more calls until the ticket is edited, or for a day` });
+    }
   } catch {
     // The store itself failed: the report still says so.
   }
   if (count === FAILURES_BEFORE_SIGNAL) {
     d.signal({ kind: "intake-failing", taskId: task.id, detail: `the readiness check failed ${count} times (${kind}); it is retried with a growing pause. Editing the ticket starts it again at once.` });
   }
-  return { taskId: task.id, outcome: "failed", kind, count };
+  return { taskId: task.id, outcome: "failed", kind, count, ...(cause === undefined ? {} : { cause }) };
 }
 
 async function processLocked(d: IntakePassDeps, task: Task, calls: { left: number }, report: IntakePassReport): Promise<TaskOutcome> {
@@ -229,7 +240,7 @@ async function processLocked(d: IntakePassDeps, task: Task, calls: { left: numbe
     });
   } catch (e) {
     if (box.wait !== undefined) return { taskId: task.id, outcome: "waiting", reason: box.wait.reason };
-    if (e instanceof IntakeError && e.code === "READINESS_LLM_FAILED") return recordFailure(d, task, box.error?.kind === "bad-answer" ? "bad-answer" : "model", hash, events);
+    if (e instanceof IntakeError && e.code === "READINESS_LLM_FAILED") return recordFailure(d, task, box.error?.kind === "bad-answer" ? "bad-answer" : "model", hash, events, box);
     return recordFailure(d, task, "unexpected", hash, events);
   }
   if (box.replayed) report.replayed += 1;

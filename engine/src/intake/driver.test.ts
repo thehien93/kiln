@@ -214,7 +214,7 @@ test("a model failure is infrastructure: no ticket state, the reservation counts
   const r = rig({ model });
   r.tracker.add("42");
   const rep = await r.pass();
-  assert.deepEqual(rep.results[0], { taskId: "site#42", outcome: "failed", kind: "model", count: 1 });
+  assert.deepEqual(rep.results[0], { taskId: "site#42", outcome: "failed", kind: "model", count: 1, cause: "http 529" });
   assert.equal(statusOf(r), "INTAKE");
   assert.equal(r.tracker.comments.length, 0);
   assert.equal(usd(r), r.store.reservedUsd(r.store.listRuns("site#42")[0]!.id));
@@ -228,7 +228,7 @@ test("a malformed answer is a failure, never ready; its known cost is counted", 
   const r = rig({ model });
   r.tracker.add("42");
   const rep = await r.pass();
-  assert.deepEqual(rep.results[0], { taskId: "site#42", outcome: "failed", kind: "bad-answer", count: 1 });
+  assert.deepEqual(rep.results[0], { taskId: "site#42", outcome: "failed", kind: "bad-answer", count: 1, cause: "bad-answer" });
   assert.equal(statusOf(r), "INTAKE");
   assert.equal(eventsOf(r, "intake.answer").length, 0, "an invalid answer is never stored");
   assert.ok(Math.abs(usd(r) - (2000 * 15 + 10 * 75) / 1e6) < 1e-9);
@@ -315,7 +315,7 @@ test("two processes on one ticket: one call, one task, one comment", async () =>
 
 test("the key is in no event, no report, no signal and no error, whatever the server says", async () => {
   const fetchImpl = (async () => new Response(JSON.stringify({ error: { message: `bad key ${CANARY}` } }), { status: 401 })) as typeof fetch;
-  const model = createAnthropicReadiness({ apiKey: CANARY, model: "claude-opus-5-6", fetchImpl });
+  const model = createAnthropicReadiness({ apiKey: CANARY, model: "claude-opus-5-5", fetchImpl });
   const r = rig({ model: { ...model, upperBoundUsd: () => 0.5 } });
   r.tracker.add("42");
   const rep = await r.pass();
@@ -363,4 +363,84 @@ test("rows already in INTAKE are also bounded by the pass size", async () => {
   const rep = await r.pass();
   assert.equal(rep.results.length, 2);
   assert.equal(rep.truncated, true);
+});
+
+test("failures are told apart in the report: max_tokens, refusal, 429, 500, 529", async () => {
+  const causes: [ModelCallError, string][] = [
+    [new ModelCallError("truncated"), "truncated"], [new ModelCallError("refused"), "refused"],
+    [httpError(429), "http 429"], [httpError(500), "http 500"], [httpError(529), "http 529"],
+  ];
+  for (const [err, cause] of causes) {
+    const r = rig({ model: scriptedModel([err]) });
+    r.tracker.add("42");
+    const out = (await r.pass()).results[0]!;
+    assert.equal(out.outcome, "failed");
+    assert.equal((out as { cause?: string }).cause, cause);
+    assert.equal(statusOf(r), "INTAKE");
+  }
+});
+
+test("a ticket that fails at every pass is bounded: after 3 paid failures it waits for a person, with an event and a signal", async () => {
+  const model = scriptedModel([new ModelCallError("truncated")]);
+  const r = rig({ model });
+  r.tracker.add("42");
+  for (const wait of [0, 61_000, 121_000]) { r.clock.advance(wait); assert.equal((await r.pass()).results[0]!.outcome, "failed"); }
+  assert.equal(model.log.length, 3);
+  assert.equal(eventsOf(r, "intake.parked").length, 1);
+  assert.deepEqual(r.signals.filter((s) => s.kind === "intake-parked").map((s) => s.taskId), ["site#42"]);
+  // Pause passed, still no call: it waits for a person.
+  r.clock.advance(3_600_001);
+  const w = (await r.pass()).results[0]!;
+  assert.equal(w.outcome, "waiting");
+  assert.match((w as { reason: string }).reason, /edit the ticket/);
+  assert.equal(model.log.length, 3, "exact log: no fourth call");
+  // An edit is the way out: the text changes, the count starts again.
+  r.tracker.tickets.set("42", { ...r.tracker.tickets.get("42")!, body: `${GOOD_BODY}\n- Given more When x Then y.` });
+  assert.equal((await r.pass()).results[0]!.outcome, "failed");
+  assert.equal(model.log.length, 4);
+  // A day after the last failure it is tried once more, even without an edit.
+  r.clock.advance(24 * 3_600_000 + 1);
+  const again = rig({ model: scriptedModel([new ModelCallError("truncated")]) });
+  again.tracker.add("42");
+  for (const wait of [0, 61_000, 121_000]) { again.clock.advance(wait); await again.pass(); }
+  again.clock.advance(24 * 3_600_000 + 1);
+  assert.equal((await again.pass()).results[0]!.outcome, "failed");
+  assert.equal((again.deps.model as ReturnType<typeof scriptedModel>).log.length, 4);
+});
+
+test("a failure after the answer (the comment) is not counted as a failed paid call", async () => {
+  const r = rig({ model: scriptedModel([ASK("Q?")]) });
+  r.tracker.add("42");
+  for (const wait of [0, 61_000, 121_000]) { r.tracker.failOnce.add("commentOnce:42"); r.clock.advance(wait); await r.pass(); }
+  assert.equal(eventsOf(r, "intake.parked").length, 0);
+  r.clock.advance(3_600_000);
+  assert.equal((await r.pass()).results[0]!.outcome, "needs-clarification");
+});
+
+test("the budget changes between the question and the reservation: no call, and the run costs nothing", async () => {
+  const shrink = rig({}, {});
+  shrink.store.createTask({ id: "site#99", project: "site", maxRuns: 5 });
+  let n = 0;
+  shrink.deps.activeSwitch = () => {
+    n += 1;
+    // The first question has read the spend by now; before the reservation asks again another process spends the day's money.
+    if (n === 1) shrink.store.appendEvent({ taskId: "site#99", type: "run.cost", payload: { usd: 99.9 } });
+    return undefined;
+  };
+  shrink.tracker.add("42");
+  const out = (await shrink.pass()).results[0]!;
+  assert.equal(out.outcome, "waiting");
+  assert.equal(shrink.model.log.length, 0);
+  const runs = shrink.store.listRuns("site#42");
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]!.outcome, "not-called");
+  assert.equal(usd(shrink), 0, "the run is counted at its cost: nothing was sent");
+  // A pause flag that appears in between also stops it, with no run at all.
+  const paused = rig({});
+  let k = 0;
+  paused.deps.activeSwitch = () => (++k >= 2 ? { name: "pause", source: "file", at: "2026-12-01T00:00:00Z", by: "x" } : undefined);
+  paused.tracker.add("42");
+  assert.equal((await paused.pass()).results[0]!.outcome, "waiting");
+  assert.equal(paused.model.log.length, 0);
+  assert.equal(paused.store.listRuns("site#42").length, 0);
 });

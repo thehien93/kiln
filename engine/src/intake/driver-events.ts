@@ -7,7 +7,15 @@ export const T_FAILED = "intake.failed";
 export const T_SEEN = "ticket.seen";
 export const T_TRANSITION = "task.transition";
 export const T_CLAIMED = "task.claimed";
+export const T_PARKED = "intake.parked";
 export const RUN_ROLE = "readiness";
+
+/**
+ * Paid calls that ended in a failure for the SAME text, after which the ticket waits for a person (an edit changes the text, so
+ * the count starts again) or for one day, whichever comes first. A model that fails at every pass cannot spend more than this.
+ */
+export const MAX_PAID_FAILURES = 3;
+export const PARK_MS = 24 * 3_600_000;
 
 /** Failures in a row before a person is told. The retries go on after that, slowly (no dead end). */
 export const FAILURES_BEFORE_SIGNAL = 3;
@@ -27,6 +35,17 @@ export function failuresSince(events: readonly StoreEvent[]): { count: number; l
   for (const e of events) {
     if (e.type === T_TRANSITION) { count = 0; lastAt = undefined; }
     else if (e.type === T_FAILED) { count += 1; lastAt = e.at; }
+  }
+  return { count, lastAt };
+}
+
+/** Paid calls that failed for this content hash, and when the last one did. */
+export function paidFailures(events: readonly StoreEvent[], hash: string): { count: number; lastAt: string | undefined } {
+  let count = 0;
+  let lastAt: string | undefined;
+  for (const e of events) {
+    const p = obj(e);
+    if (e.type === T_FAILED && p.paid === true && p.hash === hash) { count += 1; lastAt = e.at; }
   }
   return { count, lastAt };
 }

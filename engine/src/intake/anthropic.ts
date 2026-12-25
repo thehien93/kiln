@@ -16,10 +16,13 @@ export const ANTHROPIC_VERSION = "2026-10-21";
 export const KEY_ENV_NAME = "ANTHROPIC_API_KEY";
 
 /**
- * Output cap of one call. The answer format allows at most 5 questions of 300 characters (llm.ts): about 1,600 characters of
- * JSON, which is well below 2,048 tokens even at one token for each character.
+ * Output cap of one call. It must leave room for THINKING: thinking tokens count toward `max_tokens` and are billed as output,
+ * and on the current models thinking is always on (Fable 5.x, Mythos 5.x, Opus 5.5) or on when the field is omitted (Opus 5,
+ * Sonnet 5.x, Haiku 5.5). The answer itself is about 1,600 characters at most (5 questions of 300). Thinking is kept short by
+ * `effort: "low"`, never by `thinking: disabled`, which several models refuse (400) at some effort levels.
  */
-export const MAX_OUTPUT_TOKENS = 2_048;
+export const MAX_OUTPUT_TOKENS = 16_000;
+export const EFFORT = "low";
 export const DEFAULT_TIMEOUT_MS = 60_000;
 /** The answer cap in bytes: a token is at least one byte, and a body above this is refused (it is not the answer we asked for). */
 export const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -53,7 +56,7 @@ export const usageUsd = (u: Usage): number => u.inputTokens * INPUT_USD_PER_TOKE
 /** What the driver hands to the call: the run that the budget gate reserved. The call refuses to start without it (lessons O and V). */
 export type Grant = { readonly runId: number; readonly reservedUsd: number };
 
-export type ModelCallKind = "http" | "timeout" | "network" | "too-large" | "bad-answer" | "refused" | "no-grant";
+export type ModelCallKind = "http" | "timeout" | "network" | "too-large" | "bad-answer" | "refused" | "truncated" | "no-grant";
 
 /** Fixed messages: no key, no header, no answer body, no ticket text. `status` is the HTTP status when there was one. */
 export class ModelCallError extends IntakeError {
@@ -85,6 +88,11 @@ export type AnthropicOptions = {
 };
 
 const MODEL_NAME = /^claude-[a-z0-9][a-z0-9.-]{0,62}$/;
+/**
+ * Models that accept `output_config.effort` (docs: effort page and the migration guides): Opus 4.5 and later, Sonnet 4.6 and
+ * later, Haiku 5.x, Fable, Mythos. Haiku 4.5, Sonnet 4.5 and older answer 400, so they are a config error at the start.
+ */
+const EFFORT_MODELS = /^claude-(?:opus-(?:4-[5-9]|[5-9])|sonnet-(?:4-[6-9]|[5-9])|haiku-[5-9]|fable-|mythos-)/;
 const unavailable = (why: string): IntakeError => new IntakeError("READINESS_UNAVAILABLE", `the readiness check cannot run: ${why}`);
 
 const RESPONSE_SCHEMA = {
@@ -134,6 +142,7 @@ function readAnswer(raw: Uint8Array): ModelAnswer {
   const r = data as { stop_reason: string | null; content: { type: string; text?: string }[]; usage?: { input_tokens?: number; output_tokens?: number } };
   // Thinking or other blocks may come first: pick by type, never by position. Anything but a normal end is not an answer.
   if (r.stop_reason === "refusal") throw new ModelCallError("refused");
+  if (r.stop_reason === "max_tokens") throw new ModelCallError("truncated");
   if (r.stop_reason !== "end_turn" && r.stop_reason !== "stop_sequence") throw new ModelCallError("bad-answer");
   const blocks = r.content.filter((b) => b.type === "text" && typeof b.text === "string");
   if (blocks.length !== 1) throw new ModelCallError("bad-answer");
@@ -142,9 +151,23 @@ function readAnswer(raw: Uint8Array): ModelAnswer {
   return { text: blocks[0]!.text as string, ...(usage === undefined ? {} : { usage }) };
 }
 
+/**
+ * The answer format as the API accepts it (GA, no beta header): the keywords the API does not enforce (lengths, item counts)
+ * are left out; `askReadiness` checks them with the full schema in llm.ts, as strictly as before.
+ */
+export const API_ANSWER_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["verdict", "questions"],
+  properties: { verdict: { enum: ["ready", "needs-clarification"] }, questions: { type: "array", items: { type: "string" } } },
+} as const;
+
 /** The request body: no tools, no files, no system text but ours, one user turn. Exported for the test that pins its shape. */
 export function requestBody(model: string, req: { system: string; prompt: string }): string {
-  return JSON.stringify({ model, max_tokens: MAX_OUTPUT_TOKENS, system: req.system, messages: [{ role: "user", content: req.prompt }] });
+  return JSON.stringify({
+    model, max_tokens: MAX_OUTPUT_TOKENS, system: req.system, messages: [{ role: "user", content: req.prompt }],
+    output_config: { effort: EFFORT, format: { type: "json_schema", schema: API_ANSWER_SCHEMA } },
+  });
 }
 
 /**
@@ -154,6 +177,7 @@ export function requestBody(model: string, req: { system: string; prompt: string
 export function createAnthropicReadiness(o: AnthropicOptions): ReadinessModel {
   if (typeof o.apiKey !== "string" || o.apiKey.length < 8 || /[\s\u0000-\u001f\u007f]/.test(o.apiKey)) throw unavailable(`${KEY_ENV_NAME} is not set or not a key`);
   if (typeof o.model !== "string" || !MODEL_NAME.test(o.model)) throw unavailable("the model of the evaluate role is not an API model id (a CLI alias such as `opus` is not one)");
+  if (!EFFORT_MODELS.test(o.model)) throw unavailable("the model of the evaluate role does not support the effort setting (use Opus 4.5 or later, Sonnet 4.6 or later, Haiku 5.x, Fable or Mythos)");
   const key = o.apiKey;
   const model = o.model;
   const doFetch = o.fetchImpl ?? fetch;

@@ -4,7 +4,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import {
-  ANTHROPIC_ENDPOINT, ANTHROPIC_VERSION, MAX_OUTPUT_TOKENS, ModelCallError, createAnthropicReadiness, readCapped, readinessFromConfig, upperBoundUsd,
+  API_ANSWER_SCHEMA, EFFORT, ANTHROPIC_ENDPOINT, ANTHROPIC_VERSION, MAX_OUTPUT_TOKENS, ModelCallError, createAnthropicReadiness, readCapped, readinessFromConfig, upperBoundUsd,
 } from "./anthropic.ts";
 import { MAX_PROMPT_TICKET_CHARS, READINESS_SYSTEM, buildReadinessPrompt } from "./llm.ts";
 import { DEFAULT_LIMITS } from "../contract/limits.ts";
@@ -47,7 +47,7 @@ const json = (res: ServerResponse, status: number, body: unknown): void => {
   res.end(JSON.stringify(body));
 };
 const grantFor = (req = REQ) => ({ runId: 1, reservedUsd: upperBoundUsd(req) });
-const model = (fetchImpl: typeof fetch, extra: object = {}) => createAnthropicReadiness({ apiKey: KEY, model: "claude-opus-5-6", fetchImpl, ...extra });
+const model = (fetchImpl: typeof fetch, extra: object = {}) => createAnthropicReadiness({ apiKey: KEY, model: "claude-opus-5-5", fetchImpl, ...extra });
 
 test("one request: fixed https URL, the headers, a body with no tools and one user turn, no redirect followed", async () => {
   let redirect: string | undefined;
@@ -63,7 +63,10 @@ test("one request: fixed https URL, the headers, a body with no tools and one us
     assert.equal(seen[0]!.headers["x-api-key"], KEY);
     assert.equal(seen[0]!.headers["anthropic-version"], ANTHROPIC_VERSION);
     assert.equal(seen[0]!.headers["content-type"], "application/json");
-    assert.deepEqual(JSON.parse(seen[0]!.body), { model: "claude-opus-5-6", max_tokens: MAX_OUTPUT_TOKENS, system: "sys", messages: [{ role: "user", content: "ticket" }] });
+    assert.deepEqual(JSON.parse(seen[0]!.body), { model: "claude-opus-5-5", max_tokens: MAX_OUTPUT_TOKENS, system: "sys", messages: [{ role: "user", content: "ticket" }], output_config: { effort: "low", format: { type: "json_schema", schema: API_ANSWER_SCHEMA } } });
+    assert.equal(EFFORT, "low");
+    assert.equal("thinking" in JSON.parse(seen[0]!.body), false, "thinking is never switched off: several models refuse it");
+    assert.ok(MAX_OUTPUT_TOKENS >= 16_000, "room for thinking");
   });
 });
 
@@ -139,20 +142,30 @@ test("readCapped keeps exactly the first N bytes however the chunks arrive", asy
   assert.equal((await readCapped(stream(4), 20)).over, false);
 });
 
-for (const [name, body] of [
-  ["max_tokens", { ...OK, stop_reason: "max_tokens" }],
-  ["refusal", { ...OK, stop_reason: "refusal" }],
-  ["no text block", { ...OK, content: [{ type: "thinking", thinking: "x" }] }],
-  ["two text blocks", { ...OK, content: [OK.content[0], OK.content[0]] }],
-  ["not an object", [1]],
+for (const [name, body, kind] of [
+  ["max_tokens", { ...OK, stop_reason: "max_tokens" }, "truncated"],
+  ["refusal", { ...OK, stop_reason: "refusal" }, "refused"],
+  ["no text block", { ...OK, content: [{ type: "thinking", thinking: "x" }] }, "bad-answer"],
+  ["two text blocks", { ...OK, content: [OK.content[0], OK.content[0]] }, "bad-answer"],
+  ["not an object", [1], "bad-answer"],
 ] as const) {
   test(`an answer that is not a normal end with one text block is a failure: ${name}`, async () => {
     await withServer((_q, res) => json(res, 200, body), async (f) => {
       const e = await model(f).call(REQ, grantFor()).then(() => undefined, (x: unknown) => x);
       assert.ok(e instanceof ModelCallError);
+      assert.equal(e.kind, kind, "the kinds are told apart for the report");
     });
   });
 }
+
+test("a model that does not support the effort setting is a config error at construction", () => {
+  for (const m of ["claude-haiku-4-5-20251001", "claude-sonnet-4-5", "claude-opus-4-1", "claude-3-5-sonnet-20241022", "claude-sonnet-4-0"]) {
+    assert.throws(() => readinessFromConfig({ runtime: "claude", model: m }, { ANTHROPIC_API_KEY: KEY }), /effort/, m);
+  }
+  for (const m of ["claude-opus-4-5-20251101", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5"]) {
+    assert.doesNotThrow(() => readinessFromConfig({ runtime: "claude", model: m }, { ANTHROPIC_API_KEY: KEY }), m);
+  }
+});
 
 test("an answer without usable usage still gives its text and no usage (the cost is then unknown)", async () => {
   await withServer((_q, res) => json(res, 200, { ...OK, usage: { input_tokens: -1, output_tokens: "x" } }), async (f) => {
@@ -196,9 +209,9 @@ test("config errors are raised at construction, with the key in none of them", (
     bad(() => readinessFromConfig(undefined, env)),
     bad(() => readinessFromConfig({ runtime: "codex", model: "gpt-5" }, env)),
     bad(() => readinessFromConfig({ runtime: "claude", model: "opus" }, env)),
-    bad(() => readinessFromConfig({ runtime: "claude", model: "claude-opus-5-6" }, {})),
-    bad(() => readinessFromConfig({ runtime: "claude", model: "claude-opus-5-6" }, { ANTHROPIC_API_KEY: "a b c d e f g h" })),
+    bad(() => readinessFromConfig({ runtime: "claude", model: "claude-opus-5-5" }, {})),
+    bad(() => readinessFromConfig({ runtime: "claude", model: "claude-opus-5-5" }, { ANTHROPIC_API_KEY: "a b c d e f g h" })),
   ];
   for (const m of msgs) assert.ok(!m.includes(KEY));
-  assert.doesNotThrow(() => readinessFromConfig({ runtime: "claude", model: "claude-opus-5-6" }, env));
+  assert.doesNotThrow(() => readinessFromConfig({ runtime: "claude", model: "claude-opus-5-5" }, env));
 });
