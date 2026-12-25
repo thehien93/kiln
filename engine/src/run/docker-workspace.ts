@@ -12,7 +12,7 @@ import { verifyGraded } from "../grader/index.ts";
 import type { GradedVerify, VerifyGradedOptions } from "../grader/index.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import { createSlot, destroySlot, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
-import type { Slot, SlotPool } from "../workspace/index.ts";
+import type { PoolOptions, Slot, SlotPool } from "../workspace/index.ts";
 import { containerExec } from "./agent-exec.ts";
 import { homeFilesFor, PLAN_SCHEMA_FILE, SCHEMA_FILE } from "./home.ts";
 import { prespawn } from "./prespawn.ts";
@@ -92,6 +92,11 @@ export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "ver
     ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
     ...(o.labels === undefined ? {} : { labels: o.labels }),
   };
+}
+
+/** The docker functions of a pool that the test seam `api` replaces (only the ones it names). */
+export function poolRunner(api: DockerWorkspaceOptions["api"]): Pick<PoolOptions, "create" | "destroy"> {
+  return { ...(api?.createSlot === undefined ? {} : { create: api.createSlot }), ...(api?.destroySlot === undefined ? {} : { destroy: api.destroySlot }) };
 }
 
 /** Does the project at base ask for a database (`workspace.services: [postgres]`)? Unknown services were refused when the contract was loaded. */

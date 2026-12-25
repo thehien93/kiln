@@ -35,7 +35,7 @@ import { assertNotQuarantined } from "./slot-quarantine.ts";
 import { verifyHeadSetupRunner } from "../recovery/index.ts";
 import type { SetupRunner } from "../recovery/index.ts";
 import { appSetupRunner } from "../evaluate/app-setup-runner.ts";
-import { gradingBase, portsOf, wantsDatabase } from "./docker-workspace.ts";
+import { gradingBase, poolRunner, portsOf, wantsDatabase } from "./docker-workspace.ts";
 import type { DockerWorkspaceOptions } from "./docker-workspace.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
@@ -151,7 +151,7 @@ function ownPool(i: { slotId: string; store: Store; project: ProjectSlotsLock | 
   const report = (q: { slotId: string; error: string }): void => say(cleanPlain(`slot ${q.slotId} could not be removed (${q.error}): \`kiln slots\` lists it, \`kiln slots clear ${q.slotId}\` clears it\n`, 400));
   const ports = portsOf(cfg.project);
   const pool = createManagedPool({
-    ...(i.o.slotRunner ?? { ...(i.o.runApi?.workspace?.createSlot === undefined ? {} : { create: i.o.runApi.workspace.createSlot }), ...(i.o.runApi?.workspace?.destroySlot === undefined ? {} : { destroy: i.o.runApi.workspace.destroySlot }) }), store, projectId: cfg.project.id, size: 1, report, slotName: () => i.slotId,
+    ...(i.o.slotRunner ?? poolRunner(i.o.runApi?.workspace)), store, projectId: cfg.project.id, size: 1, report, slotName: () => i.slotId,
     slot: { mirrorPath: i.git.mirrorGit, env: {}, allowlist: i.allowlist, ...(i.o.labels === undefined ? {} : { labels: i.o.labels }), ...(i.o.image === undefined ? {} : { image: i.o.image }), ...(Object.keys(ports).length === 0 ? {} : { ports }), ...(wantsDatabase(cfg.project) ? { database: true } : {}) },
   });
   const lock = i.project;
