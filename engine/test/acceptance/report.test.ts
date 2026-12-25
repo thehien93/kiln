@@ -70,7 +70,7 @@ test("every week-2 exit criterion of the spec is in the report", () => {
 
 // The list of rows is pinned by hand: removing a row, or adding one, is red until a person edits this list and the report together.
 const WEEK_2_IDS = ["1a", "1b", "1c", "1d", "3", "3b", "4a", "4b", "4c", "4d", "5", "6", "7a", "7b", "8a", "8b", "8c", "9a", "9b",
-  "2a", "2b", "2c", "2d", "2e", "2f", "2g", "2h", "2i", "2j", "2k", "2l", "2m", "2n", "2o", "2p", "2q", "2r", "2s", "2t", "2u", "2v", "2w", "2x", "2y"];
+  "2a", "2b", "2c", "2d", "2e", "2f", "2g", "2h", "2i", "2j", "2k", "2l", "2m", "2n", "2o", "2p", "2q", "2r", "2s", "2t", "2u", "2v", "2w", "2x", "2y", "2z", "10"];
 test("week-2: the rows of the report are exactly the pinned list", () => {
   const wk = reports.find((x) => x.name === "week-2")!;
   assert.deepEqual(wk.rows.map((r) => r[1]).sort(), [...WEEK_2_IDS].sort());
