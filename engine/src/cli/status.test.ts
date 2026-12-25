@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -286,4 +286,20 @@ test("a kept limit file that cannot be used is said to be unreadable, never ok a
   assert.match(budgetOf(f, {}, undefined, false), /beta: limit not known \(no run has kept it yet\)/);
   rmSync(file);
   assert.match(budgetOf(f, {}, undefined, false), /alpha: limit not known \(no run has kept it yet\)/);
+});
+
+test("a limit file that cannot be reached (a stat error that is not ENOENT) is 'not readable: EACCES', not 'no run has kept it'", { skip: process.getuid?.() === 0 ? "root can read any directory" : false }, () => {
+  const f = fixture();
+  populate(f);
+  const dir = join(f.home, "projects", "alpha");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "budget.json"), JSON.stringify(LIMITS_ALPHA));
+  chmodSync(dir, 0o000);
+  try {
+    const out = budgetOf(f, {}, undefined, false);
+    assert.match(out, /alpha: limit not readable: EACCES/);
+    assert.doesNotMatch(out, /alpha: (ok|stopped|limit not known)/);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
 });
