@@ -50,6 +50,10 @@ export class FakeTracker implements TrackerAdapter {
     return { changes: [{ at: "2026-12-01T10:00:00Z", by: { login: this.author.get(ref) ?? "maint", person: true } }], approvals: [null] };
   }
   async canWrite(login: string): Promise<boolean> { return login === "maint"; }
+  async serverTime(): Promise<string> {
+    return new Date().toISOString();
+  }
+
   async commentOnce(ref: string, marker: string, text: string): Promise<CommentOnceReceipt> {
     this.enter(`commentOnce:${ref}`);
     const posted = !this.posted.has(`${ref}|${marker}`);
