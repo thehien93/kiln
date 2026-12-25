@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { fencedStore } from "./fenced-store.ts";
+import type { FencedStore } from "./fenced-store.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +79,9 @@ export function verdictOf(headSha: string, decision: "accept" | "reject", findin
 }
 
 /** A task that is already RUNNING at `stage`, reached through the transition table (a week 1 row is made by the migration test instead). */
+/** A store whose writes always pass: for a test that builds one of the options of run/ by hand (they take a `FencedStore`, never the raw one). */
+export const unfenced = (store: Store): FencedStore => fencedStore(store, (fn) => fn());
+
 export function seedRunning(e: Env, maxRuns: number, stage: "plan" | "implement" = "implement"): void {
   e.store.createTask({ id: TASK_ID, project: "proj", maxRuns });
   move(e.deps, "readiness-ok");

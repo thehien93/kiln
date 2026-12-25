@@ -1,4 +1,7 @@
 import { cleanFor, say, word } from "./clean.ts";
+import { recoverCrashedRuns } from "../checkpoint/index.ts";
+import type { RecoverContext, RecoveryReport } from "../checkpoint/index.ts";
+import type { FencedStore } from "./fenced-store.ts";
 import { sweepFileListDirs } from "../evaluate/index.ts";
 import type { SweepOptions, SweepResult } from "../evaluate/index.ts";
 import { classifyFor, writeEvent } from "./state.ts";
@@ -14,6 +17,11 @@ export const RECOVERY_SEEN_EVENT = "run.recovery_seen";
  * run it finds is written as an event of its task, which that task's `runTask` reads once (`run.recovered`).
  * Two functions for a scheduler: `recoverEngine(deps)` once at start, then `runTask(deps)` per task.
  */
+/** `recoverCrashedRuns` with a fenced store: the recovery writes (crash handoffs, closed runs, destroyed slots) only while the right to write is held. */
+export async function recoverCrashed(ctx: Omit<RecoverContext, "store"> & { store: FencedStore }): Promise<RecoveryReport> {
+  return await recoverCrashedRuns(ctx);
+}
+
 export async function recoverEngine(d: Pick<RunDeps, "startup" | "store" | "agentEnv">, o: SweepOptions = {}): Promise<SweepResult> {
   const fileLists = await sweepFileListDirs(o);
   const report = await d.startup();
