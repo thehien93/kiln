@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { after } from "node:test";
 import type { Server } from "node:http";
 import { createGithubClient } from "../doctor/github.ts";
 import { createGithubIssuesAdapter } from "../tracker/index.ts";
@@ -9,6 +10,10 @@ import { runGit } from "../git/index.ts";
 // Helpers of the tests of the production ports (#168). Not a test.
 
 export const ENGINE_LOGIN = "kiln-app[bot]";
+/** Servers a test left open when an assertion failed before `stop`: closed when the file ends, so a red test ends the process instead of hanging it (L144). */
+const open = new Set<Server>();
+after(async () => { for (const s of open) { s.closeAllConnections(); s.close(); } });
+
 export type Comment = { user: string; body: string };
 export type Fault = { status: number; body?: string };
 
@@ -47,11 +52,14 @@ export class FakeIssues {
       });
     });
     await new Promise<void>((r) => this.server.listen(0, "127.0.0.1", r));
+    this.server.unref();
+    open.add(this.server);
     this.base = `http://127.0.0.1:${(this.server.address() as { port: number }).port}`;
     return this;
   }
 
   stop(): Promise<void> {
+    open.delete(this.server);
     this.server.closeAllConnections();
     return new Promise((r) => this.server.close(() => r()));
   }
