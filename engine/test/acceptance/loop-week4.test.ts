@@ -16,7 +16,7 @@ const task = (e: Env) => e.store.getTask(TASK_ID)!;
 const accept = (sha: string) => ({ kind: "verdict", healthchecks: 1, cleanupFailed: false, verdict: verdictOf(sha, "accept") }) as const;
 
 for (const [name, code] of [["the evaluator crashes", "stalled"], ["the evaluator answers with a verdict that fails the schema", "verdict_invalid"]] as const) {
-  test(`${name}: EVALUATING runs again, infra is counted once, attempts do not change, no implement run is spawned, the second answer is the verdict`, async () => {
+  test(`an evaluator failure that is infra (${name}): EVALUATING runs again, infra is counted once, attempts do not change, no implement run is spawned, the second answer is the verdict`, async () => {
     const e = await makeEnv({ steps: 3 });
     open.push(e);
     e.script = finishAll as Script;
