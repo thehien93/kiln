@@ -9,6 +9,8 @@ import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { EVALUATOR_KEY_NAME, evaluatorProblems } from "../run/evaluator-config.ts";
 import { remoteUrlOf } from "../run/runtime.ts";
 import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/index.ts";
+import type { PoolOptions } from "../workspace/index.ts";
+import type { Runtime } from "../run/runtime.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
 import { ownedPool } from "../start/owned-pool.ts";
@@ -42,11 +44,11 @@ export type StartParts = {
   /** `recoverEngine` over the project's repos, scanner and token (the project-level part of `openRuntime`): runs once, under the project lock, before slots are touched. */
   recover: (lock: ProjectSlotsLock) => Promise<void>;
 };
-export type PartsInput = { project: Project; /** The project directory (where the repository is fetched from). */ repo: string; home: string; store: Store; pool: SlotPool; control: RunControl; rep: Reporter; clock: () => Date; env: CliContext["env"]; remoteUrl: string };
+export type PartsInput = { project: Project; /** The project directory (where the repository is fetched from). */ repo: string; home: string; store: Store; pool: SlotPool; control: RunControl; rep: Reporter; clock: () => Date; env: CliContext["env"]; remoteUrl: string; /** The network of the engine: GitHub and the model. Required: the entry passes the real one, a test passes a fake behind it. */ fetch: typeof fetch; /** The docker binary of the recovery at start (default `docker`). */ dockerBin?: string };
 export type BuildParts = (i: PartsInput) => Promise<StartParts>;
 
 /** Test seams of `kiln start`. */
-export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number; lockRenewMs?: number; /** The docker binary of the slot cleanup at start (default: `docker`). */ dockerBin?: string };
+export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number; lockRenewMs?: number; /** The agent of one task, in place of the loop (a test's scripted agent). Default: the real loop. */ run?: (deps: Runtime["deps"], ctx: { signal: AbortSignal }) => Promise<unknown>; /** The docker edge of the pool: make and remove a slot. Default: the real docker functions. */ slotRunner?: Pick<PoolOptions, "create" | "destroy">; /** The docker binary of the slot cleanup at start (default: `docker`). */ dockerBin?: string };
 
 const KEY_NAME = { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY" } as const;
 
@@ -83,11 +85,11 @@ export function startProblems(project: Project, env: CliContext["env"], remoteUr
 const buildFromEnv: BuildParts = async (i) => composeParts(i, await externalsFromEnv(i));
 
 /** Slot options of the pool: the mirror of the project and the model key of the implementer (the workspace uses the same). */
-function poolFor(store: Store, project: Project, home: string, size: number, rep: Reporter, env: CliContext["env"], redact: (t: string) => string): SlotPool {
+function poolFor(store: Store, project: Project, home: string, size: number, rep: Reporter, env: CliContext["env"], redact: (t: string) => string, runner: Pick<PoolOptions, "create" | "destroy"> = {}): SlotPool {
   const c = (t: string) => cleanText(t, redact, 300);
   const runtime = project.agents.implement.runtime;
   return createManagedPool({
-    store, projectId: project.id, size,
+    ...runner, store, projectId: project.id, size,
     slot: {
       mirrorPath: join(home, "projects", project.id, "repos", "mirror.git"), env: { [KEY_NAME[runtime]]: env[KEY_NAME[runtime]] ?? "" },
       allowlist: [runtime === "claude" ? "api.anthropic.com:443" : "api.openai.com:443", "registry.npmjs.org:443"],
@@ -126,10 +128,10 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
   try {
     const registry = runRegistry();
     const owner: PoolOwner = { lock: undefined };
-    const pool = ownedPool(poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact), store, owner);
+    const pool = ownedPool(poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact, seams.slotRunner), store, owner);
     // Built after the configuration check and the project lock (startEngine asks for it at recovery), never before.
     let built: Promise<StartParts> | undefined;
-    const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? buildFromEnv)({ project, repo: dir, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl }));
+    const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? buildFromEnv)({ project, repo: dir, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl, fetch: ctx.fetch ?? globalThis.fetch, ...(seams.dockerBin === undefined ? {} : { dockerBin: seams.dockerBin }) }));
     const code = await startEngine({
       project: project.id, store, signal: ctl.signal, redact, line: io.stderr,
       checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
@@ -143,7 +145,7 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
           ...dispatchGates({ store, project: project.id, home, limits, clock: ctx.clock, redact, rep }),
         },
         concurrency: Math.min(limits.max_concurrency, MAX_CONCURRENCY),
-        runTask: taskRunner({ store, home, repo: dir, baseBranch: values.base ?? project.repo.base_branch, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry }),
+        runTask: taskRunner({ store, home, repo: dir, baseBranch: values.base ?? project.repo.base_branch, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry, ...(seams.run === undefined ? {} : { run: seams.run }) }),
         slots: { pool, alert: (a) => rep.event("slot.quarantined", c(`the slot of ${a.taskId} could not be removed: \`kiln slots\` lists it`), a.taskId) },
       },
     });

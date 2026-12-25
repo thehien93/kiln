@@ -52,6 +52,8 @@ export interface SlotPool {
   readonly size: number;
   /** Task ids that hold a slot (or are creating one). */
   holders: () => string[];
+  /** The slot a holder was given (a task that comes back to a worker keeps its slot between runs). Undefined: no holder, or the create failed. Waits for a create in flight. */
+  slotOf: (taskId: string) => Promise<Slot | undefined>;
   /** slot id to the task that holds it or is creating it. A slot being removed or quarantined is not listed. */
   held: () => ReadonlyMap<string, string>;
   /**
@@ -117,6 +119,12 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     }
   }
 
+  const made_ = new Map<string, Slot>();
+  async function slotOf(taskId: string): Promise<Slot | undefined> {
+    await creating.get(taskId);
+    return tasks.has(taskId) ? made_.get(taskId) : undefined;
+  }
+
   async function acquire(taskId: string): Promise<AcquireResult> {
     if (tasks.has(taskId)) throw new InvalidSpecError(`task ${JSON.stringify(taskId)} already holds a slot`);
     let index = 0;
@@ -128,7 +136,9 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     const settled = made.then(() => undefined, () => undefined);
     creating.set(taskId, settled);
     void settled.then(() => { if (creating.get(taskId) === settled) creating.delete(taskId); });
-    return { kind: "acquired", slot: await made };
+    const slot = await made;
+    made_.set(taskId, slot);
+    return { kind: "acquired", slot };
   }
 
   async function release(taskId: string): Promise<"released" | "quarantined" | "none"> {
@@ -136,6 +146,7 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     const index = tasks.get(taskId);
     if (index === undefined) return "none";
     tasks.delete(taskId);
+    made_.delete(taskId);
     try {
       await destroy(opts.projectId, slotId(index), { bin });
     } catch (e) {
@@ -167,6 +178,7 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
     const [taskId, index] = entry;
     if (creating.has(taskId) || isLive(taskId)) return "busy";
     tasks.delete(taskId);
+    made_.delete(taskId);
     try {
       await destroy(opts.projectId, id, { bin });
     } catch (e) {
@@ -180,5 +192,5 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
 
   const held = (): ReadonlyMap<string, string> => new Map([...tasks].map(([taskId, index]) => [slotId(index), taskId]));
 
-  return { acquire, release, retryQuarantined, held, removeIfIdle, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()], size: opts.size };
+  return { acquire, release, retryQuarantined, held, removeIfIdle, quarantined: () => [...bad.values()], holders: () => [...tasks.keys()], slotOf, size: opts.size };
 }

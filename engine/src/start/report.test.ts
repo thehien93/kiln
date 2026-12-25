@@ -38,7 +38,9 @@ test("a failing record is shown on the line and does not throw", () => {
 
 // W: the list of what the composition may use is held here; a file that is added is checked too.
 const dir = fileURLToPath(new URL(".", import.meta.url));
-const production = [...readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "fake-child.ts" && f !== "testkit.ts").map((f) => join(dir, f)), join(dir, "..", "cli", "start.ts")];
+/** Files that only tests load: a child process for the process tests, the fake GitHub and the testkit. */
+const TEST_ONLY = new Set(["start-child.ts", "fake-net.ts", "hold-lock-child.ts", "testkit.ts"]);
+const production = [...readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !TEST_ONLY.has(f)).map((f) => join(dir, f)), join(dir, "..", "cli", "start.ts")];
 
 test("the composition never spreads or reads process.env, and never reserves a run by hand (only reserveWithBudget does)", () => {
   assert.ok(production.length >= 7, "the file list is not empty");
@@ -46,6 +48,6 @@ test("the composition never spreads or reads process.env, and never reserves a r
     const code = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     assert.ok(!/process\.env/.test(code), `${f} reads process.env`);
     assert.ok(!new RegExp("reserve" + "Run(Gated)?\\b").test(code), `${f} reserves a run without the budget gate`);
-    assert.ok(!/\bspawn\(|execSync|child_process/.test(code) || f.endsWith("fake-child.ts"), `${f} starts a process`);
+    assert.ok(!/\bspawn\(|execSync|child_process/.test(code), `${f} starts a process`);
   }
 });

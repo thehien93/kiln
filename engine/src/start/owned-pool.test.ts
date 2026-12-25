@@ -9,7 +9,7 @@ import { makeKit } from "./testkit.ts";
 function spy(): { pool: SlotPool; calls: string[] } {
   const calls: string[] = [];
   const pool: SlotPool = {
-    size: 3, holders: () => ["T1"], held: () => new Map(), quarantined: () => [],
+    size: 3, slotOf: async () => undefined, holders: () => ["T1"], held: () => new Map(), quarantined: () => [],
     acquire: async (t) => { calls.push(`acquire ${t}`); return { kind: "full", size: 3, quarantined: 0 }; },
     release: async (t) => { calls.push(`release ${t}`); return "released"; },
     retryQuarantined: async (s) => { calls.push(`retry ${s}`); return true; },

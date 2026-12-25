@@ -126,7 +126,9 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
   const ctx: RunContext = { task, worker, signal, event: hb.event, write: (fn) => withFence(deps.store, task.id, fence, fn) };
   running.add(task.id);
   try {
-    if (o.slots && !o.slots.pool.holders().includes(task.id)) {
+    if (o.slots && o.slots.pool.holders().includes(task.id)) {
+      ctx.slot = await o.slots.pool.slotOf(task.id); // a task that comes back keeps the slot it was given: it is the same task's
+    } else if (o.slots) {
       const got = await o.slots.pool.acquire(task.id);
       // Full is a wait, not a failure: give the lease back and let the task come again when a slot is free.
       if (got.kind === "full") { releaseLease(deps.store, task.id, fence, SLOT_WAIT_MS); return; }

@@ -56,3 +56,26 @@ test("a slot is not given back while the runner that holds it is still running, 
   }
   assert.deepEqual(pool.holders(), [], "once the runner is done its slot is given back");
 });
+
+test("a task that comes back to a worker while it still holds its slot gets that same slot in its context, not none", async () => {
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
+  const pool = createManagedPool({
+    store, projectId: "p", size: 2, slot: { image: "x" } as never, now: clock.now,
+    create: async (o) => ({ slotId: o.slotId }) as unknown as Slot,
+    destroy: async () => undefined,
+    report: () => {},
+  });
+  const ctl = new AbortController();
+  const seen: (string | undefined)[] = [];
+  const run = runWorkers({
+    deps: makeDeps(store), workerPrefix: "w", concurrency: 1, signal: ctl.signal, nowMs: clock.ms, every: () => () => {}, pollMs: 1,
+    sleep: () => tick(), slots: { pool, alert: () => {} }, onError: (e) => { throw e; },
+    runTask: async (ctx) => {
+      seen.push(ctx.slot?.slotId);
+      if (seen.length === 1) { step(store, ctx.task.id, "setup-ok", { skipsPlan: true }); return; } // gives the lease back mid-task: the slot stays with the task
+      ctl.abort();
+    },
+  });
+  await bounded(run, "workers stop");
+  assert.deepEqual(seen, ["s0", "s0"], "the second run of the task had its slot");
+});

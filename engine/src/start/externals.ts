@@ -26,11 +26,11 @@ import { appEnvOf, tokenProviders } from "./tokens.ts";
 export { APP_LOGIN_ENV };
 
 /** A GitHub client whose token is read again for each call: installation tokens last an hour, a `kiln start` lasts days. */
-function renewing(provider: TokenProvider, gate: RateGate): GithubWriteClient {
+function renewing(provider: TokenProvider, gate: RateGate, net: typeof fetch): GithubWriteClient {
   let current: { token: string; client: GithubWriteClient } | undefined;
   const client = async (): Promise<GithubWriteClient> => {
     const { token } = await provider.getToken();
-    if (current === undefined || current.token !== token) current = { token, client: createGithubClient({ token, gate }) };
+    if (current === undefined || current.token !== token) current = { token, client: createGithubClient({ token, gate, fetch: net }) };
     return current.client;
   };
   return { get: async (path: string) => (await client()).get(path), send: async (m: Parameters<GithubWriteClient["send"]>[0], path: string, body?: unknown) => (await client()).send(m, path, body) };
@@ -56,12 +56,12 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const login = i.env[APP_LOGIN_ENV];
   if (app === undefined || login === undefined || login === "") throw new Error(`set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE, KILN_GITHUB_INSTALLATION_ID and ${APP_LOGIN_ENV}`);
   const [owner, repo] = [m[1]!, m[2]!];
-  const providers = tokenProviders({ app, repository: `${owner}/${repo}`, clock: i.clock });
+  const providers = tokenProviders({ app, repository: `${owner}/${repo}`, clock: i.clock, fetch: i.fetch });
   const cfg = trackerConfig(i);
   const gate = createRateGate(); // one for every GitHub client of this engine: a rate limit holds them all
 
-  const tracker = createGithubIssuesAdapter({ api: renewing(providers.tracker, gate), owner, repo, engineLogin: login, ...cfg });
-  const prs = createPrClient({ github: renewing(providers.publish, gate), repo: `${owner}/${repo}`, engineLogins: [login], baseBranch: i.project.repo.base_branch });
+  const tracker = createGithubIssuesAdapter({ api: renewing(providers.tracker, gate, i.fetch), owner, repo, engineLogin: login, ...cfg });
+  const prs = createPrClient({ github: renewing(providers.publish, gate, i.fetch), repo: `${owner}/${repo}`, engineLogins: [login], baseBranch: i.project.repo.base_branch });
   const git = await createProjectRepos(join(i.home, "projects", i.project.id, "repos"));
   const base = i.project.repo.base_branch;
   const fetch = async (): Promise<void> => { await fetchBase(git, { url: i.repo, base }); };
@@ -72,7 +72,7 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const evaluate = i.project.agents.evaluate;
   return {
     tracker, prs, gitDir: git.engineGit, fetchBase: fetch, secrets,
-    readiness: readinessFromConfig(evaluate, i.env), modelName: evaluate?.model ?? "",
+    readiness: readinessFromConfig(evaluate, i.env, i.fetch), modelName: evaluate?.model ?? "",
     startup: async (lock) => {
       const baseSha = await fetchBase(git, { url: i.repo, base });
       const scanner = await scannerFor(kitDir, await gitBaseReader(git.engineGit, baseSha));
@@ -81,6 +81,7 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
       await sweepStaleGraderRefs({ store: i.store, git, projectId: i.project.id, ownTask: "", baseBranch: base, notify: (line) => i.rep.event("grader.sweep", cleanText(line, redact, 300)) });
       return await recoverCrashed({
         project: git, store: fencedStore(i.store, lockedWrite(i.store, lock.lock)), clock: i.clock, tmpDir, home: i.home, redact,
+        ...(i.dockerBin === undefined ? {} : { slotBin: i.dockerBin }),
         pushFor: () => ({ remoteUrl: i.remoteUrl, base: baseSha, scanner, tokenProvider: providers.publish }),
       });
     },
