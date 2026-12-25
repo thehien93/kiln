@@ -46,7 +46,7 @@ export type PartsInput = { project: Project; /** The project directory (where th
 export type BuildParts = (i: PartsInput) => Promise<StartParts>;
 
 /** Test seams of `kiln start`. */
-export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number };
+export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number; lockRenewMs?: number; /** The docker binary of the slot cleanup at start (default: `docker`). */ dockerBin?: string };
 
 const KEY_NAME = { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY" } as const;
 
@@ -134,8 +134,8 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
       project: project.id, store, signal: ctl.signal, redact, line: io.stderr,
       checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
       recover: async (lock) => { owner.lock = lock; await (await parts()).recover(lock); },
-      leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set() }); },
-      tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass?.(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }),
+      leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set(), ...(seams.dockerBin === undefined ? {} : { bin: seams.dockerBin }) }); },
+      tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass?.(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }), ...(seams.lockRenewMs === undefined ? {} : { lockRenewMs: seams.lockRenewMs }),
       workers: {
         deps: {
           store, dependsOn: dependsOnFile(home, rep), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },

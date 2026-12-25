@@ -42,6 +42,8 @@ export type EngineOptions = {
   /** After each tick, before the next dispatch: finish what a dead engine left half done (a task in PR_OPEN whose draft PR is not open yet). It may throw: an engine event, and the next pass tries again. */
   finalizePass?: () => Promise<void>;
   tickMs?: number;
+  /** How often the project lock is renewed; default a third of its life. */
+  lockRenewMs?: number;
   /** The scheduler's own options; `signal`, `workerPrefix` and `onError` are set here. */
   workers: Omit<WorkerOptions, "signal" | "workerPrefix" | "onError" | "slots"> & { slots: { pool: SlotPool; alert: (a: SlotAlert) => void | Promise<void> } };
   stopMs?: number;
@@ -78,7 +80,7 @@ function takeLock(o: EngineOptions): ProjectSlotsLock {
 
 /** Renews the project lock; a lost lock stops the engine, because another one may now own the slots. */
 function keepLock(o: EngineOptions, lock: ProjectSlotsLock, rep: Reporter, stop: (reason: unknown) => void): () => void {
-  const every = Math.max(10, Math.floor(o.store.lockTtlMs / 3));
+  const every = o.lockRenewMs ?? Math.max(10, Math.floor(o.store.lockTtlMs / 3));
   const h = setInterval(() => {
     try {
       o.store.renewTaskLock(lock.lock);

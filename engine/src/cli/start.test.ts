@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,7 +7,7 @@ import { queued } from "../scheduler/testkit.ts";
 import { loadProject } from "../contract/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import type { SignalHost } from "../start/signals.ts";
-import { Store, listEngineEvents } from "../store/index.ts";
+import { Store, StoreError, listEngineEvents } from "../store/index.ts";
 import { runCli } from "./commands.ts";
 import { startProblems } from "./start.ts";
 import type { StartSeams } from "./start.ts";
@@ -188,4 +188,74 @@ test("a key file that does not exist is a configuration error, found before anyt
   assert.equal(code, 1);
   assert.match(f.err.join(""), /KILN_GITHUB_APP_KEY_FILE cannot be read/);
   assert.equal(existsSync(f.home), false);
+});
+
+// AM / AJ: the survivors of the first review, each red when its line of `kiln start` is removed.
+test("through the real entry: the engine renews the project lock, so it stays held when the clock goes far beyond its life", async () => {
+  const f = fixture();
+  let offset = 0;
+  const clock = (): Date => new Date(Date.now() + offset);
+  let ticks = 0;
+  const done = runCli(["start", "--project", join(f.dir, "project"), "--home", f.home], { stdout: () => undefined, stderr: () => undefined }, { env: ENV, cwd: f.dir, clock, start: { host: { on: (s, fn) => { f.handlers[s] = fn; }, off: () => undefined, exit: () => { throw new Error("exit"); } }, tickMs: 10, lockRenewMs: 10, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) } });
+  await until(() => ticks >= 2);
+  const other = Store.open(join(f.home, "kiln.sqlite"), { clock });
+  try {
+    const ttl = other.lockTtlMs;
+    offset += 2 * ttl; // far beyond the life of the lock the engine took
+    const renewedAt = ticks;
+    await until(() => ticks >= renewedAt + 5); // the renewal ran at the new time
+    await new Promise((r) => setTimeout(r, 50));
+    assert.throws(() => other.acquireTaskLock("slots:krun"), (e: unknown) => e instanceof StoreError && e.code === "LOCK_HELD", "the lock expired: nobody renewed it");
+  } finally {
+    other.close();
+    f.handlers["SIGTERM"]!();
+    await done;
+  }
+});
+
+test("through the real entry: a project lock that is lost stops the engine (exit 1), it does not go on", async () => {
+  const f = fixture();
+  let ticks = 0;
+  const done = f.run({ tickMs: 10, lockRenewMs: 10, buildParts: async () => ({
+    recover: async () => undefined,
+    tick: async () => {
+      ticks++;
+      if (ticks !== 2) return;
+      const other = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
+      other.transaction((db) => { db.exec("UPDATE locks SET token = token + 1 WHERE task_id = 'slots:krun'"); });
+      other.close();
+    },
+  }) });
+  const outcome = await Promise.race([done, new Promise<string>((r) => setTimeout(() => r("still running"), 3000))]);
+  if (outcome === "still running") f.handlers["SIGTERM"]!();
+  assert.equal(outcome, 1, "the engine went on after it lost the project");
+});
+
+test("through the real entry: the start removes leftover slots by asking docker for the project's slots", async () => {
+  const f = fixture();
+  const log = join(f.dir, "docker.log");
+  const bin = join(f.dir, "docker");
+  writeFileSync(bin, `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\nexit 0\n`);
+  chmodSync(bin, 0o755);
+  let ticks = 0;
+  const done = f.run({ dockerBin: bin, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) });
+  await until(() => ticks >= 1);
+  f.handlers["SIGTERM"]!();
+  assert.equal(await done, 0, f.err.join(""));
+  assert.match(readFileSync(log, "utf8"), /ps -a --filter label=kiln\.slot/, "docker was asked for the slots at start");
+});
+
+test("through the real entry: the second signal leaves at once with 130, and the first one only stops", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiln-sig-"));
+  const f = fixture();
+  const codes: number[] = [];
+  const host: SignalHost = { on: (s, fn) => { f.handlers[s] = fn; }, off: () => undefined, exit: (c) => { codes.push(c); throw new Error("exit"); } };
+  let ticks = 0;
+  const done = runCli(["start", "--project", join(f.dir, "project"), "--home", f.home], { stdout: () => undefined, stderr: () => undefined }, { env: ENV, cwd: dir, clock: () => new Date(), start: { host, tickMs: 5, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) } });
+  await until(() => ticks >= 1);
+  f.handlers["SIGTERM"]!();
+  assert.deepEqual(codes, [], "the first signal only stops");
+  assert.throws(() => f.handlers["SIGTERM"]!(), /exit/);
+  assert.deepEqual(codes, [130]);
+  assert.equal(await done, 0);
 });
