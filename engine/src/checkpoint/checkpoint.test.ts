@@ -6,6 +6,7 @@ import { after, describe, test } from "node:test";
 import type { Handoff } from "../contract/index.ts";
 import { runGit } from "../git/index.ts";
 import { cleanup } from "../git/test-helpers.ts";
+import { readCheckpointRecord } from "./assignment.ts";
 import { CheckpointError, checkpointRun, isPolicyError } from "./index.ts";
 import { BASE_FILES, REF, RUN, TASK, listTree, makeFx, put, show, wgit } from "./test-fixtures.ts";
 import type { Fx } from "./test-fixtures.ts";
@@ -208,6 +209,7 @@ describe("beforePush", () => {
     assert.equal(await remoteHead(f), null, "and nothing after the throw");
     const tip = (await runGit(["rev-parse", REF], { gitDir: f.project.engineGit })).stdout.toString("utf8").trim();
     assert.equal(tip, seen, "the commit the hook saw is at the ref");
+    assert.equal(readCheckpointRecord(f.store, TASK, tip)?.commit, tip, "its record is already written: a caller that drops the commit must not rely on there being none");
   });
 
   test("without a hook the push happens as before", async () => {

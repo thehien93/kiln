@@ -4,15 +4,17 @@ import { runGit } from "../git/index.ts";
 import { cleanup, commitFiles, entry, initBare, tmp } from "../git/test-helpers.ts";
 import type { Files } from "../git/test-helpers.ts";
 import { KIT } from "./test-kit.ts";
+import { pnpmLock } from "./oops-fixtures.ts";
 import { checkOopsDiff, oopsGuardrails, OOPS_MAX_PATHS, OOPS_VERSION } from "./oops-guard.ts";
 
 let dir = "";
 let git = "";
 let guard: Awaited<ReturnType<typeof oopsGuardrails>>;
+const VARIANTS = ["Package.json", "PACKAGE.JSON", "package.json ", "packag\u0435.json", "\uff50ackage.json", "package.json\u202e", "Pnpm-Lock.yaml", "pnpm-lock.yaml.bak", "package-lock.json", "yarn.lock", "composer.json", "composer.lock", "npm-shrinkwrap.json", "bun.lockb"];
 const GUARDED = ["Makefile", ".npmrc", "pnpm-workspace.yaml", ".github/workflows/ci.yml", "eslint.config.js", "tsconfig.json", "AGENTS.md", ".claude/settings.json", "scripts/setup.sh"];
 const pkg = (o: Record<string, unknown> = {}): string => `${JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test" }, dependencies: { left: "^1.0.0" }, devDependencies: { right: "2.0.0" }, ...o }, null, 2)}\n`;
-const BASE: Files = { "package.json": pkg(), "pnpm-lock.yaml": "lockfileVersion: 9\npackages:\n  left@1.0.0: {}\n", "src/a.ts": "a\n", "scripts/verify": "#!/bin/sh\n", ".kiln/project.yaml": "x\n", "sub/package.json": pkg(),
-  ...Object.fromEntries(GUARDED.map((p) => [p, "old\n"])), "packages/eslint-config/package.json": pkg() };
+const BASE: Files = { "package.json": pkg(), "pnpm-lock.yaml": pnpmLock("1.0.0"), "src/a.ts": "a\n", "scripts/verify": "#!/bin/sh\n", ".kiln/project.yaml": "x\n", "sub/package.json": pkg(),
+  ...Object.fromEntries([...GUARDED, ...VARIANTS].map((p) => [p, pkg()])), "ln/package.json": entry("120000", "../a"), "sm/pnpm-lock.yaml": entry("160000", "1111111111111111111111111111111111111111"), "packages/eslint-config/package.json": pkg() };
 let baseSha = "";
 /** `a/b` keys become nested trees (git mktree takes one level at a time). */
 function nest(files: Files): Files {
@@ -43,7 +45,7 @@ const refused = async (files: Files, why: RegExp, label: string): Promise<void> 
 };
 
 test("a bump of a declared dependency and a change of the lockfile are allowed", async () => {
-  const v = await verdict({ "package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": "lockfileVersion: 9\npackages:\n  left@1.0.1: {}\n" });
+  const v = await verdict({ "package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": pnpmLock("1.0.1") });
   assert.deepEqual(v, { ok: true, paths: ["package.json", "pnpm-lock.yaml"] });
 });
 
@@ -72,7 +74,7 @@ test("a project guardrail read at BASE (.kiln/guardrail-paths) keeps a manifest 
 test("a source file, a deletion, a new file and a mode change are refused (an allowlist, not a list of bad names)", async () => {
   await refused({ "src/a.ts": "b\n" }, /not a lockfile or a manifest/, "source");
   await refused({ "src/new.ts": "b\n" }, /only an edit/, "added");
-  await refused({ "pnpm-lock.yaml": entry("100755", BASE["pnpm-lock.yaml"] as string) }, /only an edit/, "mode");
+  await refused({ "pnpm-lock.yaml": entry("100755", pnpmLock("1.0.0")) }, /only an edit/, "mode");
   await refused({ "pnpm-lock.yaml": entry("120000", "../x") }, /only an edit/, "symlink");
   const { "sub/package.json": _sub, ...noSub } = BASE;
   const gl = await checkOopsDiff({ gitDir: git, assignedSha: baseSha, head: await put({ ...noSub, sub: entry("160000", baseSha) }, { parent: baseSha }), guard });
@@ -107,13 +109,9 @@ test("a manifest with a duplicate key, invalid JSON or a BOM-less non-UTF-8 byte
   await refused({ "package.json": Buffer.from([0x7b, 0xff, 0x7d]) }, /plain JSON/, "bytes");
 });
 
-test("a lockfile that gains a pointer to a file, a link, git or plain http is refused; one that already had it is not", async () => {
-  await Promise.all(["  left: file:../evil", "  left: link:../evil", "  resolution: {tarball: http://x/y.tgz}", "  resolution: {repo: git+ssh://x/y}", "  left: github:a/b"].map(async (line) => {
-    await refused({ "pnpm-lock.yaml": `${BASE["pnpm-lock.yaml"] as string}${line}\n` }, /lockfile gains/, line);
-  }));
-  const old = await put({ ...BASE, "pnpm-lock.yaml": "a: file:../local\n" });
-  const head = await put({ ...BASE, "pnpm-lock.yaml": "a: file:../local\nb: 1\n" }, { parent: old });
-  assert.equal((await checkOopsDiff({ gitDir: git, assignedSha: old, head, guard })).ok, true);
+test("the lockfile is judged by its parsed content (the full rules are in oops-lock.test.ts)", async () => {
+  await refused({ "pnpm-lock.yaml": pnpmLock("1.0.1", { res: " {tarball: https://evil.example/x.tgz}" }) }, /lockfile|plain registry entry/, "tarball");
+  await refused({ "pnpm-lock.yaml": `${pnpmLock("1.0.0")}x: {file:../evil}\n` }, /top-level field/, "extra field");
 });
 
 test("more than the allowed number of files is refused", async () => {
@@ -143,4 +141,18 @@ test("the diff is the real one between the commits: a commit on top of an unrela
   assert.equal((await checkOopsDiff({ gitDir: git, assignedSha: baseSha, head, guard })).ok, false, "base..head holds the source edit");
   assert.equal((await checkOopsDiff({ gitDir: git, assignedSha: mid, head, guard })).ok, true, "mid..head holds only the manifest");
   await runGit(["cat-file", "-e", head], { gitDir: git });
+});
+
+test("case, Unicode, trailing and look-alike names, other lockfile formats, symlinks, submodules, renames and modes are refused (a table)", async () => {
+  const cases: [string, Files, RegExp][] = [
+    ...VARIANTS.map((v): [string, Files, RegExp] => [`name ${JSON.stringify(v)}`, { [v]: pkg({ dependencies: { left: "^1.0.1" } }) }, /not a lockfile or a manifest/]),
+    ["a symlink named like a manifest", { "ln/package.json": entry("120000", "../b") }, /only an edit of a regular file/],
+    ["a submodule named like a lockfile", { "sm/pnpm-lock.yaml": entry("160000", "2222222222222222222222222222222222222222") }, /only an edit of a regular file/],
+    ["a manifest made executable", { "package.json": entry("100755", pkg({ dependencies: { left: "^1.0.1" } })) }, /only an edit of a regular file/],
+    ["a lockfile made executable", { "pnpm-lock.yaml": entry("100755", pnpmLock("1.0.1")) }, /only an edit of a regular file/],
+  ];
+  await Promise.all(cases.map(async ([label, files, why]) => await refused(files, why, label)));
+  const { "package.json": moved, ...rest } = BASE;
+  const renamed = await checkOopsDiff({ gitDir: git, assignedSha: baseSha, head: await put({ ...rest, "pkg2/package.json": moved as string }, { parent: baseSha }), guard });
+  assert.deepEqual([renamed.ok, (renamed as { why?: string }).why?.includes("only an edit")], [false, true], "a rename is a delete and an add");
 });

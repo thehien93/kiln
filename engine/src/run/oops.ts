@@ -20,7 +20,7 @@ import type { RunDeps, TaskEnd } from "./types.ts";
 export const OOPS_ROLE = "oops";
 /** Written when the outcome of an oops run is settled: `adopted` (its commit is on the branch) or `refused` (nothing of it is kept). */
 export const OOPS_EVENT = "run.oops";
-type Settled = { phase: "adopted" | "refused"; runId: number; head?: string; why?: CleanText; paths?: string[] };
+type Settled = { phase: "adopted" | "refused"; runId: number; head?: string; why?: CleanText; paths?: string[]; /** A checkpoint commit that was taken off the branch: its `run.checkpoint` record is void. */ dropped?: string };
 
 export type OopsCase = {
   /** `setup` before a spawn (RUNNING[implement]), or `app` (the evaluator's app sequence, EVALUATING). */
@@ -38,9 +38,22 @@ export type OopsCase = {
 /** True once the oops run was reserved for this task. Read from the runs, not from an event: a crash after the reservation can never lead to a second run. */
 export const oopsUsed = (d: Pick<RunDeps, "store" | "cfg">): boolean => d.store.listRuns(d.cfg.task.task_id).some((r) => r.role === OOPS_ROLE);
 
-const HINT = say`A person can: fix the setup at the base branch (the command fails there too, so it is the environment and not this task), merge that fix, and start the task again. Nothing of the repair run is kept on the task branch.`;
+const PERSON = say`A person can: fix the setup at the base branch (the command fails there too, so it is the environment and not this task), merge that fix, and start the task again`;
 
-const withHint = (end: TaskEnd, why?: CleanText): TaskEnd => ({ ...end, detail: why === undefined ? say`${end.detail}\n${HINT}` : say`${end.detail}\n${why}\n${HINT}` });
+/** The commit of the repair run that is on the task branch, if one was adopted. */
+const adoptedHead = (d: Pick<RunDeps, "store" | "cfg">): string | undefined => {
+  const e = d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === OOPS_EVENT && (x.payload as Settled).phase === "adopted").at(-1);
+  return (e?.payload as Settled | undefined)?.head;
+};
+
+/** What a person can do. Two texts, each true in its case: the repair was adopted (its commit IS on the branch) or it was thrown away. */
+function hintOf(d: Pick<RunDeps, "store" | "cfg">): CleanText {
+  const head = adoptedHead(d);
+  if (head === undefined) return say`${PERSON}. Nothing of the repair run is on the task branch.`;
+  return say`The repair run changed the task branch: its commit ${word(head.slice(0, 12))} is on it, and the failure remains. ${PERSON}; read that commit first, and reset the branch to the commit before it if it is not wanted.`;
+}
+
+const withHint = (d: Pick<RunDeps, "store" | "cfg">, end: TaskEnd, why?: CleanText): TaskEnd => ({ ...end, detail: why === undefined ? say`${end.detail}\n${hintOf(d)}` : say`${end.detail}\n${why}\n${hintOf(d)}` });
 
 class OopsRefused extends Error {
   constructor(why: string) {
@@ -49,7 +62,7 @@ class OopsRefused extends Error {
   }
 }
 
-const blockedEnd = (c: OopsCase, why: CleanText): TaskEnd => withHint(c.blocked, why);
+const blockedEnd = (d: Pick<RunDeps, "store" | "cfg">, c: OopsCase, why: CleanText): TaskEnd => withHint(d, c.blocked, why);
 
 /** Spec 4.4 "Setup fail", base passes now: the failure was infrastructure after all, charged on `infra` and retried (the same row as the classifier's infra). */
 async function baseHealthy(d: RunDeps): Promise<TaskEnd | undefined> {
@@ -90,7 +103,7 @@ async function isOurCommit(gitDir: string, sha: string, assignedSha: string, run
   return c.parents.length === 1 && c.parents[0] === assignedSha && t !== undefined && t.run === runLabel && t.task === taskId;
 }
 
-type Outcome = { ok: true; head: string; paths: string[] } | { ok: false; why: CleanText };
+type Outcome = { ok: true; head: string; paths: string[] } | { ok: false; why: CleanText; dropped?: string };
 
 /** Checkpoint under the check: nothing is pushed unless the real diff passes `checkOopsDiff`; whatever fails leaves the branch where it was. */
 async function checkpointChecked(d: RunDeps, c: OopsCase, runId: number, runLabel: string): Promise<Outcome> {
@@ -118,7 +131,7 @@ async function checkpointChecked(d: RunDeps, c: OopsCase, runId: number, runLabe
   } catch (e) {
     // A commit that passed the check stays (a later failure of the push is retried by the loop, as for any head); one that did not is taken off.
     if (!checked) await undo(d, c, runLabel, before, seen);
-    if (e instanceof OopsRefused) return { ok: false, why: cleanFor(d, `the repair changed what it may not: ${e.message}`, 600) };
+    if (e instanceof OopsRefused) return { ok: false, why: cleanFor(d, `the repair changed what it may not: ${e.message}`, 600), ...(seen === undefined ? {} : { dropped: seen }) };
     throw e;
   }
 }
@@ -168,17 +181,17 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
     if (f.kind === "bug") throw e;
     // The failure may have come after the check passed (the push): the commit is then on the branch and the loop pushes it as any head.
     if ((await settleRun(d, run.id)).phase === "adopted") return undefined;
-    return blockedEnd(c, say`The repair run could not finish (${word(f.kind)}): ${f.message}`);
+    return blockedEnd(d, c, say`The repair run could not finish (${word(f.kind)}): ${f.message}`);
   }
   if (!outcome.ok) {
     closeRun(d.store, run.id, "refused");
-    writeEvent(d, { taskId, runId: run.id, type: OOPS_EVENT, payload: { phase: "refused", runId: run.id, why: outcome.why } satisfies Settled });
-    return blockedEnd(c, say`The repair run was used and its change was thrown away: ${outcome.why}`);
+    writeEvent(d, { taskId, runId: run.id, type: OOPS_EVENT, payload: { phase: "refused", runId: run.id, why: outcome.why, ...(outcome.dropped === undefined ? {} : { dropped: outcome.dropped }) } satisfies Settled });
+    return blockedEnd(d, c, say`The repair run was used and its change was thrown away: ${outcome.why}`);
   }
   writeEvent(d, { taskId, runId: run.id, type: OOPS_EVENT, payload: { phase: "adopted", runId: run.id, head: outcome.head, paths: outcome.paths } satisfies Settled });
   closeRun(d.store, run.id, "adopted");
   const bad = c.kind === "app" ? await verifyRepaired(d, outcome.head, runLabel) : undefined;
-  return bad === undefined ? undefined : blockedEnd({ ...c, blocked: bad }, say`The repair run changed ${cleanFor(d, outcome.paths.join(", "), 300, true)} and the result did not pass.`);
+  return bad === undefined ? undefined : blockedEnd(d, { ...c, blocked: bad }, say`The repair run changed ${cleanFor(d, outcome.paths.join(", "), 300, true)} and the result did not pass.`);
 }
 
 /**
@@ -190,9 +203,9 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
  * the base was healthy). An end: BLOCKED with what a person can do, or paused (switch, daily budget).
  */
 export async function tryOops(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
-  if (oopsUsed(d)) return withHint(c.blocked);
+  if (oopsUsed(d)) return withHint(d, c.blocked);
   const ceiling = noteBlocked(d, move(d, "setup-fail-env", { oopsUsed: false }, say`the base fails too: the one repair run`));
-  if (ceiling !== undefined) return withHint(ceiling);
+  if (ceiling !== undefined) return withHint(d, ceiling);
   try {
     if (await c.probe()) return await baseHealthy(d);
     const sw = d.activeSwitch();
@@ -205,7 +218,7 @@ export async function tryOops(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefi
       await countInfra(d, f.message);
       return undefined;
     }
-    return blockedEnd(c, say`The repair could not be made (${word(f.kind)}): ${f.message}`);
+    return blockedEnd(d, c, say`The repair could not be made (${word(f.kind)}): ${f.message}`);
   }
 }
 
@@ -223,7 +236,7 @@ async function settleRun(d: RunDeps, runId: number): Promise<Settled> {
     if (v.ok) s = { phase: "adopted", runId, head: tip, paths: v.paths };
     else {
       await rollback(d.git.engineGit, d.cfg.ref, a.assignedSha, tip);
-      s = { phase: "refused", runId, why: cleanFor(d, v.why, 600) };
+      s = { phase: "refused", runId, why: cleanFor(d, v.why, 600), dropped: tip };
     }
   }
   writeEvent(d, { taskId, runId, type: OOPS_EVENT, payload: s });

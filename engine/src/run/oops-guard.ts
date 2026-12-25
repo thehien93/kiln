@@ -4,6 +4,7 @@ import { compileGlobSet, loadGuardrailPaths, matchGuardrail } from "../guardrail
 import type { GlobSet } from "../guardrails/index.ts";
 import { hasDuplicateKeys } from "../grader/manifest.ts";
 import { isCiPath } from "../publish/ci-paths.ts";
+import { lockfileProblem } from "./oops-lock.ts";
 import { PINNED_DIFF_FLAGS, PINNED_GLOBAL } from "../publish/diff-pins.ts";
 
 /**
@@ -11,8 +12,8 @@ import { PINNED_DIFF_FLAGS, PINNED_GLOBAL } from "../publish/diff-pins.ts";
  * ALLOWLIST: whatever it does not name is refused). Only the dependency versions of packages that are already declared, and the
  * lockfile that goes with them. The grading configuration, the guardrail files, CI, scripts and every other manifest field stay as they are.
  */
-export const OOPS_LOCKFILES: ReadonlySet<string> = new Set(["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "composer.lock"]);
-export const OOPS_MANIFESTS: ReadonlySet<string> = new Set(["package.json", "composer.json"]);
+export const OOPS_LOCKFILES: ReadonlySet<string> = new Set(["pnpm-lock.yaml"]);
+export const OOPS_MANIFESTS: ReadonlySet<string> = new Set(["package.json"]);
 /** The only manifest fields whose values may differ, and only in the version of a name that was already there. */
 export const OOPS_DEPENDENCY_FIELDS: readonly string[] = Object.freeze(["dependencies", "devDependencies", "optionalDependencies"]);
 export const OOPS_MAX_PATHS = 20;
@@ -20,7 +21,6 @@ const MAX_BLOB_BYTES = 8 * 1024 * 1024;
 const REGULAR = "100644";
 /** A registry version or range: no `file:`, `link:`, git, URL or workspace specifier, no tag, no alias. */
 export const OOPS_VERSION = /^[\^~]?\d{1,9}(?:\.\d{1,9}){0,2}(?:-[0-9A-Za-z.-]{1,40})?$/;
-const RISKY_LINE = /(?:^|[\s"'(@:])(?:file:|link:|git\+|github:|gitlab:|bitbucket:|git:\/\/|http:\/\/|ssh:\/\/|workspace:|npm:)/;
 
 export type OopsVerdict = { ok: true; paths: string[] } | { ok: false; why: string };
 
@@ -91,8 +91,6 @@ function manifestProblem(before: Record<string, unknown>, after: Record<string, 
   return undefined;
 }
 
-const riskyLines = (buf: Buffer): Set<string> => new Set(buf.toString("utf8").split("\n").filter((l) => RISKY_LINE.test(l)));
-
 async function blob(gitDir: string, sha: string, path: string): Promise<Buffer | string> {
   try {
     return await readFileAt(gitDir, sha, path, { maxBytes: MAX_BLOB_BYTES });
@@ -108,11 +106,7 @@ async function fileProblem(gitDir: string, from: string, to: string, c: Change):
   const [before, after] = [await blob(gitDir, from, c.path), await blob(gitDir, to, c.path)];
   if (typeof before === "string") return before;
   if (typeof after === "string") return after;
-  if (!manifest) {
-    const old = riskyLines(before);
-    const added = [...riskyLines(after)].filter((l) => !old.has(l));
-    return added.length === 0 ? undefined : "the lockfile gains a line that points to a file, a link, git or a plain http URL";
-  }
+  if (!manifest) return lockfileProblem(before, after);
   const [b, a] = [parse(before), parse(after)];
   if (b === undefined || a === undefined) return "a manifest is not plain JSON that can be compared";
   return manifestProblem(b, a);

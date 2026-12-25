@@ -5,6 +5,8 @@ import { buildMessage, recordAssignment } from "../checkpoint/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
 import { runGit } from "../git/index.ts";
 import { runTask } from "./loop.ts";
+import { pnpmLock } from "./oops-fixtures.ts";
+import { checkpointFacts } from "./facts.ts";
 import { OOPS_EVENT, OOPS_ROLE, oopsUsed, settleOops } from "./oops.ts";
 import { label } from "./perform.ts";
 import { refTip } from "./facts.ts";
@@ -15,7 +17,7 @@ const open: Env[] = [];
 afterEach(() => { for (const e of open.splice(0)) e.close(); });
 
 const pkg = (v = "^1.0.0"): string => `${JSON.stringify({ name: "x", version: "1.0.0", dependencies: { left: v } }, null, 2)}\n`;
-const BASE_FILES = { "package.json": pkg(), "pnpm-lock.yaml": "left@1.0.0\n", Makefile: "setup:\n\ttrue\n" };
+const BASE_FILES = { "package.json": pkg(), "pnpm-lock.yaml": pnpmLock("1.0.0"), Makefile: "setup:\n\ttrue\n" };
 const REPAIR = "environment repair";
 
 /** A project whose `setup` fails at the base commit, passes on every other commit, and a base probe that agrees. The agent of run 1 is the repair run. */
@@ -25,7 +27,7 @@ async function broken(o: Options = {}): Promise<Env> {
   e.setupFails = (sha) => sha === e.base;
   e.deps.setupRunner = async (req) => ({ passed: req.sha !== e.base, logTail: "ERR 404 left@1.0.0 is not in the registry" });
   e.script = ((i, n) => resultOf({ handoff: handoffOf(i, i.brief.includes("# Repair run") ? {} : { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) })) as Script;
-  e.checkpointFiles = (req) => (req.handoff?.summary === REPAIR ? { "package.json": pkg("^1.0.1"), "pnpm-lock.yaml": "left@1.0.1\n" } : { [`f-${req.runId}`]: "x\n" });
+  e.checkpointFiles = (req) => (req.handoff?.summary === REPAIR ? { "package.json": pkg("^1.0.1"), "pnpm-lock.yaml": pnpmLock("1.0.1") } : { [`f-${req.runId}`]: "x\n" });
   return e;
 }
 
@@ -76,7 +78,16 @@ describe("the oops run (spec 4.4 class env)", () => {
     assert.equal(blockedEvent(e).failure_class, "env");
     assert.match(blockedEvent(e).detail, /guardrail file/);
     assert.match(blockedEvent(e).detail, /A person can: fix the setup at the base branch/);
+    assert.match(blockedEvent(e).detail, /Nothing of the repair run is on the task branch/);
+    assert.doesNotMatch(blockedEvent(e).detail, /is on it/);
     assert.equal(await refTip(e.git.engineGit, REF), null, "the ref was not created, or was taken off again");
+    // The real checkpoint writes its record before the hook runs (checkpoint.test.ts shows it), so a refused commit leaves one in the store. Nothing reads it
+    // as a checkpoint (lesson AL): readers look a record up by the commit that is AT a ref, the commit is on no ref, the progress facts see no commit, and the refusal names it as dropped.
+    const dropped = (events(e, OOPS_EVENT)[0]!.payload as { dropped?: string }).dropped;
+    assert.ok(dropped, "the refusal names the commit it took off");
+    assert.notEqual(dropped, await refTip(e.git.engineGit, REF));
+    assert.deepEqual(await checkpointFacts(e.git.engineGit, e.store, TASK_ID, e.base, (await refTip(e.git.engineGit, REF)) ?? e.base), [], "no fact of progress comes from it");
+    assert.equal(e.store.getPushState("proj", REF).lastPushedSha, null);
     assert.equal(e.store.getPushState("proj", REF).lastPushedSha, null, "nothing was pushed");
     assert.deepEqual(roles(e), [OOPS_ROLE]);
     assert.deepEqual(events(e, OOPS_EVENT).map((x) => (x.payload as { phase: string }).phase), ["refused"]);
@@ -116,7 +127,13 @@ describe("the oops run (spec 4.4 class env)", () => {
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "setup_failed"]);
     assert.equal(blockedEvent(e).failure_class, "env");
-    assert.match(blockedEvent(e).detail, /A person can/);
+    const detail = blockedEvent(e).detail;
+    const adopted = (events(e, OOPS_EVENT)[0]!.payload as { head: string }).head;
+    assert.match(detail, /A person can/);
+    assert.ok(detail.includes(adopted.slice(0, 12)), "the message names the commit of the repair");
+    assert.match(detail, /its commit .* is on it/);
+    assert.doesNotMatch(detail, /Nothing of the repair run is on the task branch/, "that would be false: the commit is on the branch");
+    assert.equal(await refTip(e.git.engineGit, REF), adopted);
     assert.deepEqual(roles(e), [OOPS_ROLE]);
     assert.equal(oopsAgentCalls(e), 1);
     assert.equal(oopsUsed(e.deps), true);
