@@ -86,3 +86,31 @@ export function readContentsFile(body: unknown): Buffer | undefined {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return undefined;
   return Buffer.from(b64, "base64");
 }
+
+export type TreeItem = { path: string; kind: "file" | "symlink" | "submodule"; oid: string };
+
+/** `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`: the files of a commit. `truncated` means GitHub cut the list: the caller must not use it. */
+export function readTree(body: unknown): { items: TreeItem[]; truncated: boolean } | undefined {
+  const o = rec(body);
+  const tree = o?.["tree"];
+  if (!Array.isArray(tree) || typeof o?.["truncated"] !== "boolean") return undefined;
+  const items: TreeItem[] = [];
+  for (const e of tree) {
+    const x = rec(e);
+    if (typeof x?.["path"] !== "string" || x["path"].length > 4096 || typeof x["mode"] !== "string" || typeof x["type"] !== "string" || typeof x["sha"] !== "string" || !SHA_RE.test(x["sha"])) return undefined;
+    if (x["type"] === "tree") continue;
+    const kind = x["type"] === "commit" ? "submodule" : x["mode"] === "120000" ? "symlink" : "file";
+    items.push({ path: x["path"], kind, oid: x["sha"] });
+  }
+  return { items, truncated: o["truncated"] };
+}
+
+/** `GET /repos/{o}/{r}/git/blobs/{sha}`: the bytes of a blob, refused over `maxBytes` before they are decoded. */
+export function readBlob(body: unknown, maxBytes: number): Buffer | "too_large" | undefined {
+  const o = rec(body);
+  if (o?.["encoding"] !== "base64" || typeof o["content"] !== "string" || typeof o["size"] !== "number") return undefined;
+  if (o["size"] > maxBytes || o["content"].length > Math.ceil((maxBytes * 4) / 3) + 1024) return "too_large";
+  const b64 = o["content"].replace(/\n/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return undefined;
+  return Buffer.from(b64, "base64");
+}

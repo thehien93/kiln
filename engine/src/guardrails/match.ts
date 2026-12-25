@@ -45,3 +45,19 @@ export function findGuardedPaths(paths: readonly string[], globs: readonly strin
   }
   return out;
 }
+
+const forms = (s: string): string[] => [...new Set([s, s.normalize("NFC"), s.normalize("NFD")])];
+
+/** The set the grader uses (spec 7.3, L41): every glob in its raw, NFC and NFD form, so `guardedInAnyForm` sees a path as the grader does. */
+export function compileUnicodeSet(globs: readonly string[]): GlobSet {
+  return compileGlobSet([...new Set(globs.flatMap(forms))]);
+}
+
+/** The first glob that guards the path in its raw, NFC or NFD form (the grader's rule, L41), or undefined. Throws ContractError `invalid_path` like `matchGuardrail`. */
+export function guardedInAnyForm(set: GlobSet, path: string): string | undefined {
+  for (const form of forms(path)) {
+    const hit = matchGuardrail(set, form);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}

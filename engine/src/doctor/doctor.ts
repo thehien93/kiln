@@ -7,6 +7,8 @@ import { evaluatorProblems } from "../run/evaluator-config.ts";
 import { checkCiSecrets } from "./ci-secrets.ts";
 import type { GithubClient } from "./github.ts";
 import { checkRequiredChecks } from "./required-checks.ts";
+import { checkGuardrailImports } from "./guardrail-check.ts";
+import type { LocalRepo } from "./sources.ts";
 import { githubWorkflowSource } from "./sources.ts";
 import { checkProtection, checkToken } from "./token-checks.ts";
 import type { Finding, Report } from "./types.ts";
@@ -21,6 +23,10 @@ export type DoctorInput = {
   client: GithubClient | undefined;
   /** Used when GitHub cannot be asked (no token) or the base head cannot be read. */
   localWorkflows: TreeSource | undefined;
+  /** The checkout read when GitHub cannot be asked: its base commit, or its files for `install`. Required key: a doctor without a source is an error finding, never a skipped check. */
+  localRepo: ((base: string) => Promise<LocalRepo>) | undefined;
+  /** `install` only: it just wrote the lines the check asks for, so those findings are warnings until they are committed. */
+  guardrailLinesWritten?: boolean;
   /** `doctor`: no token is an error. `install`: it is a warning, because the token may not exist yet. */
   requireToken: boolean;
   /** Names and values the engine may read: only the model key of the evaluator is looked at (present or not, never shown). */
@@ -103,6 +109,7 @@ export async function runDoctor(input: DoctorInput): Promise<Report> {
   const source = input.client !== undefined && sha !== undefined ? githubWorkflowSource(input.client, target.repo, sha) : input.localWorkflows;
   if (source === undefined) findings.push(issue("error", "workflows_unreadable", "no workflow source: nothing could be read"));
   else findings.push(...(await checkWorkflows(source, required)));
+  findings.push(...(await checkGuardrailImports({ input, project, repo: target.repo, base: target.base, sha })));
   return finish(findings, mask);
 }
 

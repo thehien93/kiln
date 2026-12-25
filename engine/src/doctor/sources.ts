@@ -1,9 +1,10 @@
 import { lstat } from "node:fs/promises";
-import { dirTreeSource } from "../guardrails/tree-source.ts";
+import { runGitText } from "../git/index.ts";
+import { dirTreeSource, gitTreeSource } from "../guardrails/tree-source.ts";
 import type { TreeEntry, TreeSource } from "../guardrails/tree-source.ts";
 import { GithubError } from "./github.ts";
 import type { GithubClient } from "./github.ts";
-import { readContentsFile, readContentsList } from "./shapes.ts";
+import { readBlob, readContentsFile, readContentsList, readTree } from "./shapes.ts";
 import { MAX_WORKFLOW_BYTES } from "./workflows.ts";
 
 const WORKFLOWS = ".github/workflows";
@@ -47,4 +48,61 @@ export async function localWorkflowSource(root: string): Promise<TreeSource> {
     }
   }
   return dirTreeSource(`${root}/${WORKFLOWS}`, { maxFileBytes: MAX_WORKFLOW_BYTES });
+}
+
+const MAX_REPO_FILE_BYTES = 256 * 1024;
+
+/** The whole tree of commit `sha` as GitHub has it. A truncated list, a bad shape or a blob that is not what the tree said is an error, never a shorter tree. */
+export function githubTreeSource(client: GithubClient, repo: string, sha: string): TreeSource {
+  const oids = new Map<string, string>();
+  let listed: TreeEntry[] | undefined;
+  const list = async (): Promise<TreeEntry[]> => {
+    if (listed !== undefined) return listed;
+    const res = await client.get(`/repos/${repo}/git/trees/${sha}?recursive=1`);
+    const tree = res.status === 200 ? readTree(res.body) : undefined;
+    if (tree === undefined) throw new GithubError("NOT_JSON", `the tree of the base commit was not usable (status ${res.status})`);
+    if (tree.truncated) throw new GithubError("TOO_LARGE", "the tree of the base commit is too large for one GitHub answer");
+    for (const t of tree.items) if (t.kind === "file") oids.set(t.path, t.oid);
+    listed = tree.items.map((t) => ({ path: t.path, kind: t.kind }));
+    return listed;
+  };
+  return {
+    list,
+    async read(path) {
+      await list();
+      const oid = oids.get(path);
+      if (oid === undefined) return undefined;
+      const res = await client.get(`/repos/${repo}/git/blobs/${oid}`);
+      const buf = res.status === 200 ? readBlob(res.body, MAX_REPO_FILE_BYTES) : undefined;
+      if (buf === "too_large") throw new GithubError("TOO_LARGE", "a file of the base commit is too large");
+      if (buf === undefined) throw new GithubError("NOT_JSON", `a file of the base commit was not usable (status ${res.status})`);
+      return buf;
+    },
+  };
+}
+
+export type LocalRepo = {
+  source: TreeSource;
+  /** The commit that `source` reads; undefined for a working copy. */
+  sha: string | undefined;
+  /** Why the working copy was read instead of a commit. */
+  note: string | undefined;
+};
+
+/**
+ * A checkout on disk. The base commit of `.git` in `dir` is read when it exists (P10: not the files a branch may have
+ * changed); `workingCopy` reads the files themselves, for `install`, whose files are not committed yet. A checkout with
+ * no such commit falls back to the working copy and says so.
+ */
+export async function localRepoSource(dir: string, base: string, workingCopy = false): Promise<LocalRepo> {
+  const copy = (note: string | undefined): LocalRepo => ({ source: dirTreeSource(dir, { maxFileBytes: MAX_REPO_FILE_BYTES }), sha: undefined, note });
+  if (workingCopy) return copy(undefined);
+  try {
+    const gitDir = `${dir}/.git`;
+    if (!(await lstat(gitDir)).isDirectory()) return copy("the checkout has no .git directory, so the files of the working copy were read for the guardrail check");
+    const sha = (await runGitText(["rev-parse", "--verify", "--quiet", `refs/heads/${base}^{commit}`], { gitDir })).trim();
+    return { source: gitTreeSource(gitDir, sha, { maxFileBytes: MAX_REPO_FILE_BYTES }), sha, note: undefined };
+  } catch {
+    return copy(`the base branch ${base} has no commit in this checkout, so the files of the working copy were read for the guardrail check`);
+  }
 }
