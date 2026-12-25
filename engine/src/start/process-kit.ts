@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach } from "node:test";
 import { Store } from "../store/index.ts";
 import { buildFixture } from "../verify/test-fixture.ts";
+import type { FixtureFiles } from "../verify/test-fixture.ts";
 import { seedNet, ticket } from "./fake-net.ts";
 import { until } from "./testkit.ts";
 
@@ -26,13 +27,15 @@ agents: { implement: { runtime: claude, model: claude-opus-4-5 }, evaluate: { ru
 tracker: { kind: github-issues, query: { labels: [kiln:ready] }, states: { claimed: kiln:running, review: kiln:review, blocked: kiln:blocked } }
 `;
 
-export type Scenario = { lockRenewMs?: number; killOnce?: string; branches?: Record<string, string>; rejectOnce?: string[]; hold?: boolean; fence?: boolean };
+export type Scenario = { /** Runs the real loop in the real docker pool on these test resources (start-child.ts). */ docker?: DockerScenario; lockRenewMs?: number; killOnce?: string; branches?: Record<string, string>; rejectOnce?: string[]; hold?: boolean; fence?: boolean };
+/** What a test of the whole engine gives the child: the labels and images of its own docker resources, the plan, and the bare repository the branches go to. */
+export type DockerScenario = { labels: Record<string, string>; image: string; verifyImage: string; planFile: string; remote: string; agentBinary: string };
 export type Rig = { home: string; net: string; project: string; scenario: Scenario & { keyFile: string }; cleanup: () => Promise<void> };
 export type Child = { proc: ChildProcess; out: string[]; err: string[]; exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }> };
 
-export async function rig(issues: number[], sc: Scenario = {}, text: string = PROJECT): Promise<Rig> {
+export async function rig(issues: number[], sc: Scenario = {}, text: string = PROJECT, files: FixtureFiles = {}): Promise<Rig> {
   const dir = mkdtempSync(join(tmpdir(), "kiln-real-"));
-  const fixture = await buildFixture({ ".kiln/project.yaml": text });
+  const fixture = await buildFixture({ ".kiln/project.yaml": text, ...files });
   const project = join(dir, "project");
   execFileSync("git", ["clone", "-q", fixture.project.engineGit, project]);
   const keyFile = join(dir, "app.pem");
@@ -46,7 +49,7 @@ export async function rig(issues: number[], sc: Scenario = {}, text: string = PR
 export function start(r: Rig): Child {
   const file = join(r.net, "scenario.json");
   writeFileSync(file, JSON.stringify(r.scenario));
-  const proc = spawn(process.execPath, [CHILD, r.home, r.project, r.net, file], { env: { PATH: process.env["PATH"] ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
+  const proc = spawn(process.execPath, [CHILD, r.home, r.project, r.net, file], { env: { PATH: process.env["PATH"] ?? "", ...(r.scenario.docker === undefined ? {} : { HOME: process.env["HOME"] ?? "" }) }, stdio: ["ignore", "pipe", "pipe"] });
   alive.push(proc);
   const out: string[] = [];
   const err: string[] = [];

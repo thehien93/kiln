@@ -15,6 +15,8 @@ export type NetOptions = {
   afterRoute?: (line: string) => void;
   /** The branches GitHub holds, by name: the head the engine pushed. */
   branches?: Readonly<Record<string, string>>;
+  /** The head of a branch read when it is asked (the bare repository the engine really pushed to), in place of `branches`. */
+  headOf?: (branch: string) => string | undefined;
   /** The model's answer to each readiness question. */
   verdict?: () => string;
 };
@@ -82,7 +84,7 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
   }
   if (method === "POST" && p === `${base}/pulls`) {
     const branch = String(body?.["head"] ?? "");
-    const made: FakePull = { number: st.nextId++, branch, sha: o.branches?.[branch] ?? "0".repeat(40), title: String(body?.["title"] ?? ""), draft: body?.["draft"] === true, author: "kiln-app[bot]" };
+    const made: FakePull = { number: st.nextId++, branch, sha: o.headOf?.(branch) ?? o.branches?.[branch] ?? "0".repeat(40), title: String(body?.["title"] ?? ""), draft: body?.["draft"] === true, author: "kiln-app[bot]" };
     pulls.push(made);
     return json(201, pullJson(made));
   }
@@ -92,7 +94,8 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
     return x === undefined ? json(404, { message: "Not Found" }) : json(200, pullJson(x));
   }
   if (method === "GET" && p.startsWith(`${base}/git/ref/heads/`)) {
-    const sha = o.branches?.[decodeURIComponent(p.slice(`${base}/git/ref/heads/`.length))];
+    const branchName = decodeURIComponent(p.slice(`${base}/git/ref/heads/`.length));
+    const sha = o.headOf?.(branchName) ?? o.branches?.[branchName];
     return sha === undefined ? json(404, { message: "Not Found" }) : json(200, { ref: "refs/heads/x", object: { sha, type: "commit" } });
   }
   return json(404, { message: `fake GitHub: no route for ${method} ${p}` });

@@ -57,6 +57,8 @@ export type RuntimeOptions = {
   slotIndex?: number;
   /** Test seam: how often `kiln run` renews its project and task locks (default a third of their life). */
   lockRenewMs?: number;
+  /** Test seam: where branches are pushed, in place of the project's `repo.remote` (an acceptance test pushes to a local bare repository). */
+  pushUrl?: string;
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
@@ -120,7 +122,7 @@ async function config(o: RuntimeOptions, baseSha: string, reader: Awaited<Return
   const project = loadProject(text, { guardrailGlobs: await loadGuardrailPaths(o.kitDir ?? KIT_DIR) });
   if (project.repo.base_branch !== o.baseBranch) throw new Error(`project.yaml says base_branch ${project.repo.base_branch}, the run was given ${o.baseBranch}`);
   if (!task.task_id.startsWith(`${project.id}#`)) throw new Error(`task_id ${task.task_id} must start with the project id and #: ${project.id}#`);
-  return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/${taskBranch(task.task_id)}`, remoteUrl: remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
+  return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/${taskBranch(task.task_id)}`, remoteUrl: o.pushUrl ?? remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
 }
 
 /** Repos, base SHA, and the project and task read at it. */

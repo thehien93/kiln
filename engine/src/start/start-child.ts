@@ -1,6 +1,7 @@
 // A real `kiln start` process for process.test.ts: the production entry (`runCli start`), with fakes only at the outer edge:
 // GitHub and the model behind `fetch` (fake-net.ts), docker (the pool's create and destroy, and a fake binary), and the agent
 // of a task (a scripted run in place of the loop). Not a test and not production code. Logs live in files, so they outlive a SIGKILL.
+import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reserveWithBudget } from "../budget/index.ts";
@@ -10,6 +11,11 @@ import type { RunDeps } from "../run/types.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import type { DecideContext } from "../state/index.ts";
 import { LIMITS } from "../scheduler/testkit.ts";
+import { createClaudeRunner } from "../adapters/agent/index.ts";
+import { openRuntime } from "../run/runtime.ts";
+import type { RuntimeOptions } from "../run/runtime.ts";
+import type { SlotOptions } from "../workspace/index.ts";
+import { acceptingEvaluator } from "../run/test-kit.ts";
 import { fakeNet } from "./fake-net.ts";
 import { fakeSlot } from "./testkit.ts";
 
@@ -23,6 +29,8 @@ type Scenario = {
   lockRenewMs?: number;
   hold?: boolean;
   fence?: boolean;
+  /** The real loop in the real docker pool (an acceptance test): the labels and images of the test, the plan, the bare repository the branches go to, the scripted agent CLI inside the runner. */
+  docker?: { labels: Record<string, string>; image: string; verifyImage: string; planFile: string; remote: string; agentBinary: string };
   keyFile: string;
   /** Environment of the engine: explicit names and values, like a person's shell. */
   env?: Record<string, string>;
@@ -95,6 +103,7 @@ writeFileSync(docker, `#!/bin/sh\necho "$@" >> ${JSON.stringify(file("docker.log
 chmodSync(docker, 0o755);
 const net = fakeNet({
   dir: netDir, repo: "acme/site", ...(sc.branches === undefined ? {} : { branches: sc.branches }),
+  ...(sc.docker === undefined ? {} : { headOf: (b: string) => { try { return execFileSync("git", ["--git-dir", sc.docker!.remote, "rev-parse", "--verify", "--quiet", `refs/heads/${b}`], { encoding: "utf8" }).trim(); } catch { return undefined; } } }),
   onRequest: (line) => {
     if (/^GET \/repos\/acme\/site\/collaborators\//.test(line)) maybeKill("in-intake");
     if (line === "POST /repos/acme/site/pulls") maybeKill("before-pr-post");
@@ -106,9 +115,31 @@ const net = fakeNet({
   },
 });
 const env = { ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_GITHUB_INSTALLATION_ID: "9", KILN_GITHUB_APP_KEY_FILE: sc.keyFile, KILN_GITHUB_APP_LOGIN: "kiln-app[bot]", ...(sc.env ?? {}) };
+/** The seams of a start: scripted agent and fake docker, or (an acceptance test) the real loop in the real pool with only the agent CLI inside the runner scripted. */
+function seams(): Record<string, unknown> {
+  const d = sc.docker;
+  if (d === undefined) return { run, dockerBin: docker, slotRunner: { create: (o: SlotOptions) => { log("slots.log", `create ${o.slotId} database=${o.database === true}`); return fakeSlot(o); }, destroy: async () => undefined } };
+  return {
+    slot: { labels: d.labels, image: d.image },
+    runtime: { labels: d.labels, image: d.image, verifyImage: d.verifyImage, planFile: d.planFile, pushUrl: d.remote },
+    open: async (o: RuntimeOptions) => {
+      const rt = await openRuntime(o);
+      const verdictFor = (headSha: string) => ({
+        task_id: "site#1", head_sha: headSha, agent: { runtime: "codex", model: "gpt-5" }, decision: "accept",
+        criteria: { functional: "pass", scope: "pass", tests: "pass", code_quality: "pass" },
+        acceptance_criteria: [1, 2].map((i) => ({ ac_index: i, status: "pass", evidence: "seen in the app" })), findings: [],
+      });
+      // The evaluator accepts every head, with a verdict that names this task (Finalize reads it back from the dossier).
+      rt.deps.evaluator = { ...acceptingEvaluator(), evaluate: async (req) => ({ kind: "verdict", verdict: verdictFor(req.headSha) as never, healthchecks: 1, cleanupFailed: false }) };
+      rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: d.agentBinary });
+      return rt;
+    },
+  };
+}
+
 const code = await runCli(
   ["start", "--project", project, "--home", home],
   { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) },
-  { env, cwd: project, clock: () => new Date(Date.now() + skew()), fetch: net, start: { host: process, tickMs: 40, stopMs: 3000, ...(sc.lockRenewMs === undefined ? {} : { lockRenewMs: sc.lockRenewMs }), run, dockerBin: docker, slotRunner: { create: (o) => { log("slots.log", `create ${o.slotId} database=${o.database === true}`); return fakeSlot(o); }, destroy: async () => undefined } } },
+  { env, cwd: project, clock: () => new Date(Date.now() + skew()), fetch: net, start: { host: process, tickMs: 40, stopMs: sc.docker === undefined ? 3000 : 60_000, ...(sc.lockRenewMs === undefined ? {} : { lockRenewMs: sc.lockRenewMs }), ...seams() } },
 );
 process.exit(code);

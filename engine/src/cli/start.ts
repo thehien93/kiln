@@ -11,7 +11,7 @@ import { remoteUrlOf } from "../run/runtime.ts";
 import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/index.ts";
 import type { PoolOptions } from "../workspace/index.ts";
 import type { FinalizePort } from "../run/finalize.ts";
-import type { Runtime } from "../run/runtime.ts";
+import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import { wantsDatabase } from "../run/docker-workspace.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
@@ -53,7 +53,7 @@ export type PartsInput = { project: Project; /** The project directory (where th
 export type BuildParts = (i: PartsInput) => Promise<StartParts>;
 
 /** Test seams of `kiln start`. */
-export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number; lockRenewMs?: number; /** The agent of one task, in place of the loop (a test's scripted agent). Default: the real loop. */ run?: (deps: Runtime["deps"], ctx: { signal: AbortSignal }) => Promise<unknown>; /** The docker edge of the pool: make and remove a slot. Default: the real docker functions. */ slotRunner?: Pick<PoolOptions, "create" | "destroy">; /** The docker binary of the slot cleanup at start (default: `docker`). */ dockerBin?: string };
+export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number; lockRenewMs?: number; /** The agent of one task, in place of the loop (a test's scripted agent). Default: the real loop. */ run?: (deps: Runtime["deps"], ctx: { signal: AbortSignal }) => Promise<unknown>; /** The docker edge of the pool: make and remove a slot. Default: the real docker functions. */ slotRunner?: Pick<PoolOptions, "create" | "destroy">; /** The docker binary of the slot cleanup at start (default: `docker`). */ dockerBin?: string; /** Extra runtime options of each task (image, labels, plan file, push URL): an acceptance test runs the real loop on a test image. */ runtime?: Partial<RuntimeOptions>; /** Opens the runtime of a task (default `openRuntime`): a test puts its scripted agent CLI into the real loop here. */ open?: (o: RuntimeOptions) => Promise<Runtime>; /** More options of every slot of the pool (labels and image of a test). */ slot?: Partial<PoolOptions["slot"]> };
 
 const KEY_NAME = { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY" } as const;
 
@@ -90,7 +90,7 @@ export function startProblems(project: Project, env: CliContext["env"], remoteUr
 const buildFromEnv: BuildParts = async (i) => composeParts(i, await externalsFromEnv(i));
 
 /** Slot options of the pool: the mirror of the project and the model key of the implementer (the workspace uses the same). */
-function poolFor(store: Store, project: Project, home: string, size: number, rep: Reporter, env: CliContext["env"], redact: (t: string) => string, runner: Pick<PoolOptions, "create" | "destroy"> = {}): SlotPool {
+function poolFor(store: Store, project: Project, home: string, size: number, rep: Reporter, env: CliContext["env"], redact: (t: string) => string, runner: Pick<PoolOptions, "create" | "destroy"> = {}, more: Partial<PoolOptions["slot"]> = {}): SlotPool {
   const c = (t: string) => cleanText(t, redact, 300);
   const runtime = project.agents.implement.runtime;
   return createManagedPool({
@@ -99,6 +99,7 @@ function poolFor(store: Store, project: Project, home: string, size: number, rep
       mirrorPath: join(home, "projects", project.id, "repos", "mirror.git"), env: { [KEY_NAME[runtime]]: env[KEY_NAME[runtime]] ?? "" },
       allowlist: [runtime === "claude" ? "api.anthropic.com:443" : "api.openai.com:443", "registry.npmjs.org:443"],
       ...(project.workspace?.ports === undefined ? {} : { ports: project.workspace.ports }),
+      ...more,
       ...(wantsDatabase(project) ? { database: true } : {}), // a project with a database service: every slot of the pool has its DB container and volume (removed with the slot, by label)
     },
     report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId} could not be removed (${q.error}): \`kiln slots\` lists it, \`kiln slots clear ${q.slotId}\` clears it`), q.taskId),
@@ -115,7 +116,7 @@ function engineOptions(g: Setup): EngineOptions {
   const c = (t: string) => cleanText(t, redact, 300);
   const registry = runRegistry();
   const owner: PoolOwner = { lock: undefined };
-  const pool = ownedPool(poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact, seams.slotRunner), store, owner);
+  const pool = ownedPool(poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact, seams.slotRunner, seams.slot), store, owner);
   // Built after the configuration check and the project lock (startEngine asks for it at recovery), never before.
   let built: Promise<StartParts> | undefined;
   const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? buildFromEnv)({ project, repo: dir, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl: g.remoteUrl, fetch: ctx.fetch ?? globalThis.fetch, ...(seams.dockerBin === undefined ? {} : { dockerBin: seams.dockerBin }) }));
@@ -123,7 +124,7 @@ function engineOptions(g: Setup): EngineOptions {
     project: project.id, store, signal: g.signal, redact, line: io.stderr,
     checkConfig: async () => startProblems(project, ctx.env, g.remoteUrl),
     recover: async (lock) => { owner.lock = lock; await (await parts()).recover(lock); },
-    leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set(), ...(seams.dockerBin === undefined ? {} : { bin: seams.dockerBin }) }); },
+    leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set(), ...(seams.dockerBin === undefined ? {} : { bin: seams.dockerBin }), ...(seams.slot?.labels === undefined ? {} : { labels: seams.slot.labels }) }); },
     tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass(),
     ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }), ...(seams.lockRenewMs === undefined ? {} : { lockRenewMs: seams.lockRenewMs }),
     workers: {
@@ -133,7 +134,7 @@ function engineOptions(g: Setup): EngineOptions {
         ...dispatchGates({ store, project: project.id, home, limits, clock: ctx.clock, redact, rep }),
       },
       concurrency: Math.min(limits.max_concurrency, MAX_CONCURRENCY),
-      runTask: taskRunner({ store, home, repo: dir, baseBranch: g.base, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry, finalizePort: async (id) => (await parts()).finalizeFor(id), ...(seams.run === undefined ? {} : { run: seams.run }) }),
+      runTask: taskRunner({ store, home, repo: dir, baseBranch: g.base, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry, finalizePort: async (id) => (await parts()).finalizeFor(id), ...(seams.run === undefined ? {} : { run: seams.run }), ...(seams.open === undefined ? {} : { open: seams.open }), ...(seams.runtime === undefined ? {} : { runtime: seams.runtime }) }),
       slots: { pool, alert: (a) => rep.event("slot.quarantined", c(`the slot of ${a.taskId} could not be removed: \`kiln slots\` lists it`), a.taskId) },
     },
   };
