@@ -368,7 +368,7 @@ const unresolved = (r: Report): string => lines(r, "guardrail_unresolved").join(
 const NOTHING_HIDDEN = (r: Report): boolean => r.ok === false && lines(r, "guardrail_unresolved").length > 0;
 
 test("rule 1: an interpreter is understood only when its program is a literal file; every other form is an error with a way out", async () => {
-  const forms = ["python3 - <<E\nimport tools.x\nE", "python3 <<E\nimport tools.x\nE", "node - <<E\nrequire('./tools/n.js')\nE", "python3 -m tools.x", "cat tools/x.py | python3", "python3", "python3 < tools/x.py", "node -e 'require(1)'", "sh -c 'tools/x.sh'", "ruby -r helper x.rb", "bash $HOME/x.sh"];
+  const forms = ["python3 - <<E\nimport tools.x\nE", "python3 <<E\nimport tools.x\nE", "node - <<E\nrequire('./tools/n.js')\nE", "python3 -m tools.x", "cat tools/x.py | python3", "python3", "python3 < tools/x.py", "python3 - tools/x.py", "node -e 'require(1)'", "sh -c 'tools/x.sh'", "ruby -r helper x.rb", "bash $HOME/x.sh"];
   for (const body of forms) {
     const r = await run({ ...shellBase, "scripts/lint.sh": `#!/bin/sh\n${body}\n` });
     assert.ok(NOTHING_HIDDEN(r), `${body}: ${JSON.stringify(r.findings.map((f) => f.code))}`);
@@ -419,4 +419,12 @@ test("no false alarm: the kit's own template, and a configured Makefile with var
   const configured = await doctor({ token: undefined, client: undefined, requireToken: false, localWorkflows: memorySource({ "ci.yml": CLEAN_WORKFLOW }), localRepo: (b) => localRepoSource(dir, b, true) });
   assert.deepEqual(guardrail(configured), ["error guardrail_unguarded"]);
   assert.deepEqual(msgs(configured, "guardrail_unguarded"), ["scripts/test.js"], "only the file that the configured Makefile runs: no false alarm for $(MAKE), variables or make functions");
+});
+
+test("a here-document body is data, not commands; a Makefile variable that holds the interpreter is filled in", async () => {
+  const doc = await run({ ...shellBase, "scripts/lint.sh": "#!/bin/sh\ncat <<E\npython3 -c 1\neval x\nE\n" });
+  assert.deepEqual(lines(doc, "guardrail_unresolved"), []);
+  const make = await run({ ".kiln/checks.json": JSON.stringify({ tiers: { V1: { commands: [["make", "-f", "Makefile", "lint"]] } } }), Makefile: "PY := python3\nlint:\n\t@$(PY) tools/x.py\n", "tools/x.py": "x" });
+  assert.deepEqual(lines(make, "guardrail_unresolved"), []);
+  assert.deepEqual(msgs(make, "guardrail_unguarded"), ["tools/**"]);
 });

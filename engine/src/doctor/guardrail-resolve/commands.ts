@@ -277,7 +277,8 @@ export function makefileCommands(text: string): string[] {
       let rhs = (m[2] as string).trim();
       for (const [k, v] of defs) rhs = rhs.split(`$(${k})`).join(v).split(`\${${k}}`).join(v);
       if (!rhs.includes("$")) defs.set(m[1] as string, rhs);
-      if (rhs !== "") out.push(rhs);
+      // A single word is a name (`PY := python3`), used later in a recipe; a longer value is a command.
+      if (/\s/.test(rhs) || rhs.includes("/")) out.push(rhs);
     }
   }
   for (const raw of lines) {
