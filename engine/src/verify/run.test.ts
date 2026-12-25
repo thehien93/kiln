@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import { loadVerifyResult } from "../contract/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
 import { openSlot } from "../workspace/index.ts";
+import { MAX_DOCKER_TIMEOUT_MS } from "../workspace/docker-cli.ts";
 import { VerifyInfraError, VerifyInputError } from "./errors.ts";
 import { verifyHead } from "./run.ts";
 import type { VerifyOptions } from "./run.ts";
@@ -48,6 +49,16 @@ test("bad arguments are refused before docker is called", async () => {
   for (const [what, over] of cases) await assert.rejects(verifyHead(opts(over)), (e: unknown) => e instanceof Error && !(e instanceof VerifyInfraError), what);
   await assert.rejects(verifyHead(opts({ writablePaths: ["/abs"] })), VerifyInputError);
   assert.deepEqual(await calls(), []);
+});
+
+test("every verify time limit shares the maximum of a docker call: the maximum is accepted, one over is refused before docker", async () => {
+  for (const key of ["installTimeoutMs", "rebuildTimeoutMs", "verifyTimeoutMs"] as const) {
+    await assert.rejects(verifyHead(opts({ [key]: MAX_DOCKER_TIMEOUT_MS + 1 })), (e: unknown) => e instanceof VerifyInputError && /must be an integer between 1000 and 7200000/.test(e.message), key);
+    assert.deepEqual(await calls(), [], `${key}: no docker call for a refused limit`);
+    const e = await verifyHead(opts({ [key]: MAX_DOCKER_TIMEOUT_MS })).then(() => undefined, (x: unknown) => x);
+    assert.ok(!(e instanceof VerifyInputError && /must be an integer between/.test(e.message)), `${key}: the maximum is accepted`);
+    await writeFile(join(fx.dir, "calls.txt"), "");
+  }
 });
 
 test("a hostile tree is a failed verdict at stage export, with a result the brief can use, and no container is touched", async () => {

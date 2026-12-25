@@ -1,0 +1,10 @@
+task_id: taskboard#75
+type: feature
+title: "Show completed tasks struck through"
+objective: "A completed task is easy to tell from an open one in the page."
+acceptance_criteria:
+  - "In the page, the title of a completed task is shown struck through"
+  - "The title of an open task is not struck through"
+verification:
+  required: [V1, V2]
+readiness: ready

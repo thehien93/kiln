@@ -32,7 +32,7 @@ async function setup(result: (i: EvaluateHeadInput) => EvaluateHeadResult | Prom
   const inputs: EvaluateHeadInput[] = [];
   const told: string[] = [];
   const port = createEvaluatorPort({
-    cfg, git: e.git, store: e.store, dossier: e.deps.dossier, home: e.home, clock: e.deps.clock, workspace, baseReader: e.deps.baseReader, kitReader: e.deps.kitReader,
+    cfg, git: e.git, store: e.deps.store, dossier: e.deps.dossier, home: e.home, clock: e.deps.clock, workspace, baseReader: e.deps.baseReader, kitReader: e.deps.kitReader,
     key: KEY, notify: (l) => void told.push(l), api: { ensureEvalImage: async () => "kiln-eval:test", evaluateHead: async (i) => { inputs.push(i); return await result(i); } },
   });
   const req = { headSha: head, baseSha: e.base, label: "r-0003", attempt: 1, implementers: [{ runtime: "claude", model: "claude-sonnet-4-5" }], spend: { runId: 7, budgetUsd: 0.37 } };
@@ -100,7 +100,7 @@ test("the contract review runs at base with the planner's identity, and its clea
   const told: string[] = [];
   const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotIndex: 0, slotHandle: async () => ({}) as Slot } as unknown as DockerWorkspace;
   const port = createEvaluatorPort({
-    cfg, git: e.git, store: e.store, dossier: e.deps.dossier, home: e.home, clock: e.deps.clock, workspace, baseReader: e.deps.baseReader, kitReader: e.deps.kitReader,
+    cfg, git: e.git, store: e.deps.store, dossier: e.deps.dossier, home: e.home, clock: e.deps.clock, workspace, baseReader: e.deps.baseReader, kitReader: e.deps.kitReader,
     key: KEY, notify: (l) => void told.push(l),
     api: { ensureEvalImage: async () => "img", reviewContract: async (i) => { seen.push(i); return { decision: "object", objections: ["too vague"], costUsd: 0.2, cleanupFailed: true }; } },
   });

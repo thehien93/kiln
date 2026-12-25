@@ -18,15 +18,15 @@ after(async () => {
 });
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`])) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`]));
+const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 })) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 }));
 const PASS_ALL = JSON.stringify({ passed: true, tiers: [{ tier: "V1", status: "pass" }] });
 const OK_EXIT = `printf '%s' '${PASS_ALL}' > "$KILN_EVIDENCE_DIR/verify.json"\nexit 0\n`;
 
 /** Wait for the container of `role` in run `id` to be running, then `docker kill` it, as an outside actor would. */
 async function killWhenRunning(id: string, role: string, signal = "KILL"): Promise<void> {
   for (let i = 0; i < 600; i++) {
-    const found = (await docker(["ps", "-q", "--filter", `label=kiln.verify=${id}`, "--filter", `label=kiln.role=verify-${role}`])).trim();
-    if (found) { await docker(["kill", "--signal", signal, found]); return; }
+    const found = (await docker(["ps", "-q", "--filter", `label=kiln.verify=${id}`, "--filter", `label=kiln.role=verify-${role}`], { timeoutMs: 120_000 })).trim();
+    if (found) { await docker(["kill", "--signal", signal, found], { timeoutMs: 120_000 }); return; }
     await sleep(50);
   }
   throw new Error(`no running ${role} container for ${id}`);
@@ -80,7 +80,7 @@ describe("faults of the infrastructure are thrown, never graded as a fail", () =
     const missing = openSlot(e.slot.projectId, "nonexistent");
     await assert.rejects(e.run({ slot: missing, verifyId: "infra-no-runner" }), (err: unknown) => err instanceof VerifyInfraError && err.step === "stop-runner");
     assert.equal(await labelled("infra-no-runner"), "");
-    await docker(["stop", e.slot.runner.name]).catch(() => {});
+    await docker(["stop", e.slot.runner.name], { timeoutMs: 120_000 }).catch(() => {});
     const r = await e.run();
     assert.equal(r.outcome, "passed");
   });
@@ -133,11 +133,11 @@ describe("hostile names and ids", () => {
 
   test("a verifyId that already has resources is refused before anything is shared, and its resources are untouched", async () => {
     const id = "reuse-id-0001";
-    await docker(["volume", "create", "--label", `kiln.test=${e.t.id}`, "--label", `kiln.verify=${id}`, `kiln-t-${e.t.id}-reuse`]);
+    await docker(["volume", "create", "--label", `kiln.test=${e.t.id}`, "--label", `kiln.verify=${id}`, `kiln-t-${e.t.id}-reuse`], { timeoutMs: 120_000 });
     try {
       await assert.rejects(e.run({ verifyId: id }), (err: unknown) => err instanceof VerifyInputError && /already has resources/.test(err.message));
-      assert.equal((await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`])).split("\n").length, 1, "only the volume that was there");
-      assert.equal(await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`]), "");
+      assert.equal((await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 })).split("\n").length, 1, "only the volume that was there");
+      assert.equal(await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 }), "");
     } finally { await cleanupVerify(id); }
   });
 });

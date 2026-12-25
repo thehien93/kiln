@@ -31,14 +31,14 @@ before(async () => {
 after(async () => {
   await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
   await fx.cleanup();
-  await docker(["image", "rm", image]).catch(() => undefined);
+  await docker(["image", "rm", image], { timeoutMs: 120_000 }).catch(() => undefined);
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
 
 const runner = () => appSetupRunner({ slot, project: fx.project, image, writablePaths: ["test-results"], healthTimeoutMs: 20_000 });
-const verifyLeft = async (): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.verify"])).trim()
-  + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.verify"])).trim();
+const verifyLeft = async (): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.verify"], { timeoutMs: 120_000 })).trim()
+  + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.verify"], { timeoutMs: 120_000 })).trim();
 
 test("the real sequence in clean containers: a healthy app passes, an app that dies on start fails with its output, and nothing is left", async () => {
   const good = await fx.commit();

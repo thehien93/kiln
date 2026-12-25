@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import type { RecoverContext } from "../checkpoint/index.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
 import type { WriteFn } from "./fenced-store.ts";
 import { redactorOf } from "./clean.ts";
@@ -8,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createClaudeRunner, createCodexRunner } from "../adapters/agent/index.ts";
 import type { AgentRunner, CodexPricing, ExecFn } from "../adapters/agent/index.ts";
 import { writeBudgetSnapshot } from "../budget/index.ts";
-import { recoverCrashedRuns } from "../checkpoint/index.ts";
+import { recoverCrashed } from "./recovery.ts";
 import { loadProject, loadTask, resolveLimits, schemaPath } from "../contract/index.ts";
 import type { Project } from "../contract/index.ts";
 import { DEFAULT_STEPS_PER_RUN, dirReader, gitBaseReader } from "../context/index.ts";
@@ -56,6 +57,8 @@ export type RuntimeOptions = {
   write?: WriteFn;
   /** The scheduler's own handle: `write` runs a transaction on it, so the loop must write on the same connection (a second one is BUSY inside that transaction). Borrowed: `close` leaves it open. */
   store?: Store;
+  /** Test seam: the docker slot functions of the start-up recovery (default: the real ones). */
+  recoverSlots?: RecoverContext["slots"];
   /** Test seam: the docker-backed functions of the evaluator. */
   evaluatorApi?: EvaluatorPortOptions["api"];
   /** Test seam: a fake evaluator CLI in the real eval container. */
@@ -182,10 +185,11 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     activeSwitch: () => activeSwitch(o.home, cfg.project.id), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
     startup: async () => {
       await sweepQuarantine(git, { tmpDir });
-      return await recoverCrashedRuns({
+      return await recoverCrashed({
         project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
         pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
         ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
+        ...(o.recoverSlots === undefined ? {} : { slots: o.recoverSlots }),
       });
     },
   };

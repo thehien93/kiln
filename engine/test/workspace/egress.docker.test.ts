@@ -90,7 +90,7 @@ describe("egress allowlist (spec 7.4, I1)", () => {
     for (const target of ["localhost:8080", "169.254.169.254:80", "192.168.1.1:80", "10.255.255.1:443"]) {
       assert.match(await node(CONNECT, target), /^HTTP\/1\.1 403/, target);
     }
-    const log = await docker(["logs", slot.proxy.name]);
+    const log = await docker(["logs", slot.proxy.name], { timeoutMs: 120_000 });
     assert.match(log, /DENY localhost:8080 resolves to non-public/);
     assert.match(log, /DENY 169\.254\.169\.254:80 resolves to non-public/);
     assert.ok(!/ALLOW (localhost|169\.254|192\.168|10\.)/.test(log));
@@ -104,7 +104,7 @@ describe("egress allowlist (spec 7.4, I1)", () => {
     assert.match(dns, /dnsfail/);
     const routes = (await execInContainer(slot.runner, { args: ["sh", "-c", "cat /proc/net/route"] })).stdout.toString().trim().split("\n").slice(1);
     assert.ok(routes.every((l) => l.split("\t")[1] !== "00000000"), "no default route");
-    const nets = JSON.parse(await docker(["inspect", "--format", "{{json .NetworkSettings.Networks}}", slot.runner.name])) as Record<string, unknown>;
+    const nets = JSON.parse(await docker(["inspect", "--format", "{{json .NetworkSettings.Networks}}", slot.runner.name], { timeoutMs: 120_000 })) as Record<string, unknown>;
     assert.deepEqual(Object.keys(nets), [slot.network], "the runner has exactly one network, the internal one");
   });
 
@@ -114,11 +114,11 @@ describe("egress allowlist (spec 7.4, I1)", () => {
     const port = String((server.address() as net.AddressInfo).port);
     try {
       const gw = async (network: string): Promise<string[]> =>
-        (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network])).split(" ").filter((a) => net.isIP(a) !== 0);
+        (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network], { timeoutMs: 120_000 })).split(" ").filter((a) => net.isIP(a) !== 0);
       const targets = [...(await gw(slot.network)), ...(await gw("bridge")), ...(await gw(slot.egressNetwork)), "host.docker.internal"];
       // Where the bridge address would be if Docker assigned one (first address of the subnet), and the
       // check that no interface of this machine holds an address in the slot network.
-      const subnet = (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", slot.network])).split(" ").find((x) => x.includes("/")) ?? "";
+      const subnet = (await docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", slot.network], { timeoutMs: 120_000 })).split(" ").find((x) => x.includes("/")) ?? "";
       if (subnet) {
         const first = subnet.split("/")[0]!.replace(/\.0$/, ".1");
         targets.push(first);
@@ -134,7 +134,7 @@ describe("egress allowlist (spec 7.4, I1)", () => {
       // Control, asserted: a container on the plain bridge DOES reach this very listener, by the bridge
       // gateway or by host.docker.internal (host-gateway). Without it "the runner cannot connect" proves nothing.
       const ctl = JSON.parse(await docker(["run", "--rm", "--label", `kiln.test=${t.id}`, "--network", "bridge", "--add-host", "host.docker.internal:host-gateway",
-        "--entrypoint", "node", t.image, "-e", CONTROL, (await gw("bridge"))[0] ?? "", port])) as Record<string, string>;
+        "--entrypoint", "node", t.image, "-e", CONTROL, (await gw("bridge"))[0] ?? "", port], { timeoutMs: 120_000 })) as Record<string, string>;
       console.log(`control (plain bridge container): ${JSON.stringify(ctl)}`);
       const reached = Object.entries(ctl).filter(([, v]) => v === "connected").map(([k]) => k);
       assert.ok(reached.length > 0, `control: a plain bridge container must reach the listener (${JSON.stringify(ctl)})`);
@@ -164,7 +164,7 @@ describe("egress allowlist (spec 7.4, I1)", () => {
     assert.match(ok, /^200 app-says-hi/, "the sibling is reached by its alias, not through the proxy");
     const out = (await execInContainer(slot.runner, { args: ["node", "-e", get, "http://example.org/"], env: { NODE_USE_ENV_PROXY: "1" } })).stdout.toString();
     assert.doesNotMatch(out, /^200 /, `a host outside the allowlist is not reachable: ${out}`);
-    const log = await docker(["logs", slot.proxy.name]);
+    const log = await docker(["logs", slot.proxy.name], { timeoutMs: 120_000 });
     assert.ok(!log.includes("app:8080"), "the request for the app never went to the proxy");
   });
 

@@ -1,5 +1,6 @@
 import { GitError, assertAbsoluteDir, assertBranchName, assertSha, ensureInMirror } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
+import { checkTimeoutMs } from "../workspace/docker-cli.ts";
 import { TransferError } from "./errors.ts";
 import { brief, execOn, gitCmd, gitCmdBare } from "./runner.ts";
 import type { Runner } from "./runner.ts";
@@ -61,7 +62,7 @@ export async function cloneWorkspace(project: ProjectGit, runner: Runner, opts: 
   const workDir = assertAbsoluteDir(opts.workDir ?? "/work", "workDir");
   const mirrorDir = assertAbsoluteDir(opts.mirrorDir ?? "/mirror.git", "mirrorDir");
   const branch = opts.branch === undefined ? null : assertBranchName(opts.branch);
-  const timeoutMs = opts.timeoutMs ?? TIMEOUT_MS;
+  const timeoutMs = checkTimeoutMs(opts.timeoutMs ?? TIMEOUT_MS, "clone timeoutMs");
 
   try {
     await ensureInMirror(project, sha, { base: opts.base });

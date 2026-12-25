@@ -1,4 +1,5 @@
 import { checkpointRun, pushHead } from "../checkpoint/index.ts";
+import type { FencedStore } from "./fenced-store.ts";
 import type { CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { ProjectGit } from "../git/index.ts";
@@ -25,7 +26,8 @@ const CODEX_HOME = "/home/kiln/.codex";
 export type DockerWorkspaceOptions = {
   cfg: RunConfig;
   git: ProjectGit;
-  store: Store;
+  /** Fenced: the checkpoint and the push write through it. The raw store does not fit this type. */
+  store: FencedStore;
   tmpDir: string;
   clock: () => Date;
   baseReader: BaseReader;

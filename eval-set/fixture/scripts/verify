@@ -1,0 +1,4 @@
+#!/bin/sh
+# The fixture's own checks: the tests, and nothing else.
+cd "$(dirname "$0")/.." || exit 1
+exec node --test "test/*.test.mjs"

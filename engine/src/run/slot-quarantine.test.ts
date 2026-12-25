@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { clearQuarantine, Store } from "../store/index.ts";
 import { assertNotQuarantined, markQuarantined } from "./slot-quarantine.ts";
+import { unfenced } from "./test-kit.ts";
 
 const open = (file: string): Store => Store.open(file, { clock: () => new Date(0) });
 const entry = { projectId: "demo", slotId: "s1", slotIndex: 0, taskId: "demo#1", reason: "eval container not removed", at: new Date(0) };
@@ -15,7 +16,7 @@ test("a quarantined slot is refused, also by a new process, until a person clear
   try {
     let store = open(file);
     assert.doesNotThrow(() => assertNotQuarantined(store, "demo", "s1"));
-    markQuarantined(store, entry);
+    markQuarantined(unfenced(store), entry);
     assert.throws(() => assertNotQuarantined(store, "demo", "s1"), /in quarantine \(eval container not removed\).*kiln\.slot/);
     store.close();
     store = open(file); // a restart: the list is the store's, not memory
