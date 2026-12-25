@@ -46,9 +46,9 @@ export async function setupEvalFixture(): Promise<EvalFixture> {
       return c;
     },
     async cleanup() {
-      for (const n of made) await docker(["rm", "-f", n]).catch(() => {});
+      for (const n of made) await docker(["rm", "-f", n], { timeoutMs: 120_000 }).catch(() => {});
       await destroySlot(project, slot.slotId).catch(() => {});
-      await docker(["image", "rm", evalImage]).catch(() => {});
+      await docker(["image", "rm", evalImage], { timeoutMs: 120_000 }).catch(() => {});
       await rm(fxDir, { recursive: true, force: true });
       await env.cleanup();
     },

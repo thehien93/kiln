@@ -1,10 +1,15 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import type { RecoverContext } from "../checkpoint/index.ts";
+import { fencedStore, lockedWrite } from "./fenced-store.ts";
+import type { WriteFn } from "./fenced-store.ts";
+import { redactorOf } from "./clean.ts";
+import type { CleanText } from "./clean.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createClaudeRunner, createCodexRunner, makeRedactor } from "../adapters/agent/index.ts";
+import { createClaudeRunner, createCodexRunner } from "../adapters/agent/index.ts";
 import type { AgentRunner, CodexPricing, ExecFn } from "../adapters/agent/index.ts";
 import { writeBudgetSnapshot } from "../budget/index.ts";
-import { recoverCrashedRuns } from "../checkpoint/index.ts";
+import { recoverCrashed } from "./recovery.ts";
 import { loadProject, loadTask, resolveLimits, schemaPath } from "../contract/index.ts";
 import type { Project } from "../contract/index.ts";
 import { DEFAULT_STEPS_PER_RUN, dirReader, gitBaseReader } from "../context/index.ts";
@@ -14,8 +19,17 @@ import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { createTokenProvider } from "../publish/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
 import { Store } from "../store/index.ts";
+import type { TaskLock } from "../store/index.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
+import { evaluatorProblems, EVALUATOR_KEY_NAME } from "./evaluator-config.ts";
+import { createEvaluatorPort } from "./evaluator-port.ts";
+import type { EvaluatorPortOptions } from "./evaluator-port.ts";
+import { assertNotQuarantined } from "./slot-quarantine.ts";
+import { verifyHeadSetupRunner } from "../recovery/index.ts";
+import type { SetupRunner } from "../recovery/index.ts";
+import { appSetupRunner } from "../evaluate/app-setup-runner.ts";
+import { gradingBase, portsOf } from "./docker-workspace.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
 import type { RunConfig, RunDeps } from "./types.ts";
@@ -37,6 +51,18 @@ export type RuntimeOptions = {
   verifyImage?: string;
   kitDir?: string;
   clock?: () => Date;
+  /** Where a person is told something that needs them (a slot in quarantine). Default: stderr. */
+  notify?: (line: CleanText) => void;
+  /** Scheduler: the fenced write of its lease (`RunContext.write`). Default: the lock of the task, taken here and released by `close`. */
+  write?: WriteFn;
+  /** The scheduler's own handle: `write` runs a transaction on it, so the loop must write on the same connection (a second one is BUSY inside that transaction). Borrowed: `close` leaves it open. */
+  store?: Store;
+  /** Test seam: the docker slot functions of the start-up recovery (default: the real ones). */
+  recoverSlots?: RecoverContext["slots"];
+  /** Test seam: the docker-backed functions of the evaluator. */
+  evaluatorApi?: EvaluatorPortOptions["api"];
+  /** Test seam: a fake evaluator CLI in the real eval container. */
+  evaluatorForTests?: EvaluatorPortOptions["forTests"];
 };
 
 export type Runtime = { deps: RunDeps; close(): void };
@@ -100,6 +126,7 @@ async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof 
 
 /** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
 export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
+  if ((o.store === undefined) !== (o.write === undefined)) throw new Error("openRuntime: `store` and `write` go together: the fence of a scheduler runs on its own handle");
   const clock = o.clock ?? (() => new Date());
   const kitDir = o.kitDir ?? KIT_DIR;
   const { git, baseSha, baseReader, cfg, taskYaml } = await load(o);
@@ -109,6 +136,9 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     const r = freezePlan(dossier, cfg.task, readFileSync(o.planFile), cfg.limits, cfg.stepsPerRun);
     if (!r.ok) throw new Error(`the plan was refused: ${r.rejections.map((x) => x.message).join(" ")}`);
   }
+  // Before any paid call: a task cannot be accepted without an evaluator, so nothing is spent on one that cannot finish.
+  const problems = evaluatorProblems(cfg.project, o.env);
+  if (problems.length > 0) throw new Error(problems.map((p) => p.message).join("; "));
   const runtime = cfg.project.agents.implement.runtime;
   // One runner, one HOME and one key serve both stages: the planner may use another model, not another runtime.
   if (cfg.project.agents.plan !== undefined && cfg.project.agents.plan.runtime !== runtime) {
@@ -122,26 +152,52 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   }
   const tmpDir = join(o.home, "tmp");
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-  const store = Store.open(join(o.home, "kiln.sqlite"), { clock });
+  const rawStore = o.store ?? Store.open(join(o.home, "kiln.sqlite"), { clock });
+  // `kiln run` has no scheduler: it holds the lock `run:<task>` and every write checks it. NOT the lock `<task>`: a push and a crash recovery take that one themselves, and it is not reentrant. A scheduler passes its own `write` (the lease).
+  let lock: TaskLock | undefined;
+  if (o.write === undefined) lock = rawStore.acquireTaskLock(`run:${cfg.task.task_id}`);
+  const store = fencedStore(rawStore, o.write ?? lockedWrite(rawStore, lock!));
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
-    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? "s1"),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });
   const agentEnv = { [KEY_NAME[runtime]]: key };
+  const evalKey = o.env[EVALUATOR_KEY_NAME] as string; // checked present by evaluatorProblems
+  const evaluator = createEvaluatorPort({
+    cfg, git, store, dossier, home: o.home, clock, workspace, baseReader, kitReader: dirReader(join(kitDir, "skills")), key: evalKey,
+    notify: o.notify ?? ((line) => void process.stderr.write(line)),
+    ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
+    ...(o.evaluatorApi === undefined ? {} : { api: o.evaluatorApi }), ...(o.evaluatorForTests === undefined ? {} : { forTests: o.evaluatorForTests }),
+  });
+  // Spec 4.4: the failing `setup` is run again on a clean container at base. The slot is made on first use by the workspace.
+  const setupRunner = (): ReturnType<typeof verifyHeadSetupRunner> => async (req) => {
+    const slot = await workspace.slotHandle();
+    return await verifyHeadSetupRunner({ slot, project: git, ...gradingBase(cfg, o) }, cfg.project.commands.verify)(req);
+  };
+  // Spec 4.4: the app sequence of a failed evaluation is run again on base, in a clean container of the same slot.
+  const appSetup: SetupRunner = async (req) => await appSetupRunner({ slot: await workspace.slotHandle(), project: git, ...gradingBase(cfg, o) })(req);
   const deps: RunDeps = {
-    cfg, store, git, home: o.home, dossier, workspace, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")), hostPlanSchemaPath: fileURLToPath(schemaPath("plan")),
+    cfg, store, git, home: o.home, dossier, workspace, evaluator, setupRunner: setupRunner(), appSetupRunner: appSetup, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")), hostPlanSchemaPath: fileURLToPath(schemaPath("plan")),
     agentEnv, baseReader, kitReader: dirReader(join(kitDir, "skills")), scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }),
     activeSwitch: () => activeSwitch(o.home, cfg.project.id), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
     startup: async () => {
       await sweepQuarantine(git, { tmpDir });
-      return await recoverCrashedRuns({
-        project: git, store, clock, tmpDir, home: o.home, redact: makeRedactor(agentEnv),
+      return await recoverCrashed({
+        project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
         pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
         ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
+        ...(o.recoverSlots === undefined ? {} : { slots: o.recoverSlots }),
       });
     },
   };
-  return { deps, close: () => store.close() };
+  return {
+    deps,
+    close: () => {
+      if (lock !== undefined) rawStore.releaseTaskLock(lock);
+      if (o.store === undefined) rawStore.close();
+    },
+  };
 }

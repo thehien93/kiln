@@ -19,6 +19,8 @@ import { destroySlot } from "../workspace/index.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
+import { acceptingEvaluator } from "./test-kit.ts";
 import { openRuntime } from "./runtime.ts";
 
 const sh = promisify(execFile);
@@ -36,12 +38,17 @@ repo: { path: /x, remote: ${remote}, base_branch: main }
 commands:
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   writable_paths: [.cache, coverage, test-results]
   dependency_paths: [node_modules]
 agents:
-  implement: { runtime: claude, model: fake-model }
+  implement: { runtime: claude, model: claude-sonnet-4-5 }
+  evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 3, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -73,7 +80,7 @@ before(async () => {
 
 after(async () => {
   await destroySlot("krun", slotId).catch(() => undefined);
-  await docker(["image", "rm", verifyImage]).catch(() => undefined);
+  await docker(["image", "rm", verifyImage], { timeoutMs: 120_000 }).catch(() => undefined);
   await fixture?.cleanup();
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
@@ -108,13 +115,15 @@ test("SIGKILL of the real engine process in the middle of a run: running again c
   const rt = await openRuntime({ ...options(), env: { ANTHROPIC_API_KEY: KEY } });
   try {
     rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: "/work/tools/agent.mjs" });
+    rt.deps.evaluator = acceptingEvaluator();
     // As if the recorder had missed it: the recovery of the real runtime must mask the key that it puts in the crash handoff.
     rt.deps.store.appendEvent({ taskId: "krun#1", runId: rt.deps.store.listOpenRuns()[0]!.id, type: AGENT_EVENT, payload: `leak ${KEY}` });
+    await recoverEngine(rt.deps);
     const end = await runTask(rt.deps);
     assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
     const runs = rt.deps.store.listRuns("krun#1");
-    assert.equal(runs.length, 2, "recovery closed run 1; the rerun made exactly one new run");
-    assert.deepEqual(runs.map((r) => r.outcome), ["crashed", "finished"]);
+    assert.equal(runs.length, 3, "recovery closed run 1; the rerun made an implement run and an evaluate run");
+    assert.deepEqual(runs.map((r) => r.outcome), ["crashed", "finished", "accept"]);
     assert.equal(rt.deps.store.getTask("krun#1")!.infra, 1, "the crash counted once as infra");
     const ref = "refs/heads/kiln/krun-1";
     const log = (await runGit(["log", "--reverse", "--format=%H %s%n%b", ref], { gitDir: remote })).stdout.toString();

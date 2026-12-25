@@ -15,9 +15,17 @@ export type FreezeResult = { ok: true; plan: Plan } | { ok: false; rejections: P
  * different contract is already frozen (the contract is written once).
  */
 export function freezePlan(dossier: Dossier, task: Task, planText: string | Uint8Array, limits: ResolvedLimits, stepsPerRun: number): FreezeResult {
+  const c = checkPlan(task, planText, limits, stepsPerRun);
+  if (!c.ok) return c;
+  freezeContract(dossier, c.plan, c.markdown);
+  return { ok: true, plan: c.plan };
+}
+
+export type CheckedPlan = { ok: true; plan: Plan; markdown: string } | { ok: false; rejections: PlanRejection[] };
+
+/** Everything `freezePlan` checks, without writing: the evaluator reads the rendered contract before it is frozen (spec 6.1). */
+export function checkPlan(task: Task, planText: string | Uint8Array, limits: ResolvedLimits, stepsPerRun: number): CheckedPlan {
   const plan = loadPlan(planText, { task });
   const rendered = renderContract(task, plan, limits, { stepsPerRun });
-  if (!rendered.ok) return { ok: false, rejections: rendered.rejections };
-  freezeContract(dossier, plan, rendered.markdown);
-  return { ok: true, plan };
+  return rendered.ok ? { ok: true, plan, markdown: rendered.markdown } : { ok: false, rejections: rendered.rejections };
 }

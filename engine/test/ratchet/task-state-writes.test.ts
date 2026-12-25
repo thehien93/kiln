@@ -12,10 +12,10 @@ const STORE = "engine/src/store/store.ts";
 const STORE_TEST = "engine/src/store/store.test.ts";
 
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
-  setTaskStatus: [STORE, STORE_TEST, "engine/src/run/state.ts"],
-  incrementCounter: [STORE, STORE_TEST, "engine/src/run/perform.ts", "engine/src/run/plan-stage.ts", "engine/src/run/steps.ts"],
+  setTaskStatus: [STORE, STORE_TEST],
+  incrementCounter: [STORE, STORE_TEST],
   commitTransition: [STORE],
-  "createTask with a status": [STORE, "engine/src/run/loop.ts", "engine/src/run/model-key.test.ts", "engine/src/run/plan-stage.test.ts", "engine/src/run/hardening.test.ts"],
+  "createTask with a status": [STORE, "engine/src/run/hardening.test.ts"],
   "raw SQL on tasks": [],
 };
 

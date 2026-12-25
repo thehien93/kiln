@@ -5,6 +5,8 @@ export { assertEvaluatorDiffers } from "./models.ts";
 export type { AgentIdentity } from "./models.ts";
 export { makeEvalDiff } from "./diff.ts";
 export { FILE_LIST_PATH, briefRefused, makeFileList } from "./filelist.ts";
+export { sweepFileListDirs } from "./filelist-sweep.ts";
+export type { SweepOptions, SweepResult } from "./filelist-sweep.ts";
 export { loadEvaluatorKit } from "./config.ts";
 export { evaluateHead } from "./head.ts";
 export type { EvaluateHeadBrief, EvaluateHeadInput, EvaluateHeadResult } from "./head.ts";

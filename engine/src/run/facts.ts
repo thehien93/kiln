@@ -11,6 +11,8 @@ export type VerifiedPayload = {
   passed: boolean;
   stage: string;
   reason: string;
+  /** The grader killed `verify` at the stage timeout (spec 4.2 row `verify-timeout`). */
+  timedOut?: boolean;
   /** The validated verify result when there is one (valid evidence, or the engine-written failing result). */
   result: VerifyResult | null;
 };

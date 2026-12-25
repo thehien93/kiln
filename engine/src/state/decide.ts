@@ -1,4 +1,4 @@
-import { sanitize } from "../context/fence.ts";
+import { cleanText } from "./clean.ts";
 import { PRE_MERGE_RUNNING, TABLE, type Cond, type Row } from "./table.ts";
 import {
   EVENTS, MAX_DETAIL, RESUME_STAGES, STAGES, STATES,
@@ -115,19 +115,6 @@ function ceilingClass(hit: CeilingReason, event: string): FailureClass {
   if (hit === "budget" || hit === "max-runs") return "policy";
   if (hit === "max-merge-laps") return "conflict";
   return ATTEMPT_CLASS[event] ?? "verify";
-}
-
-/** Free text of an event: sanitize, then redact, then cut to `max` UTF-8 bytes at a character boundary. */
-export function cleanText(text: string, redact: (t: string) => string, max: number): string {
-  const out = redact(sanitize(text));
-  let bytes = 0;
-  let end = 0;
-  for (const ch of out) {
-    bytes += Buffer.byteLength(ch);
-    if (bytes > max) break;
-    end += ch.length;
-  }
-  return out.slice(0, end);
 }
 
 const NO_CEILING_TARGETS: readonly State[] = ["BLOCKED", "CANCELLED", "MERGED"];

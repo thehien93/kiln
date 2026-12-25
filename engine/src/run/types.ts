@@ -1,3 +1,5 @@
+import type { FencedStore } from "./fenced-store.ts";
+import type { CleanText } from "../state/clean.ts";
 import type { AgentRunner, ExecFn } from "../adapters/agent/index.ts";
 import type { CheckpointRequest, CheckpointResult, RecoveryReport } from "../checkpoint/index.ts";
 import type { ResolvedLimits, Project, Task } from "../contract/index.ts";
@@ -7,7 +9,32 @@ import type { ProjectGit } from "../git/index.ts";
 import type { PushResult, TokenProvider } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import type { VerifyReport } from "../verify/index.ts";
+import type { SetupRunner } from "../recovery/index.ts";
 import type { SwitchInfo } from "./switches.ts";
+import type { AgentIdentity, EvaluateHeadResult } from "../evaluate/index.ts";
+import type { Plan } from "../contract/index.ts";
+
+/**
+ * What one run may spend: the run's own id and the amount reserved for it at admission (the per-run limit cut to what the task and the
+ * day had left, `runBudgetUsd`). Required for every role: the CLI limit is `budgetUsd` and nothing else.
+ */
+export type SpendGrant = { runId: number; budgetUsd: number };
+
+/** The evaluator's answer on a contract (spec 6.1 Plan gate): agree, or object with reasons (untrusted text). */
+export type ContractReview = { decision: "agree" | "object"; objections: readonly string[]; costUsd?: number; cleanupFailed: boolean };
+
+/**
+ * Everything the loop needs from the evaluator, injected so that one process can run many tasks and tests need no
+ * container. Production builds it from `evaluateHead` (evaluate/) and a contract reviewer; a failure is an
+ * `EvaluateFailure` (class infra, config or policy) thrown by either call.
+ */
+export interface EvaluatorPort {
+  /** The evaluator's own (runtime, model): compared with the planner for the contract review. */
+  readonly identity: AgentIdentity;
+  /** One isolated evaluation of `headSha`; `implementers` come from the engine's own run records. */
+  evaluate(req: { headSha: string; baseSha: string; label: string; attempt: number; implementers: readonly AgentIdentity[]; spend: SpendGrant }): Promise<EvaluateHeadResult>;
+  reviewContract(req: { label: string; contractMd: string; plan: Plan; spend: SpendGrant }): Promise<ContractReview>;
+}
 
 /** What `kiln run` ended with. `done` means every plan step is done and the head passed verify (a person reviews the branch). */
 export type EndStatus = "done" | "blocked" | "paused";
@@ -16,7 +43,7 @@ export type TaskEnd = {
   status: EndStatus;
   /** Stable machine reason: `max_runs`, `max_attempts`, `max_infra_retries`, `budget`, `env_error`, `policy`, ... */
   reason: string;
-  detail: string;
+  detail: CleanText;
 };
 
 export type RunConfig = {
@@ -75,7 +102,7 @@ export interface Workspace {
 
 export type RunDeps = {
   cfg: RunConfig;
-  store: Store;
+  store: FencedStore;
   git: ProjectGit;
   home: string;
   dossier: Dossier;
@@ -102,4 +129,10 @@ export type RunDeps = {
   /** Engine start: sweepQuarantine, then recoverCrashedRuns (owner notes on PR #67 and #71). */
   startup: () => Promise<RecoveryReport>;
   tmpDir: string;
+  /** Absent: the task cannot pass EVALUATING and ends BLOCKED (config). */
+  evaluator?: EvaluatorPort;
+  /** Runs the same `setup` again on a clean container at a given commit (recovery/, spec 4.4). Absent: a setup failure blocks as in week 1. */
+  setupRunner?: SetupRunner;
+  /** The same, for the app sequence of the evaluator (setup, setup-generate, start, healthcheck). Absent: `app_failed` blocks, unclassified. */
+  appSetupRunner?: SetupRunner;
 };

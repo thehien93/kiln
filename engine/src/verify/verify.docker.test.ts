@@ -25,7 +25,7 @@ async function grade(name: string, body: string, arg = "", over: Partial<VerifyO
   return await e.run({ sha, commands: { setupInstall: "true", verify: `sh scripts/${name}.sh ${arg}`.trim() }, ...over });
 }
 const remaining = async (id: string): Promise<string[]> => (await leftovers(e.t.id)).filter((l) => l.includes(id));
-const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`])) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`]));
+const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 })) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 }));
 const PASS_ALL = JSON.stringify({ passed: true, tiers: [{ tier: "V1", status: "pass" }, { tier: "V2", status: "pass" }, { tier: "V3", status: "pass" }, { tier: "V4", status: "pass" }] });
 /** What an honest custom verify script ends with: a passing verify.json, then exit 0. */
 const OK_EXIT = `printf '%s' '${PASS_ALL}' > "$KILN_EVIDENCE_DIR/verify.json"\nexit 0\n`;
@@ -136,7 +136,7 @@ describe("hostile project content", () => {
     const sha = await e.fixture.commit({}, checks);
     const r = await e.run({ sha });
     assert.equal(r.outcome, "passed", JSON.stringify(r.briefResult));
-    assert.equal(await docker(["inspect", "--format", "{{.State.Running}}", e.slot.runner.name]), "false", "runner stopped, daemon with it");
+    assert.equal(await docker(["inspect", "--format", "{{.State.Running}}", e.slot.runner.name], { timeoutMs: 120_000 }), "false", "runner stopped, daemon with it");
   });
 
   test("I1: the verify container has no model key, no token, no engine path, no socket; the checkout is read-only except writable_paths", async () => {
@@ -247,8 +247,8 @@ describe("timeouts and infrastructure", () => {
     const mine = "cleanup-mine";
     const other = "cleanup-other";
     for (const id of [mine, other]) {
-      await docker(["volume", "create", "--label", `kiln.test=${e.t.id}`, "--label", `kiln.verify=${id}`, `kiln-t-${e.t.id}-${id}`]);
-      await docker(["create", "--name", `kiln-t-${e.t.id}-${id}`, "--label", `kiln.test=${e.t.id}`, "--label", `kiln.verify=${id}`, e.image, "true"]);
+      await docker(["volume", "create", "--label", `kiln.test=${e.t.id}`, "--label", `kiln.verify=${id}`, `kiln-t-${e.t.id}-${id}`], { timeoutMs: 120_000 });
+      await docker(["create", "--name", `kiln-t-${e.t.id}-${id}`, "--label", `kiln.test=${e.t.id}`, "--label", `kiln.verify=${id}`, e.image, "true"], { timeoutMs: 120_000 });
     }
     await cleanupVerify(mine);
     assert.equal(await labelled(mine), "");
