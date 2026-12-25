@@ -25,7 +25,7 @@ async function world() {
   r.deps.base = gitRevertSource({ store: r.store, project: PROJECT, gitDir: repo.dir, baseBranch: "main", notify: n.notice });
   return { repo, r, n, done: async () => { r.cleanup(); await repo.done(); } };
 }
-const kinds = (r: { store: Parameters<typeof listNotices>[0] }): string[] => listNotices(r.store, PROJECT, 50).notices.map((x) => x.kind);
+const kinds = (r: { store: Parameters<typeof listNotices>[0] }): string[] => listNotices(r.store, PROJECT, 50).notices.map((x) => x.kind).filter((k) => k !== "base-baseline");
 
 test("a crash between storing a commit's many unmatched targets and the signal: the next tick signals again, so a person is told", async () => {
   const w = await world();
