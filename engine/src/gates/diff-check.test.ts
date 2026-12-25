@@ -5,7 +5,7 @@ import type { DiffFact } from "./diff-check.ts";
 import type { Files } from "../git/test-helpers.ts";
 import { facts, summary } from "./gate-test-helpers.ts";
 import { declaresTests, isTestPath, FOCUS_RULES, FOCUS_WORDS, OBSCURED_RULES, SKIP_EXTRA, SKIP_RULES, SKIP_WORDS, SUPPRESSION_RULES } from "./patterns.ts";
-import { growthRatio } from "../../test/kit/growth.ts";
+import { assertLinearWork } from "../../test/kit/cpu-growth.ts";
 import { hasDeclaration, scanDeclarations } from "./declarations.ts";
 import { parsePatch, unquoteGitPath } from "./patch-parse.ts";
 
@@ -361,7 +361,8 @@ test("B3: every rule runs in about linear time on long adversarial lines (growth
     hasDeclaration(text);
   };
   shapes.forEach((make, idx) => {
-    const ratio = growthRatio(() => run(make(25_000)), () => run(make(200_000)), 3);
-    assert.ok(ratio < 30, `shape ${idx}: 8x the input took ${ratio.toFixed(1)}x the time`);
+    const a = make(500);
+    const b = make(20_000); // 40x: per character n^1.5 grows 6 times and quadratic 40 times (bound 3); one run of all rules takes about 60 ms here
+    assertLinearWork(`shape ${idx}`, { run: () => run(a), units: a.length }, { run: () => run(b), units: b.length });
   });
 });
