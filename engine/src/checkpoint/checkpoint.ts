@@ -53,6 +53,11 @@ export interface CheckpointRequest {
   push: Omit<PushRequest, "project" | "engineGit" | "ref" | "head">;
   /** Set when the caller already holds the task lock (pass the lock's signal). Otherwise the push takes it. */
   lockHeld?: { signal?: AbortSignal };
+  /**
+   * Called with the checkpoint commit once it is in engine.git and BEFORE anything is pushed. A throw stops the call: the commit stays
+   * at `ref` (the caller decides what to do with it) and nothing leaves the engine. Used by the `oops` run, whose diff is checked here.
+   */
+  beforePush?: (head: string) => Promise<void>;
 }
 
 export interface CheckpointResult {
@@ -157,6 +162,7 @@ export async function checkpointRun(ctx: CheckpointContext, req: CheckpointReque
   }
 
   const changed = await changedPaths(gitDir, req.assignedSha, head);
+  await req.beforePush?.(head);
   const push = await pushHead(ctx, req, head);
   return { head, assignedSha: req.assignedSha, reused, steps, restores, changed, push };
 }
