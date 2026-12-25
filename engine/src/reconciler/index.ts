@@ -6,3 +6,8 @@ export { depLoss, depsPhase } from "./deps-duty.ts";
 export { PROPOSED_EVENT, tableEvent } from "./events.ts";
 export type * from "./types.ts";
 export { sqliteQuarantine } from "./quarantine-sql.ts";
+export { gitRevertSource, RESET_CURSOR_COMMAND } from "./base-source.ts";
+export { githubTicketsPort, TicketUnsettledError } from "./tickets-port.ts";
+export { gitPatchIds, verifiedPatchId } from "./patch-ids.ts";
+export { humanNotifier } from "./notify.ts";
+export type { HumanNotifier, NoticeInput } from "./notify.ts";

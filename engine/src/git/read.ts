@@ -55,7 +55,9 @@ const PATCH_ID_RE = /^([0-9a-f]{40}) /;
  * defaults and attributes read from the empty tree. Returns null for an empty
  * diff, where git prints no id.
  */
-export async function patchId(gitDir: string, base: string, head: string): Promise<string | null> {
+export async function patchId(
+  gitDir: string, base: string, head: string, opts: { maxDiffBytes?: number; timeoutMs?: number } = {},
+): Promise<string | null> {
   assertSha(base, "base sha");
   assertSha(head, "head sha");
   const diff = await runGit(
@@ -63,12 +65,12 @@ export async function patchId(gitDir: string, base: string, head: string): Promi
       ...DIFF_PINS, ATTR_SOURCE,
       "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", base, head, "--",
     ],
-    { gitDir, maxOutputBytes: 256 * 1024 * 1024 },
+    { gitDir, maxOutputBytes: opts.maxDiffBytes ?? 256 * 1024 * 1024, ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }) },
   );
   if (diff.stdout.length === 0) return null;
   let id;
   try {
-    id = await runGit([ATTR_SOURCE, "patch-id", "--verbatim"], { gitDir, input: diff.stdout });
+    id = await runGit([ATTR_SOURCE, "patch-id", "--verbatim"], { gitDir, input: diff.stdout, ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }) });
   } catch (e) {
     if (e instanceof GitError && e.code === "GIT_FAILED" && /verbatim/.test(e.stderr)) {
       throw new GitError("GIT_UNSUPPORTED", "this git does not support patch-id --verbatim", { stderr: e.stderr });

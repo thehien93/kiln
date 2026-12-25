@@ -1,8 +1,8 @@
 export { DossierError } from "./errors.ts";
 export type { DossierErrorCode } from "./errors.ts";
 export { encodeSegment, runDirName, taskDirName } from "./names.ts";
-export { contractFiles, contractVersion, dossierPath, freezeContract, initDossier, openDossier, readPlan, readTask } from "./dossier.ts";
-export type { Dossier } from "./dossier.ts";
+export { contractFiles, contractVersion, dossierPath, freezeContract, initDossier, openDossier, readPlan, readTask, writeTaskYamlBeforeClaim } from "./dossier.ts";
+export type { Dossier, UnclaimedProof } from "./dossier.ts";
 export {
   MAX_HANDOFF_BYTES, MAX_INVALID_PER_RUN, MAX_INVALID_RAW_BYTES, healJournal, listHandoffNumbers, readAllHandoffs, readHandoff, storeHandoff,
 } from "./handoffs.ts";
