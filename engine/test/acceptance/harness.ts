@@ -45,6 +45,8 @@ export type Options = {
   extra?: FixtureFiles;
   /** `.kiln/checks.json` of the product repo (default: four passing tiers). */
   checks?: Record<string, unknown>;
+  /** `commands.setup` of project.yaml (default: the template's make target). */
+  setup?: string;
   /** Appended to the Makefile (START_CMD, HEALTHCHECK_CMD for a project whose app the evaluator opens). */
   makefile?: string;
   /**
@@ -72,11 +74,11 @@ export type Acceptance = {
   teardown(): Promise<void>;
 };
 
-const projectYaml = (remote: string, healthcheck: string | undefined): string => `kiln: 1
+const projectYaml = (remote: string, healthcheck: string | undefined, setup?: string): string => `kiln: 1
 id: acc
 repo: { path: /x, remote: ${remote}, base_branch: main }
 commands:
-  setup: make -f Makefile setup
+  setup: ${setup ?? "make -f Makefile setup"}
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
   start: make -f Makefile start
@@ -105,7 +107,7 @@ export async function setup(o: Options): Promise<Acceptance> {
   const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = true\nGENERATE_CMD = true\n${o.makefile ?? ""}`;
   const home = join(t.dir, "kiln-home");
   const fixture = await buildFixture({
-    ".kiln/project.yaml": projectYaml(remote, o.healthcheck), Makefile: makefile,
+    ".kiln/project.yaml": projectYaml(remote, o.healthcheck, o.setup), Makefile: makefile,
     "tools/agent.mjs": ["100755", read(o.agent)], "tools/agent-lib.mjs": read("agent-lib.mjs"),
     "tools/probe.json": JSON.stringify(o.probe?.({ dir: t.dir, home, remote }) ?? {}), ...o.extra,
   }, o.checks);

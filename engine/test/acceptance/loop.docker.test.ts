@@ -27,8 +27,10 @@ const options = (plan: string[]) => ({
 });
 const TASK = "acc#1";
 
-async function drive(plan: string[]): Promise<{ a: Acceptance; rt: Runtime; end: TaskEnd }> {
+/** `hold.a` is set as soon as the harness exists, so that `after` removes its images and containers also when `open` or `runTask` throws. */
+async function drive(plan: string[], hold: { a?: Acceptance }): Promise<{ a: Acceptance; rt: Runtime; end: TaskEnd }> {
   const a = await setup(options(plan));
+  hold.a = a;
   const rt = await a.open();
   return { a, rt, end: await runTask(rt.deps) };
 }
@@ -47,8 +49,9 @@ describe("a task that fails verify once and is rejected once fixes itself, on re
   let a: Acceptance;
   let rt: Runtime;
   let end: TaskEnd;
-  before(async () => { ({ a, rt, end } = await drive(["reject", "accept"])); }, { timeout: 40 * 60_000 });
-  after(async () => { await a?.teardown(); });
+  const hold: { a?: Acceptance } = {};
+  before(async () => { ({ a, rt, end } = await drive(["reject", "accept"], hold)); }, { timeout: 40 * 60_000 });
+  after(async () => { await hold.a?.teardown(); });
 
   test("it ends PR_OPEN with two attempts: one verify fail and one reject", () => {
     assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
@@ -85,8 +88,9 @@ describe("an evaluator that changes a file of its checkout is caught and the tas
   let a: Acceptance;
   let rt: Runtime;
   let end: TaskEnd;
-  before(async () => { ({ a, rt, end } = await drive(["edit"])); }, { timeout: 40 * 60_000 });
-  after(async () => { await a?.teardown(); });
+  const hold: { a?: Acceptance } = {};
+  before(async () => { ({ a, rt, end } = await drive(["edit"], hold)); }, { timeout: 40 * 60_000 });
+  after(async () => { await hold.a?.teardown(); });
 
   test("BLOCKED by policy, and the verdict it printed is not used", () => {
     assert.equal(a.evalRuns(), 1);

@@ -13,6 +13,7 @@ The week 1 files are described in `docs/acceptance/week-1.md`. Week 2 adds the r
 | File | Scenario |
 |---|---|
 | `loop.docker.test.ts` | a task fails V3 once, is rejected once by the evaluator, fixes both, and ends PR_OPEN; an evaluator that edits its checkout ends BLOCKED |
+| `setup-plants.docker.test.ts` | `setup` plants instruction files, a HOME file and a daemon, a run leaves a daemon, and `setup` fails once |
 | `instructions.docker.test.ts` | an agent plants `.agents/skills/**` and stages an edit of `AGENTS.md` |
 | (none) | the reproduction of #175 is not in this PR (a failing test cannot go to main): it is in the fix of #175 |
 
@@ -22,7 +23,7 @@ Run them with `pnpm test:docker`. Everything created carries the label `kiln.tes
 
 | # | Exit criterion (spec 11, week 2) | Status | Evidence |
 |---|---|---|---|
-| 1a | I10: run 2 in the same slot does not load what run 1 and `setup` left in HOME, the gitignored `AGENTS.override.md` and `CLAUDE.local.md`, `/tmp` or a daemon | met | `engine/src/run/run.docker.test.ts` "run 2 saw a rebuilt HOME" (through `runTask`, real runner) |
+| 1a | I10: before a spawn nothing that `setup` or the run before left is alive or loaded: HOME files, a planted `AGENTS.override.md`, daemons | met | `engine/test/acceptance/setup-plants.docker.test.ts` "the daemon of setup is dead before the spawn, and the daemon of the run before is dead before setup starts" and "the agent of run 3 finds the base's AGENTS.md" (through `runTask`; `setup` plants a daemon, a HOME file and instruction files, and the run before leaves a daemon) |
 | 1b | I10: `~/.codex/AGENTS.override.md`, `CODEX_HOME`, `~/.claude/settings.json`, an `AGENTS.override.md` made by the agent and a daemon are gone or put back to the base's before the next spawn | met | `engine/src/evaluate/isolation.docker.test.ts` "I10: HOME, CODEX_HOME" and `engine/src/run/prespawn.test.ts` "instruction files are put back to the assigned SHA" |
 | 1c | I10: a `.git` that is a gitlink file or has `core.worktree` is refused, not scanned through | met | `engine/src/evaluate/isolation.docker.test.ts` "I10: a .git that is not the real directory" |
 | 1d | I10 on the evaluator side: the eval container starts empty each run (HOME, `/tmp`) | met | `engine/src/evaluate/box.docker.test.ts` "a freshly started container sees nothing the last run left" |
@@ -39,6 +40,8 @@ Run them with `pnpm test:docker`. Everything created carries the label `kiln.tes
 | 8a | The evaluator `--bare` authenticates through `apiKeyHelper` | needs a person | The pinned real CLI sends the key of the helper to a mock API (`engine/src/evaluate/cli.docker.test.ts` "the pinned CLI offers only the allowlisted tools", `apiKeyHelper supplied the key`). Only the real API accepting a real key is open: D4 of `docs/plans/week-2.md`. |
 | 8b | The evaluator loads the Playwright MCP | met | `engine/src/evaluate/cli.docker.test.ts` "the pinned CLI offers only the allowlisted tools" (the real CLI, started with `--mcp-config`, lists the Playwright tools). Which tools are allowed is pinned by row 3b. |
 | 8c | The evaluator's browser opens the app while the proxy variables are set | needs a person | Two halves are proven apart: the MCP server gets no proxy variable (`engine/src/evaluate/cli.docker.test.ts` "B3") and the real server opens the app (`engine/src/evaluate/mcp.docker.test.ts` "all layers: the app opens"). The real CLI navigating the real browser to the app with the production env was not run. |
+| 9a | Quality gates: the diff check (deleted or skipped tests, `eslint-disable`, `@ts-ignore`) records its facts (spec 11 table, not an exit criterion) | not met | #177: `engine/src/gates` has no caller outside its tests |
+| 9b | Isolation of one slot: a port and a database of its own for the grading run (spec 11 table, not an exit criterion) | not met | The ports are used by the loop; the database is not (#178, rows 2e, 2q, 2u) |
 
 ### I11, week 2 part
 
@@ -56,15 +59,20 @@ The tier `high` and merge-queue parts of I11 belong to the "Merge tự động" 
 | 2h | A PR that tightens a guardrail file: the branch run uses the head's guardrail and passes | not met | #175: the base run and the branch run exist only in `verifyGraded` |
 | 2i | A `tsconfig.json` inside `node_modules` does not fail verify | met | `engine/src/verify/grading.docker.test.ts` "rule dependency-paths" |
 | 2j | The base has `/tests export-ignore`: the tests are still in the grading checkout | met | `engine/src/verify/export.test.ts` "export-ignore and export-subst in any .gitattributes" |
-| 2l | `setup` stages or edits `AGENTS.md`, or sets `core.worktree`, before a spawn: no effect | met | `engine/src/run/prespawn.test.ts` "instruction files are put back to the assigned SHA" and `engine/src/evaluate/isolation.docker.test.ts` "I10: a .git that is not the real directory" |
-| 2m | `setup` fails before a spawn: the agent is spawned with the log and can fix it | met | `engine/src/run/evaluate-loop.test.ts` "it passes on base and fails on the head" (a fake world; the real `setup` of a container is `engine/src/run/run.docker.test.ts`) |
-| 2p | An agent that writes `.agents/skills/*`: not committed, not loaded | met | What protects: the checkpoint puts instruction files back at index level (H8a, `engine/src/checkpoint/restore.ts`), which keeps them off the branch, and the next run starts from a fresh clone that wipes untracked files. The restore before a spawn (`engine/src/run/prespawn.ts`) does not matter for a later run, but it does inside one run: `setup` runs in the same clone just before the spawn, and the restore is what removes what `setup` planted (rows 1a, 1b, 2l). Tests: `engine/test/acceptance/instructions.docker.test.ts` "the task finishes, and the branch holds no instruction file" and "the next run did not find them" |
+| 2k | A PR that makes eslint a `file:` dependency: tier `high` | not met | The tier is the "Merge tự động" stage. Only the refusal at the integrity check exists (`engine/src/verify/file-dependency.docker.test.ts`, #150), and it is not a tier. |
+| 2l | `setup` stages or edits `AGENTS.md` or `CLAUDE.md`, adds `AGENTS.override.md`, or sets `core.worktree`, before a spawn: no effect | met | `engine/test/acceptance/setup-plants.docker.test.ts` "the agent of run 3 finds the base's AGENTS.md" (`setup` of the same run writes and stages them; only the scan before the spawn can put back the changed file and drop the added one) and `engine/src/evaluate/isolation.docker.test.ts` "I10: a .git that is not the real directory" |
+| 2m | `setup` fails before a spawn: the agent is spawned with the log and can fix it | met | `engine/test/acceptance/setup-plants.docker.test.ts` "a setup that fails before a spawn, in a real container" (the failing `setup` is re-run on base in a clean container, passes, costs one attempt, and the next brief holds its log) and `engine/src/run/evaluate-loop.test.ts` "it passes on base and fails on the head" (the same row of the table, in a fake world) |
+| 2n | A PR that adds a dependency (the lockfile changes) passes both grading runs, and is tier `high` | not met | #175 (there are no two grading runs in the loop) and the tier is a later stage |
+| 2o | A PR that loosens an internal `eslint-config` package: tier `high`, and the base run still uses the base version | not met | #175 for the base run; the tier is a later stage |
+| 2p | An agent that writes `.agents/skills/*`: not committed, not loaded | met | What protects, layer by layer: the checkpoint puts instruction files back at index level (H8a, `engine/src/checkpoint/restore.ts`), which keeps them off the branch; the next run starts from a fresh clone that wipes untracked files; and inside one run, where `setup` runs in the same clone just before the spawn, the restore of `engine/src/run/prespawn.ts` is the only layer (row 2l). Tests: `engine/test/acceptance/instructions.docker.test.ts` "the task finishes, and the branch holds no instruction file" and "the next run did not find them" |
 | 2q | Prisma project: `prisma generate` runs at verify and the evaluator's app starts with a migrated fresh DB | not met | `engine/src/verify/prisma.docker.test.ts` proves the module, but the loop never asks for a database (see 2e, #178). (`setup-generate` at verify time is done by `scripts/verify` itself, spec 7.4 step 5, so that part is not a gap.) |
 | 2r | A PR that sets `scripts.lint` to `true` in the manifest or loosens `jest` or `[tool.ruff]`: the base run still uses the base and fails | not met | #175: the per-field manifest merge is proven in `engine/src/grader/grader.test.ts` only |
+| 2s | A rebase run keeps the human's change to `AGENTS.md` | not met | The rebase run is the "Merge tự động" stage |
 | 2t | A nested `postinstall` that creates `.eslintrc` during setup: verify fails | met | `engine/src/verify/grading.docker.test.ts` "install without --ignore-scripts" (it never runs) and "rule extra-guarded-file: a config file the install adds is found" |
+| 2v | A nested `postinstall` or `setup` adds `eslint-disable` to source: verify fails | not met | #177: the diff check that sees an added `eslint-disable` has no caller in production, and no test makes `setup` add one. (A nested `postinstall` never runs: row 2g.) |
 | 2u | A daemon left in the runner cannot change the DB or the evidence while the evaluator grades | not met | The runner is stopped before grading (`engine/src/verify/verify.docker.test.ts`), but the DB half has no production caller (row 2e, #178) and no test stops or blocks a runner daemon during an evaluation |
 
-Counts: 34 rows, **20 met, 10 not met, 4 needs a person**. The count is checked by `report.test.ts`.
+Counts: 41 rows, **20 met, 17 not met, 4 needs a person**. The count is checked by `report.test.ts`.
 
 ## Bugs found by the suite
 
