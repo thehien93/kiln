@@ -353,3 +353,14 @@ test("task.yaml is replaced only with the proof of an unclaimed INTAKE task of t
   assert.equal(yamlOf(r), other);
   writeTaskYamlBeforeClaim(r.home, "site", other, proof);
 });
+
+test("rows already in INTAKE are also bounded by the pass size", async () => {
+  const r = rig({ model: scriptedModel([httpError(500)]) });
+  for (const n of ["1", "2", "3", "4", "5"]) r.tracker.add(n);
+  assert.equal((await r.pass()).results.length, 5);
+  r.clock.advance(61_000);
+  r.deps.maxTickets = 2;
+  const rep = await r.pass();
+  assert.equal(rep.results.length, 2);
+  assert.equal(rep.truncated, true);
+});
