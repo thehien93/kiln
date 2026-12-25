@@ -1,4 +1,4 @@
-export type IntakeErrorCode = "READINESS_LLM_FAILED" | "INVALID_INPUT";
+export type IntakeErrorCode = "READINESS_LLM_FAILED" | "INVALID_INPUT" | "READINESS_UNAVAILABLE";
 
 export type IntakeErrorClass = "config" | "infra";
 
@@ -6,6 +6,8 @@ export type IntakeErrorClass = "config" | "infra";
 export const INTAKE_ERROR_CLASS: Readonly<Record<IntakeErrorCode, IntakeErrorClass>> = Object.freeze({
   READINESS_LLM_FAILED: "infra",
   INVALID_INPUT: "config",
+  /** The evaluate role has no usable HTTPS model API (missing, a runtime without one, a bad model name, no key). A person fixes the setup. */
+  READINESS_UNAVAILABLE: "config",
 });
 
 /** Messages are fixed text: no model output, no ticket text. */
