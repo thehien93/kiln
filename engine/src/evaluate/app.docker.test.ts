@@ -60,7 +60,7 @@ before(async () => {
 after(async () => {
   await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
   await fx.cleanup();
-  await docker(["image", "rm", image]).catch(() => undefined);
+  await docker(["image", "rm", image], { timeoutMs: 120_000 }).catch(() => undefined);
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
@@ -87,7 +87,7 @@ const get = async (path: string): Promise<string> => {
   return r.stdout.toString();
 };
 const left = async (id: string): Promise<string> =>
-  (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`])) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`]));
+  (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 })) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 }));
 const mustFail = (r: AppResult): Extract<AppResult, { ok: false }>["failure"] => { assert.equal(r.ok, false, "the app must not have started"); return (r as { ok: false; failure: never }).failure; };
 
 test("the app starts from the exact commit after setup-generate; from the slot network it answers under the alias kiln-app, and stop removes everything it made", async () => {
@@ -96,7 +96,7 @@ test("the app starts from the exact commit after setup-generate; from the slot n
   assert.equal(r.app.origin, `http://${EVAL_APP_ALIAS}:${PORT}`);
   assert.ok(r.app.healthchecks >= 1);
   assert.equal(await get("/"), "hello from the app");
-  assert.equal((await docker(["inspect", "--format", "{{.State.Running}}", slot.runner.name])), "false", "the runner of the slot is stopped while the app is graded (spec 7.4)");
+  assert.equal((await docker(["inspect", "--format", "{{.State.Running}}", slot.runner.name], { timeoutMs: 120_000 })), "false", "the runner of the slot is stopped while the app is graded (spec 7.4)");
   assert.equal(await r.app.stop(), true);
   assert.equal(await left(id), "", "stop leaves no container and no volume of this run");
 });
@@ -126,7 +126,7 @@ test("with a database: the app gets its own fresh DATABASE_URL, and the database
   const url = (JSON.parse(await get("/env")) as { DATABASE_URL: string }).DATABASE_URL;
   const name = /\/(run_[0-9a-f]+)$/.exec(url)?.[1];
   assert.ok(name, url);
-  const dbs = async (): Promise<string> => await docker(["exec", slot.db.name, "psql", "-X", "-A", "-t", "-U", "postgres", "-d", "postgres", "-c", "select datname from pg_database"]);
+  const dbs = async (): Promise<string> => await docker(["exec", slot.db.name, "psql", "-X", "-A", "-t", "-U", "postgres", "-d", "postgres", "-c", "select datname from pg_database"], { timeoutMs: 120_000 });
   assert.ok((await dbs()).includes(name), "the run database exists while the app runs");
   await r.app.stop();
   assert.ok(!(await dbs()).includes(name), "and is dropped by stop");

@@ -43,7 +43,7 @@ describe("one slot, read-only checks", () => {
   });
 
   test("I1: only the work volume and the read-only mirror are mounted; no token, KILN_HOME, engine.git, host HOME or docker socket", async () => {
-    const mounts = JSON.parse(await docker(["inspect", "--format", "{{json .Mounts}}", slot.runner.name])) as Array<{ Type: string; Destination: string; RW: boolean; Name?: string }>;
+    const mounts = JSON.parse(await docker(["inspect", "--format", "{{json .Mounts}}", slot.runner.name], { timeoutMs: 120_000 })) as Array<{ Type: string; Destination: string; RW: boolean; Name?: string }>;
     assert.deepEqual(mounts.map((m) => `${m.Type}:${m.Destination}:${m.RW}`).sort(), ["bind:/mirror.git:false", "volume:/work:true"]);
     const r = await sh(slot, "env; cat /proc/self/mountinfo; ls -a /; ls -la /work; find / -xdev -name '*.sock' 2>/dev/null; test -e /var/run/docker.sock && echo SOCK; id -u; test -e /root/.docker && echo DOCKERCFG");
     const out = text(r.stdout);
@@ -92,7 +92,7 @@ describe("one slot, read-only checks", () => {
   });
 
   test("hardening and limits are applied; HOME and /tmp are writable and executable; root fs is read-only", async () => {
-    const h = JSON.parse(await docker(["inspect", "--format", "{{json .HostConfig}}", slot.runner.name]));
+    const h = JSON.parse(await docker(["inspect", "--format", "{{json .HostConfig}}", slot.runner.name], { timeoutMs: 120_000 }));
     assert.equal(h.ReadonlyRootfs, true);
     assert.deepEqual(h.CapDrop, ["ALL"]);
     assert.ok(h.SecurityOpt.includes("no-new-privileges"));
@@ -168,7 +168,7 @@ describe("kill, lifecycle", () => {
   test("kill removes every process, detached ones included; container, volume and ids survive; tmpfs is emptied", async () => {
     const slot = await open();
     try {
-      const id = () => docker(["inspect", "--format", "{{.Id}}", slot.runner.name]);
+      const id = () => docker(["inspect", "--format", "{{.Id}}", slot.runner.name], { timeoutMs: 120_000 });
       const idBefore = await id();
       await sh(slot, "echo persisted > /work/keep.txt; echo gone > \"$HOME/tmp.txt\"");
       const start = [
@@ -216,8 +216,8 @@ describe("kill, lifecycle", () => {
 
   test("destroy also removes a half-made slot and a stopped runner", async () => {
     const slot = await open();
-    await docker(["stop", "-t", "0", slot.runner.name]);
-    await docker(["rm", slot.proxy.name, "-f"]);
+    await docker(["stop", "-t", "0", slot.runner.name], { timeoutMs: 120_000 });
+    await docker(["rm", slot.proxy.name, "-f"], { timeoutMs: 120_000 });
     await destroySlot(project, slot.slotId);
     assert.deepEqual(await leftovers(t.id), []);
   });
@@ -239,7 +239,7 @@ describe("kill, lifecycle", () => {
 describe("claim and serialization of one slot", () => {
   const optsFor = (slotId: string) => ({ projectId: project, slotId, mirrorPath: t.mirror, env: {}, allowlist: [] as string[], image: t.image, labels: t.labels });
   const containerIds = async (slotId: string): Promise<string[]> =>
-    (await docker(["ps", "-aq", "--filter", `label=kiln.slot=${project}.${slotId}`])).split("\n").filter(Boolean).sort();
+    (await docker(["ps", "-aq", "--filter", `label=kiln.slot=${project}.${slotId}`], { timeoutMs: 120_000 })).split("\n").filter(Boolean).sort();
 
   test("a second create for a live slot throws SLOT_EXISTS and leaves the live slot, its volume and its containers intact", async () => {
     const slot = await open();
@@ -285,10 +285,10 @@ describe("claim and serialization of one slot", () => {
     type Names = ReturnType<typeof openSlot>;
     const label = ["--label", `kiln.test=${t.id}`];
     const cases: Array<{ what: string; make: (n: Names) => Promise<string>; remove: (n: Names) => Promise<string>; exists: (n: Names) => Promise<string> }> = [
-      { what: "volume", make: (n) => docker(["volume", "create", ...label, n.workVolume]), remove: (n) => docker(["volume", "rm", n.workVolume]), exists: (n) => docker(["volume", "inspect", n.workVolume]) },
-      { what: "network", make: (n) => docker(["network", "create", ...label, n.network]), remove: (n) => docker(["network", "rm", n.network]), exists: (n) => docker(["network", "inspect", n.network]) },
-      { what: "egress network", make: (n) => docker(["network", "create", ...label, n.egressNetwork]), remove: (n) => docker(["network", "rm", n.egressNetwork]), exists: (n) => docker(["network", "inspect", n.egressNetwork]) },
-      { what: "container", make: (n) => docker(["create", "--name", n.runner.name, ...label, t.image]), remove: (n) => docker(["rm", "-f", n.runner.name]), exists: (n) => docker(["inspect", n.runner.name]) },
+      { what: "volume", make: (n) => docker(["volume", "create", ...label, n.workVolume], { timeoutMs: 120_000 }), remove: (n) => docker(["volume", "rm", n.workVolume], { timeoutMs: 120_000 }), exists: (n) => docker(["volume", "inspect", n.workVolume], { timeoutMs: 120_000 }) },
+      { what: "network", make: (n) => docker(["network", "create", ...label, n.network], { timeoutMs: 120_000 }), remove: (n) => docker(["network", "rm", n.network], { timeoutMs: 120_000 }), exists: (n) => docker(["network", "inspect", n.network], { timeoutMs: 120_000 }) },
+      { what: "egress network", make: (n) => docker(["network", "create", ...label, n.egressNetwork], { timeoutMs: 120_000 }), remove: (n) => docker(["network", "rm", n.egressNetwork], { timeoutMs: 120_000 }), exists: (n) => docker(["network", "inspect", n.egressNetwork], { timeoutMs: 120_000 }) },
+      { what: "container", make: (n) => docker(["create", "--name", n.runner.name, ...label, t.image], { timeoutMs: 120_000 }), remove: (n) => docker(["rm", "-f", n.runner.name], { timeoutMs: 120_000 }), exists: (n) => docker(["inspect", n.runner.name], { timeoutMs: 120_000 }) },
     ];
     for (const c of cases) {
       const slotId = t.newSlotId();

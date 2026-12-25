@@ -76,7 +76,7 @@ before(async () => {
 after(async () => {
   await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
-  await docker(["image", "rm", image]).catch(() => undefined);
+  await docker(["image", "rm", image], { timeoutMs: 120_000 }).catch(() => undefined);
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
@@ -86,7 +86,7 @@ export const productionEnv = evalCliEnv;
 async function session(steps: Array<{ tool: string; input: unknown }>, defang = true): Promise<{ box: EvalBox; reqs: Req[]; verdictText: string }> {
   await writeFile(join(fxDir, "script.json"), JSON.stringify({ steps, verdict: acceptVerdict(sha) }));
   await run("chmod", ["a+r", join(fxDir, "script.json")]);
-  const before = (await docker(["logs", mockName]).catch(() => "")).split("\n").filter((l) => l.startsWith("REQ ")).length;
+  const before = (await docker(["logs", mockName], { timeoutMs: 120_000 }).catch(() => "")).split("\n").filter((l) => l.startsWith("REQ ")).length;
   const box = await startEvalBox(slot, { image, mirrorPath: project.mirrorGit, fileList: await makeFileList(project, sha) });
   if (defang) await cloneEvalCheckout(project, box, sha, "main");
   else await cloneWorkspace(project, box.container, { sha, base: "main", onNonEmpty: "refuse" }); // links stay: only the CLI's own rules are left
@@ -99,7 +99,7 @@ async function session(steps: Array<{ tool: string; input: unknown }>, defang = 
     // The production env of runEvaluator (EVAL_ENV and proxyEnv), plus the base URL that points the CLI at the mock.
     env: { ...productionEnv(["mockapi"]), ANTHROPIC_BASE_URL: "https://mockapi:8089", NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1" },
   });
-  const logs = (await docker(["logs", mockName])).split("\n").filter((l) => l.startsWith("REQ ")).slice(before);
+  const logs = (await docker(["logs", mockName], { timeoutMs: 120_000 })).split("\n").filter((l) => l.startsWith("REQ ")).slice(before);
   return { box, reqs: logs.map((l) => JSON.parse(l.slice(4)) as Req), verdictText: out.verdictText };
 }
 
@@ -183,9 +183,9 @@ test("B3: with exactly the production env the CLI goes to the slot proxy and now
     runEvaluatorCli(containerExec(box.container), { argv, stdin: "go", cwd: EVAL_CHECKOUT, timeoutMs: 60_000, stallMs: 50_000, redact: (x: string) => x, env: { ...env, ANTHROPIC_BASE_URL: "https://egressapi:8089", NODE_EXTRA_CA_CERTS: "/home/kiln/mock-ca.pem" } }),
     (e: unknown) => e instanceof EvaluateFailure && e.class === "infra", // no verdict, and never a decision
   );
-  const proxyLog = await docker(["logs", slot.proxy.name]);
+  const proxyLog = await docker(["logs", slot.proxy.name], { timeoutMs: 120_000 });
   assert.match(proxyLog, /DENY egressapi:8089 resolves to non-public/, "the CLI's request arrived at the slot proxy as a CONNECT to the model host");
-  await docker(["start", box.container.name]); // the timeout above killed the container
+  await docker(["start", box.container.name], { timeoutMs: 120_000 }); // the timeout above killed the container
   // The MCP guard starts the server with no proxy variable, whatever the CLI has.
   const orig = "http://kiln-app:8080";
   const r = await execInContainer(box.container, {

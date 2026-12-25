@@ -21,9 +21,9 @@ after(async () => {
   for (const id of ids) assert.deepEqual(await leftovers(id), [], "nothing labelled kiln.test=<id> may be left behind");
 });
 
-const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`])) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`]));
+const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 })) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 }));
 const databases = async (e: VerifyEnv): Promise<string[]> =>
-  (await docker(["exec", e.slot.db.name, "psql", "-X", "-A", "-t", "-U", "postgres", "-d", "postgres", "-c", "select datname from pg_database order by 1"])).split("\n").filter(Boolean);
+  (await docker(["exec", e.slot.db.name, "psql", "-X", "-A", "-t", "-U", "postgres", "-d", "postgres", "-c", "select datname from pg_database order by 1"], { timeoutMs: 120_000 })).split("\n").filter(Boolean);
 
 /** A verify script that prints what it sees and fails, so the log shows it (a passing run keeps no log). */
 const PRINT = [
@@ -81,13 +81,13 @@ describe("a fresh database for each grading run (W2-04 API)", () => {
 
   test("a stopped DB container is an infrastructure error, never a failed grade", async () => {
     const id = "infra-db-stopped";
-    await docker(["stop", withDb.slot.db.name]);
+    await docker(["stop", withDb.slot.db.name], { timeoutMs: 120_000 });
     try {
       const sha = await withDb.withScript("print", PRINT);
       await assert.rejects(withDb.run({ sha, database: true, verifyId: id, commands: { setupInstall: "true", verify: "sh scripts/print.sh" } }), (err: unknown) => err instanceof VerifyInfraError && err.step === "database" && !err.cleanupFailed);
       assert.equal(await labelled(id), "");
     } finally {
-      await docker(["start", withDb.slot.db.name]);
+      await docker(["start", withDb.slot.db.name], { timeoutMs: 120_000 });
     }
   });
 });

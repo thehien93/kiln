@@ -116,7 +116,7 @@ export async function setup(o: Options): Promise<Acceptance> {
         try { r.close(); } catch { /* closed by its test */ }
       }
       await destroySlot("acc", slotId).catch(() => undefined);
-      await docker(["image", "rm", verifyImage]).catch(() => undefined);
+      await docker(["image", "rm", verifyImage], { timeoutMs: 120_000 }).catch(() => undefined);
       await fixture.cleanup();
       await t.cleanup();
       assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
