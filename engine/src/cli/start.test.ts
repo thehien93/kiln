@@ -125,3 +125,11 @@ test("a GitHub remote needs the login of the App as well as its id, key and inst
   const project = loadProject(YAML(), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
   assert.equal(startProblems(project, { ANTHROPIC_API_KEY: "k" }, "https://github.com/acme/app").some((p) => /KILN_GITHUB_APP_LOGIN/.test(p)), true);
 });
+
+test("a login that is not <slug>[bot] is refused at the start, a right one is not", async () => {
+  const project = loadProject(YAML(), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
+  const app = { KILN_GITHUB_APP_ID: "1", KILN_GITHUB_APP_KEY_FILE: "/k", KILN_GITHUB_INSTALLATION_ID: "2", ANTHROPIC_API_KEY: "k" };
+  const problems = (login: string): string[] => startProblems(project, { ...app, KILN_GITHUB_APP_LOGIN: login }, "https://github.com/acme/app").filter((p) => /<slug>\[bot\]/.test(p));
+  assert.equal(problems("kiln-app").length, 1);
+  assert.equal(problems("kiln-app[bot]").length, 0);
+});

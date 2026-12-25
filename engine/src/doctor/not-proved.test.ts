@@ -125,6 +125,7 @@ test("kiln doctor prints every not-proved statement", async () => {
 // FINDING_CLASS (L11, L38): the table is pinned, and it must match the codes the source emits.
 const EXPECTED: Record<string, string> = {
   contract_invalid: "config", placeholder_left: "config", remote_invalid: "config", required_checks_empty: "config",
+  app_login_missing: "config", app_login_shape: "config", app_login_mismatch: "policy", app_login_unproven: "infra",
   token_missing: "config", evaluator_missing: "config", evaluator_runtime: "config", evaluator_same_model: "policy", evaluator_key_missing: "config", evaluator_app_missing: "config", token_shape: "config", token_not_installation: "policy", token_is_user: "policy",
   token_unproven: "policy", token_repo_scope: "policy", token_rejected: "infra", base_unreadable: "infra",
   checks_unreadable: "infra", checks_malformed: "infra", github_unreachable: "infra", workflows_unreadable: "infra",
@@ -139,7 +140,7 @@ test("FINDING_CLASS is exactly the pinned table (a changed class or a new code t
 
 test("every finding code the source emits is classified, and every classified code is emitted", async () => {
   const dir = fileURLToPath(new URL(".", import.meta.url));
-  const files = ["ci-secrets", "doctor", "required-checks", "token-checks", "workflows", "../run/evaluator-config"];
+  const files = ["app-login", "ci-secrets", "doctor", "required-checks", "token-checks", "workflows", "../run/evaluator-config"];
   const emitted = new Set<string>();
   for (const f of files) {
     const text = await readFile(`${dir}${f}.ts`, "utf8");

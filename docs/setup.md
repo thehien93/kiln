@@ -128,8 +128,19 @@ Nếu sau khi chấm Kiln không dọn hết được tài nguyên docker của 
 | `KILN_GITHUB_APP_ID` | App ID |
 | `KILN_GITHUB_INSTALLATION_ID` | Installation ID |
 | `KILN_GITHUB_APP_KEY_FILE` | Đường dẫn tới file `.pem`, không phải nội dung của nó |
+| `KILN_GITHUB_APP_LOGIN` | Login của App, dạng `<slug>[bot]` (chỉ `kiln start` cần; xem dưới) |
 | `ANTHROPIC_API_KEY` (luôn cần, cho evaluator) và `OPENAI_API_KEY` (khi `implement` dùng `codex`) | Key của model |
 | `KILN_HOME` (tuỳ chọn) | Nơi Kiln giữ dữ liệu, mặc định `~/.kiln` |
+
+**`KILN_GITHUB_APP_LOGIN` là gì.** Mọi bình luận, lần đóng ticket và PR do Kiln làm trên GitHub đều mang tên của App: `<slug>[bot]`. `kiln start` dùng tên đó để phân biệt việc của chính nó với việc của người khác, nên sai tên thì engine đọc bình luận của chính mình như của người lạ. `<slug>` là tên App viết thường, bỏ dấu cách, nối bằng dấu gạch ngang; App có tên "My Kiln App" thì slug là `my-kiln-app`.
+
+Cách tìm: trang của App (Settings > Developer settings > GitHub Apps > **Edit** cạnh App) có ô **Public link** dạng `https://github.com/apps/<slug>`; phần cuối của địa chỉ đó là slug. Thêm `[bot]` vào sau. Ví dụ:
+
+```sh
+export KILN_GITHUB_APP_LOGIN='my-kiln-app[bot]'
+```
+
+Dấu nháy đơn là bắt buộc, vì `[bot]` có ký tự mà shell hiểu là mẫu tên file. `kiln start` từ chối chạy khi biến thiếu hoặc không đúng dạng. `kiln doctor` cũng kiểm khi `KILN_GITHUB_APP_ID` đã được đặt: `app_login_missing` (chưa đặt), `app_login_shape` (sai dạng), `app_login_mismatch` (slug không có App nào, hoặc App đó có ID khác `KILN_GITHUB_APP_ID`, tức khác App đã cấp token). Token cài đặt không cho biết tên App, nên `doctor` hỏi GitHub về App có slug đó (`GET /apps/<slug>`, công khai) và so ID.
 
 Cách nhập key mà không để lại trong lịch sử shell (dán key rồi Enter; màn hình không hiện gì):
 

@@ -11,6 +11,7 @@ import { remoteUrlOf } from "../run/runtime.ts";
 import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/index.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
+import { appLoginProblem } from "../doctor/app-login.ts";
 import { APP_LOGIN_ENV, externalsFromEnv } from "../start/externals.ts";
 import { dispatchGates } from "../start/gates.ts";
 import { composeParts } from "../start/parts.ts";
@@ -57,7 +58,14 @@ export function startProblems(project: Project, env: CliContext["env"], remoteUr
   const limit = resolveLimits(project).max_concurrency;
   if (limit > MAX_CONCURRENCY) out.push(`limits.max_concurrency is ${limit}: this engine runs at most ${MAX_CONCURRENCY} tasks at once`);
   if (/^https:\/\/github\.com\//.test(remoteUrl) && appEnvOf(env) === undefined) out.push("the remote is on GitHub: set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE and KILN_GITHUB_INSTALLATION_ID");
-  if (/^https:\/\/github\.com\//.test(remoteUrl) && (env[APP_LOGIN_ENV] ?? "") === "") out.push(`the remote is on GitHub: set ${APP_LOGIN_ENV} (the login of the App, <slug>[bot])`);
+  if (/^https:\/\/github\.com\//.test(remoteUrl)) {
+    const login = env[APP_LOGIN_ENV] ?? "";
+    if (login === "") out.push(`the remote is on GitHub: set ${APP_LOGIN_ENV} (the login of the App, <slug>[bot])`);
+    else {
+      const bad = appLoginProblem(login);
+      if (bad !== undefined) out.push(bad);
+    }
+  }
   return out;
 }
 

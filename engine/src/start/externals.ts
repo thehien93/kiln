@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { makeRedactor } from "../adapters/agent/index.ts";
 import type { PartsInput } from "../cli/start.ts";
 import { gitBaseReader } from "../context/index.ts";
+import { APP_LOGIN_ENV } from "../doctor/app-login.ts";
 import { createGithubClient } from "../doctor/index.ts";
 import type { GithubWriteClient } from "../doctor/github.ts";
 import { createProjectRepos, fetchBase } from "../git/index.ts";
@@ -19,7 +20,7 @@ import type { Externals } from "./parts.ts";
 import { appEnvOf, tokenProviders } from "./tokens.ts";
 
 /** `KILN_GITHUB_APP_LOGIN` is the login the App's token acts as (`<slug>[bot]`): its comments, closes and pull requests are the engine's own. */
-export const APP_LOGIN_ENV = "KILN_GITHUB_APP_LOGIN";
+export { APP_LOGIN_ENV };
 
 /** A GitHub client whose token is read again for each call: installation tokens last an hour, a `kiln start` lasts days. */
 function renewing(provider: TokenProvider): GithubWriteClient {
