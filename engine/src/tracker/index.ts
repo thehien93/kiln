@@ -7,6 +7,7 @@ export type {
   Actor,
   Approval,
   Change,
+  CommentOnceOptions,
   CommentOnceReceipt,
   CommentReceipt,
   EngineClosure,

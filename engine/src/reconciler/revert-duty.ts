@@ -2,7 +2,7 @@ import { T_REVERTED } from "./events.ts";
 import { noted } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
 import { revertedShas } from "../scheduler/index.ts";
-import { MAX_PENDING_REVERTS, addPendingRevert, flagPendingCap, listPendingReverts, markPendingReported, prunePendingReverts, removePendingRevert } from "../store/index.ts";
+import { MAX_PENDING_REVERTS, addPendingRevert, flagPendingCap, listPendingReverts, pendingCapReached, markPendingReported, prunePendingReverts, removePendingRevert } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { emit, step } from "./step.ts";
@@ -141,7 +141,8 @@ async function collectTargets(d: ReconcilerDeps, shared: TickShared, commits: re
     for (const target of rows) {
       const r = addPendingRevert(d.store, d.project, target);
       if (r === "full") out.full = true;
-      if (r === "stored" && target.startsWith("commit:")) await d.signal({ kind: "revert-unmatched", target });
+      // Also for a row that exists: a crash between the insert and the signal must not leave nobody told. The signal is keyed, so a repeat only counts.
+      if ((r === "stored" || r === "exists") && target.startsWith("commit:")) await d.signal({ kind: "revert-unmatched", target });
     }
     if (dropped > 0) emit(d, report, { taskId: null, phase: "revert", code: "revert-target-not-in-history", detail: `${dropped} revert target(s) of commit ${c.sha.slice(0, 12)} are not in the base history and were dropped` });
   }
@@ -167,7 +168,9 @@ export async function revertScan(d: ReconcilerDeps, shared: TickShared, report: 
   const outcome = await collectTargets(d, shared, read.commits, report);
   if (outcome.full) {
     emit(d, report, { taskId: null, phase: "revert", code: "pending-full", detail: `the pending reverts reached ${MAX_PENDING_REVERTS}; the cursor stays` });
-    if (flagPendingCap(d.store, d.project)) await d.signal({ kind: "revert-cap", command: "kiln reverts" });
+    // Told BEFORE the flag is set, and only while it is not: a crash between the two tells again (the signal is keyed), never nobody.
+    if (!pendingCapReached(d.store, d.project)) await d.signal({ kind: "revert-cap", command: "kiln reverts" });
+    flagPendingCap(d.store, d.project);
   }
   const wrote = (await matchPendingReverts(d, shared, report)) || outcome.wrote;
   if (outcome.full || outcome.unknown) return wrote;

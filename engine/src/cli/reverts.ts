@@ -3,12 +3,15 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
 import { oneLine } from "../run/switches.ts";
-import { Store, StoreError, clearPendingReverts, listAllPendingReverts, pendingCapReached } from "../store/index.ts";
+import { Store, StoreError, clearBaseCursor, clearPendingReverts, listAllPendingReverts, pendingCapReached } from "../store/index.ts";
+import { describeSkip } from "../reconciler/base-source.ts";
 import type { ReadContext } from "./status.ts";
 import { homeFor } from "./status.ts";
 
 export const REVERTS_USAGE = `  reverts [--project <id>] [--home <dir>]   List the reverts the reconciler could not match, and whether the list is full
-  reverts clear (<target>... | --all) --project <id> [--home <dir>]   Mark them as looked at; lifts the cap when fewer than 1000 rows remain`;
+  reverts clear (<target>... | --all) --project <id> [--home <dir>]   Mark them as looked at; lifts the cap when fewer than 1000 rows remain
+  reverts reset-cursor --project <id> [--base <branch>] [--yes] [--home <dir>]   Shows what the next read of the base branch would skip; with --yes the cursor moves to the tip. Only when a notice says the read cannot move
+  Note: the engine reads the base branch for reverts from the commit it first saw (a notice says which); a revert that landed before that is not seen.`;
 
 const ageOf = (at: string, now: Date): string => {
   const min = Math.max(0, Math.round((now.getTime() - Date.parse(at)) / 60_000));
@@ -23,8 +26,8 @@ function describe(target: string): string {
 }
 
 /** `kiln reverts`: list; `kiln reverts clear`: the only way out of a full list. Writes take the lock `reverts:<project>`. */
-export function revertsCommand(args: string[], io: Io, ctx: ReadContext, defaultHome: string): number {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { project: { type: "string" }, home: { type: "string" }, all: { type: "boolean" } } });
+export async function revertsCommand(args: string[], io: Io, ctx: ReadContext, defaultHome: string): Promise<number> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { project: { type: "string" }, home: { type: "string" }, all: { type: "boolean" }, base: { type: "string" }, yes: { type: "boolean" } } });
   const home = homeFor(values.home, ctx, defaultHome);
   const path = join(home, "kiln.sqlite");
   if (!existsSync(path)) {
@@ -34,6 +37,7 @@ export function revertsCommand(args: string[], io: Io, ctx: ReadContext, default
   const store = Store.open(path, { clock: ctx.clock });
   try {
     if (positionals[0] === "clear") return clear(store, positionals.slice(1), values, io, ctx);
+    if (positionals[0] === "reset-cursor") return await resetCursor(store, { project: values.project, base: values.base ?? "main", yes: values.yes === true, home }, io, ctx);
     if (positionals.length > 0) {
       io.stderr(`kiln reverts: unexpected argument ${JSON.stringify(positionals[0]!.slice(0, 40))}\n`);
       return 2;
@@ -88,4 +92,44 @@ function clear(store: Store, targets: string[], values: { project?: string | und
   } finally {
     store.releaseTaskLock(lock);
   }
+}
+
+/**
+ * `kiln reverts reset-cursor`: the only way out of a base read that cannot move. It skips the commits between the old cursor and
+ * the tip, so without `--yes` it only says what it would skip. With `--yes` it moves under the lock and records who and when.
+ */
+async function resetCursor(store: Store, o: { project: string | undefined; base: string; yes: boolean; home: string }, io: Io, ctx: ReadContext): Promise<number> {
+  if (o.project === undefined) {
+    io.stderr("kiln reverts reset-cursor: --project <id> is required\n");
+    return 2;
+  }
+  const name = oneLine(o.project);
+  const report = await describeSkip(store, o.project, join(o.home, "projects", o.project, "repos", "mirror.git"), o.base);
+  if (report.from === null) {
+    io.stdout(`kiln reverts: project ${name} has no cursor; nothing to reset\n`);
+    return 0;
+  }
+  const what = `cursor ${report.from} -> tip ${report.to}: ${report.commits} commit(s) would not be read, ${report.reverts} of them look like reverts`;
+  if (!o.yes) {
+    io.stdout(`kiln reverts: project ${name}: ${what}. Nothing was changed; run again with --yes to do it\n`);
+    return 0;
+  }
+  const by = oneLine(ctx.env["KILN_USER"] ?? ctx.env["USER"] ?? "unknown");
+  let lock;
+  try {
+    lock = store.acquireTaskLock(`reverts:${o.project}`);
+  } catch (e) {
+    if (e instanceof StoreError && e.code === "LOCK_HELD") {
+      io.stderr("kiln reverts reset-cursor: another `kiln reverts` command is running for this project; try again in a moment\n");
+      return 1;
+    }
+    throw e;
+  }
+  try {
+    clearBaseCursor(store, o.project, by);
+  } finally {
+    store.releaseTaskLock(lock);
+  }
+  io.stdout(`kiln reverts: project ${name}: ${what}. Reset by ${by} at ${ctx.clock().toISOString()}; the next tick starts at the tip\n`);
+  return 0;
 }
