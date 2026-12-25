@@ -137,3 +137,43 @@ export function growthRatios(scan: (text: string) => void, inputs: (bytes: numbe
   }
   return bad;
 }
+
+// Ratio of CPU time per unit (character) between a long and a short input of the same work. Used by tests whose bound is a
+// small ratio (3), where one busy moment on one side decides: so the warm-up is not measured, both sides get the same
+// number of samples taken in turns (short, long, short, ...), each side keeps its minimum, and it stops early only on a
+// pass. There is no retry of the test and the bound is the caller's. A CPU clock that does not move, or work too small
+// to measure, is an error and never a pass.
+const MIN_BATCH_MS = 30;
+const MAX_CALIBRATE_REPS = 1 << 20;
+
+function calibrate(fn: () => void, cpu: (f: () => void) => number): number {
+  fn(); // not measured
+  let reps = 1;
+  while (cpu(() => { for (let i = 0; i < reps; i++) fn(); }) < MIN_BATCH_MS) {
+    reps *= 2;
+    if (reps > MAX_CALIBRATE_REPS) throw new Error(`${MAX_CALIBRATE_REPS} repetitions did not add up to ${MIN_BATCH_MS} ms of CPU: the CPU clock does not move or the work is too small to measure`);
+  }
+  return reps;
+}
+
+export function perUnitRatio(
+  short: { run: () => void; units: number },
+  long: { run: () => void; units: number },
+  maxRatio: number,
+  cpu: (f: () => void) => number = cpuMs,
+): { ratio: number; pairs: number } {
+  const repsShort = calibrate(short.run, cpu);
+  const repsLong = calibrate(long.run, cpu);
+  const sample = (side: { run: () => void; units: number }, reps: number): number =>
+    cpu(() => { for (let i = 0; i < reps; i++) side.run(); }) / (reps * side.units);
+  let minShort = Infinity;
+  let minLong = Infinity;
+  let pairs = 0;
+  while (pairs < MAX_PAIRS) {
+    pairs++;
+    minShort = Math.min(minShort, sample(short, repsShort));
+    minLong = Math.min(minLong, sample(long, repsLong));
+    if (pairs >= MIN_PAIRS && minLong / minShort < maxRatio) break;
+  }
+  return { ratio: minLong / minShort, pairs };
+}
