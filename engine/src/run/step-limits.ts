@@ -19,7 +19,7 @@ const PREPARE_MS = VERIFY_DEFAULT_MS.install + VERIFY_DEFAULT_MS.rebuild + 2 * E
  */
 export const GRADED_RUNS = 2;
 
-/** The longest a verify of one head can take by its own limits (`verifyHead` with default stage limits, `GRADED_RUNS` times) plus the margin. */
+/** The longest a verify of one head can take by its own limits (the verify of a head with default stage limits, `GRADED_RUNS` times) plus the margin. */
 export const VERIFY_STEP_LIMIT_MS = GRADED_RUNS * (PREPARE_MS + VERIFY_DEFAULT_MS.verify) + STEP_MARGIN_MS;
 
 /** An evaluation: ONE app sequence (prepare, generate, health: the GRADED_RUNS belong to the verify step only), then the evaluator agent at `stage_timeout_min`, plus the margin. */
