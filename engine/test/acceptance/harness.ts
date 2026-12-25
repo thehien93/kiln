@@ -8,6 +8,8 @@ import { initBare } from "../../src/git/test-helpers.ts";
 import { recoverEngine } from "../../src/run/recovery.ts";
 import { openRuntime } from "../../src/run/runtime.ts";
 import { acceptingEvaluator } from "../../src/run/test-kit.ts";
+import { containerExec, putHomeFile } from "../../src/evaluate/container.ts";
+import { ensureEvalImage } from "../../src/evaluate/image.ts";
 import type { Runtime } from "../../src/run/runtime.ts";
 import { ensureVerifyImage } from "../../src/verify/index.ts";
 import { buildFixture } from "../../src/verify/test-fixture.ts";
@@ -41,6 +43,16 @@ export type Options = {
   healthcheck?: string;
   /** Test files the agent may need next to it. */
   extra?: FixtureFiles;
+  /** `.kiln/checks.json` of the product repo (default: four passing tiers). */
+  checks?: Record<string, unknown>;
+  /** Appended to the Makefile (START_CMD, HEALTHCHECK_CMD for a project whose app the evaluator opens). */
+  makefile?: string;
+  /**
+   * Week 2: the REAL evaluator path (verify container, app container, eval container, checkout check, the loop's verdict handling).
+   * Only the `claude` CLI inside the eval container is a script: `fake` is a file of this directory that becomes `/home/kiln/fake.mjs`
+   * and reads `/home/kiln/fake-mode.json` = `{ n, plan }`, where `n` counts its own runs and `plan[n - 1]` says what this one does.
+   */
+  evaluate?: { fake: string; plan: readonly string[] };
 };
 
 export type Acceptance = {
@@ -53,6 +65,8 @@ export type Acceptance = {
   open(): Promise<Runtime>;
   /** `git show <ref>:<path>` on the remote. */
   show(path: string, ref?: string): Promise<string>;
+  /** How many times the fake evaluator CLI ran (0 without `evaluate`). */
+  evalRuns(): number;
   /** Whether the remote has the ref. */
   hasRef(ref?: string): Promise<boolean>;
   teardown(): Promise<void>;
@@ -85,14 +99,16 @@ export async function setup(o: Options): Promise<Acceptance> {
   const t = await setupTestEnv();
   const slotId = t.newSlotId();
   const verifyImage = await ensureVerifyImage({ tag: `kiln-verify-test:${t.id}`, labels: t.labels });
+  const evalImage = o.evaluate === undefined ? undefined : await ensureEvalImage({ tag: `kiln-eval-test:${t.id}`, labels: t.labels });
+  let evalRuns = 0;
   const remote = await initBare(join(t.dir, "remote.git"));
-  const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = true\nGENERATE_CMD = true\n`;
+  const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = true\nGENERATE_CMD = true\n${o.makefile ?? ""}`;
   const home = join(t.dir, "kiln-home");
   const fixture = await buildFixture({
     ".kiln/project.yaml": projectYaml(remote, o.healthcheck), Makefile: makefile,
     "tools/agent.mjs": ["100755", read(o.agent)], "tools/agent-lib.mjs": read("agent-lib.mjs"),
     "tools/probe.json": JSON.stringify(o.probe?.({ dir: t.dir, home, remote }) ?? {}), ...o.extra,
-  });
+  }, o.checks);
   await sh("chmod", ["-R", "a+rX", t.dir, fixture.dir]);
   mkdirSync(home, { recursive: true });
   await sh("chmod", ["a+rx", home]);
@@ -105,14 +121,27 @@ export async function setup(o: Options): Promise<Acceptance> {
       const rt = await openRuntime({
         taskFile: join(t.dir, "task.yaml"), repo: fixture.project.engineGit, baseBranch: "main", home, planFile: join(t.dir, "plan.json"),
         env: { ANTHROPIC_API_KEY: MODEL_KEY }, labels: t.labels, image: t.image, verifyImage, slotId,
+        ...(o.evaluate === undefined || evalImage === undefined ? {} : {
+          evaluatorApi: { ensureEvalImage: async () => evalImage, reviewContract: async () => ({ decision: "agree" as const, objections: [], cleanupFailed: false }) },
+          evaluatorForTests: {
+            prepareArgv: (argv: string[]) => ["node", "/home/kiln/fake.mjs", ...argv.slice(1)],
+            execFor: (box) => async (req) => {
+              if (req.argv.includes("/home/kiln/fake.mjs")) evalRuns += 1;
+              await putHomeFile(box.container, "/home/kiln/fake.mjs", read(o.evaluate!.fake));
+              await putHomeFile(box.container, "/home/kiln/fake-mode.json", JSON.stringify({ n: evalRuns, plan: o.evaluate!.plan }));
+              return containerExec(box.container)(req);
+            },
+          },
+        }),
       });
       runtimes.push(rt);
-      rt.deps.evaluator = acceptingEvaluator();
+      if (o.evaluate === undefined) rt.deps.evaluator = acceptingEvaluator();
       await recoverEngine(rt.deps);
       const { createClaudeRunner } = await import("../../src/adapters/agent/index.ts");
       rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: "/work/tools/agent.mjs" });
       return rt;
     },
+    evalRuns: () => evalRuns,
     async show(path, ref = REF) {
       return (await runGit(["show", `${ref}:${path}`], { gitDir: remote })).stdout.toString();
     },
@@ -125,6 +154,7 @@ export async function setup(o: Options): Promise<Acceptance> {
       }
       await destroySlot("acc", slotId).catch(() => undefined);
       await docker(["image", "rm", verifyImage], { timeoutMs: 120_000 }).catch(() => undefined);
+      if (evalImage !== undefined) await docker(["image", "rm", evalImage], { timeoutMs: 120_000 }).catch(() => undefined);
       await fixture.cleanup();
       await t.cleanup();
       assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
