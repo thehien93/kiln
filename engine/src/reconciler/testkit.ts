@@ -5,6 +5,7 @@ import { createPrClient } from "../pr/index.ts";
 import { ENGINE, FakeGithub, REPO, TOKEN, sha } from "../pr/test-fixtures.ts";
 import { DEFAULT_RISK_POLICY } from "../intake/index.ts";
 import { manualClock, step, tempDb } from "../scheduler/testkit.ts";
+import { T_TICKET_PHASE } from "./events.ts";
 import type { TrackerTicket } from "../tracker/types.ts";
 import type {
   BaseCommit, Finding, Quarantined, QuarantineStore, ReconcilerDeps, Signal, SlotsPort, TicketRead,
@@ -55,6 +56,8 @@ export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
   const state = {
     reads: new Map<string, TicketRead>(),
     readFails: undefined as Error | undefined,
+    phaseFails: undefined as Error | undefined,
+    finishReceipt: undefined as { ticket: string; at: string } | undefined,
     commentFails: undefined as Error | undefined,
     /** Markers GitHub already holds: the tracker side of commentOnce. */
     posted: new Set<string>(),
@@ -126,6 +129,17 @@ export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
         return { posted: true };
       },
     },
+    phases: {
+      async move(ref, to) {
+        if (state.phaseFails) throw state.phaseFails;
+        log.push(`ticket.phase ${ref} ${to}`);
+      },
+      async finish(ref) {
+        if (state.phaseFails) throw state.phaseFails;
+        log.push(`ticket.finish ${ref}`);
+        return state.finishReceipt === undefined ? {} : { engineClosure: state.finishReceipt };
+      },
+    },
     dependsOn: (t) => { if (state.depsFail) throw state.depsFail; return state.deps.get(t.id) ?? []; },
     base: {
       async read() {
@@ -153,10 +167,13 @@ export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
     if (o.pr !== undefined) store.appendEvent({ taskId: id, type: "pr.opened", payload: { number: o.pr, url: "u", headSha: sha(1) } });
     return store.getTask(id) as Task;
   }
-  /** Everything a tick may change: states, counters and every event, to assert that a tick did nothing. */
+  /**
+   * Everything a tick may change: states, counters and every event, to assert that a tick did nothing. The phase marker follows
+   * the state of the task and no evidence, so it is not part of what these tests ask about; `phase-duty.test.ts` asks about it.
+   */
   function snapshot(): string {
     const tasks = listTasks(store).map((t) => ({ ...t, updatedAt: "" }));
-    const events = tasks.flatMap((t) => store.listEvents(t.id));
+    const events = tasks.flatMap((t) => store.listEvents(t.id)).filter((e) => e.type !== T_TICKET_PHASE);
     return JSON.stringify({ tasks, events });
   }
   return { dbPath: db.path, store, clock, github, deps, state, signals, findings, quarantine, log, task, snapshot, cleanup: () => { store.close(); db.cleanup(); } };

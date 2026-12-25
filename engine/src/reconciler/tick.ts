@@ -4,6 +4,7 @@ import { closePrDuty, versionDuty } from "./cancel-duty.ts";
 import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
 import { factsOf } from "./facts.ts";
+import { phaseDuty } from "./phase-duty.ts";
 import { prPhase } from "./pr-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
@@ -46,6 +47,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, 
     await d.control.stop(task.id);
     return;
   }
+  await phaseDuty(d, task, facts, shared.tasks, report);
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
   await closePrDuty(d, task, facts, after, report);
