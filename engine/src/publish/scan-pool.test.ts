@@ -74,11 +74,16 @@ describe("ScanSession", () => {
     }
   });
 
-  test("the per-file timeout names itself", async () => {
+  // A real 250 ms timer, so it also covers the timer with the real clock. The guard makes a timer that fires far too late
+  // (for example 1000 times) an assertion after FAIL_FAST_MS of real time, not a wait until its own limit.
+  test("the per-file timeout names itself", { timeout: 60_000 }, async () => {
     const session = await ScanSession.open(scanner("hangScan"), limits({ fileTimeoutMs: 250 }));
-    const e = await rejection(session.scan("x", "p"));
-    await session.close();
-    assert.match(e.message, /did not answer within 250 ms/);
+    try {
+      const e = await promptly(rejection(session.scan("x", "p")), FAIL_FAST_MS, "per-file timeout of 250 ms");
+      assert.match(e.message, /did not answer within 250 ms/);
+    } finally {
+      await session.close();
+    }
   });
 
   // The per-file timer is checked against its own value with a faked setTimeout (the worker boots on real events, so
