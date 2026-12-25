@@ -22,6 +22,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          # origin/main must exist: a ratchet compares its list with the one on main (engine/test/ci.test.ts)
+          fetch-depth: 0
       # pnpm/action-setup v6.1.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:

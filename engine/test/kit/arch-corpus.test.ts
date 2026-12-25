@@ -8,7 +8,7 @@ import { PHP_CODE_RUNNERS, PHP_LOADERS } from "../../../kit/templates/.kiln/lib/
 import { REGEX_AFTER_KEYWORD } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { checkArch, parseRules } from "../../../kit/templates/.kiln/lib/arch-check.mjs";
 import { installKit, write } from "./helpers.ts";
-import { growthRatio } from "./growth.ts";
+import { assertLinearWork } from "./cpu-growth.ts";
 
 const BAD = "../bad/x";
 
@@ -228,8 +228,12 @@ test("B2: a rule whose from matches no file is an explicit (no-files) result, no
   }
 });
 
-const SMALL = 20_000;
-const LARGE = 160_000; // 8 times more: linear time grows about 8 times, quadratic 64 times, exponential never ends
+const SMALL = 2_500;
+const LARGE = 160_000; // 64 times more: linear time grows about 64 times, n^1.5 512 times and quadratic 4096 times, per character 1, 8 and 64
+// Every input ends in a valid statement: the scan only finds it if it worked through the whole filler (lesson AR: "slashes" and
+// "php unclosed group" grew 1.5x and 3.1x for 8x the input, and nothing showed whether the long input was read at all).
+const END_TS = '\nimport s from "./end";\n';
+const END_PHP = "\nuse E\\End;\n";
 
 /** B3: growth between two sizes, not a wall-clock limit (issue #98): a linear scan stays well below the quadratic ratio. */
 const SHAPES: [name: string, path: string, make: (n: number) => string][] = [
@@ -253,11 +257,15 @@ const SHAPES: [name: string, path: string, make: (n: number) => string][] = [
 ];
 
 for (const [name, path, make] of SHAPES) {
-  test(`B3: time grows about linearly with input size: ${name}`, () => {
-    const small = make(SMALL);
-    const large = make(LARGE);
-    const ratio = growthRatio(() => analyzeSource(path, small), () => analyzeSource(path, large));
-    assert.ok(ratio < 30, `8x the input took ${ratio.toFixed(1)}x the time`);
+  test(`B3: time grows about linearly with input size, and the whole input is read: ${name}`, () => {
+    const end = path.endsWith(".php") ? END_PHP : END_TS;
+    const small = make(SMALL) + end;
+    const large = make(LARGE) + end;
+    for (const text of [small, large]) {
+      const found = analyzeSource(path, text).edges.some((e: { specifier: string }) => e.specifier.endsWith("nd"));
+      assert.ok(found, `${name}: the statement after ${text.length} characters was not found: the scan ended early`);
+    }
+    assertLinearWork(name, { run: () => void analyzeSource(path, small), units: small.length }, { run: () => void analyzeSource(path, large), units: large.length });
   });
 }
 
