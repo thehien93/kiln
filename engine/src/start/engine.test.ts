@@ -113,3 +113,19 @@ test("a refused worker option ends the start with that error and stops the tick 
   assert.doesNotThrow(() => k.store.releaseTaskLock(k.store.acquireTaskLock("slots:p")), "the project lock is free");
   k.store.close();
 });
+
+test("each pass runs the unfinished finalizations after the tick, also before the first dispatch; a failing one is an engine event and the passes go on", async () => {
+  const k = makeKit();
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  let n = 0;
+  await bounded(run(k.options({
+    finalizePass: async () => { k.log.push("finalize"); if (++n === 1) throw new Error("github is down"); if (n === 3) k.ctl.abort(); },
+    runTask: async () => { k.log.push("dispatch"); },
+  })), "engine");
+  const first = k.log.indexOf("finalize");
+  assert.equal(k.log[first - 1], "tick", "after a tick");
+  assert.ok(first < k.log.indexOf("dispatch"), "before the first dispatch");
+  assert.ok(n >= 3, "the pass came again after a failure");
+  assert.ok(listEngineEvents(k.store, "p", 20).events.some((e) => e.kind === "finalize.failed" && /github is down/.test(e.text)));
+  k.store.close();
+});

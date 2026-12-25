@@ -31,6 +31,8 @@ export const START_USAGE = `  start --project <dir> [--home <dir>] [--base <bran
 /** What `kiln start` still needs from the parts that build the tick (intake #167, reconciler #168). They get the pieces that only this process has. */
 export type StartParts = {
   tick: () => Promise<void>;
+  /** Finishes the tasks whose draft PR is not open yet (#169's `finalize`): called after every tick. */
+  finalizePass?: () => Promise<void>;
   /** `recoverEngine` over the project's repos, scanner and token (the project-level part of `openRuntime`): runs once, under the project lock, before slots are touched. */
   recover: () => Promise<void>;
 };
@@ -105,7 +107,7 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
       checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
       recover: async () => await (await parts()).recover(),
       leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set() }); },
-      tick: async () => await (await parts()).tick(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }),
+      tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass?.(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }),
       workers: {
         deps: {
           store, dependsOn: seams.dependsOn ?? (() => []), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },

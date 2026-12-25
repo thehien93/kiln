@@ -39,6 +39,8 @@ export type EngineOptions = {
   leftoverSlots: (lock: ProjectSlotsLock) => Promise<void>;
   /** One pass of intake and reconciler. It may throw: that is an engine event and the next pass comes. */
   tick: () => Promise<void>;
+  /** After each tick, before the next dispatch: finish what a dead engine left half done (a task in PR_OPEN whose draft PR is not open yet). It may throw: an engine event, and the next pass tries again. */
+  finalizePass?: () => Promise<void>;
   tickMs?: number;
   /** The scheduler's own options; `signal`, `workerPrefix` and `onError` are set here. */
   workers: Omit<WorkerOptions, "signal" | "workerPrefix" | "onError" | "slots"> & { slots: { pool: SlotPool; alert: (a: SlotAlert) => void | Promise<void> } };
@@ -92,8 +94,14 @@ async function tickLoop(o: EngineOptions, rep: Reporter, signal: AbortSignal): P
   while (!signal.aborted) {
     await sleep(o.tickMs ?? DEFAULT_TICK_MS, signal);
     if (signal.aborted) return;
-    await guarded(rep, "tick.failed", o.tick);
+    await pass(o, rep);
   }
+}
+
+/** One pass: the tick, then the unfinished finalizations. Each failure is its own event; one does not skip the other. */
+async function pass(o: EngineOptions, rep: Reporter): Promise<void> {
+  await guarded(rep, "tick.failed", o.tick);
+  if (o.finalizePass !== undefined) await guarded(rep, "finalize.failed", o.finalizePass);
 }
 
 async function releaseSlots(o: EngineOptions, rep: Reporter): Promise<void> {
@@ -138,7 +146,7 @@ export async function startEngine(o: EngineOptions): Promise<number> {
     } catch (e) {
       throw new EngineStartError("RECOVERY", `recovery failed, nothing was dispatched: ${cleanText(e instanceof Error ? e.message : String(e), o.redact, 300)}`, { cause: e });
     }
-    await guarded(rep, "tick.failed", o.tick);
+    await pass(o, rep);
     o.stage?.("first-tick");
     if (signal.aborted) return 0;
     o.stage?.("dispatch");
