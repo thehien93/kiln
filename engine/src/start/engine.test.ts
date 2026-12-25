@@ -11,6 +11,7 @@ test("start order: config, lock, recovery, leftover slots, the first tick, and o
   assert.equal(code, 0);
   const order = k.log.filter((l) => l !== "tick");
   assert.deepEqual(order, ["config", "stage:config", "stage:lock", "recover", "stage:recovery", "slots", "stage:slots", "stage:first-tick", "stage:dispatch", "dispatch:p#1", "stage:stopped"]);
+  assert.equal(k.log.indexOf("tick") + 1, k.log.indexOf("stage:first-tick"), "the first tick ran in the start order, before the stage that opens dispatch");
   assert.ok(k.log.indexOf("tick") < k.log.indexOf("dispatch:p#1"), "the first tick came before the first dispatch");
   k.store.close();
 });

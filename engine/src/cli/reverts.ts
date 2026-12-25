@@ -3,12 +3,13 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
 import { oneLine } from "../run/switches.ts";
-import { Store, StoreError, clearPendingReverts, listAllPendingReverts, pendingCapReached } from "../store/index.ts";
+import { Store, StoreError, clearBaseCursor, clearPendingReverts, listAllPendingReverts, pendingCapReached } from "../store/index.ts";
 import type { ReadContext } from "./status.ts";
 import { homeFor } from "./status.ts";
 
 export const REVERTS_USAGE = `  reverts [--project <id>] [--home <dir>]   List the reverts the reconciler could not match, and whether the list is full
-  reverts clear (<target>... | --all) --project <id> [--home <dir>]   Mark them as looked at; lifts the cap when fewer than 1000 rows remain`;
+  reverts clear (<target>... | --all) --project <id> [--home <dir>]   Mark them as looked at; lifts the cap when fewer than 1000 rows remain
+  reverts reset-cursor --project <id> [--home <dir>]   The next read of the base branch starts at its tip: use it only when a notice says the read cannot move`;
 
 const ageOf = (at: string, now: Date): string => {
   const min = Math.max(0, Math.round((now.getTime() - Date.parse(at)) / 60_000));
@@ -34,6 +35,7 @@ export function revertsCommand(args: string[], io: Io, ctx: ReadContext, default
   const store = Store.open(path, { clock: ctx.clock });
   try {
     if (positionals[0] === "clear") return clear(store, positionals.slice(1), values, io, ctx);
+    if (positionals[0] === "reset-cursor") return resetCursor(store, values.project, io, ctx);
     if (positionals.length > 0) {
       io.stderr(`kiln reverts: unexpected argument ${JSON.stringify(positionals[0]!.slice(0, 40))}\n`);
       return 2;
@@ -88,4 +90,18 @@ function clear(store: Store, targets: string[], values: { project?: string | und
   } finally {
     store.releaseTaskLock(lock);
   }
+}
+
+/** `kiln reverts reset-cursor`: the only way out of a base read that cannot move. It skips the commits between the old cursor and the tip, so a person runs it knowing that. */
+function resetCursor(store: Store, project: string | undefined, io: Io, ctx: ReadContext): number {
+  if (project === undefined) {
+    io.stderr("kiln reverts reset-cursor: --project <id> is required\n");
+    return 2;
+  }
+  const by = oneLine(ctx.env["KILN_USER"] ?? ctx.env["USER"] ?? "unknown");
+  const had = clearBaseCursor(store, project, by);
+  io.stdout(had
+    ? `kiln reverts: the cursor of project ${oneLine(project)} was reset by ${by} at ${ctx.clock().toISOString()}; the next tick starts at the tip of the base branch and does not read the commits in between\n`
+    : `kiln reverts: project ${oneLine(project)} has no cursor; nothing to reset\n`);
+  return 0;
 }
