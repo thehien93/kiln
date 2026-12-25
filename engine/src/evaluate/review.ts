@@ -28,6 +28,8 @@ export type ContractReviewInput = {
   task: Task;
   /** The rendered contract (contract.md of the plan). Untrusted: written by the planner. */
   contractMd: string;
+  /** The `Allow:` lines the engine found in the steps of the plan (one per line, made by the engine from the plan JSON). The reviewer sees them as a list. */
+  allows?: readonly string[];
   /** The ticket text, when the caller has it. Untrusted. */
   ticket?: string;
   /** The reviewer's own (runtime, model), and the planner's: they must differ, closed by default. */
@@ -59,7 +61,7 @@ export type ContractReviewResult = { decision: "agree" | "object"; objections: s
  */
 export async function reviewContract(i: ContractReviewInput): Promise<ContractReviewResult> {
   assertEvaluatorDiffers(i.evaluator, [i.planner]);
-  const brief = buildReviewBrief({ task: i.task, contractMd: i.contractMd, ...(i.ticket === undefined ? {} : { ticket: i.ticket }) });
+  const brief = buildReviewBrief({ task: i.task, contractMd: i.contractMd, ...(i.allows === undefined ? {} : { allows: i.allows }), ...(i.ticket === undefined ? {} : { ticket: i.ticket }) });
   await sweepEarlierBox(i.slot, i.forTests);
   const { runIsolated: run = runIsolated, ...hooks } = i.forTests ?? {};
   let out: IsolatedOutput<ReviewAnswer> | undefined;
