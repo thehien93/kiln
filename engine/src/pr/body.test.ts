@@ -21,10 +21,11 @@ const verdict: Verdict = {
   findings: [{ criterion: "tests", severity: "minor", file: "src/a.ts", line: 3, description: "name a test", repro: "r" }],
 };
 type BodyIn = Parameters<typeof buildPrBody>[0];
+const GRADING = { touched: false, changed: [], changedTotal: 0 };
 /** Tests that do not care about known secrets say so here, once. The type itself still requires the field (see the ts-expect-error test). */
-const bp = (i: Omit<BodyIn, "knownSecrets"> & { knownSecrets?: readonly string[] }) => buildPrBody({ knownSecrets: [], ...i });
+const bp = (i: Omit<BodyIn, "knownSecrets" | "grading"> & { knownSecrets?: readonly string[]; grading?: BodyIn["grading"] }) => buildPrBody({ knownSecrets: [], grading: GRADING, ...i });
 const bt = (t: Task) => buildPrTitle(t, []);
-const build = (over: Partial<BodyIn> = {}) => buildPrBody({ task, plan, verify, verdict, knownSecrets: [], ...over });
+const build = (over: Partial<BodyIn> = {}) => buildPrBody({ task, plan, verify, verdict, grading: GRADING, knownSecrets: [], ...over });
 const bytes = (s: string) => Buffer.byteLength(s);
 
 /** What a Markdown reader would read as markup: the text with code spans and fenced blocks removed. */
@@ -259,9 +260,9 @@ test("from the dossier: the task and the frozen plan come from disk, and an unfr
   const home = makeHome();
   const { dossier } = initDossier(home, "wedding-invite", TASK_YAML);
   const args = { home, projectId: "wedding-invite", taskId: TASK_ID };
-  assert.throws(() => buildPrFromDossier(args, { verify, verdict, knownSecrets: [] }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
+  assert.throws(() => buildPrFromDossier(args, { verify, verdict, grading: GRADING, knownSecrets: [] }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
   freezeContract(dossier, PLAN, "# contract\n");
-  const out = buildPrFromDossier(args, { verify, verdict, knownSecrets: [] });
+  const out = buildPrFromDossier(args, { verify, verdict, grading: GRADING, knownSecrets: [] });
   assert.equal(out.title, "[kiln] Fix RSVP encoding");
   assert.ok(out.body.includes("Emoji guest names are stored intact") && out.body.includes("Emoji names round-trip."));
 });
@@ -270,6 +271,7 @@ test("worst case: every list full, every item at its limit, with the characters 
   for (const big of ["`".repeat(300), "\u{1F600}".repeat(300), "é".repeat(300), "<".repeat(300)]) {
     const f = { criterion: "tests" as const, severity: "major" as const, file: big, line: 1, description: big, repro: "" };
     const body = bp({
+      grading: { touched: true, changed: Array.from({ length: 500 }, () => big), changedTotal: 500 },
       task: { ...task, title: big, acceptance_criteria: Array.from({ length: 500 }, () => big), source: { tracker: "g", url: big } },
       plan: { ...plan, definition_of_done: big.repeat(100), steps: Array.from({ length: 500 }, () => ({ id: big, title: big, description: "" })) },
       verify: { passed: true, tiers: Array.from({ length: 500 }, () => ({ tier: "V1" as const, status: "pass" as const, summary: big })) },
@@ -286,4 +288,12 @@ test("a code span and a code block use a fence longer than any backtick run insi
   assert.equal(codeSpan("plain"), "` plain `");
   assert.equal(codeBlock("x"), "```text\nx\n```");
   assert.equal(codeBlock("```\ny"), "````text\n```\ny\n````");
+});
+
+test("the body says that the head touches the grader, with the paths, and that both versions passed; an untouched head says it was graded with the base", () => {
+  const touched = build({ grading: { touched: true, changed: ["scripts/verify", ".eslintrc"], changedTotal: 3 } });
+  assert.match(touched, /touches the grader \(3 paths\)/);
+  assert.match(touched, /both passed/);
+  assert.ok(touched.includes("` scripts/verify `") && touched.includes("and 1 more"));
+  assert.match(build(), /does not change the grader/);
 });
