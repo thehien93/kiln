@@ -73,6 +73,8 @@ export interface VerifyOptions {
 export type PrepareOptions = Omit<VerifyOptions, "commands"> & { commands: { setupInstall: string; verify?: string } };
 
 const MIN = 60_000;
+/** The time limit of each stage when the caller gives none. `run/step-limits.ts` adds them up to bound a whole verify. */
+export const VERIFY_DEFAULT_MS = { install: 15 * MIN, rebuild: 15 * MIN, verify: 30 * MIN } as const;
 
 function timeout(v: number | undefined, fallback: number, what: string): number {
   const ms = v ?? fallback;
@@ -116,8 +118,8 @@ function plan(o: PrepareOptions): Plan {
     install: commandArgv(o.commands.setupInstall, "setup_install"), verify: o.commands.verify === undefined ? [] : commandArgv(o.commands.verify, "verify"), rebuild,
     writable, dependency, notes: [], notesTotal: 0,
     id: assertVerifyId(o.verifyId ?? randomBytes(6).toString("hex")),
-    installMs: timeout(o.installTimeoutMs, 15 * MIN, "installTimeoutMs"), rebuildMs: timeout(o.rebuildTimeoutMs, 15 * MIN, "rebuildTimeoutMs"),
-    verifyMs: timeout(o.verifyTimeoutMs, 30 * MIN, "verifyTimeoutMs"),
+    installMs: timeout(o.installTimeoutMs, VERIFY_DEFAULT_MS.install, "installTimeoutMs"), rebuildMs: timeout(o.rebuildTimeoutMs, VERIFY_DEFAULT_MS.rebuild, "rebuildTimeoutMs"),
+    verifyMs: timeout(o.verifyTimeoutMs, VERIFY_DEFAULT_MS.verify, "verifyTimeoutMs"),
   };
 }
 

@@ -1,4 +1,7 @@
 import { ASSIGNED_EVENT } from "../checkpoint/index.ts";
+import { patchId } from "../git/index.ts";
+import { RunAborted, abortable } from "./abort.ts";
+import { evaluateLimitMs } from "./step-limits.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import type { Verdict } from "../contract/index.ts";
@@ -63,10 +66,18 @@ function pendingVerdict(d: RunDeps, head: string): FindingsPayload | undefined {
 function apply(d: RunDeps, p: FindingsPayload): TaskEnd | undefined {
   if (p.decision === "accept") {
     move(d, "accept");
+    // With a Finalize port the task is PR_OPEN and the next turn of the loop opens the draft PR; without one, this is the end.
+    if (d.finalize !== undefined) return undefined;
     return recordEnd(d, { status: "done", reason: "complete", detail: say`every plan step is done, ${word(p.headSha.slice(0, 8))} passed verify and the evaluator accepted it` });
   }
   noteFixOwed(d, p.headSha, say`evaluator rejected`);
   return noteBlocked(d, move(d, "reject", {}, say`evaluator rejected ${word(p.headSha.slice(0, 8))}`));
+}
+
+async function patchIdOf(d: RunDeps, head: string): Promise<string> {
+  const id = await patchId(d.git.engineGit, d.cfg.baseSha, head);
+  if (id === null) throw new Error(`the diff ${d.cfg.baseSha.slice(0, 8)}..${head.slice(0, 8)} is empty: it has no patch-id`);
+  return id;
 }
 
 /** An evaluator failure that is not a verdict: by class (L11), never by text. infra is counted and retried; it is never a reject. */
@@ -113,7 +124,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const runLabel = label(run.seq);
   let recorded: FindingsPayload;
   try {
-    const r = await port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } });
+    const r = await abortable(d, port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }), evaluateLimitMs(d.cfg));
     if (r.kind === "app_failed") {
       closeRun(d.store, run.id, "app_failed");
       const end = await classifyAppFailure(d, head, r.failure);
@@ -127,11 +138,16 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
       if ((e as { code?: string }).code !== "exists") throw e;
     }
     const text = r.verdict.decision === "reject" ? renderFindings(d, r.verdict) : cleanPlain("", 1);
-    writeEvent(d, { taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length } });
+    // Spec 4.6: the patch-id of the verified range, from git (never from the evaluator or the agent), for the check after the merge.
+    // A failure to compute it throws here and is infrastructure: an accept is never recorded without it.
+    const patch = r.verdict.decision === "accept" ? await patchIdOf(d, head) : undefined;
+    writeEvent(d, { taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length, ...(patch === undefined ? {} : { patchId: patch }) } });
     writeEvent(d, { taskId: id, runId: run.id, type: FINDINGS_EVENT, payload: { decision: r.verdict.decision, headSha: head, text } satisfies FindingsPayload });
     closeRun(d.store, run.id, r.verdict.decision);
     recorded = { decision: r.verdict.decision, headSha: head, text };
   } catch (e) {
+    // A stopped run writes nothing: its row stays open as after a kill of the engine, and the recovery at the next start closes it with the whole reservation as its cost.
+    if (e instanceof RunAborted) throw e;
     closeRun(d.store, run.id, "error");
     return await failed(d, e, run.id);
   }

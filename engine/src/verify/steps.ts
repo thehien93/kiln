@@ -63,13 +63,16 @@ export async function createVolumes(ctx: RunCtx, writablePaths: readonly string[
  * volume, no network, a read-only root and no capabilities. The tar was already checked on the host
  * (checkTar); GNU tar adds its own refusals (absolute names, `..`) and `--no-same-owner`.
  */
+/** The time limit of one extraction of a tree into its volume. */
+export const EXTRACT_MS = 10 * 60_000;
+
 export async function extractTree(ctx: RunCtx, volume: string, tar: Buffer, role = "extract"): Promise<void> {
   const box = await makeContainer(ctx, role, {
     network: "none", user: USER, workdir: "/checkout", command: ["sleep", "infinity"],
     mounts: [{ type: "volume", source: volume, target: "/checkout" }], tmpfs: [{ target: "/tmp", sizeMb: 64, uid: RUNNER_UID }],
   });
   await startContainer(box);
-  const r = await execInContainer(box, { args: ["tar", "-x", "-f", "-", "-C", "/checkout", "--no-same-owner", "--no-same-permissions"], stdin: tar, timeoutMs: 10 * 60_000, maxOutputBytes: 64 * 1024 });
+  const r = await execInContainer(box, { args: ["tar", "-x", "-f", "-", "-C", "/checkout", "--no-same-owner", "--no-same-permissions"], stdin: tar, timeoutMs: EXTRACT_MS, maxOutputBytes: 64 * 1024 });
   await removeContainer(ctx, box);
   if (r.timedOut || r.exitCode !== 0) {
     const text = r.stderr.toString().slice(0, 500);

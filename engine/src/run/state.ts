@@ -1,4 +1,5 @@
 import { AgentInputError } from "../adapters/agent/index.ts";
+import { RunAborted } from "./abort.ts";
 import type { FencedStore } from "./fenced-store.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import type { DecideContext, Transition } from "../state/index.ts";
@@ -7,10 +8,11 @@ import { cleanFor, cleanPlain, redactorOf, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
+import { PrError } from "../pr/index.ts";
 import { StoreError } from "../store/index.ts";
 import { assertKnownReason } from "./failure-class.ts";
 import { gradingFailureKind } from "./grading-errors.ts";
-import type { RunDeps, TaskEnd } from "./types.ts";
+import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
 
 export const TASK_BLOCKED = "task.blocked";
 export const TASK_COMPLETED = "task.completed";
@@ -28,7 +30,7 @@ function blockEvent(reason: string, status: string, stage: string | null): { eve
 }
 
 /** The failure_class of the last transition into BLOCKED (state/ guarantees it is there). */
-function lastBlockClass(d: RunDeps): string {
+function lastBlockClass(d: TaskDeps): string {
   const e = d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === "task.transition" && (x.payload as { to?: string }).to === "BLOCKED").at(-1);
   return (e?.payload as { failure_class?: string } | undefined)?.failure_class ?? "policy";
 }
@@ -38,7 +40,7 @@ function lastBlockClass(d: RunDeps): string {
  * moved it: only the event with the reason and the failure class is written); `done` only writes its event, because the
  * state (PR_OPEN) was set by the `accept` transition. `paused` changes nothing.
  */
-export function recordEnd(d: RunDeps, end: TaskEnd): TaskEnd {
+export function recordEnd(d: TaskDeps, end: TaskEnd): TaskEnd {
   const taskId = d.cfg.task.task_id;
   if (end.status === "blocked") {
     assertKnownReason(end.reason);
@@ -66,6 +68,8 @@ export function storedEnd(store: Pick<Store, "getTask" | "listEvents">, taskId: 
   if (status !== "BLOCKED" && !done) return undefined;
   const events = store.listEvents(taskId);
   const e = events.filter((x) => x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
+  // PR_OPEN without `task.completed`: the evaluator accepted, Finalize has not finished (a crash, or the next turn): not an end yet.
+  if (e === undefined && status === "PR_OPEN") return undefined;
   if (e === undefined && !done) {
     const t = events.filter((x) => x.type === "task.transition" && (x.payload as { to?: string }).to === "BLOCKED").at(-1)?.payload as { reason?: string; detail?: string } | undefined;
     return { status: "blocked", reason: t?.reason ?? "unknown", detail: cleanPlain(t?.detail ?? "", 2000) };
@@ -98,12 +102,13 @@ export function classifyFor(d: Pick<RunDeps, "agentEnv">, e: unknown): { kind: F
 
 export function classifyError(e: unknown): Failure {
   const message = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 500) : String(e).slice(0, 500);
+  if (e instanceof PrError) return { kind: e.kind, message }; // every PrError code has its class in the type (pr/errors.ts)
   if (isPolicyError(e)) return { kind: "policy", message };
   if (isConfigError(e)) return { kind: "config", message };
   const graded = gradingFailureKind(e);
   if (graded !== undefined) return { kind: graded, message };
   const code = (e as { code?: unknown } | null)?.code;
-  const bug = e instanceof AgentInputError || e instanceof TypeError || e instanceof RangeError || code === "ERR_ASSERTION"
+  const bug = e instanceof RunAborted || e instanceof AgentInputError || e instanceof TypeError || e instanceof RangeError || code === "ERR_ASSERTION"
     || (e instanceof StoreError && BUG_CODES.has(e.code));
   return { kind: bug ? "bug" : "infra", message };
 }
@@ -113,10 +118,11 @@ export function classifyError(e: unknown): Failure {
 // here, where the fenced store of the deps (see run/fenced-store.ts) checks the lease or the lock on each write.
 
 /** Append an event of this task (or of the `taskId` given). */
-export const writeEvent = (d: Pick<RunDeps, "store"> & Partial<Pick<RunDeps, "cfg">>, input: { taskId?: string; runId?: number; type: string; payload?: unknown }): void => {
+export const writeEvent = (d: Pick<RunDeps, "store"> & Partial<Pick<RunDeps, "cfg" | "onEvent">>, input: { taskId?: string; runId?: number; type: string; payload?: unknown }): void => {
   const taskId = input.taskId ?? d.cfg?.task.task_id;
   if (taskId === undefined) throw new RangeError("writeEvent needs a taskId");
   d.store.appendEvent({ ...input, taskId });
+  d.onEvent?.();
 };
 
 /** Record a handoff row of this task. */
@@ -142,7 +148,7 @@ export class TransitionRefused extends Error {
  * the `task.transition` event in one transaction. The task is read here, after the last run reservation, so the
  * decision is made on the row that is written. Ceilings are applied by the table: the result may be BLOCKED.
  */
-export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition {
+export function move(d: TaskDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition {
   const id = d.cfg.task.task_id;
   const task = d.store.getTask(id);
   if (task === undefined) throw new TransitionRefused("no-task", `task ${id} is not in the store`);
@@ -159,7 +165,7 @@ export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: Clea
 }
 
 /** Try an event; undefined when the table has no such row for the current position (used where the position may differ, e.g. a week 1 row). */
-export function tryMove(d: RunDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition | undefined {
+export function tryMove(d: TaskDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition | undefined {
   try {
     return move(d, event, facts, detail);
   } catch (e) {
