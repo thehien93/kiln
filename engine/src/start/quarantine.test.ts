@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fencedStore } from "../run/fenced-store.ts";
 import { assertNotQuarantined, markQuarantined } from "../run/slot-quarantine.ts";
 import { createManagedPool } from "../scheduler/index.ts";
 import { Store } from "../store/index.ts";
@@ -15,7 +16,7 @@ const pool = (store: Store, destroy: () => Promise<void> = async () => undefined
 
 test("one quarantine list: a slot that `kiln run` quarantined is seen by the scheduler's pool, and its number is not handed out", async () => {
   const store = open();
-  markQuarantined(store, { projectId: "p", slotId: "s1", slotIndex: 1, taskId: "p#1", reason: "docker rm failed", at: new Date() });
+  markQuarantined(fencedStore(store, (fn) => fn()), { projectId: "p", slotId: "s1", slotIndex: 1, taskId: "p#1", reason: "docker rm failed", at: new Date() });
   const p = pool(store);
   assert.deepEqual(p.quarantined().map((q) => q.slotId), ["s1"]);
   const got = [await p.acquire("p#a"), await p.acquire("p#b")];
