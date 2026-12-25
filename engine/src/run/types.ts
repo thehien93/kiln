@@ -8,7 +8,7 @@ import type { Dossier } from "../dossier/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import type { PushResult, TokenProvider } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
-import type { VerifyReport } from "../verify/index.ts";
+import type { GradedVerify } from "../grader/index.ts";
 import type { SetupRunner } from "../recovery/index.ts";
 import type { SwitchInfo } from "./switches.ts";
 import type { AgentIdentity, EvaluateHeadResult } from "../evaluate/index.ts";
@@ -96,9 +96,16 @@ export interface Workspace {
   checkpoint(req: CheckpointRequest): Promise<CheckpointResult>;
   /** Push a head that engine.git already holds (a checkpoint whose push failed or never ran): the shared push routine, no container needed. */
   push(req: CheckpointRequest, head: string): Promise<PushResult>;
-  verify(sha: string, verifyId: string): Promise<VerifyReport>;
+  /** The only kind of result the loop accepts is one that `verifyGraded` made (spec 2, P10): the type cannot be made anywhere else. */
+  verify(sha: string, verifyId: string): Promise<GradedVerify>;
   destroy(): Promise<void>;
 }
+
+/** Finalize (spec 4.1): the port that opens the draft PR after an accept. See `finalize.ts`. */
+export type { FinalizePort } from "./finalize.ts";
+
+/** What the table, the end of a task and the blocked summary read: the task, its store and the redaction env. */
+export type TaskDeps = Pick<RunDeps, "cfg" | "store" | "agentEnv" | "onEvent">;
 
 export type RunDeps = {
   cfg: RunConfig;
@@ -122,7 +129,15 @@ export type RunDeps = {
   tokenProvider?: TokenProvider;
   /** Spec 7.2: a set switch stops the next spawn. */
   activeSwitch: () => SwitchInfo | undefined;
+  /** The scheduler's `RunContext.signal`: shutdown, stall, lost lease. The agent, the verify and the evaluation stop within the scheduler's grace time, and nothing is written after. */
+  signal?: AbortSignal;
+  /** The scheduler's `RunContext.event`: called for every event the loop writes (an agent line, a verdict) and every 30 s while a verify or an evaluation runs. */
+  onEvent?: () => void;
+  /** Absent: the loop ends at the accept. Present: Finalize opens the draft PR and links it in the tracker. */
+  finalize?: import("./finalize.ts").FinalizePort;
   sleep: (ms: number) => Promise<void>;
+  /** Calls `fn` every `ms` until the returned function is called (the keepalive of a long step). Absent: a real interval. */
+  every?: (ms: number, fn: () => void) => () => void;
   /** Milliseconds, monotonic enough for deadlines. */
   now: () => number;
   clock: () => Date;

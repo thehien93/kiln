@@ -28,7 +28,7 @@ export async function verifyStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const stop = await ensurePushed(d, head);
   if (stop !== undefined) return stop;
   if (!headPushed(d, head)) return undefined;
-  let v = verifiedBySha(d.store, d.cfg.task.task_id).get(head);
+  let v = verifiedBySha(d.store, d.cfg.task.task_id, d.cfg.baseSha).get(head);
   if (v === undefined) {
     try {
       const end = await verifyCommit(d, head, `verify-${head.slice(0, 12)}`);
@@ -40,7 +40,7 @@ export async function verifyStep(d: RunDeps): Promise<TaskEnd | undefined> {
       await countInfra(d, f.message);
       return undefined;
     }
-    v = verifiedBySha(d.store, d.cfg.task.task_id).get(head);
+    v = verifiedBySha(d.store, d.cfg.task.task_id, d.cfg.baseSha).get(head);
   }
   const prog = await progressAt(d, head);
   if (v?.passed === true && isComplete(prog, head)) return noteBlocked(d, move(d, "verify-pass"));

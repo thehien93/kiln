@@ -49,7 +49,24 @@ const b64 = (s: string) => Buffer.from(s).toString("base64");
 export type Routes = Record<string, GithubResponse | (() => GithubResponse)>;
 
 /** Routes are exact paths. An unlisted path answers 404 and is recorded. */
-export function cleanRoutes(workflows: Record<string, string> = { "ci.yml": CLEAN_WORKFLOW }): Routes {
+/** The files of the base commit that the fixture project has: what `commands.verify` runs. */
+export const BASE_FILES: Record<string, string> = { "scripts/verify": "#!/bin/sh\nexit 0\n" };
+const oidOf = (i: number): string => i.toString(16).padStart(40, "0");
+
+/** Routes for the tree and the blobs of a base commit with these files (GitHub's git data API). */
+export function treeRoutes(files: Record<string, string>): Routes {
+  const names = Object.keys(files);
+  const r: Routes = {
+    [`/repos/${REPO}/git/trees/${SHA}?recursive=1`]: json(200, { sha: SHA, truncated: false, tree: names.map((path, i) => ({ path, mode: "100644", type: "blob", sha: oidOf(i + 1) })) }),
+  };
+  names.forEach((n, i) => {
+    const text = files[n] as string;
+    r[`/repos/${REPO}/git/blobs/${oidOf(i + 1)}`] = json(200, { encoding: "base64", size: Buffer.byteLength(text), content: b64(text) });
+  });
+  return r;
+}
+
+export function cleanRoutes(workflows: Record<string, string> = { "ci.yml": CLEAN_WORKFLOW }, files: Record<string, string> = BASE_FILES): Routes {
   const r: Routes = {
     "/user": json(403, { message: "Resource not accessible by integration" }),
     "/installation/repositories?per_page=100": json(200, { total_count: 1, repositories: [{ full_name: REPO }] }),
@@ -57,6 +74,7 @@ export function cleanRoutes(workflows: Record<string, string> = { "ci.yml": CLEA
     [`/repos/${REPO}/commits/${SHA}/check-runs?per_page=100`]: json(200, { total_count: 0, check_runs: [] }),
     [`/repos/${REPO}/contents/.github/workflows?ref=${SHA}`]: json(200, Object.keys(workflows).map((name) => ({ name, type: "file" }))),
   };
+  Object.assign(r, treeRoutes(files));
   for (const [name, text] of Object.entries(workflows)) {
     r[`/repos/${REPO}/contents/.github/workflows/${name}?ref=${SHA}`] = json(200, { type: "file", encoding: "base64", content: b64(text) });
   }
@@ -84,6 +102,7 @@ export async function doctor(over: Partial<DoctorInput> & { routes?: Routes } = 
     token: TOKEN,
     client: fakeClient(routes ?? cleanRoutes()),
     localWorkflows: undefined,
+    localRepo: async () => ({ source: memorySource(BASE_FILES), sha: undefined, note: undefined }),
     requireToken: true, env: { ANTHROPIC_API_KEY: "k-0123456789" },
     ...rest,
   });

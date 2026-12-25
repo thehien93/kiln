@@ -1,18 +1,22 @@
 import type { CleanText } from "./clean.ts";
+import { abortable } from "./abort.ts";
+import { VERIFY_STEP_LIMIT_MS } from "./step-limits.ts";
 import { cleanFor, say, word } from "./clean.ts";
 import { createHash } from "node:crypto";
 import type { CheckpointRequest } from "../checkpoint/index.ts";
 import { storeVerifyResult, writeProgress } from "../dossier/index.ts";
 import type { Progress } from "../dossier/index.ts";
 import { backoffMs } from "./classify.ts";
+import { assertGraded } from "../grader/index.ts";
 import { checkpointFacts, VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
+import { gradingPayload } from "./grading-payload.ts";
 import { runNumber, stepFloor } from "./replan.ts";
 import { blockSummary } from "./summary.ts";
 import { TASK_BLOCKED, writeEvent } from "./state.ts";
 import { move } from "./transition.ts";
 import type { Transition } from "../state/index.ts";
-import type { RunDeps, TaskEnd } from "./types.ts";
+import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
 
 /** The progress of the task at `head`, recomputed from the branch and written to the dossier. */
 export async function progressAt(d: RunDeps, head: string): Promise<Progress> {
@@ -33,7 +37,7 @@ export function pushOptions(d: RunDeps): CheckpointRequest["push"] {
 const CEILING_NAME: Record<string, string> = { "max-attempts": "max_attempts", "max-runs": "max_runs", "max-infra": "max_infra_retries", budget: "budget" };
 
 /** After a transition that ended in BLOCKED (a ceiling of the table): the reason, the failure class and a summary for a person go into `task.blocked`. */
-export function noteBlocked(d: RunDeps, t: Transition, as?: string): TaskEnd | undefined {
+export function noteBlocked(d: TaskDeps, t: Transition, as?: string): TaskEnd | undefined {
   if (t.to !== "BLOCKED") return undefined;
   const reason = as ?? CEILING_NAME[t.reason ?? ""] ?? "policy";
   const end: TaskEnd = { status: "blocked", reason, detail: blockSummary(d, reason) };
@@ -66,24 +70,34 @@ function verifyIdFor(d: RunDeps, sha: string): string {
 }
 
 /**
- * Grades one commit in a disposable container (spec 5.5) and records the outcome, which `computeProgress`
- * reads. Infrastructure failures are thrown by `verifyHead` and reach the caller as errors: never a fail.
- * Returns the end of the task when the install stage failed (spec 4.4 "Setup fail" is not classified in week 1).
+ * Grades one commit (spec 2 P10, spec 5.5) and records the outcome, which `computeProgress` reads. The result must come from `verifyGraded`
+ * (`assertGraded`): the head is graded against the base grader, and against its own grader too when it touches it. Infrastructure, policy and
+ * config failures are thrown and reach the caller as errors: never a fail, never a pass. A failed install is `setup_failed` (spec 4.4) only
+ * when the BASE version failed it: the branch version installs the head's own lockfile and grader files, and when the base version passed,
+ * that failure is the head's (a verify fail). A timeout is a timeout of the stage, whichever step it hit.
  */
 export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): Promise<TaskEnd | undefined> {
-  const r = await d.workspace.verify(sha, verifyIdFor(d, sha));
+  const r = assertGraded(await abortable(d, d.workspace.verify(sha, verifyIdFor(d, sha)), VERIFY_STEP_LIMIT_MS));
   const result = r.passed ? (r.evidence.state === "valid" ? r.evidence.result : null) : r.briefResult;
-  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: cleanFor(d, r.reason, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}) };
+  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: cleanFor(d, r.reason, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}), grading: gradingPayload(d, r) };
   writeEvent(d, { taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });
-  if (result !== null && r.passed) {
-    try {
-      storeVerifyResult(d.dossier, runLabel, JSON.stringify(result));
-    } catch (e) {
-      if ((e as { code?: string }).code !== "exists") throw e;
-    }
-  }
-  if (!r.passed && r.stage === "install") {
+  if (r.passed) storePassed(d, runLabel, r);
+  if (!r.passed && r.stage === "install" && r.outcome !== "timed_out" && r.grading.failed !== "branch") {
     return { status: "blocked", reason: "setup_failed", detail: say`install failed at ${word(sha.slice(0, 8))}: ${cleanFor(d, r.reason, 500)}` };
   }
   return undefined;
+}
+
+/** The result of each version that passed, under its own label: the base one as `runLabel` (what the handoff and the evaluator read), the branch one beside it. */
+function storePassed(d: RunDeps, runLabel: string, r: ReturnType<typeof assertGraded>): void {
+  const put = (label: string, report: { evidence: { state: string; result?: unknown } }): void => {
+    if (report.evidence.state !== "valid") return;
+    try {
+      storeVerifyResult(d.dossier, label, JSON.stringify(report.evidence.result));
+    } catch (e) {
+      if ((e as { code?: string }).code !== "exists") throw e;
+    }
+  };
+  put(runLabel, r.parts.base);
+  if (r.parts.branch?.passed === true) put(`${runLabel}-branch`, r.parts.branch);
 }

@@ -39,10 +39,11 @@ export function cpuMs(fn: () => void): number {
 export const SMALL = 64 * 1024;
 const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, quadratic work 256x
 // Linear work grows 16x; n^1.5 work grows 64x and quadratic work 256x. The bound is 2x the linear growth (32x), so
-// even n^1.5 is caught, whatever the machine's speed. It is a security bound: do not raise it to quiet a flake.
+// even n^1.5 is caught when the small input costs more than the noise floor below. A rule whose whole 1 MiB run takes less than about 32 ms
+// (= 32x the floor) cannot be shown to grow too fast, and does no harm; the self-test in defenses.test.ts sizes its load for that. It is a security bound: do not raise it to quiet a flake.
 const MAX_GROWTH = GROWTH * 2;
 // A fixed cost that does not grow with the input (regex setup, JIT) must not make a small input look "too fast".
-const NOISE_FLOOR_MS = 1;
+export const NOISE_FLOOR_MS = 1;
 // Both sizes get the same number of samples, taken in turns (small, large, small, ...). Why: unloaded, these rules
 // grow 18 to 21x (GC time in the large run is 0). On CI the failures (issue #98) were 32.0, 32.1, 32.5, 32.7 and 33.3x,
 // all just over the bound: a 200 ms large sample is hit by contention on a shared host far more often than a 6 ms
@@ -135,4 +136,44 @@ export function growthRatios(scan: (text: string) => void, inputs: (bytes: numbe
     if (message !== undefined && opts.stopAtFirst === true) break;
   }
   return bad;
+}
+
+// Ratio of CPU time per unit (character) between a long and a short input of the same work. Used by tests whose bound is a
+// small ratio (3), where one busy moment on one side decides: so the warm-up is not measured, both sides get the same
+// number of samples taken in turns (short, long, short, ...), each side keeps its minimum, and it stops early only on a
+// pass. There is no retry of the test and the bound is the caller's. A CPU clock that does not move, or work too small
+// to measure, is an error and never a pass.
+const MIN_BATCH_MS = 30;
+const MAX_CALIBRATE_REPS = 1 << 20;
+
+function calibrate(fn: () => void, cpu: (f: () => void) => number): number {
+  fn(); // not measured
+  let reps = 1;
+  while (cpu(() => { for (let i = 0; i < reps; i++) fn(); }) < MIN_BATCH_MS) {
+    reps *= 2;
+    if (reps > MAX_CALIBRATE_REPS) throw new Error(`${MAX_CALIBRATE_REPS} repetitions did not add up to ${MIN_BATCH_MS} ms of CPU: the CPU clock does not move or the work is too small to measure`);
+  }
+  return reps;
+}
+
+export function perUnitRatio(
+  short: { run: () => void; units: number },
+  long: { run: () => void; units: number },
+  maxRatio: number,
+  cpu: (f: () => void) => number = cpuMs,
+): { ratio: number; pairs: number } {
+  const repsShort = calibrate(short.run, cpu);
+  const repsLong = calibrate(long.run, cpu);
+  const sample = (side: { run: () => void; units: number }, reps: number): number =>
+    cpu(() => { for (let i = 0; i < reps; i++) side.run(); }) / (reps * side.units);
+  let minShort = Infinity;
+  let minLong = Infinity;
+  let pairs = 0;
+  while (pairs < MAX_PAIRS) {
+    pairs++;
+    minShort = Math.min(minShort, sample(short, repsShort));
+    minLong = Math.min(minLong, sample(long, repsLong));
+    if (pairs >= MIN_PAIRS && minLong / minShort < maxRatio) break;
+  }
+  return { ratio: minLong / minShort, pairs };
 }

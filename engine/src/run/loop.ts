@@ -1,4 +1,6 @@
 import { refTip, verifiedBySha } from "./facts.ts";
+import { throwIfAborted } from "./abort.ts";
+import { finalizeStep } from "./finalize.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import { limitEnd } from "./limits.ts";
 import { ownRecovery } from "./recovery.ts";
@@ -20,14 +22,16 @@ function begin(d: RunDeps): TaskEnd | undefined {
 
 /** One turn of the loop: the persisted state decides the step (spec 4.2); the dossier and the store tell what is already done. */
 async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
+  throwIfAborted(d);
   const id = d.cfg.task.task_id;
   const stored = storedEnd(d.store, id);
   if (stored !== undefined) return stored;
   const sw = d.activeSwitch();
   if (sw !== undefined) return { status: "paused", reason: "kill_switch", detail: say`${cleanPlain(sw.name, 100)} set by ${cleanPlain(sw.source, 100)} at ${cleanPlain(sw.at, 100)}` };
   const lim = limitEnd(d.store, d.cfg, id);
-  if (lim !== undefined) return recordEnd(d, lim);
   const t = d.store.getTask(id)!;
+  // PR_OPEN has no table row to BLOCKED for a ceiling: the accepted work waits (paused, nothing written) until a person raises the limit.
+  if (lim !== undefined) return t.status === "PR_OPEN" ? { ...lim, status: "paused" } : recordEnd(d, lim);
   switch (t.status) {
     case "INTAKE":
       return noteBlocked(d, move(d, "readiness-ok"));
@@ -41,6 +45,8 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
       return await verifyStep(d);
     case "EVALUATING":
       return await evaluateStep(d);
+    case "PR_OPEN":
+      return await finalizeStep(d);
     default:
       return recordEnd(d, { status: "blocked", reason: "policy", detail: say`the task is in ${word(t.status)}, which this loop does not run` });
   }
@@ -59,7 +65,7 @@ async function implementTurn(d: RunDeps): Promise<TaskEnd | undefined> {
   // The agent asked for a re-plan and the engine stopped before the move: finish it (the request is the event, the move is the second write).
   if (replanPending(d)) return noteBlocked(d, move(d, "replan", {}, say`the agent asks for a new plan`));
   const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
-  if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id).has(head)) {
+  if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id, d.cfg.baseSha).has(head)) {
     return await guarded(d, async () => verifyCommit(d, head, "r-0000"));
   }
   const prog = await progressAt(d, head);

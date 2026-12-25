@@ -10,11 +10,24 @@ export const MAX_LIST_ITEMS = 30;
 export const MAX_ITEM_BYTES = 200;
 export const MAX_FINDINGS_SHOWN = 20;
 export const MAX_DONE_BYTES = 4000;
+export const MAX_GRADING_PATHS = 5;
+
+/** How the head was graded (the `grading` of its `run.verified` event, spec 2 P10): the reader of the PR must see that the head touches the grader. */
+export type PrGrading = {
+  touched: boolean;
+  changed: readonly string[];
+  changedTotal: number;
+  failed: "none" | "base" | "branch" | "both";
+  baseRun: { passed: boolean };
+  branchRun?: { passed: boolean };
+};
 
 export type PrBodyInput = {
   task: Task;
   plan: Plan;
   verify: VerifyResult;
+  /** Required, never defaulted: a caller must say how the head was graded. */
+  grading: PrGrading;
   verdict: Verdict;
   /** Values the engine holds that must never appear (env secrets). Required (L118): a caller with none passes `[]` on purpose. */
   knownSecrets: readonly string[];
@@ -35,6 +48,17 @@ function more(total: number, shown: number): string[] {
 
 function section(title: string, lines: readonly string[]): string[] {
   return [`## ${title}`, "", ...lines, ""];
+}
+
+function gradingLines(g: PrGrading, known: readonly string[]): string[] {
+  // The words below are claims about the grading: they are only made for a record that says so. A head that did not pass grading has no PR.
+  if (g.failed !== "none" || !g.baseRun.passed || (g.touched && g.branchRun?.passed !== true)) throw new PrError("BAD_ARGUMENT", "the head did not pass grading against both versions of the grader");
+  if (!g.touched) return ["The head does not change the grader: it was graded with the checks of the base."];
+  const shown = g.changed.slice(0, MAX_GRADING_PATHS).map((p) => `- ${line(p, known)}`);
+  return [
+    `**This head touches the grader (${g.changedTotal} path${g.changedTotal === 1 ? "" : "s"}).** It was graded twice, with the checks of the base and with its own, and both passed.`,
+    ...shown, ...more(g.changedTotal, shown.length),
+  ];
 }
 
 /** The title of the PR: one line, untrusted text defanged and cut by characters. */
@@ -83,6 +107,7 @@ export function buildPrBody(input: PrBodyInput): string {
       ...more(task.acceptance_criteria.length, criteria.length),
     ]),
     ...section("Evidence", [`Verify: ${verify.passed ? "passed" : "failed"}`, ...tiers, ...more(verify.tiers.length, tiers.length)]),
+    ...section("Grading", gradingLines(input.grading, known)),
     ...section("Verdict", [
       `Decision: ${verdict.decision}`,
       `Head: ${verdict.head_sha}`,
@@ -102,7 +127,7 @@ export function buildPrBody(input: PrBodyInput): string {
 /** Reads the task and the frozen plan from the dossier, so the body never takes them from the caller's memory. */
 export function buildPrFromDossier(
   d: { home: string; projectId: string; taskId: string },
-  rest: { verify: VerifyResult; verdict: Verdict; knownSecrets: readonly string[] },
+  rest: { verify: VerifyResult; grading: PrGrading; verdict: Verdict; knownSecrets: readonly string[] },
 ): { title: string; body: string } {
   const dossier = openDossier(d.home, d.projectId, d.taskId);
   const task = readTask(dossier);

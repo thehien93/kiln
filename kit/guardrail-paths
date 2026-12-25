@@ -56,6 +56,33 @@ packages/eslint-config/**
 **/.node-version
 **/.tool-versions
 
+# Bundler, test and lint tool config that the grader reads (and their dot-file forms).
+**/webpack.config.*
+**/webpack.*.config.*
+**/.webpackrc*
+**/rollup.config.*
+**/rollup.*.config.*
+**/.rolluprc*
+**/tsup.config.*
+**/.tsuprc*
+**/esbuild.config.*
+**/esbuild.*.config.*
+**/.esbuildrc*
+**/.swcrc
+**/swc.config.*
+**/ava.config.*
+**/.avarc*
+**/karma.conf.*
+**/karma.config.*
+**/.karmarc*
+**/.stylelintrc*
+**/stylelint.config.*
+**/.stylelintignore
+**/commitlint.config.*
+**/.commitlintrc*
+**/lint-staged.config.*
+**/.lintstagedrc*
+
 # PHP
 **/phpunit.xml*
 **/phpstan.neon*

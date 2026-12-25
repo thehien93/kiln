@@ -130,6 +130,18 @@ export class Store {
   }
 
   /**
+   * The ids of the tasks of `project` that may be using the engine's resources right now: a live lease, an open run, or a status in which a
+   * worker holds a slot (PREPARING, RUNNING, VERIFYING, EVALUATING). An over-count is safe (nothing of such a task is swept); an under-count is not.
+   */
+  listBusyTaskIds(project: string): string[] {
+    return this.#call(() => (this.#db.prepare(
+      `SELECT id FROM tasks WHERE project = ? AND (
+         (lease_owner IS NOT NULL AND lease_until >= ?) OR status IN ('PREPARING','RUNNING','VERIFYING','EVALUATING')
+         OR id IN (SELECT task_id FROM runs WHERE ended_at IS NULL)) ORDER BY id`,
+    ).all(project, this.#now()) as { id: string }[]).map((r) => r.id));
+  }
+
+  /**
    * The next version of a task (spec 3): a new row in INTAKE, so the readiness gate runs, with its version, the hash of the
    * ticket text it was made from and its first events, all in ONE transaction. An id that already exists is returned
    * unchanged and nothing is written, so a retry after a crash is a no-op. Used by the reconciler (#36).
