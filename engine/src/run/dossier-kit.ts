@@ -23,18 +23,22 @@ const PLAN = {
 };
 
 /** The outer edge only: no container. The workspace can prepare and nothing else; a run that is not stopped by the guard fails loudly at `checkpoint`. */
-const stubWorkspace = (): Workspace => {
+export type Hooks = { prepare?: (n: number) => void; checkpoint?: () => Promise<never> };
+const stubWorkspace = (hooks: Hooks): Workspace => {
+  let prepared = 0;
   const nope = (what: string) => async (): Promise<never> => { throw new Error(`the stub workspace has no ${what}`); };
   return {
     slot: { projectId: "krun", slotId: "s1" }, agentExec: () => { throw new Error("the fake agent does not use exec"); },
     paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", planSchema: "/home/kiln/plan.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },
-    prepare: async () => ({ ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] }),
-    changedFiles: async () => [], checkpoint: nope("checkpoint"), push: nope("push"), verify: nope("verify"), destroy: async () => undefined,
+    prepare: async () => { hooks.prepare?.(++prepared); return { ok: true, steps: ["kill", "setup", "kill", "home", "scan"], restored: [] }; },
+    changedFiles: async () => [], checkpoint: async () => { if (hooks.checkpoint !== undefined) return await hooks.checkpoint(); throw new Error("the stub workspace has no checkpoint"); }, push: nope("push"), verify: nope("verify"), destroy: async () => undefined,
   };
 };
 
 export type Rig = {
-  rt: Runtime; dossierRoot: string; home: string; taskFile: string; cleanup: () => Promise<void>;
+  rt: Runtime; dossierRoot: string; home: string; taskFile: string; repo: string; cleanup: () => Promise<void>; close: () => void;
+  /** What the stub workspace does when the loop uses it: `prepare` runs before every agent spawn, `checkpoint` after the agent. */
+  hooks: Hooks;
   /** What the fake agent does while it "runs": it gets the input, may touch the dossier, and answers. */
   agent: { run: (input: RunInput, n: number) => RunResult | Promise<RunResult> };
   calls: RunInput[];
@@ -52,19 +56,20 @@ export async function rig(o: { home?: string; dir?: string; noPlan?: boolean } =
   const home = o.home ?? join(dir, "home");
   mkdirSync(home, { recursive: true });
   const calls: RunInput[] = [];
-  const agent: Rig["agent"] = { run: (input) => resultOf({ handoff: handoffOf(input, { completed_steps: ["plan#1"] }) }) };
+  const script: Rig["agent"] = { run: (input) => resultOf({ handoff: handoffOf(input, { completed_steps: ["plan#1"] }) }) };
   const rt = await openRuntime({
     taskFile, ...(o.noPlan === true ? {} : { planFile }), repo: fixture.project.engineGit, baseBranch: "main", home, env: { ANTHROPIC_API_KEY: "k-0123456789" },
     recoverSlots: { list: async () => [], destroy: async () => undefined },
   });
-  rt.deps.workspace = stubWorkspace();
+  const hooks: Hooks = {};
+  rt.deps.workspace = stubWorkspace(hooks);
   rt.deps.sleep = async () => undefined;
-  const runner = (): AgentRunner => ({ runtime: "claude", run: async (input) => { calls.push(input); return await agent.run(input, calls.length); } });
+  const runner = (): AgentRunner => ({ runtime: "claude", run: async (input) => { calls.push(input); return await script.run(input, calls.length); } });
   rt.deps.makeAgent = runner;
   let closed = false;
   const close = (): void => { if (!closed) rt.close(); closed = true; };
   const r: Rig = {
-    rt, dossierRoot: rt.deps.dossier.root, home, taskFile, agent, calls,
+    rt, dossierRoot: rt.deps.dossier.root, home, taskFile, repo: fixture.project.engineGit, agent: script, calls, hooks, close,
     cleanup: async () => { close(); await fixture.cleanup(); },
     reopen: async () => { close(); return await rig({ home, dir, ...(o.noPlan === true ? { noPlan: true } : {}) }); },
   };

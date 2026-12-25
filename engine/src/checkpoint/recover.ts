@@ -192,7 +192,7 @@ async function pushExisting(ctx: RecoverContext, req: CheckpointRequest, a: Assi
 
 async function handoff(ctx: RecoverContext, task: Task, run: Run, a: Assignment, result: CheckpointResult | undefined): Promise<void> {
   const d = openDossier(ctx.home, task.project, task.id);
-  compareStoredExpectation(ctx.store, d, ctx.redact); // before the first write of the engine into this dossier
+  await compareStoredExpectation(ctx.store, d, ctx.redact); // before the first write of the engine into this dossier
   const stat = result ? await diffStat(ctx.project.engineGit, a.assignedSha, result.head) : "";
   const facts = {
     taskId: task.id, assignment: a,
