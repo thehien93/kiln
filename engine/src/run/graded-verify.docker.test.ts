@@ -8,6 +8,7 @@ import { createClaudeRunner } from "../adapters/agent/index.ts";
 import { initBare } from "../git/test-helpers.ts";
 import { ensureVerifyImage } from "../verify/index.ts";
 import { buildFixture, passingChecks } from "../verify/test-fixture.ts";
+import { pnpmProject } from "../verify/test-pnpm.ts";
 import type { FixtureFiles } from "../verify/test-fixture.ts";
 import { docker } from "../workspace/docker-cli.ts";
 import { destroySlot } from "../workspace/index.ts";
@@ -48,6 +49,8 @@ type Case = {
   setupEdits?: boolean;
   /** `commands.setup` appends an eslint-disable comment to src/a.js (row 2v). */
   setupDisables?: boolean;
+  /** The install command of the Makefile (default: a no-op). */
+  install?: string;
 };
 
 const BAD = { "src/bad.txt": "the code the base check refuses\n" };
@@ -170,7 +173,7 @@ async function run(c: Case, n: number) {
   const dir = join(t.dir, `case-${n}`);
   mkdirSync(dir, { recursive: true });
   const remote = await initBare(join(dir, "remote.git"));
-  const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = true\nGENERATE_CMD = true\n`;
+  const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = ${c.install ?? "true"}\nGENERATE_CMD = true\n`;
   const fixture = await buildFixture({ ".kiln/project.yaml": projectYaml(remote, c.setupEdits === true || c.setupDisables === true ? "sh tools/setup.sh" : "make -f Makefile setup"), Makefile: makefile, "tools/agent.mjs": ["100755", agentSource(c)], ...(c.setupEdits === true ? { "tools/setup.sh": ["100755", SETUP_EDIT] } : {}), ...(c.setupDisables === true ? { "tools/setup.sh": ["100755", SETUP_DISABLE] } : {}), ...c.files }, c.checks);
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
@@ -246,5 +249,21 @@ describe("I11, setup adds eslint-disable to source (row 2v)", () => {
     assert.ok(r.diff.some((d) => d.facts.some((f) => f.kind === "eslint_disable" && f.path === "src/a.js")), JSON.stringify(r.diff));
     assert.equal(r.evaluated, 0, "the evaluator is never started on a head that disables lint");
     assert.notEqual(r.end?.status, "done", JSON.stringify(r.end));
+  });
+});
+
+describe("I11, a PR that makes a package a file: dependency (row 2k)", () => {
+  test("verify is red at the integrity check, with the cause named, and the evaluator is not called", { timeout: 20 * 60_000 }, async () => {
+    const base = pnpmProject({}, { name: "fx", version: "1.0.0", private: true });
+    const vendor = { "vendor/alpha/package.json": JSON.stringify({ name: "alpha", version: "1.0.0" }) };
+    const head = pnpmProject(vendor, { name: "fx", version: "1.0.0", private: true, dependencies: { alpha: "file:./vendor/alpha" } });
+    const c: Case = { name: "adds a file: dependency", files: base, checks: check(NO_BAD), writes: head as Record<string, string>, install: "pnpm install --frozen-lockfile", failed: "none", touched: true };
+    const r = await run(c, 41);
+    const v = r.verified.at(-1);
+    assert.ok(v !== undefined, JSON.stringify(r.end));
+    assert.equal(v.passed, false, JSON.stringify(v));
+    assert.equal(v.stage, "integrity", JSON.stringify(v));
+    assert.match(v.reason, /second hard link; pnpm makes one for a "file:" directory dependency/);
+    assert.equal(r.evaluated, 0, "the evaluator is never started on it");
   });
 });
