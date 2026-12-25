@@ -12,7 +12,7 @@ import { parseTicket } from "./parse.ts";
 import { ticketOf } from "./test-fixtures.ts";
 import { bytes } from "./text.ts";
 
-const KEY = "sk-ant-canary-0123456789abcdef";
+const KEY = "canary-key-0123456789abcdef";
 const REQ = { system: "sys", prompt: "ticket" };
 type Seen = { method: string | undefined; url: string | undefined; headers: IncomingMessage["headers"]; body: string };
 const OK = { type: "message", stop_reason: "end_turn", content: [{ type: "text", text: '{"verdict":"ready","questions":[]}' }], usage: { input_tokens: 10, output_tokens: 5 } };

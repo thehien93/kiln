@@ -13,7 +13,7 @@ import type { IntakePassDeps, IntakeSignal } from "./driver.ts";
 import { GOOD_BODY, ticketOf } from "./test-fixtures.ts";
 import { DEFAULT_RISK_POLICY } from "./types.ts";
 
-export const CANARY = "sk-ant-canary-0123456789abcdef";
+export const CANARY = "canary-key-0123456789abcdef";
 export const READY = JSON.stringify({ verdict: "ready", questions: [] });
 export const ASK = (...q: string[]): string => JSON.stringify({ verdict: "needs-clarification", questions: q });
 
