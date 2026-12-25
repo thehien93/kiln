@@ -15,10 +15,10 @@ export function setupFailed(r: VerifyReport): boolean {
  * install command only (one command, as `setup_install` of project.yaml); the app-start sequence of the evaluator
  * needs its own runner. `base` carries everything but the sha and the commands.
  */
-export function verifyHeadSetupRunner(base: Omit<VerifyOptions, "sha" | "commands">, verifyCommand: string): SetupRunner {
+export function verifyHeadSetupRunner(base: Omit<VerifyOptions, "sha" | "commands">, verifyCommand: string, run: typeof verifyHead = verifyHead): SetupRunner {
   return async (req) => {
     if (req.commands.length !== 1) throw new RangeError("the verify runner runs the install command only (one command)");
-    const r = await verifyHead({ ...base, sha: req.sha, commands: { setupInstall: req.commands[0]!.join(" "), verify: verifyCommand } });
+    const r = await run({ ...base, sha: req.sha, commands: { setupInstall: req.commands[0]!.join(" "), verify: verifyCommand } });
     return { passed: !setupFailed(r), logTail: r.logTail };
   };
 }

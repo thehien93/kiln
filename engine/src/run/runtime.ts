@@ -36,6 +36,7 @@ import { verifyHeadSetupRunner } from "../recovery/index.ts";
 import type { SetupRunner } from "../recovery/index.ts";
 import { appSetupRunner } from "../evaluate/app-setup-runner.ts";
 import { gradingBase, portsOf } from "./docker-workspace.ts";
+import type { DockerWorkspaceOptions } from "./docker-workspace.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
 import type { RunConfig, RunDeps } from "./types.ts";
@@ -75,6 +76,8 @@ export type RuntimeOptions = {
   recoverSlots?: RecoverContext["slots"];
   /** Test seam: the docker-backed functions of the evaluator. */
   evaluatorApi?: EvaluatorPortOptions["api"];
+  /** Test seam: the docker-backed functions of the workspace and of the two setup runners (default: the real ones). */
+  runApi?: { workspace?: DockerWorkspaceOptions["api"]; setupVerify?: Parameters<typeof verifyHeadSetupRunner>[2]; startApp?: Parameters<typeof appSetupRunner>[1] };
   /** Test seam: a fake evaluator CLI in the real eval container. */
   evaluatorForTests?: EvaluatorPortOptions["forTests"];
 };
@@ -231,7 +234,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
       ...(own === undefined ? {} : own),
       cfg, git, store, tmpDir, clock, baseReader, slotId: o.slot?.slotId ?? o.slotId ?? (own === undefined ? "s1" : "s0"), slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
       beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slot?.slotId ?? o.slotId ?? (own === undefined ? "s1" : "s0")),
-      ...(o.slot === undefined ? {} : { slot: o.slot }),
+      ...(o.slot === undefined ? {} : { slot: o.slot }), ...(o.runApi?.workspace === undefined ? {} : { api: o.runApi.workspace }),
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
     });
     const agentEnv = { [KEY_NAME[runtime]]: key };
@@ -245,10 +248,10 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     // Spec 4.4: the failing `setup` is run again on a clean container at base. The slot is made on first use by the workspace.
     const setupRunner = (): ReturnType<typeof verifyHeadSetupRunner> => async (req) => {
       const slot = await workspace.slotHandle();
-      return await verifyHeadSetupRunner({ slot, project: git, ...gradingBase(cfg, o) }, cfg.project.commands.verify)(req);
+      return await verifyHeadSetupRunner({ slot, project: git, ...gradingBase(cfg, o) }, cfg.project.commands.verify, o.runApi?.setupVerify)(req);
     };
     // Spec 4.4: the app sequence of a failed evaluation is run again on base, in a clean container of the same slot.
-    const appSetup: SetupRunner = async (req) => await appSetupRunner({ slot: await workspace.slotHandle(), project: git, ...gradingBase(cfg, o) })(req);
+    const appSetup: SetupRunner = async (req) => await appSetupRunner({ slot: await workspace.slotHandle(), project: git, ...gradingBase(cfg, o) }, o.runApi?.startApp)(req);
     const deps: RunDeps = {
       cfg, store, git, home: o.home, dossier, workspace, evaluator, setupRunner: setupRunner(), appSetupRunner: appSetup, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")), hostPlanSchemaPath: fileURLToPath(schemaPath("plan")),
       agentEnv, baseReader, kitReader: dirReader(join(kitDir, "skills")), scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }),
