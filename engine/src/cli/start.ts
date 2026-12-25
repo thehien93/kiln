@@ -42,9 +42,9 @@ export const START_USAGE = `  start --project <dir> [--home <dir>] [--base <bran
 export type StartParts = {
   tick: () => Promise<void>;
   /** Finishes the tasks whose draft PR is not open yet (#169's `finalize`): called after every tick. */
-  finalizePass?: () => Promise<void>;
+  finalizePass: () => Promise<void>;
   /** The port Finalize of the loop uses for one task: the PR client and the ticket link. */
-  finalizeFor?: (taskId: string) => FinalizePort;
+  finalizeFor: (taskId: string) => FinalizePort;
   /** `recoverEngine` over the project's repos, scanner and token (the project-level part of `openRuntime`): runs once, under the project lock, before slots are touched. */
   recover: (lock: ProjectSlotsLock) => Promise<void>;
 };
@@ -142,7 +142,7 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
       checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
       recover: async (lock) => { owner.lock = lock; await (await parts()).recover(lock); },
       leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set(), ...(seams.dockerBin === undefined ? {} : { bin: seams.dockerBin }) }); },
-      tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass?.(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }), ...(seams.lockRenewMs === undefined ? {} : { lockRenewMs: seams.lockRenewMs }),
+      tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }), ...(seams.lockRenewMs === undefined ? {} : { lockRenewMs: seams.lockRenewMs }),
       workers: {
         deps: {
           store, dependsOn: dependsOnFile(home, rep), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },
@@ -150,7 +150,7 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
           ...dispatchGates({ store, project: project.id, home, limits, clock: ctx.clock, redact, rep }),
         },
         concurrency: Math.min(limits.max_concurrency, MAX_CONCURRENCY),
-        runTask: taskRunner({ store, home, repo: dir, baseBranch: values.base ?? project.repo.base_branch, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry, finalizePort: async (id) => (await parts()).finalizeFor?.(id), ...(seams.run === undefined ? {} : { run: seams.run }) }),
+        runTask: taskRunner({ store, home, repo: dir, baseBranch: values.base ?? project.repo.base_branch, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry, finalizePort: async (id) => (await parts()).finalizeFor(id), ...(seams.run === undefined ? {} : { run: seams.run }) }),
         slots: { pool, alert: (a) => rep.event("slot.quarantined", c(`the slot of ${a.taskId} could not be removed: \`kiln slots\` lists it`), a.taskId) },
       },
     });

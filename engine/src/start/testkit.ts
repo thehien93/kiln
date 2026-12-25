@@ -40,7 +40,7 @@ export function makeKit(project = "p", size = 3, lockTtlMs?: number): Kit {
     return {
       project, store, signal: ctl.signal, redact: (t) => t, line: (s) => lines.push(s),
       checkConfig: async () => { log.push("config"); return []; }, recover: async () => { log.push("recover"); },
-      leftoverSlots: async () => { log.push("slots"); }, tick: async () => { log.push("tick"); }, tickMs: 5, stopMs: 500,
+      leftoverSlots: async () => { log.push("slots"); }, tick: async () => { log.push("tick"); }, finalizePass: async () => undefined, tickMs: 5, stopMs: 500,
       workers: { deps: deps(), runTask: runTask ?? (async () => { ctl.abort(); }), slots: { pool, alert: () => undefined }, pollMs: 5, ...workers },
       stage: (s: Stage) => log.push(`stage:${s}`),
       ...rest,

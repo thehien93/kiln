@@ -11,6 +11,7 @@ import type { PrClient } from "../pr/index.ts";
 import { Repo } from "../reconciler/ports-testkit.ts";
 import { runRegistry } from "./task-runner.ts";
 import { StoreError, listEngineEvents, readBaseCursor } from "../store/index.ts";
+import { GithubError } from "../doctor/github.ts";
 import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
 import { composeParts, redactorOf } from "./parts.ts";
 import type { Externals } from "./parts.ts";
@@ -92,4 +93,13 @@ test("the redaction of the engine masks a secret in its base64 forms and cut, no
     assert.ok(!mask(`failed: ${form} end`).includes(form), form);
   }
   assert.equal(mask("nothing secret"), "nothing secret");
+});
+
+test("a rate-limited GitHub in the intake does not skip the reconciler of the same tick: the limit is reported and the base branch is still read", async () => {
+  const s = await setup();
+  s.r.tracker.listReady = async () => { throw new GithubError("RATE_LIMITED", "GitHub asked to wait", false, 123); };
+  await s.parts.tick();
+  assert.notEqual(readBaseCursor(s.r.store, "site"), undefined, "the reconciler read the base branch in the same tick");
+  assert.ok(listEngineEvents(s.r.store, "site", 10).events.some((e) => e.kind === "intake.list-failed"), "the held-back intake is told");
+  await s.done();
 });

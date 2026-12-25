@@ -18,7 +18,7 @@ test("an oops run under the engine's task runner: the repair agent stops on the 
   let before = "";
   e.script = ((i, n) => { if (isRepair(i.brief)) { worker.abort(new Error("lock lost")); before = snap(e); return resultOf({ exitReason: "aborted" } as never); } return (inner as Script)(i, n); }) as Script;
   const run = taskRunner({
-    store: e.store, home: e.home, repo: "/r", baseBranch: "main", env: {}, clock: () => new Date(), notify: () => undefined, registry: runRegistry(),
+    store: e.store, home: e.home, repo: "/r", baseBranch: "main", env: {}, clock: () => new Date(), notify: () => undefined, registry: runRegistry(), finalizePort: async () => ({ client: {} as never, knownSecrets: [] }),
     open: async () => ({ deps: { ...e.deps, signal: undefined }, close: () => undefined }) as unknown as Runtime,
   });
   const ctx = { task: { id: TASK_ID, project: "proj" }, worker: "w", signal: worker.signal, event: () => undefined, write: (fn: () => unknown) => fn(), slot: { projectId: "proj", slotId: "s1" } } as unknown as RunContext;

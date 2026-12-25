@@ -40,7 +40,7 @@ export type EngineOptions = {
   /** One pass of intake and reconciler. It may throw: that is an engine event and the next pass comes. */
   tick: () => Promise<void>;
   /** After each tick, before the next dispatch: finish what a dead engine left half done (a task in PR_OPEN whose draft PR is not open yet). It may throw: an engine event, and the next pass tries again. */
-  finalizePass?: () => Promise<void>;
+  finalizePass: () => Promise<void>;
   tickMs?: number;
   /** How often the project lock is renewed; default a third of its life. */
   lockRenewMs?: number;
@@ -131,7 +131,7 @@ async function raceStop(signal: AbortSignal, p: Promise<void>): Promise<void> {
 function pass(o: EngineOptions, rep: Reporter, passes: Passes): Promise<void> {
   const p = (async () => {
     await guarded(rep, "tick.failed", o.tick, passes);
-    if (o.finalizePass !== undefined) await guarded(rep, "finalize.failed", o.finalizePass, passes);
+    await guarded(rep, "finalize.failed", o.finalizePass, passes);
   })();
   passes.running.add(p);
   void p.finally(() => passes.running.delete(p));

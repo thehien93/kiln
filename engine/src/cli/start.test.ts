@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { queued } from "../scheduler/testkit.ts";
 import { loadProject } from "../contract/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
+import type { FinalizePort } from "../run/finalize.ts";
 import type { SignalHost } from "../start/signals.ts";
 import { Store, StoreError, listEngineEvents } from "../store/index.ts";
 import { runCli } from "./commands.ts";
@@ -36,11 +37,14 @@ function fixture(yaml = YAML()) {
 }
 const until = async (c: () => boolean): Promise<void> => { for (let i = 0; i < 1000 && !c(); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(c(), "condition not reached"); };
 
+/** A part of `kiln start` that these tests do not exercise: its Finalize is never asked for. */
+const finalizing = { finalizePass: async (): Promise<void> => undefined, finalizeFor: (): FinalizePort => { throw new Error("no Finalize in this test"); } };
+
 test("kiln start composes the engine: parts are built with the process's own pieces, the tick runs, SIGTERM stops it with 0", async () => {
   const f = fixture();
   let ticks = 0;
   let recovered = 0;
-  const done = f.run({ buildParts: async (i) => { assert.equal(i.project.id, "krun"); return { tick: async () => { ticks++; }, recover: async () => { recovered++; } }; } });
+  const done = f.run({ buildParts: async (i) => { assert.equal(i.project.id, "krun"); return { ...finalizing, tick: async () => { ticks++; }, recover: async () => { recovered++; } }; } });
   await until(() => ticks >= 2);
   assert.equal(recovered, 1);
   f.handlers["SIGTERM"]!();
@@ -51,7 +55,7 @@ test("kiln start composes the engine: parts are built with the process's own pie
 test("without the key the start is refused with the name of the variable, before anything is built or locked", async () => {
   const f = fixture();
   let built = 0;
-  const code = await f.run({ buildParts: async () => { built++; return { tick: async () => undefined, recover: async () => undefined }; } }, {});
+  const code = await f.run({ buildParts: async () => { built++; return { ...finalizing, tick: async () => undefined, recover: async () => undefined }; } }, {});
   assert.equal(code, 1);
   assert.match(f.err.join(""), /set ANTHROPIC_API_KEY/);
   assert.equal(built, 0, "nothing was built");
@@ -61,7 +65,7 @@ test("without the key the start is refused with the name of the variable, before
 
 test("a project that asks for more than the engine runs at once is refused at the boundary", async () => {
   const f = fixture(YAML("limits: { max_concurrency: 4 }"));
-  const code = await f.run({ buildParts: async () => ({ tick: async () => undefined, recover: async () => undefined }) });
+  const code = await f.run({ buildParts: async () => ({ ...finalizing, tick: async () => undefined, recover: async () => undefined }) });
   assert.equal(code, 1);
   assert.match(f.err.join(""), /max_concurrency is 4: this engine runs at most 3/);
 });
@@ -75,7 +79,7 @@ test("with the real parts and a remote that is not GitHub, the command says so a
 test("a second start on the same home is refused and names the holder", async () => {
   const f = fixture();
   let ticks = 0;
-  const parts = { buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) };
+  const parts = { buildParts: async () => ({ ...finalizing, tick: async () => { ticks++; }, recover: async () => undefined }) };
   const first = f.run(parts);
   await until(() => ticks >= 1);
   const second = fixture();
@@ -108,7 +112,7 @@ async function dispatchRun(open: boolean, file: string | null = taskYaml()): Pro
   }
   seed.close();
   let ticks = 0;
-  const done = f.run({ tickMs: 10, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) });
+  const done = f.run({ tickMs: 10, buildParts: async () => ({ ...finalizing, tick: async () => { ticks++; }, recover: async () => undefined }) });
   await until(() => ticks >= 4);
   f.handlers["SIGTERM"]!();
   assert.equal(await done, 0, f.err.join(""));
@@ -135,7 +139,7 @@ test("through the real entry: the pending Finalize pass of the parts runs after 
   const f = fixture();
   let ticks = 0;
   let passes = 0;
-  const done = f.run({ tickMs: 10, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined, finalizePass: async () => { passes++; if (passes === 1) throw new Error("github is down"); } }) });
+  const done = f.run({ tickMs: 10, buildParts: async () => ({ ...finalizing, tick: async () => { ticks++; }, recover: async () => undefined, finalizePass: async () => { passes++; if (passes === 1) throw new Error("github is down"); } }) });
   try { await until(() => passes >= 3 && ticks >= 3); } finally { f.handlers["SIGTERM"]!(); } // a failed wait must not leave the engine running
   assert.equal(await done, 0, f.err.join(""));
   assert.ok(passes >= 3, "the pass kept running after the first one failed");
@@ -163,7 +167,7 @@ test("through the real entry: once the project lock is lost, the engine makes no
   seed.close();
   let ticks = 0;
   const done = f.run({ tickMs: 10, buildParts: async () => ({
-    recover: async () => undefined,
+    ...finalizing, recover: async () => undefined,
     tick: async () => {
       ticks++;
       if (ticks !== 1) return;
@@ -194,7 +198,7 @@ test("through the real entry: depends_on is read from the task file, so a task w
 
 test("a key file that does not exist is a configuration error, found before anything is written", async () => {
   const f = fixture();
-  const code = await f.run({ buildParts: async () => ({ tick: async () => undefined, recover: async () => undefined }) }, { ...ENV, KILN_GITHUB_APP_KEY_FILE: join(f.dir, "no-such.pem") });
+  const code = await f.run({ buildParts: async () => ({ ...finalizing, tick: async () => undefined, recover: async () => undefined }) }, { ...ENV, KILN_GITHUB_APP_KEY_FILE: join(f.dir, "no-such.pem") });
   assert.equal(code, 1);
   assert.match(f.err.join(""), /KILN_GITHUB_APP_KEY_FILE cannot be read/);
   assert.equal(existsSync(f.home), false);
@@ -206,7 +210,7 @@ test("through the real entry: the engine renews the project lock, so it stays he
   let offset = 0;
   const clock = (): Date => new Date(Date.now() + offset);
   let ticks = 0;
-  const done = runCli(["start", "--project", join(f.dir, "project"), "--home", f.home], { stdout: () => undefined, stderr: () => undefined }, { env: ENV, cwd: f.dir, clock, start: { host: { on: (s, fn) => { f.handlers[s] = fn; }, off: () => undefined, exit: () => { throw new Error("exit"); } }, tickMs: 10, lockRenewMs: 10, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) } });
+  const done = runCli(["start", "--project", join(f.dir, "project"), "--home", f.home], { stdout: () => undefined, stderr: () => undefined }, { env: ENV, cwd: f.dir, clock, start: { host: { on: (s, fn) => { f.handlers[s] = fn; }, off: () => undefined, exit: () => { throw new Error("exit"); } }, tickMs: 10, lockRenewMs: 10, buildParts: async () => ({ ...finalizing, tick: async () => { ticks++; }, recover: async () => undefined }) } });
   await until(() => ticks >= 2);
   const other = Store.open(join(f.home, "kiln.sqlite"), { clock });
   try {
@@ -227,7 +231,7 @@ test("through the real entry: a project lock that is lost stops the engine (exit
   const f = fixture();
   let ticks = 0;
   const done = f.run({ tickMs: 10, lockRenewMs: 10, buildParts: async () => ({
-    recover: async () => undefined,
+    ...finalizing, recover: async () => undefined,
     tick: async () => {
       ticks++;
       if (ticks !== 2) return;
@@ -248,7 +252,7 @@ test("through the real entry: the start removes leftover slots by asking docker 
   writeFileSync(bin, `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\nexit 0\n`);
   chmodSync(bin, 0o755);
   let ticks = 0;
-  const done = f.run({ dockerBin: bin, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) });
+  const done = f.run({ dockerBin: bin, buildParts: async () => ({ ...finalizing, tick: async () => { ticks++; }, recover: async () => undefined }) });
   await until(() => ticks >= 1);
   f.handlers["SIGTERM"]!();
   assert.equal(await done, 0, f.err.join(""));
@@ -261,7 +265,7 @@ test("through the real entry: the second signal leaves at once with 130, and the
   const codes: number[] = [];
   const host: SignalHost = { on: (s, fn) => { f.handlers[s] = fn; }, off: () => undefined, exit: (c) => { codes.push(c); throw new Error("exit"); } };
   let ticks = 0;
-  const done = runCli(["start", "--project", join(f.dir, "project"), "--home", f.home], { stdout: () => undefined, stderr: () => undefined }, { env: ENV, cwd: dir, clock: () => new Date(), start: { host, tickMs: 5, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) } });
+  const done = runCli(["start", "--project", join(f.dir, "project"), "--home", f.home], { stdout: () => undefined, stderr: () => undefined }, { env: ENV, cwd: dir, clock: () => new Date(), start: { host, tickMs: 5, buildParts: async () => ({ ...finalizing, tick: async () => { ticks++; }, recover: async () => undefined }) } });
   await until(() => ticks >= 1);
   f.handlers["SIGTERM"]!();
   assert.deepEqual(codes, [], "the first signal only stops");

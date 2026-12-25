@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { RateGate } from "../doctor/github.ts";
 import { createTokenProvider } from "../publish/index.ts";
 import type { PermissionLevel, TokenProvider } from "../publish/index.ts";
 
@@ -22,9 +23,9 @@ export function appEnvOf(env: Readonly<Record<string, string | undefined>>): App
 export type TokenProviders = { tracker: TokenProvider; publish: TokenProvider };
 
 /** `repository` is `owner/name`. `apiBaseUrl` and `fetch` are test seams (the publisher refuses plain http except for localhost). */
-export function tokenProviders(o: { app: AppEnv; repository: string; clock: () => Date; apiBaseUrl?: string; fetch?: typeof fetch }): TokenProviders {
+export function tokenProviders(o: { app: AppEnv; repository: string; clock: () => Date; apiBaseUrl?: string; fetch?: typeof fetch; gate?: RateGate }): TokenProviders {
   const privateKey = readFileSync(o.app.keyFile, "utf8");
-  const common = { appId: o.app.appId, installationId: o.app.installationId, privateKey, repository: o.repository, clock: o.clock, ...(o.apiBaseUrl === undefined ? {} : { apiBaseUrl: o.apiBaseUrl }), ...(o.fetch === undefined ? {} : { fetch: o.fetch }) };
+  const common = { appId: o.app.appId, installationId: o.app.installationId, privateKey, repository: o.repository, clock: o.clock, ...(o.gate === undefined ? {} : { gate: o.gate }), ...(o.apiBaseUrl === undefined ? {} : { apiBaseUrl: o.apiBaseUrl }), ...(o.fetch === undefined ? {} : { fetch: o.fetch }) };
   return {
     tracker: createTokenProvider({ ...common, permissions: TRACKER_PERMISSIONS }),
     publish: createTokenProvider({ ...common, permissions: PUBLISH_PERMISSIONS }),

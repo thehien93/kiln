@@ -56,9 +56,9 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const login = i.env[APP_LOGIN_ENV];
   if (app === undefined || login === undefined || login === "") throw new Error(`set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE, KILN_GITHUB_INSTALLATION_ID and ${APP_LOGIN_ENV}`);
   const [owner, repo] = [m[1]!, m[2]!];
-  const providers = tokenProviders({ app, repository: `${owner}/${repo}`, clock: i.clock, fetch: i.fetch });
+  const gate = createRateGate(); // one for every GitHub client of this engine, the token requests too: a rate limit holds them all
+  const providers = tokenProviders({ app, repository: `${owner}/${repo}`, clock: i.clock, fetch: i.fetch, gate });
   const cfg = trackerConfig(i);
-  const gate = createRateGate(); // one for every GitHub client of this engine: a rate limit holds them all
 
   const tracker = createGithubIssuesAdapter({ api: renewing(providers.tracker, gate, i.fetch), owner, repo, engineLogin: login, ...cfg });
   const prs = createPrClient({ github: renewing(providers.publish, gate, i.fetch), repo: `${owner}/${repo}`, engineLogins: [login], baseBranch: i.project.repo.base_branch });

@@ -16,7 +16,7 @@ function setup() {
   const reg = runRegistry();
   const seen: { open?: Parameters<NonNullable<Parameters<typeof taskRunner>[0]["open"]>>[0]; closed: number } = { closed: 0 };
   const runner = (run: Parameters<typeof taskRunner>[0]["run"]) => taskRunner({
-    store: k.store, home: "/h", repo: "/r", baseBranch: "main", env: {}, clock: () => new Date(), notify: () => undefined, registry: reg,
+    store: k.store, home: "/h", repo: "/r", baseBranch: "main", env: {}, clock: () => new Date(), notify: () => undefined, registry: reg, finalizePort: async () => ({ client: {} as never, knownSecrets: [] }),
     open: async (o) => { seen.open = o; return { deps: {} as Runtime["deps"], close: () => { seen.closed++; } }; }, run,
   });
   return { k, reg, seen, runner };
