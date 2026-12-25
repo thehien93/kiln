@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { fakeSecrets } from "./helpers.ts";
 
 // Catastrophic backtracking: the engine scans hostile diffs in-process.
@@ -176,4 +177,19 @@ export function perUnitRatio(
     if (pairs >= MIN_PAIRS && minLong / minShort < maxRatio) break;
   }
   return { ratio: minLong / minShort, pairs };
+}
+
+/** Per-character cost of the long input over the short one: linear work is about 1, n^1.5 over a 40x range about 6. */
+export const MAX_UNIT_RATIO = 3;
+/**
+ * A scan that ends early on the long input (a size limit, an `unchecked` exit, a first match) costs about short / long
+ * per character, here 1/40 or less; real linear work stays near 1 (0.8 to 1.4 measured). So a ratio below this means the
+ * long input was not worked through, and the growth test proved nothing (lesson AR).
+ */
+export const MIN_UNIT_RATIO = 0.3;
+export function assertLinearWork(label: string, short: { run: () => void; units: number }, long: { run: () => void; units: number }): void {
+  const { ratio, pairs } = perUnitRatio(short, long, MAX_UNIT_RATIO);
+  const per = `per character the long input (${long.units}) cost ${ratio.toFixed(2)}x the short one (${short.units}) after ${pairs} pairs`;
+  assert.ok(ratio < MAX_UNIT_RATIO, `${label}: grows too fast: ${per}`);
+  assert.ok(ratio > MIN_UNIT_RATIO, `${label}: the long input was not worked through (a scan that ended early): ${per}`);
 }
