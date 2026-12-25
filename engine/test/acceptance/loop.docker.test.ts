@@ -13,7 +13,8 @@ import { passingChecks } from "../../src/verify/test-fixture.ts";
 import { setup } from "./harness.ts";
 import type { Acceptance } from "./harness.ts";
 
-const APP = 'import http from "node:http";\nhttp.createServer((q, r) => r.end("hello from the graded app")).listen(Number(process.env.PORT), "0.0.0.0");\n';
+// The app answers with the files of the checkout it runs from, so the evaluator can tell one head from another.
+const APP = 'import http from "node:http";\nimport { readdirSync } from "node:fs";\nhttp.createServer((q, r) => r.end("app of a checkout with src: " + readdirSync("src").sort().join(","))).listen(Number(process.env.PORT), "0.0.0.0");\n';
 const HEALTH = 'fetch("http://127.0.0.1:" + process.env.PORT + "/").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1));\n';
 const V3 = ["node", "-e", "process.exit(require('fs').existsSync('src/bad.txt') ? 1 : 0)"];
 const checks = (): Record<string, unknown> => {
@@ -66,7 +67,10 @@ describe("a task that fails verify once and is rejected once fixes itself, on re
     const v = verdicts(rt);
     assert.deepEqual(v.map((x) => x.decision), ["reject", "accept"]);
     assert.notEqual(v[0]!.head_sha, v[1]!.head_sha);
-    for (const x of v) assert.match(x.acceptance_criteria[0]!.evidence, /hello from the graded app/);
+    const seen = v.map((x) => x.acceptance_criteria[0]!.evidence);
+    assert.match(seen[0]!, /step5\.txt/, "the app of the rejected head had its files");
+    assert.doesNotMatch(seen[0]!, /fixed\.txt/, "and not the fix, which does not exist yet");
+    assert.match(seen[1]!, /fixed\.txt/, "the app of the accepted head is the exact commit with the fix, not the earlier one");
     assert.equal(v[1]!.head_sha, ev(rt, "run.verified").filter((e) => e.payload.passed).at(-1)!.payload.sha, "the accepted head is the last head that passed verify");
   });
 
