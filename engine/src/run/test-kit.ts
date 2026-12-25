@@ -183,7 +183,7 @@ function failPush(e: Env): void {
 }
 
 /** A workspace that makes real commits in engine.git instead of running containers. */
-function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, string> }): Workspace {
+export function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, string> }): Workspace {
   return {
     slot: { projectId: "proj", slotId: "s1" }, agentExec: () => { throw new Error("the fake agent does not use exec"); },
     paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", planSchema: "/home/kiln/plan.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },

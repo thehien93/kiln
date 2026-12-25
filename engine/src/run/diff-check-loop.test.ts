@@ -7,7 +7,7 @@ import type { RunInput } from "../adapters/agent/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import { FakeGithub } from "../pr/test-fixtures.ts";
 import { clientOf } from "./finalize-kit.ts";
-import { DIFF_ACCEPTED_EVENT, DIFF_CHECKED_EVENT, RISK_FLOOR_EVENT, diffClearance, diffFactsOf, ensureDiffFacts } from "./diff-facts.ts";
+import { DIFF_ACCEPTED_EVENT, DIFF_CHECKED_EVENT, RISK_FLOOR_EVENT, contractAllows, diffClearance, diffFactsOf, ensureDiffFacts } from "./diff-facts.ts";
 import type { DiffFactsPayload } from "./diff-facts.ts";
 import { freezeContract } from "../dossier/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
@@ -290,5 +290,15 @@ describe("Finalize refuses a head without a clean or accepted result", () => {
     put(h, e.base);
     e.store.appendEvent({ taskId: TASK_ID, type: DIFF_ACCEPTED_EVENT, payload: { headSha: h, base: e.base, digest: "0".repeat(64) } });
     assert.equal(diffClearance(e.store, TASK_ID, e.base, h).ok, false, "an accept that names other facts");
+  });
+});
+
+describe("kinds that nothing can allow", () => {
+  test("tests_unreadable is not allowed even with its own whole line; a readable kind with the same line is", () => {
+    const payload = (kind: string): DiffFactsPayload => ({ sha: "a".repeat(40), base: "b".repeat(40), origin: "c".repeat(40), facts: [{ kind, path: TEST_FILE, line: 0, text: "" }], total: 1, truncated: false });
+    const plan = (kind: string): Plan => allowing(`Allow: ${kind} ${TEST_FILE}`)(planWith(3));
+    const d = { agentEnv: {} };
+    assert.equal(contractAllows(d, plan("tests_unreadable"), payload("tests_unreadable")), false);
+    assert.equal(contractAllows(d, plan("test_deleted"), payload("test_deleted")), true);
   });
 });
