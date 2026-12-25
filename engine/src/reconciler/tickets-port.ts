@@ -1,7 +1,7 @@
 import { readTicketSnapshot } from "../intake/index.ts";
 import { MAX_COMMENT_CHARS, TrackerError } from "../tracker/index.ts";
 import type { TrackerAdapter } from "../tracker/index.ts";
-import { readCommentIntent, recordCommentIntent } from "../store/index.ts";
+import { readCommentIntent, recordCommentIntent, replaceCommentIntent } from "../store/index.ts";
 import type { Store } from "../store/index.ts";
 import { cleanForPerson } from "./clean.ts";
 import type { NoticeInput } from "./notify.ts";
@@ -49,13 +49,15 @@ export function githubTicketsPort(opts: GithubTicketsPortOptions): TicketsPort {
       return { ticket: s.ticket, closure: s.closure, editTrusted: s.editTrusted, closeTrusted: s.closeTrusted };
     },
     async commentOnce(ref, marker, text) {
-      const at = await intentOf(opts, ref, marker);
-      const since = new Date(Date.parse(at) - INTENT_MARGIN_MS).toISOString();
+      const intent = await intentOf(opts, ref, marker);
+      const since = intent.since;
       // One process at a time searches and posts for a marker: the lock `comment:<project>:<marker>` in SQLite (a held lock throws
       // LOCK_HELD, which is "unknown": the caller tries again next tick, and by then the first one has posted).
       const lock = opts.store.acquireTaskLock(`comment:${opts.project}:${marker}`);
       try {
-        const r = await opts.adapter.commentOnce(ref, marker, cleanForPerson(text, opts.redact, COMMENT_TEXT_BYTES), { since });
+        const r = await opts.adapter.commentOnce(ref, marker, cleanForPerson(text, opts.redact, COMMENT_TEXT_BYTES), since === undefined ? {} : { since });
+        // The search above covered every page it may read; only now is the row that lay in the future replaced by GitHub's time.
+        if (intent.replace !== undefined) replaceCommentIntent(opts.store, opts.project, marker, intent.replace.old, intent.replace.fresh);
         return { posted: r.posted };
       } catch (e) {
         if (!(e instanceof TrackerError && e.code === "TRUNCATED")) throw e;
@@ -79,17 +81,19 @@ function plausible(opts: GithubTicketsPortOptions, at: string): boolean {
   return Math.abs(Date.parse(at) - opts.clock().getTime()) <= MAX_CLOCK_SKEW_MS;
 }
 
+/** A stored time may be old (the engine can be down for days) but cannot lie in the future. */
+function inFuture(opts: GithubTicketsPortOptions, at: string): boolean {
+  return Date.parse(at) - opts.clock().getTime() > MAX_CLOCK_SKEW_MS;
+}
+
 function noServerTime(opts: GithubTicketsPortOptions, ref: string, marker: string, why: string): TrackerError {
   opts.notice({ kind: "comment-no-server-time", key: `comment-no-server-time:${marker}`, text: `${why} for ticket ${ref}, so Kiln cannot tell its own comments from older ones. It posted nothing and will try again.` });
   return new TrackerError("BAD_ANSWER", "no plausible GitHub time");
 }
 
-async function intentOf(opts: GithubTicketsPortOptions, ref: string, marker: string): Promise<string> {
-  const have = readCommentIntent(opts.store, opts.project, marker);
-  if (have !== undefined) {
-    if (!plausible(opts, have)) throw noServerTime(opts, ref, marker, "The stored time of the intent is not plausible");
-    return have;
-  }
+interface Intent { since: string | undefined; replace?: { old: string; fresh: string } }
+
+async function freshTime(opts: GithubTicketsPortOptions, ref: string, marker: string): Promise<string> {
   let now: string;
   try {
     now = await opts.adapter.serverTime(ref);
@@ -98,5 +102,18 @@ async function intentOf(opts: GithubTicketsPortOptions, ref: string, marker: str
     throw e;
   }
   if (!plausible(opts, now)) throw noServerTime(opts, ref, marker, "The Date header of GitHub is far from the engine's clock");
-  return recordCommentIntent(opts.store, opts.project, marker, now);
+  return now;
+}
+
+/**
+ * Where to search from, decided before anything is posted. An old stored time is used as it is. A stored time in the future is
+ * damaged: it may have hidden a comment of the engine, so the next good header replaces it, but only after every page the
+ * adapter may read was searched (no `since`); when that cannot be decided the notice is raised and the row stays.
+ */
+async function intentOf(opts: GithubTicketsPortOptions, ref: string, marker: string): Promise<Intent> {
+  const have = readCommentIntent(opts.store, opts.project, marker);
+  const margin = (at: string) => new Date(Date.parse(at) - INTENT_MARGIN_MS).toISOString();
+  if (have === undefined) return { since: margin(recordCommentIntent(opts.store, opts.project, marker, await freshTime(opts, ref, marker))) };
+  if (!inFuture(opts, have)) return { since: margin(have) };
+  return { since: undefined, replace: { old: have, fresh: await freshTime(opts, ref, marker) } };
 }

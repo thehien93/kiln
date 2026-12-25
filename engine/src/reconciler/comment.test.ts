@@ -146,11 +146,44 @@ test("a well-formed Date header years away (2035, 1999) is no usable header: exa
   await w.done();
 });
 
-test("a stored intent far from the engine's clock (a damaged row) is refused when read: no post, a notice", async () => {
+for (const days of [3, 30]) {
+  test(`a stored intent ${days} days old is used as it is: with the engine's own comment there nothing is posted, without it one comment`, async () => {
+    const w = await world();
+    const old = new Date(w.gh.time() - days * DAY).toISOString();
+    recordCommentIntent(w.r.store, PROJECT, marker("a"), old);
+    recordCommentIntent(w.r.store, PROJECT, marker("b"), old);
+    w.gh.comments.push({ user: ENGINE_LOGIN, body: `${marker("a")}\nhello`, at: new Date(w.gh.time() - (days - 1) * DAY).toISOString() });
+    assert.deepEqual(await w.port.commentOnce("1", marker("a"), "hello"), { posted: false });
+    assert.deepEqual(await w.port.commentOnce("1", marker("b"), "hello"), { posted: true });
+    assert.deepEqual(await w.port.commentOnce("1", marker("b"), "hello"), { posted: false });
+    assert.equal(mine(w.gh).length, 2);
+    assert.equal(readCommentIntent(w.r.store, PROJECT, marker("b")), old, "an old row is kept");
+    await w.done();
+  });
+}
+
+test("a stored row in 2035 recovers: every page is searched once, the own comment is found (no second one) or one is posted, and the row gets GitHub's time", async () => {
+  const w = await world();
+  const bad = "2035-01-01T00:00:00.000Z";
+  recordCommentIntent(w.r.store, PROJECT, marker("a"), bad);
+  recordCommentIntent(w.r.store, PROJECT, marker("b"), bad);
+  for (let i = 0; i < 40; i++) w.gh.comments.push({ user: "bob", body: `old ${i}`, at: new Date(w.gh.time() - 5 * DAY).toISOString() });
+  w.gh.comments.push({ user: ENGINE_LOGIN, body: `${marker("a")}\nhello`, at: new Date(w.gh.time() - 5 * 60_000).toISOString() });
+  assert.deepEqual(await w.port.commentOnce("1", marker("a"), "hello"), { posted: false }, "found beyond a since from the new header");
+  assert.deepEqual(await w.port.commentOnce("1", marker("b"), "hello"), { posted: true });
+  assert.equal(mine(w.gh).length, 2);
+  for (const k of ["a", "b"]) assert.equal(readCommentIntent(w.r.store, PROJECT, marker(k)), new Date(w.gh.time()).toISOString(), "replaced");
+  assert.deepEqual(await w.port.commentOnce("1", marker("b"), "hello"), { posted: false });
+  await w.done();
+});
+
+test("a stored row in the future with no usable header: no post, one notice, the row stays", async () => {
   const w = await world();
   recordCommentIntent(w.r.store, PROJECT, marker("bad"), "2035-01-01T00:00:00.000Z");
+  w.gh.dateHeader = "none";
   await assert.rejects(w.port.commentOnce("1", marker("bad"), "hello"));
   assert.equal(w.gh.posts().length, 0);
+  assert.equal(readCommentIntent(w.r.store, PROJECT, marker("bad")), "2035-01-01T00:00:00.000Z");
   assert.equal(listNotices(w.r.store, PROJECT).notices.filter((x) => x.kind === "comment-no-server-time").length, 1);
   await w.done();
 });

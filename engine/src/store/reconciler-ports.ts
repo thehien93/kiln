@@ -150,3 +150,10 @@ export function readCommentIntent(store: Store, project: string, marker: string)
   requireText("project", project);
   return store.transaction((db) => (db.prepare("SELECT at FROM comment_intents WHERE project = ? AND marker = ?").get(project, marker) as { at: string } | undefined)?.at);
 }
+
+/** Replaces a stored intent time that was found to lie in the future. Only the row still holding `old` changes (compare-and-set). */
+export function replaceCommentIntent(store: Store, project: string, marker: string, old: string, fresh: string): void {
+  requireText("project", project);
+  if (!ISO.test(fresh) || !ISO.test(old)) throw new StoreError("INVALID_ARGUMENT", "the intent time is not an ISO time in UTC");
+  store.transaction((db) => { db.prepare("UPDATE comment_intents SET at = ? WHERE project = ? AND marker = ? AND at = ?").run(fresh, project, marker, old); });
+}
