@@ -1,0 +1,261 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runCli } from "../cli/commands.ts";
+import type { TreeEntry, TreeSource } from "../guardrails/tree-source.ts";
+import { installKit } from "./install.ts";
+import { localRepoSource } from "./sources.ts";
+import { BASE_FILES, CLEAN_WORKFLOW, cleanRoutes, doctor, memorySource, REPO, SHA, treeRoutes } from "./test-fixtures.ts";
+import type { Report } from "./types.ts";
+
+const ESLINT = `import rules from "./tools/lint-rules/index.js";\nexport default [rules];\n`;
+const lines = (r: Report, code: string): string[] => r.findings.filter((f) => f.code === code).map((f) => f.message);
+const guardrail = (r: Report): string[] => r.findings.filter((f) => f.code.startsWith("guardrail_")).map((f) => `${f.level} ${f.code}`);
+
+/** `kiln doctor` over a base commit made of these files (the local source of the doctor). */
+async function run(files: Record<string, string>, source?: TreeSource): Promise<Report> {
+  return await doctor({ token: undefined, client: undefined, requireToken: false, localWorkflows: memorySource({ "ci.yml": CLEAN_WORKFLOW }), localRepo: async () => ({ source: source ?? memorySource({ ...BASE_FILES, ...files }), sha: undefined, note: undefined }) });
+}
+
+test("case 1: eslint.config.js imports tools/lint-rules/index.js: an error that prints the exact line to add", async () => {
+  const r = await run({ "eslint.config.js": ESLINT, "tools/lint-rules/index.js": "export default {};\n" });
+  const [m] = lines(r, "guardrail_unguarded");
+  assert.match(m ?? "", /^tools\/lint-rules\/index\.js is read by eslint\.config\.js, .*add this line to \.kiln\/guardrail-paths: tools\/lint-rules\/index\.js$/);
+  assert.equal(r.ok, false);
+  assert.equal(r.findings.find((f) => f.code === "guardrail_unguarded")?.level, "error");
+});
+
+test("case 1: the same finding through GitHub (trees and blobs), and none once the base lists the line", async () => {
+  const files = { ...BASE_FILES, "eslint.config.js": ESLINT, "tools/lint-rules/index.js": "export default {};\n" };
+  const viaGithub = await doctor({ routes: cleanRoutes(undefined, files) });
+  assert.deepEqual(lines(viaGithub, "guardrail_unguarded").length, 1);
+  const guarded = await doctor({ routes: cleanRoutes(undefined, { ...files, ".kiln/guardrail-paths": "# mine\ntools/lint-rules/**\n" }) });
+  assert.deepEqual(guardrail(guarded), []);
+});
+
+test("case 2: .kiln/checks.json runs scripts/lint.sh, which is not guarded", async () => {
+  const checks = JSON.stringify({ version: 1, tiers: { V1: { commands: [["bash", "scripts/lint.sh"]] } } });
+  const r = await run({ ".kiln/checks.json": checks, "scripts/lint.sh": "#!/bin/sh\neslint .\n" });
+  assert.deepEqual(lines(r, "guardrail_unguarded").map((m) => m.split(": ").pop()), ["scripts/lint.sh"]);
+  const missing = await run({ ".kiln/checks.json": checks });
+  assert.match(lines(missing, "guardrail_unresolved")[0] ?? "", /runs scripts\/lint\.sh, which is not in the base commit/);
+});
+  assert.deepEqual(guardrail(bare), ["error guardrail_unresolved"]);
+});
+
+test("case 2: scripts/lint.sh from checks.json and a root package.json script that checks.json calls", async () => {
+  const checks = JSON.stringify({ tiers: { V1: { commands: [["./scripts/lint.sh"]] }, V2: { commands: [["pnpm", "run", "lint"]] } } });
+  const pkg = JSON.stringify({ scripts: { lint: "node tools/lint.js --fix", dev: "node server.js" } });
+  const r = await run({ ".kiln/checks.json": checks, "package.json": pkg, "scripts/lint.sh": "#!/bin/sh\n", "tools/lint.js": "export {};\n", "server.js": "export {};\n" });
+  const msgs = lines(r, "guardrail_unguarded").map((m) => m.split(": ").pop());
+  assert.deepEqual(msgs.sort(), ["scripts/lint.sh", "tools/lint.js"], "server.js is run by a script that checks.json never calls");
+});
+
+test("criterion 3: the project's own verify command is followed too", async () => {
+  const r = await run({ "package.json": JSON.stringify({ scripts: {} }) });
+  assert.deepEqual(guardrail(r), [], "scripts/verify is in the kit list");
+});
+
+test("imports are followed through other files, and a file the kit already guards is no finding", async () => {
+  const r = await run({
+    "eslint.config.js": `import a from "./tools/a.js"; import cfg from "./packages/eslint-config/index.js";\n`,
+    "tools/a.js": `const b = require("./b");\nmodule.exports = b;\n`,
+    "tools/b.js": `module.exports = require("../vendor/c.json");\n`,
+    "vendor/c.json": "{}",
+    "packages/eslint-config/index.js": "module.exports = {};\n",
+  });
+  assert.deepEqual(lines(r, "guardrail_unguarded").map((m) => m.split(": ").pop()).sort(), ["tools/a.js", "tools/b.js", "vendor/c.json"]);
+});
+
+test("a workspace package, a link: and a file: dependency are guarded as folders, and a long form name is found", async () => {
+  const r = await run({
+    "package.json": JSON.stringify({ workspaces: ["packages/*"], devDependencies: { "lint-kit": "link:./tools/lint-kit", other: "file:../x.tgz" } }),
+    "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+    "packages/shared/package.json": JSON.stringify({ name: "@acme/shared" }),
+    "packages/shared/index.js": "module.exports = {};\n",
+    "packages/eslint-config-acme/package.json": JSON.stringify({ name: "eslint-config-acme" }),
+    "packages/eslint-config-acme/index.js": "module.exports = {};\n",
+    "tools/lint-kit/index.js": "module.exports = {};\n",
+    "eslint.config.js": `import s from "@acme/shared"; import k from "lint-kit"; import ext from "left-pad";\n`,
+    ".eslintrc.json": `{ // comment\n "extends": ["acme", "plugin:other/x"],\n}\n`,
+  });
+  const added = lines(r, "guardrail_unguarded").map((m) => m.split(": ").pop()).sort();
+  // eslint-config-acme is under the kit's packages/eslint-config/** only by that name, not by this folder name.
+  assert.deepEqual(added, ["packages/eslint-config-acme/**", "packages/shared/**", "tools/lint-kit/**"]);
+});
+
+test("what cannot be resolved from the text is an error, never silence", async () => {
+  const r = await run({
+    "eslint.config.js": `import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire("./a" + x);\nimport "./missing.js";\nimport "#internal";\nimport "../../outside.js";\n`,
+  });
+  const found = r.findings.filter((f) => f.code === "guardrail_unresolved").map((f) => f.message).join("\n");
+  for (const part of ["cannot be read from the text", "./missing.js", "#internal", "leaves the repository"]) assert.ok(found.includes(part), part);
+  assert.equal(r.ok, false);
+});
+
+test("bounds: too many files, a file that is too large, and imports nested too deep are findings", async () => {
+  const many: Record<string, string> = { "eslint.config.js": Array.from({ length: 320 }, (_, i) => `import "./t/f${i}.js";`).join("\n") };
+  for (let i = 0; i < 320; i++) many[`t/f${i}.js`] = "export {};\n";
+  assert.ok(guardrail(await run(many)).includes("error guardrail_limit"), "files");
+  const big = await run({ "eslint.config.js": `import "./big.js";\n`, "big.js": `export const x = "${"a".repeat(300 * 1024)}";\n` });
+  assert.ok(guardrail(big).includes("error guardrail_limit"), "bytes");
+  const chain: Record<string, string> = { "eslint.config.js": `import "./c/0.js";\n` };
+  for (let i = 0; i < 12; i++) chain[`c/${i}.js`] = `import "./${i + 1}.js";\n`;
+  chain["c/12.js"] = "export {};\n";
+  assert.ok(guardrail(await run(chain)).includes("error guardrail_limit"), "depth");
+});
+
+test("a cycle terminates and is reported once, as a warning", async () => {
+  const r = await run({ "eslint.config.js": `import "./a.js";\n`, "a.js": `import "./b.js";\n`, "b.js": `import "./a.js";\n` });
+  assert.deepEqual(guardrail(r).filter((g) => g === "warn guardrail_cycle"), ["warn guardrail_cycle"]);
+  assert.equal(lines(r, "guardrail_unguarded").length, 2);
+});
+
+test("every error of reading is a finding: a listing that fails, a file that fails, a symlink, a bad guardrail list", async () => {
+  const failing: TreeSource = { list: async () => { throw new Error("boom /secret/path"); }, read: async () => undefined };
+  const a = await run({}, failing);
+  assert.deepEqual(guardrail(a), ["error guardrail_unreadable"]);
+  assert.ok(!JSON.stringify(a.findings).includes("/secret/path"));
+  const entries: TreeEntry[] = [{ path: "eslint.config.js", kind: "file" }, { path: "tools/x.js", kind: "symlink" }, { path: "scripts/verify", kind: "file" }];
+  const link: TreeSource = { list: async () => entries, read: async (p) => (p === "eslint.config.js" ? Buffer.from(`import "./tools/x.js";`) : p === "scripts/verify" ? Buffer.from("x") : undefined) };
+  assert.match(lines(await run({}, link), "guardrail_unresolved")[0] ?? "", /symlink, which is never followed/);
+  const unreadable: TreeSource = { list: async () => entries.slice(0, 1), read: async () => { throw new Error("EIO"); } };
+  assert.ok(guardrail(await run({}, unreadable)).includes("error guardrail_unreadable"));
+  assert.ok(guardrail(await run({ ".kiln/guardrail-paths": "!bad\n" })).includes("error guardrail_unreadable"));
+  assert.ok(guardrail(await run({ "eslint.config.js": "\xff\xfe" }, { list: async () => [{ path: "eslint.config.js", kind: "file" }], read: async () => Buffer.from([0xff, 0xfe]) })).includes("error guardrail_unreadable"));
+});
+
+test("GitHub: a truncated tree, a bad answer and a missing tree are errors; a local checkout of the same commit answers a truncated one", async () => {
+  const routes = cleanRoutes();
+  const key = `/repos/${REPO}/git/trees/${SHA}?recursive=1`;
+  routes[key] = { status: 200, body: { tree: [], truncated: true } };
+  assert.ok(guardrail(await doctor({ routes })).includes("error guardrail_unreadable"));
+  routes[key] = { status: 404, body: { message: "Not Found" } };
+  assert.ok(guardrail(await doctor({ routes })).includes("error guardrail_unreadable"));
+  routes[key] = { status: 200, body: { tree: [{ path: 1 }], truncated: false } };
+  assert.ok(guardrail(await doctor({ routes })).includes("error guardrail_unreadable"));
+  routes[key] = { status: 200, body: { tree: [], truncated: true } };
+  const local = memorySource({ ...BASE_FILES, "eslint.config.js": ESLINT, "tools/lint-rules/index.js": "x" });
+  const r = await doctor({ routes, localRepo: async () => ({ source: local, sha: SHA, note: undefined }) });
+  assert.equal(lines(r, "guardrail_unguarded").length, 1);
+  const other = await doctor({ routes, localRepo: async () => ({ source: local, sha: "f".repeat(40), note: undefined }) });
+  assert.deepEqual(guardrail(other), ["error guardrail_unreadable"]);
+  assert.deepEqual(guardrail(await doctor({ token: undefined, client: undefined, requireToken: false, localRepo: undefined })), ["error guardrail_unreadable"]);
+});
+
+test("untrusted names: one line per finding, no control character, no glob character taken from the repo", async () => {
+  const names = ["tools/a*b?[c]{d}.js", "tools/new\nline.js", "tools/\u202etxt.js", "tools/ lead.js", "tools/#hash.js", "#top.js"];
+  const files: Record<string, string> = { "eslint.config.js": names.map((n) => `import ${JSON.stringify(`./${n}`)};`).join("\n") };
+  for (const n of names) files[n] = "export {};\n";
+  const r = await run(files);
+  const hits = r.findings.filter((f) => f.code === "guardrail_unguarded");
+  assert.equal(hits.length, names.length);
+  for (const f of hits) {
+    assert.ok(!/[\u0000-\u001f\u007f\u202e]/.test(f.message), f.message);
+    const line = /add this line to \.kiln\/guardrail-paths: (.*)$/.exec(f.message)?.[1];
+    if (line !== undefined) assert.ok(!/[*[\]{}\\]/.test(line) && !line.startsWith("#") && line.length > 0, line);
+  }
+  const globby = "tools/a*b?[c]{d}.js".replace(/[*?[\]{}]/g, "?");
+  assert.ok(hits.some((f) => f.message.endsWith(`: ${globby}`)), "each glob character becomes ?");
+});
+
+test("tool config in JSON and YAML: names under the tool keys only, and product code named by include is not followed", async () => {
+  const r = await run({
+    "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+    "packages/jest-preset/package.json": JSON.stringify({ name: "jest-preset-x" }),
+    "packages/jest-preset/jest-preset.js": "module.exports = {};\n",
+    "jest.config.js": `module.exports = { preset: "jest-preset-x" };\n`,
+    ".mocharc.yml": "require:\n  - ./tools/setup.js\nplugins: [./tools/mocha-plugin.js]\n",
+    "tools/mocha-plugin.js": "x",
+    "tools/setup.js": "x",
+    "tsconfig.json": `{ /* c */ "include": ["src/**/*.ts"], "extends": "./tsconfig.base.json", }`,
+    "tsconfig.base.json": "{}",
+    "src/app.ts": "export {};\n",
+  });
+  assert.deepEqual(lines(r, "guardrail_unguarded").map((m) => m.split(": ").pop()).sort(), ["packages/jest-preset/**", "tools/mocha-plugin.js"]);
+});
+
+test("formats that are not followed (toml, ini) are one warning, and the kit's own files give no finding", async () => {
+  const r = await run({ "ruff.toml": "x=1\n", "mypy.ini": "[x]\n", "Makefile": "test:\n\t$(CC) tools/x.sh\n" });
+  assert.deepEqual(guardrail(r), ["warn guardrail_format_unread"]);
+  assert.equal(r.ok, true);
+});
+
+test("the doctor reads the base commit and not the working copy (P10)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-gr-"));
+  const git = (...a: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  await mkdir(join(dir, "tools"), { recursive: true });
+  await writeFile(join(dir, "eslint.config.js"), `import "./tools/a.js";\n`);
+  await writeFile(join(dir, "tools/a.js"), "export {};\n");
+  git("add", "eslint.config.js", "tools/a.js");
+  git("commit", "-q", "-m", "base");
+  await mkdir(join(dir, ".kiln"), { recursive: true });
+  await writeFile(join(dir, ".kiln/guardrail-paths"), "tools/**\n");
+  await writeFile(join(dir, "scripts-untracked.js"), "x");
+  const viaCommit = await doctor({ token: undefined, client: undefined, requireToken: false, localRepo: (b) => localRepoSource(dir, b) });
+  assert.equal(lines(viaCommit, "guardrail_unguarded").length, 1, "an uncommitted guardrail-paths does not count");
+  const viaCopy = await doctor({ token: undefined, client: undefined, requireToken: false, localRepo: (b) => localRepoSource(dir, b, true) });
+  assert.equal(lines(viaCopy, "guardrail_unguarded").length, 0);
+  const noBranch = await doctor({ token: undefined, client: undefined, requireToken: false, localRepo: (b) => localRepoSource(dir, `${b}-none`) });
+  assert.ok(guardrail(noBranch).includes("warn guardrail_source_worktree"));
+});
+
+test("install writes the lines when it creates .kiln/guardrail-paths, never overwrites it, and the doctor then reports", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-gi-"));
+  await mkdir(join(dir, "tools/lint-rules"), { recursive: true });
+  await writeFile(join(dir, "eslint.config.js"), ESLINT);
+  await writeFile(join(dir, "tools/lint-rules/index.js"), "export default {};\n");
+  const first = await installKit({ target: dir });
+  assert.ok(first.created.includes(".kiln/guardrail-paths"));
+  const text = await readFile(join(dir, ".kiln/guardrail-paths"), "utf8");
+  assert.ok(text.split("\n").includes("tools/lint-rules/index.js"), text);
+  const second = await installKit({ target: dir });
+  assert.ok(!second.created.includes(".kiln/guardrail-paths"));
+  await writeFile(join(dir, ".kiln/guardrail-paths"), "# mine\n");
+  const third = await installKit({ target: dir });
+  assert.ok(third.kept.includes(".kiln/guardrail-paths"));
+  assert.equal(await readFile(join(dir, ".kiln/guardrail-paths"), "utf8"), "# mine\n", "never shortened or overwritten");
+  const none = await mkdtemp(join(tmpdir(), "kiln-gi-"));
+  assert.ok(!(await installKit({ target: none })).created.includes(".kiln/guardrail-paths"), "no lines, no file");
+});
+
+test("kiln install: a fresh install in a committed repo reports no guardrail error; a kept list is an error, a written one a warning", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-gc-"));
+  await mkdir(join(dir, "tools"), { recursive: true });
+  await writeFile(join(dir, "eslint.config.js"), `import "./tools/r.js";\n`);
+  await writeFile(join(dir, "tools/r.js"), "export {};\n");
+  const out = async (args: string[]): Promise<{ out: string; err: string }> => {
+    let o = "";
+    let e = "";
+    await runCli(args, { stdout: (s) => (o += s), stderr: (s) => (e += s) }, { env: {}, cwd: dir, clock: () => new Date() });
+    return { out: o, err: e };
+  };
+  const first = await out(["install", dir, "--id", "app", "--remote", "github.com/acme/app"]);
+  assert.match(first.out, /warn guardrail_unguarded: tools\/r\.js is read by eslint\.config\.js/);
+  assert.match(first.out, /install wrote it/);
+  assert.ok(!/error guardrail_/.test(first.err), first.err);
+  const git = (...a: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("add", "."); // a throw-away repo made by the test
+  git("commit", "-q", "-m", "base");
+  const committed = await out(["doctor", dir]);
+  assert.ok(!/guardrail_/.test(committed.err + committed.out.replace(/warn guardrail_format_unread[^\n]*/g, "")), committed.err + committed.out);
+  await writeFile(join(dir, ".kiln/guardrail-paths"), "# emptied\n");
+  git("commit", "-q", "-am", "empty");
+  const kept = await out(["doctor", dir]);
+  assert.match(kept.err, /error guardrail_unguarded: tools\/r\.js .*add this line to \.kiln\/guardrail-paths: tools\/r\.js/);
+});
+
+test("a symlinked directory in the working copy is never followed by install", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-gs-"));
+  const outside = await mkdtemp(join(tmpdir(), "kiln-go-"));
+  await writeFile(join(outside, "x.js"), `import "../../leak.js";\n`);
+  await symlink(outside, join(dir, "tools"));
+  await writeFile(join(dir, "eslint.config.js"), `import "./tools/x.js";\n`);
+  const r = await installKit({ target: dir });
+  assert.ok(!r.created.includes(".kiln/guardrail-paths"), "a path through a symlink is not a repo file, so no line");
+});

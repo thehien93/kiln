@@ -131,6 +131,8 @@ const EXPECTED: Record<string, string> = {
   workflow_unparsable: "policy", check_no_workflow: "policy", check_not_provable: "policy", check_no_trigger: "policy",
   check_filtered: "policy", ci_secret_on_kiln: "policy", ci_environment_unverified: "info", protection_mismatch: "policy",
   protection_unverified: "info",
+  guardrail_unguarded: "policy", guardrail_unresolved: "policy", guardrail_limit: "config", guardrail_unreadable: "infra",
+  guardrail_format_unread: "config", guardrail_cycle: "config", guardrail_source_worktree: "config",
 };
 
 test("FINDING_CLASS is exactly the pinned table (a changed class or a new code turns this red)", () => {
@@ -139,7 +141,7 @@ test("FINDING_CLASS is exactly the pinned table (a changed class or a new code t
 
 test("every finding code the source emits is classified, and every classified code is emitted", async () => {
   const dir = fileURLToPath(new URL(".", import.meta.url));
-  const files = ["ci-secrets", "doctor", "required-checks", "token-checks", "workflows", "../run/evaluator-config"];
+  const files = ["ci-secrets", "doctor", "required-checks", "token-checks", "workflows", "../run/evaluator-config", "guardrail-check", ...["context", "reach", "scan", "packages", "resolve"].map((f) => `guardrail-resolve/${f}`)];
   const emitted = new Set<string>();
   for (const f of files) {
     const text = await readFile(`${dir}${f}.ts`, "utf8");
