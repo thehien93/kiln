@@ -17,7 +17,6 @@ export type VerifyGradedOptions = Omit<VerifyOptions, "sha" | "verifyId" | "inst
   /** The time of the stage for BOTH runs together (spec 4.2 stage timeout). What the base run takes is gone from the branch run. */
   budgetMs: number;
   now: () => number;
-  run?: SingleRun;
 };
 
 const MIN = 60_000;
@@ -75,8 +74,14 @@ function combine(head: string, base: VerifyReport, branch: VerifyReport | undefi
  * The only function that makes a result the loop accepts (`GradedVerify`); the ratchet in engine/test/ratchet/graded-verify.test.ts keeps
  * `verifyHead` out of everything else.
  */
-export async function verifyGraded(o: VerifyGradedOptions): Promise<GradedVerify> {
-  const { task, baseBranch, base, head, projectGuardrails, kitDir, verifyId, budgetMs, now, run = verifyHead, ...rest } = o;
+export const verifyGraded = async (o: VerifyGradedOptions): Promise<GradedVerify> => await verifyGradedWith(o, verifyHead);
+
+/**
+ * `verifyGraded` with the single run given. NOT exported from index.ts, and a ratchet lets only `verify.ts` and tests name it: a caller that
+ * could pass its own run would get a real `GradedVerify` for a fake grade.
+ */
+export async function verifyGradedWith(o: VerifyGradedOptions, run: SingleRun): Promise<GradedVerify> {
+  const { task, baseBranch, base, head, projectGuardrails, kitDir, verifyId, budgetMs, now, ...rest } = o;
   const started = now();
   const input = { project: o.project, base, head, task, baseBranch, ...(projectGuardrails ? { projectGuardrails } : {}), ...(kitDir ? { kitDir } : {}) };
   const guard = { ...(projectGuardrails ? { projectGuardrails } : {}), ...(kitDir ? { kitDir } : {}) };

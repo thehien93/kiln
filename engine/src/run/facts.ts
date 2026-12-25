@@ -85,3 +85,13 @@ export async function refTip(gitDir: string, ref: string): Promise<string | null
   const r = await runGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { gitDir, okExitCodes: [1] });
   return r.exitCode === 0 ? r.stdout.toString("utf8").trim() : null;
 }
+
+/** The grading record of the newest graded verdict for `head` against `base`, to hand to the PR body: what the PR says about the grader comes from here and from nowhere else. */
+export function gradingOfHead(store: Pick<Store, "listEvents">, taskId: string, base: string, head: string): GradingPayload | undefined {
+  return verifiedBySha(store, taskId, base).get(head)?.grading;
+}
+
+/** The newest graded verdict of this task against `base`, whatever its head. */
+export function lastGraded(store: Pick<Store, "listEvents">, taskId: string, base: string): VerifiedPayload | undefined {
+  return store.listEvents(taskId).flatMap((e) => (e.type === VERIFIED_EVENT && isGradedPayload(e.payload) && e.payload.grading.base === base ? [e.payload] : [])).at(-1);
+}

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { loadProject } from "../contract/index.ts";
 import { gitBaseReader } from "../context/index.ts";
+import { verifyGradedWith } from "../grader/verify.ts";
 import { runGit } from "../git/index.ts";
 import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { openRuntime } from "./runtime.ts";
@@ -22,7 +23,7 @@ async function setup() {
     api: {
       destroySlot: async () => void calls.push("destroy"),
       createSlot: async () => { calls.push("create"); return slot; },
-      verifyRun: async (o) => { calls.push(`verify:${o.slot === slot}`); return PASS; },
+      grade: async (o) => await verifyGradedWith(o, async (r) => { calls.push(`verify:${r.slot === slot}`); return PASS; }),
     },
   });
   return { e, calls, ws };
@@ -74,7 +75,7 @@ async function graded(baseYaml: string, headYaml: string): Promise<{ given: Veri
     const d = rt.deps;
     const ws = dockerWorkspace({
       cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
-      api: { destroySlot: async () => undefined, createSlot: async () => slot, verifyRun: async (o) => { given = o; return PASS; } },
+      api: { destroySlot: async () => undefined, createSlot: async () => slot, grade: async (o) => await verifyGradedWith(o, async (r) => { given = r; return PASS; }) },
     });
     await runGit(["fetch", "--quiet", source, "refs/heads/kiln/demo-1:refs/heads/kiln/demo-1"], { gitDir: d.git.engineGit });
     await ws.verify(head, "vtest-0004");

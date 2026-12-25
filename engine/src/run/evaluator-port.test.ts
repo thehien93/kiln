@@ -164,3 +164,17 @@ test("a verify that did not pass, or was made before the current contract versio
 test("both call sites take the amount from runBudgetUsd, the one function the implementer uses", () => {
   for (const f of ["evaluate-step.ts", "contract-review.ts"]) assert.match(readFileSync(new URL(`./${f}`, import.meta.url), "utf8"), /spend: \{ runId: run\.id, budgetUsd: runBudgetUsd\(d\.store, d\.cfg, id, run\.id\) \}/, f);
 });
+
+test("a passed verify event WITHOUT the grading record (an old or forged one) never starts the evaluator", async () => {
+  const { e, port, req, inputs } = await setup((i) => verdict(i.headSha), false);
+  e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null } });
+  await assert.rejects(port.evaluate(req), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused" && /no verify result/.test(x.message));
+  assert.equal(inputs.length, 0);
+});
+
+test("a graded pass for ANOTHER base never starts the evaluator", async () => {
+  const { e, port, req, inputs } = await setup((i) => verdict(i.headSha), false);
+  e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING("f".repeat(40)) } });
+  await assert.rejects(port.evaluate(req), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused");
+  assert.equal(inputs.length, 0);
+});

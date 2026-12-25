@@ -24,13 +24,13 @@ const ALLOWED: Readonly<Record<string, string>> = {
 const PINNED_COUNT = 9;
 
 const WORD = (name: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}_$])${name}(?![\\p{L}\\p{N}_$])`, "u");
-const decode = (t: string): string => t.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g, (m, a?: string, b?: string) => { const cp = parseInt((a ?? b) as string, 16); return cp > 0x10ffff ? m : String.fromCodePoint(cp); });
+const decode = (t: string): string => t.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})/g, (m, a?: string, b?: string, c?: string) => { const cp = parseInt((a ?? b ?? c) as string, 16); return cp > 0x10ffff ? m : String.fromCodePoint(cp); });
 
 function sources(dir: string): string[] {
   return readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) => {
     const p = join(dir, e.name);
     if (e.isDirectory()) return e.name === "node_modules" ? [] : sources(p);
-    return /\.(ts|mjs|js)$/.test(e.name) ? [p] : [];
+    return /\.(ts|mts|cts|mjs|cjs|js)$/.test(e.name) ? [p] : [];
   });
 }
 const SELF = "engine/test/ratchet/graded-verify.test.ts";
@@ -67,9 +67,17 @@ test("the scan sees aliases, re-exports, namespace imports, dynamic imports and 
     `export * from "../verify/run.ts";`,
     `const m = await import("../verify/index.ts");`,
     `const f = x.prepare\\u0048ead;`,
+    `const f = x.verify\\x48ead;`,
+    `import * as V from "../verify/index.ts"; V["verify" + "Head"](x)`,
     `import { prepareHead as p } from "../verify/index.ts";`,
   ]) assert.equal(reachesSingleRun(src), true, src);
   for (const src of [`import { verifyGraded } from "../grader/index.ts";`, `verifyHeadSetupRunner(x)`, `import { cleanupVerify } from "../verify/index.ts";`]) assert.equal(reachesSingleRun(src), false, src);
+});
+
+test("verifyGradedWith, which takes a fake run, is named only by verify.ts and by tests", () => {
+  const offenders = ALL.filter((f) => f !== "engine/src/grader/verify.ts" && !/\.test\.ts$/.test(f) && WORD("verifyGradedWith").test(text(f)));
+  assert.deepEqual(offenders, [], "a production file that can pass its own run would make a GradedVerify for a fake grade");
+  assert.ok(!readFileSync(join(ROOT, "engine/src/grader/index.ts"), "utf8").includes("verifyGradedWith"), "index.ts does not export it");
 });
 
 test("only the grader makes a GradedVerify, and only tests import the test support", () => {

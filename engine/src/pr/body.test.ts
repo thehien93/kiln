@@ -21,7 +21,7 @@ const verdict: Verdict = {
   findings: [{ criterion: "tests", severity: "minor", file: "src/a.ts", line: 3, description: "name a test", repro: "r" }],
 };
 type BodyIn = Parameters<typeof buildPrBody>[0];
-const GRADING = { touched: false, changed: [], changedTotal: 0 };
+const GRADING = { touched: false, changed: [], changedTotal: 0, failed: "none" as const, baseRun: { passed: true } };
 /** Tests that do not care about known secrets say so here, once. The type itself still requires the field (see the ts-expect-error test). */
 const bp = (i: Omit<BodyIn, "knownSecrets" | "grading"> & { knownSecrets?: readonly string[]; grading?: BodyIn["grading"] }) => buildPrBody({ knownSecrets: [], grading: GRADING, ...i });
 const bt = (t: Task) => buildPrTitle(t, []);
@@ -271,7 +271,7 @@ test("worst case: every list full, every item at its limit, with the characters 
   for (const big of ["`".repeat(300), "\u{1F600}".repeat(300), "é".repeat(300), "<".repeat(300)]) {
     const f = { criterion: "tests" as const, severity: "major" as const, file: big, line: 1, description: big, repro: "" };
     const body = bp({
-      grading: { touched: true, changed: Array.from({ length: 500 }, () => big), changedTotal: 500 },
+      grading: { ...GRADING, touched: true, changed: Array.from({ length: 500 }, () => big), changedTotal: 500, branchRun: { passed: true } },
       task: { ...task, title: big, acceptance_criteria: Array.from({ length: 500 }, () => big), source: { tracker: "g", url: big } },
       plan: { ...plan, definition_of_done: big.repeat(100), steps: Array.from({ length: 500 }, () => ({ id: big, title: big, description: "" })) },
       verify: { passed: true, tiers: Array.from({ length: 500 }, () => ({ tier: "V1" as const, status: "pass" as const, summary: big })) },
@@ -291,9 +291,15 @@ test("a code span and a code block use a fence longer than any backtick run insi
 });
 
 test("the body says that the head touches the grader, with the paths, and that both versions passed; an untouched head says it was graded with the base", () => {
-  const touched = build({ grading: { touched: true, changed: ["scripts/verify", ".eslintrc"], changedTotal: 3 } });
+  const touched = build({ grading: { ...GRADING, touched: true, changed: ["scripts/verify", ".eslintrc"], changedTotal: 3, branchRun: { passed: true } } });
   assert.match(touched, /touches the grader \(3 paths\)/);
   assert.match(touched, /both passed/);
   assert.ok(touched.includes("` scripts/verify `") && touched.includes("and 1 more"));
   assert.match(build(), /does not change the grader/);
+});
+
+test("the grading claim is made only for a record that says both versions passed: a failed or half-recorded grading throws", () => {
+  for (const g of [{ ...GRADING, failed: "base" as const }, { ...GRADING, baseRun: { passed: false } }, { ...GRADING, touched: true, changed: ["a"], changedTotal: 1 }, { ...GRADING, touched: true, changed: ["a"], changedTotal: 1, branchRun: { passed: false } }]) {
+    assert.throws(() => build({ grading: g }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
+  }
 });

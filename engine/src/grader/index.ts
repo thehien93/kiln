@@ -7,4 +7,4 @@ export { MIN_RUN_MS, stepLimits, verifyGraded } from "./verify.ts";
 export type { SingleRun, VerifyGradedOptions } from "./verify.ts";
 export { MAX_CHANGED_SHOWN, assertGraded, isGraded } from "./graded.ts";
 export type { FailedVersion, GradedParts, GradedVerify, GradingRecord, RunNote } from "./graded.ts";
-export { dropGraderRefs, graderSlug, withGraderTree } from "./with-tree.ts";
+export { dropGraderRefs, graderSlug, sweepGraderRefs, withGraderTree } from "./with-tree.ts";

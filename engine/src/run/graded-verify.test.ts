@@ -3,13 +3,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { GraderError } from "../grader/index.ts";
+import { verifyGradedWith } from "../grader/verify.ts";
 import { commitFiles } from "../git/test-helpers.ts";
 import { runGit } from "../git/index.ts";
 import { VerifyInfraError, VerifyInputError } from "../verify/index.ts";
 import type { VerifyOptions, VerifyReport } from "../verify/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
-import { VERIFIED_EVENT, verifiedBySha } from "./facts.ts";
+import { VERIFIED_EVENT, lastFailedVerify, verifiedBySha } from "./facts.ts";
+import { gradingSection } from "./grading-brief.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import { classifyFor } from "./state.ts";
 import { verifyCommit } from "./steps.ts";
@@ -27,7 +29,7 @@ async function setup(says: (o: VerifyOptions, i: number) => VerifyReport | Promi
   const calls: VerifyOptions[] = [];
   const ws = dockerWorkspace({
     cfg: deps.cfg, git: e.git, store: deps.store, tmpDir: deps.tmpDir, clock: deps.clock, baseReader: deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
-    api: { destroySlot: async () => undefined, createSlot: async () => slot, verifyRun: async (o) => { calls.push(o); return { ...(await says(o, calls.length)), sha: o.sha, verifyId: o.verifyId ?? "x" }; } },
+    api: { destroySlot: async () => undefined, createSlot: async () => slot, grade: async (g) => await verifyGradedWith(g, async (o) => { calls.push(o); return { ...(await says(o, calls.length)), sha: o.sha, verifyId: o.verifyId ?? "x" }; }) },
   });
   // The head adds `scripts/verify` that base does not have: the grader tree deletes it, so the head touches the grader.
   const touching = await commitFiles(e.git.engineGit, { "a.txt": "one\n", scripts: { verify: "exit 0\n" } }, { parent: e.base });
@@ -170,5 +172,27 @@ test("the grader ref of the task is gone from engine.git and the mirror after th
   try {
     await verifyCommit(d, touching, "r-0011");
     for (const gitDir of [e.git.engineGit, e.git.mirrorGit]) assert.equal((await runGit(["for-each-ref", "refs/heads/kiln-grade/"], { gitDir })).stdout.toString(), "");
+  } finally { e.close(); }
+});
+
+test("the brief of the next run names the version that failed in the engine's own words, from graded events of this base only", async () => {
+  const { e, d, touching } = await setup((o, i) => (i === 1 ? FAIL : PASS));
+  try {
+    assert.equal(gradingSection(d), undefined, "nothing failed yet");
+    e.store.appendEvent({ taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload: { sha: touching, passed: false, stage: "verify", reason: "x", result: FAIL.briefResult, grading: { base: "f".repeat(40), failed: "branch" } } });
+    assert.equal(gradingSection(d), undefined, "another base is not this task's verdict");
+    await verifyCommit(d, touching, "r-0020");
+    const text = String(gradingSection(d));
+    assert.match(text, /The base version failed/);
+    assert.match(text, /Do not change it to get green/);
+    assert.ok(!text.includes("YOUR branch"), "only the version that failed is named");
+  } finally { e.close(); }
+});
+
+test("lastFailedVerify takes graded events only: a failed event without the grading record gives the next run no findings", async () => {
+  const { e, d } = await setup(() => PASS);
+  try {
+    e.store.appendEvent({ taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload: { sha: e.base, passed: false, stage: "verify", reason: "x", result: FAIL.briefResult } });
+    assert.equal(lastFailedVerify(e.store, d.cfg.task.task_id), null);
   } finally { e.close(); }
 });

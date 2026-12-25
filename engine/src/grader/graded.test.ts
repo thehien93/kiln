@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { createProjectRepos, runGit } from "../git/index.ts";
+import { createProjectRepos, publish, runGit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { cleanup, commitFiles, tmp } from "../git/test-helpers.ts";
 import type { Files } from "../git/test-helpers.ts";
 import type { Slot } from "../workspace/index.ts";
 import type { VerifyOptions, VerifyReport } from "../verify/index.ts";
-import { GraderError, MIN_RUN_MS, assertGraded, graderSlug, stepLimits, verifyGraded } from "./index.ts";
+import { GraderError, MIN_RUN_MS, assertGraded, graderSlug, stepLimits, sweepGraderRefs } from "./index.ts";
+import { verifyGradedWith } from "./verify.ts";
 import type { SingleRun } from "./index.ts";
 
 let dir: string;
@@ -37,9 +38,9 @@ function fake(says: (o: VerifyOptions, i: number) => VerifyReport | Promise<Veri
 
 const refsOf = async (gitDir: string): Promise<string> => (await runGit(["for-each-ref", "--format=%(refname)", "refs/heads/kiln-grade/"], { gitDir })).stdout.toString();
 let t = 0;
-const grade = async (base: string, head: string, run: SingleRun, over: { budgetMs?: number; now?: () => number } = {}) => await verifyGraded({
-  slot, project, base, head, task: `gt#${t++}`, baseBranch: "main", verifyId: `vtest-${t}`, budgetMs: 60 * 60_000, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [], run, ...over,
-});
+const grade = async (base: string, head: string, run: SingleRun, over: { budgetMs?: number; now?: () => number } = {}) => await verifyGradedWith({
+  slot, project, base, head, task: `gt#${t++}`, baseBranch: "main", verifyId: `vtest-${t}`, budgetMs: 60 * 60_000, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [], ...over,
+}, run);
 
 describe("both versions count (spec 2, P10)", () => {
   test("a head that does not touch the grader is graded once, on the grader tree", async () => {
@@ -128,7 +129,7 @@ describe("what is not a verdict", () => {
   test("a task id that cannot be a ref name is a GraderError of class config before any run", async () => {
     const base = await commit({ scripts: { verify: "real\n" } });
     const f = fake((o) => report(o, true));
-    await assert.rejects(verifyGraded({ slot, project, base, head: base, task: "no spaces here", baseBranch: "main", verifyId: "vtest-9999", budgetMs: 1e6, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [], run: f.run }), (e: unknown) => e instanceof GraderError && e.code === "invalid_task");
+    await assert.rejects(verifyGradedWith({ slot, project, base, head: base, task: "no spaces here", baseBranch: "main", verifyId: "vtest-9999", budgetMs: 1e6, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [] }, f.run), (e: unknown) => e instanceof GraderError && e.code === "invalid_task");
     assert.equal(f.calls.length, 0);
   });
 
@@ -148,9 +149,35 @@ describe("what is not a verdict", () => {
     const task = `lt#${t}`;
     await runGit(["update-ref", `refs/heads/kiln-grade/${graderSlug(task)}/${"1".repeat(40)}`, base], { gitDir: project.engineGit });
     await runGit(["update-ref", `refs/heads/kiln-grade/other-1/${"2".repeat(40)}`, base], { gitDir: project.engineGit });
-    await verifyGraded({ slot, project, base, head, task, baseBranch: "main", verifyId: "vtest-8888", budgetMs: 1e6, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [], run: fake((o) => report(o, true)).run });
+    await verifyGradedWith({ slot, project, base, head, task, baseBranch: "main", verifyId: "vtest-8888", budgetMs: 1e6, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [] }, fake((o) => report(o, true)).run);
     assert.equal((await refsOf(project.engineGit)).trim(), `refs/heads/kiln-grade/other-1/${"2".repeat(40)}`);
     await runGit(["update-ref", "-d", `refs/heads/kiln-grade/other-1/${"2".repeat(40)}`], { gitDir: project.engineGit });
+  });
+
+  test("a ref that a killed engine left is removed when the task is graded again, even if the grading fails at the start", async () => {
+    const base = await commit({ scripts: { verify: "real\n" } });
+    const head = await commit({ scripts: { verify: "other\n" } });
+    const task = `st#${t}`;
+    const stale = `refs/heads/kiln-grade/${graderSlug(task)}/${"3".repeat(40)}`;
+    await runGit(["update-ref", stale, base], { gitDir: project.engineGit });
+    await publish(project, { base: "main" });
+    assert.match(await refsOf(project.mirrorGit), /st-/, "control: the mirror holds it");
+    await verifyGradedWith({ slot, project, base, head, task, baseBranch: "main", verifyId: "vtest-6666", budgetMs: 1e6, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [] }, fake((o) => report(o, true)).run);
+    assert.equal(await refsOf(project.engineGit), "");
+    assert.equal(await refsOf(project.mirrorGit), "", "and from the mirror");
+  });
+
+  test("a sweep removes the refs of every task that is not running, from engine.git and the mirror, and never one that is", async () => {
+    const base = await commit({ a: "1" });
+    for (const slug of ["gone-1", "busy-1"]) await runGit(["update-ref", `refs/heads/kiln-grade/${slug}/${"4".repeat(40)}`, base], { gitDir: project.engineGit });
+    await publish(project, { base: "main" });
+    const r = await sweepGraderRefs(project, "main", new Set(["busy-1"]));
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.removed, [`refs/heads/kiln-grade/gone-1/${"4".repeat(40)}`]);
+    assert.match(await refsOf(project.engineGit), /busy-1/);
+    assert.ok(!(await refsOf(project.mirrorGit)).includes("gone-1"));
+    await sweepGraderRefs(project, "main", new Set());
+    assert.equal(await refsOf(project.engineGit), "");
   });
 
   test("task ids with # and @ get a ref slug from the task branch", () => {
@@ -195,7 +222,7 @@ describe("what the runs are given", () => {
     const base = await commit({ scripts: { verify: "real\n" } });
     const head = await commit({ scripts: { verify: "other\n" } });
     const f = fake((o) => report(o, true));
-    await verifyGraded({ slot, project, base, head, task: "kt#77", baseBranch: "main", verifyId: "vtest-7777", budgetMs: 1e6, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [], projectGuardrails: ["extra/**"], kitDir: new URL("../../../kit", import.meta.url).pathname, run: f.run });
+    await verifyGradedWith({ slot, project, base, head, task: "kt#77", baseBranch: "main", verifyId: "vtest-7777", budgetMs: 1e6, now: () => 0, commands: { setupInstall: "i", verify: "v" }, writablePaths: [], projectGuardrails: ["extra/**"], kitDir: new URL("../../../kit", import.meta.url).pathname }, f.run);
     assert.equal(f.calls.length, 2);
     for (const c of f.calls) assert.deepEqual(c.projectGuardrails, ["extra/**"]);
     for (const c of f.calls) assert.ok(c.kitDir?.endsWith("/kit"));

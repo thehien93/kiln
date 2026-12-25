@@ -13,7 +13,14 @@ export const MAX_DONE_BYTES = 4000;
 export const MAX_GRADING_PATHS = 5;
 
 /** How the head was graded (the `grading` of its `run.verified` event, spec 2 P10): the reader of the PR must see that the head touches the grader. */
-export type PrGrading = { touched: boolean; changed: readonly string[]; changedTotal: number };
+export type PrGrading = {
+  touched: boolean;
+  changed: readonly string[];
+  changedTotal: number;
+  failed: "none" | "base" | "branch" | "both";
+  baseRun: { passed: boolean };
+  branchRun?: { passed: boolean };
+};
 
 export type PrBodyInput = {
   task: Task;
@@ -44,6 +51,8 @@ function section(title: string, lines: readonly string[]): string[] {
 }
 
 function gradingLines(g: PrGrading, known: readonly string[]): string[] {
+  // The words below are claims about the grading: they are only made for a record that says so. A head that did not pass grading has no PR.
+  if (g.failed !== "none" || !g.baseRun.passed || (g.touched && g.branchRun?.passed !== true)) throw new PrError("BAD_ARGUMENT", "the head did not pass grading against both versions of the grader");
   if (!g.touched) return ["The head does not change the grader: it was graded with the checks of the base."];
   const shown = g.changed.slice(0, MAX_GRADING_PATHS).map((p) => `- ${line(p, known)}`);
   return [
