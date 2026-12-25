@@ -4,7 +4,8 @@ import type { PartsInput } from "../cli/start.ts";
 import { gitBaseReader } from "../context/index.ts";
 import { APP_LOGIN_ENV } from "../doctor/app-login.ts";
 import { createGithubClient } from "../doctor/index.ts";
-import type { GithubWriteClient } from "../doctor/github.ts";
+import { createRateGate } from "../doctor/github.ts";
+import type { GithubWriteClient, RateGate } from "../doctor/github.ts";
 import { createProjectRepos, fetchBase } from "../git/index.ts";
 import { KIT_DIR } from "../guardrails/index.ts";
 import { readinessFromConfig } from "../intake/index.ts";
@@ -25,11 +26,11 @@ import { appEnvOf, tokenProviders } from "./tokens.ts";
 export { APP_LOGIN_ENV };
 
 /** A GitHub client whose token is read again for each call: installation tokens last an hour, a `kiln start` lasts days. */
-function renewing(provider: TokenProvider): GithubWriteClient {
+function renewing(provider: TokenProvider, gate: RateGate): GithubWriteClient {
   let current: { token: string; client: GithubWriteClient } | undefined;
   const client = async (): Promise<GithubWriteClient> => {
     const { token } = await provider.getToken();
-    if (current === undefined || current.token !== token) current = { token, client: createGithubClient({ token }) };
+    if (current === undefined || current.token !== token) current = { token, client: createGithubClient({ token, gate }) };
     return current.client;
   };
   return { get: async (path: string) => (await client()).get(path), send: async (m: Parameters<GithubWriteClient["send"]>[0], path: string, body?: unknown) => (await client()).send(m, path, body) };
@@ -57,8 +58,10 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const [owner, repo] = [m[1]!, m[2]!];
   const providers = tokenProviders({ app, repository: `${owner}/${repo}`, clock: i.clock });
   const cfg = trackerConfig(i);
-  const tracker = createGithubIssuesAdapter({ api: renewing(providers.tracker), owner, repo, engineLogin: login, ...cfg });
-  const prs = createPrClient({ github: renewing(providers.publish), repo: `${owner}/${repo}`, engineLogins: [login], baseBranch: i.project.repo.base_branch });
+  const gate = createRateGate(); // one for every GitHub client of this engine: a rate limit holds them all
+
+  const tracker = createGithubIssuesAdapter({ api: renewing(providers.tracker, gate), owner, repo, engineLogin: login, ...cfg });
+  const prs = createPrClient({ github: renewing(providers.publish, gate), repo: `${owner}/${repo}`, engineLogins: [login], baseBranch: i.project.repo.base_branch });
   const git = await createProjectRepos(join(i.home, "projects", i.project.id, "repos"));
   const base = i.project.repo.base_branch;
   const fetch = async (): Promise<void> => { await fetchBase(git, { url: i.repo, base }); };

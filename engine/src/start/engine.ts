@@ -55,13 +55,19 @@ export type EngineOptions = {
 const realSleep = (ms: number, signal: AbortSignal): Promise<void> => delay(ms, undefined, { signal }).catch(() => undefined);
 
 /** The passes still running: a tick that hangs on a network call must not hold the shutdown, and must not write after the store is closed. */
-type Passes = { running: Set<Promise<void>>; closed: boolean };
+type Passes = { running: Set<Promise<void>>; closed: boolean; /** The `retryAt` of the rate limit that was already told. */ limitNoticed: number };
 
 async function guarded(rep: Reporter, kind: string, fn: () => Promise<void>, passes?: Passes): Promise<void> {
   try {
     await fn();
   } catch (e) {
     if (passes?.closed === true) return; // the engine is gone: the store is closed, there is nowhere to write it
+    // A rate limit is told once per window, not at every pass: the passes that follow fail at once and say nothing new.
+    const retryAt = (e as { code?: unknown; retryAt?: unknown } | null)?.code === "RATE_LIMITED" ? (e as { retryAt?: unknown }).retryAt : undefined;
+    if (passes !== undefined && typeof retryAt === "number") {
+      if (retryAt === passes.limitNoticed) return;
+      passes.limitNoticed = retryAt;
+    }
     rep.error(kind, e);
   }
 }
@@ -164,7 +170,7 @@ export async function startEngine(o: EngineOptions): Promise<number> {
   const stopCtl = new AbortController();
   const signal = AbortSignal.any([o.signal, stopCtl.signal]);
   let lost = false;
-  const passes: Passes = { running: new Set(), closed: false };
+  const passes: Passes = { running: new Set(), closed: false, limitNoticed: 0 };
   const unkeep = keepLock(o, lock, rep, (r) => { lost = true; stopCtl.abort(r); });
   try {
     try {

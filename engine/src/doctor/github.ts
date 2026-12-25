@@ -20,19 +20,62 @@ export interface GithubWriteClient extends GithubClient {
   send(method: GithubMethod, path: string, body?: unknown): Promise<GithubResponse>;
 }
 
-export type GithubErrorCode = "TIMEOUT" | "NETWORK" | "TOO_LARGE" | "NOT_JSON" | "BAD_REQUEST";
+export type GithubErrorCode = "TIMEOUT" | "NETWORK" | "TOO_LARGE" | "NOT_JSON" | "BAD_REQUEST" | "RATE_LIMITED";
 
 /** All of these are infrastructure: GitHub gave no usable answer, which is never read as "nothing there". Messages are fixed text. */
 export class GithubError extends Error {
   readonly code: GithubErrorCode;
   /** True only for a write that was sent and has no usable answer: it may or may not have been applied. */
   readonly outcomeUnknown: boolean;
-  constructor(code: GithubErrorCode, message: string, outcomeUnknown = false) {
+  /** RATE_LIMITED only: the time (ms since the epoch) before which GitHub is not asked again. */
+  readonly retryAt: number | undefined;
+  constructor(code: GithubErrorCode, message: string, outcomeUnknown = false, retryAt?: number) {
     super(message);
     this.name = "GithubError";
     this.code = code;
     this.outcomeUnknown = outcomeUnknown;
+    this.retryAt = retryAt;
   }
+}
+
+export const MAX_RATE_WAIT_MS = 15 * 60_000;
+const DEFAULT_RATE_WAIT_MS = 60_000;
+
+/**
+ * The one place that knows GitHub's rate limits (docs: 403 or 429 with `retry-after`, or with `x-ratelimit-remaining` 0 and
+ * `x-ratelimit-reset`; otherwise wait at least a minute). All clients of an engine share one gate: while it is held no request
+ * is sent (no busy loop, no second ban), each call fails at once with RATE_LIMITED and the engine's other parts go on.
+ * The wait is cut to `maxWaitMs`.
+ */
+export interface RateGate {
+  /** The time GitHub may be asked again, or undefined when it may be asked now. */
+  blockedUntil(): number | undefined;
+  hold(retryAt: number): number;
+}
+
+export function createRateGate(o: { now?: () => number; maxWaitMs?: number } = {}): RateGate {
+  const now = o.now ?? Date.now;
+  const max = o.maxWaitMs ?? MAX_RATE_WAIT_MS;
+  let until = 0;
+  return {
+    blockedUntil: () => (until > now() ? until : undefined),
+    hold(retryAt) {
+      until = Math.max(until, Math.min(retryAt, now() + max));
+      return until;
+    },
+  };
+}
+
+/** When GitHub says to try again, from the headers of a 403 or 429; undefined when the answer is not a rate limit. */
+export function rateLimitRetryAt(status: number, h: Headers, nowMs: number): number | undefined {
+  if (status !== 403 && status !== 429) return undefined;
+  const after = Number(h.get("retry-after"));
+  if (h.get("retry-after") !== null && Number.isFinite(after) && after >= 0) return nowMs + after * 1000;
+  if (h.get("x-ratelimit-remaining") === "0") {
+    const reset = Number(h.get("x-ratelimit-reset"));
+    return Number.isFinite(reset) && reset > 0 ? reset * 1000 : nowMs + DEFAULT_RATE_WAIT_MS;
+  }
+  return status === 429 ? nowMs + DEFAULT_RATE_WAIT_MS : undefined;
 }
 
 export const MAX_GITHUB_BODY_BYTES = 1024 * 1024;
@@ -49,6 +92,9 @@ export interface GithubClientOptions {
   timeoutMs?: number;
   maxBodyBytes?: number;
   userAgent?: string;
+  /** Shared by all clients of one engine (see RateGate). Without one a rate limit still ends the call with RATE_LIMITED. */
+  gate?: RateGate;
+  now?: () => number;
 }
 
 /** Reads at most `max` bytes, counted as bytes while streaming, and decodes them strictly. */
@@ -80,11 +126,15 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const max = opts.maxBodyBytes ?? MAX_GITHUB_BODY_BYTES;
   const userAgent = opts.userAgent ?? "kiln-doctor";
+  const nowMs = opts.now ?? Date.now;
+  const gate = opts.gate ?? createRateGate({ now: nowMs });
 
   async function request(method: "GET" | GithubMethod, path: string, payload?: string): Promise<GithubResponse> {
     if (!PATH_RE.test(path) || path.includes("..") || path.includes("//")) throw new GithubError("BAD_REQUEST", "the request path is not valid");
     // Once a write is on its way, every failure below leaves its result unknown.
     const unknown = method !== "GET";
+    const blocked = gate.blockedUntil();
+    if (blocked !== undefined) throw new GithubError("RATE_LIMITED", "GitHub asked to wait: no request was sent", false, blocked);
     let res: Response;
     try {
       res = await doFetch(`${base}${path}`, {
@@ -105,6 +155,11 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
       if (name === "TimeoutError" || name === "AbortError") throw new GithubError("TIMEOUT", `no answer from GitHub within ${timeoutMs} ms`, unknown);
       // A fetch error can carry the request, headers included: none of it is kept.
       throw new GithubError("NETWORK", "could not reach GitHub", unknown);
+    }
+    const retryAt = rateLimitRetryAt(res.status, res.headers, nowMs());
+    if (retryAt !== undefined) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new GithubError("RATE_LIMITED", "GitHub rate limit: the request was refused and nothing was applied", false, gate.hold(retryAt));
     }
     let text: string;
     try {

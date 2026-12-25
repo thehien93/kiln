@@ -78,3 +78,22 @@ test("a first tick that hangs does not hold a stop: the engine ends within the b
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("a rate limit is told once per window: the passes that fail at once with it say nothing new, and the workers go on", async () => {
+  const k = makeKit();
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  let ticks = 0;
+  const limit = Object.assign(new Error("GitHub rate limit"), { code: "RATE_LIMITED", retryAt: 5_000_000 });
+  const ran: string[] = [];
+  const engine = run(k.options({ tickMs: 3, tick: async () => { ticks++; throw limit; }, runTask: async (c) => { ran.push(c.task.id); } }));
+  try {
+    for (let i = 0; i < 400 && ticks < 6; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(ticks >= 6, "the passes went on");
+    assert.equal(listEngineEvents(k.store, "p", 50).events.filter((e) => e.kind === "tick.failed").length, 1, "told once");
+    assert.deepEqual(ran, ["p#1"], "the workers were not held by it");
+  } finally {
+    k.ctl.abort();
+    await bounded(engine, "stop");
+    k.store.close();
+  }
+});
