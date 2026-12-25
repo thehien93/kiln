@@ -1,4 +1,5 @@
 import { WorkspaceError, execInContainer } from "../workspace/index.ts";
+import { checkTimeoutMs } from "../workspace/docker-cli.ts";
 import type { ContainerHandle, ExecOptions, ExecResult } from "../workspace/index.ts";
 import { TransferError } from "./errors.ts";
 
@@ -59,6 +60,7 @@ const MARKER = "kiln-exec\n";
 const WRAP = `printf '${MARKER.replace("\n", "\\n")}' >&2; exec "$@"`;
 
 export async function execOn(runner: Runner, opts: ExecOptions, timeoutMs: number): Promise<ExecResult> {
+  checkTimeoutMs(timeoutMs, "transfer timeoutMs");
   const o: ExecOptions = { timeoutMs, ...opts, args: ["sh", "-c", WRAP, "sh", ...opts.args], env: { ...GIT_ENV, ...opts.env } };
   let r: ExecResult;
   try {

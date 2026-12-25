@@ -25,6 +25,13 @@ export class DockerUnavailableError extends WorkspaceError {
   }
 }
 
+/** A docker call did not answer within its limit and was killed. Infra: what it may have created is not known, the slot cleanup removes it by label. */
+export class DockerTimeoutError extends WorkspaceError {
+  constructor(verb: string, timeoutMs: number) {
+    super("DOCKER_TIMEOUT", `docker ${verb} did not answer within ${timeoutMs} ms`);
+  }
+}
+
 /** A docker command exited non-zero. `stderr` is redacted and cut to 2 KiB. */
 export class DockerCommandError extends WorkspaceError {
   readonly exitCode: number | null;

@@ -1,8 +1,8 @@
 import { checkLimits, connectNetwork, createContainer, DEFAULT_LIMITS, RUNNER_UID, startContainer } from "./container.ts";
 import type { ContainerHandle, Limits } from "./container.ts";
-import { docker, runDocker } from "./docker-cli.ts";
+import { docker, quickLimit, runDockerChecked } from "./docker-cli.ts";
 import { secretsOf, validateEnv } from "./env.ts";
-import { InvalidSpecError, ProxyStartError, SlotCreateError, SlotDestroyError, SlotExistsError, SlotNameConflictError } from "./errors.ts";
+import { DockerTimeoutError, InvalidSpecError, ProxyStartError, SlotCreateError, SlotDestroyError, SlotExistsError, SlotNameConflictError } from "./errors.ts";
 import { ensureRunnerImage } from "./image.ts";
 import { withKeyLock } from "./lock.ts";
 import { bareRepoDir } from "./mirror.ts";
@@ -54,6 +54,8 @@ export interface SlotOptions {
   labels?: Readonly<Record<string, string>>;
   /** docker binary; tests point this at a fake. */
   bin?: string;
+  /** Limit of the quick docker calls (default DOCKER_QUICK_MS); tests pass a short one. */
+  quickMs?: number;
 }
 
 export interface Slot {
@@ -104,16 +106,16 @@ export function normalizeAllowlist(list: readonly string[]): string[] {
 }
 
 /** Names of the resources of a slot. Deterministic, so a slot found after a crash can be used again. */
-export function openSlot(projectId: string, slotId: string, opts: { bin?: string; env?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>> } = {}): Slot {
+export function openSlot(projectId: string, slotId: string, opts: { bin?: string; quickMs?: number; env?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>> } = {}): Slot {
   check({ projectId, slotId });
   const key = `${projectId}.${slotId}`;
   const base = `kiln.${key}`;
   const secrets = secretsOf(opts.env ?? {});
   return {
     projectId, slotId, key,
-    runner: { name: `${base}.runner`, bin: opts.bin, secrets },
-    proxy: { name: `${base}.proxy`, bin: opts.bin, secrets: [] },
-    db: { name: dbNames(key).container, bin: opts.bin, secrets: [] }, ports: {}, graderPorts: {},
+    runner: { name: `${base}.runner`, bin: opts.bin, quickMs: opts.quickMs, secrets },
+    proxy: { name: `${base}.proxy`, bin: opts.bin, quickMs: opts.quickMs, secrets: [] },
+    db: { name: dbNames(key).container, bin: opts.bin, quickMs: opts.quickMs, secrets: [] }, ports: {}, graderPorts: {},
     network: `${base}.net`, egressNetwork: `${base}.out`, workVolume: `${base}.work`,
     labels: { ...opts.labels, "kiln.slot": key, "kiln.project": projectId },
   };
@@ -122,7 +124,7 @@ export function openSlot(projectId: string, slotId: string, opts: { bin?: string
 async function waitProxy(slot: Slot): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    const logs = await docker(["logs", slot.proxy.name], { bin: slot.proxy.bin }).catch(() => "");
+    const logs = await docker(["logs", slot.proxy.name], { bin: slot.proxy.bin, timeoutMs: quickLimit(slot.proxy) }).catch(() => "");
     if (logs.includes("listening")) return;
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -136,9 +138,9 @@ interface Made {
   volumes: string[];
 }
 
-async function startProxy(slot: Slot, image: string, allow: string[], labels: Record<string, string>, made: Made, bin?: string): Promise<void> {
+async function startProxy(slot: Slot, image: string, allow: string[], labels: Record<string, string>, made: Made, dk: Dk): Promise<void> {
   const proxy = await createContainer({
-    name: slot.proxy.name, image, labels, network: slot.network, networkAlias: "proxy", bin,
+    name: slot.proxy.name, image, labels, network: slot.network, networkAlias: "proxy", bin: dk.bin, quickMs: dk.quickMs,
     env: { ALLOW: allow.join(","), PORT: String(PROXY_PORT) }, user: String(RUNNER_UID),
     limits: { memory: "256m", pids: 128, cpus: 0.5 }, entrypoint: "node", command: ["/opt/kiln/egress-proxy.ts"],
   });
@@ -150,7 +152,7 @@ async function startProxy(slot: Slot, image: string, allow: string[], labels: Re
 
 async function startRunner(slot: Slot, image: string, mirror: string, opts: SlotOptions, labels: Record<string, string>, made: Made, extraEnv: Record<string, string>): Promise<void> {
   const runner = await createContainer({
-    name: slot.runner.name, image, labels, network: slot.network, bin: opts.bin,
+    name: slot.runner.name, image, labels, network: slot.network, bin: opts.bin, quickMs: opts.quickMs,
     env: { ...opts.env, ...proxyEnv(opts.noProxy), ...extraEnv },
     user: `${RUNNER_UID}:${RUNNER_UID}`, workdir: "/work", limits: opts.limits, command: ["sleep", "infinity"],
     mounts: [
@@ -163,25 +165,29 @@ async function startRunner(slot: Slot, image: string, mirror: string, opts: Slot
   await startContainer(slot.runner);
 }
 
-async function exists(kind: "container" | "volume" | "network", ref: string, bin?: string): Promise<boolean> {
-  return (await runDocker([kind, "inspect", "--format", "{{.Name}}", ref], { bin })).exitCode === 0;
+/** Where docker is and how long a quick call may take. */
+type Dk = { bin?: string; quickMs?: number };
+
+async function exists(kind: "container" | "volume" | "network", ref: string, dk: Dk): Promise<boolean> {
+  return (await runDockerChecked([kind, "inspect", "--format", "{{.Name}}", ref], { bin: dk.bin, timeoutMs: quickLimit(dk) })).exitCode === 0;
 }
 
 /** Create the claim network. If that fails because the name is taken, say whose it is and touch nothing. */
-async function claim(slot: Slot, args: string[], bin?: string): Promise<string> {
+async function claim(slot: Slot, args: string[], dk: Dk): Promise<string> {
   try {
-    return await docker(["network", "create", ...args, slot.network], { bin });
+    return await docker(["network", "create", ...args, slot.network], { bin: dk.bin, timeoutMs: quickLimit(dk) });
   } catch (e) {
-    const r = await runDocker(["network", "inspect", "--format", '{{index .Labels "kiln.slot"}}', slot.network], { bin });
+    if (e instanceof DockerTimeoutError) throw e;
+    const r = await runDockerChecked(["network", "inspect", "--format", '{{index .Labels "kiln.slot"}}', slot.network], { bin: dk.bin, timeoutMs: quickLimit(dk) });
     if (r.exitCode !== 0) throw e;
     if (r.stdout.toString().trim() === slot.key) throw new SlotExistsError(slot.key);
     throw new SlotNameConflictError(`network ${slot.network}`);
   }
 }
 
-async function removeMade(made: Made, bin?: string): Promise<boolean> {
+async function removeMade(made: Made, dk: Dk): Promise<boolean> {
   let ok = true;
-  const rm = async (args: string[]): Promise<void> => { await docker(args, { bin }).catch(() => { ok = false; }); };
+  const rm = async (args: string[]): Promise<void> => { await docker(args, { bin: dk.bin, timeoutMs: quickLimit(dk) }).catch(() => { ok = false; }); };
   for (const id of made.containers) await rm(["rm", "-f", "--volumes", id]);
   for (const id of made.networks) await rm(["network", "rm", id]);
   for (const v of made.volumes) await rm(["volume", "rm", "--force", v]);
@@ -189,11 +195,11 @@ async function removeMade(made: Made, bin?: string): Promise<boolean> {
 }
 
 /** Every part must still exist and both containers must run. A destroy from another process can take parts away. */
-async function verifyParts(made: Made, bin?: string): Promise<void> {
-  const state = async (id: string): Promise<string> => (await runDocker(["inspect", "--format", "{{.State.Running}}", id], { bin })).stdout.toString().trim();
+async function verifyParts(made: Made, dk: Dk): Promise<void> {
+  const state = async (id: string): Promise<string> => (await runDockerChecked(["inspect", "--format", "{{.State.Running}}", id], { bin: dk.bin, timeoutMs: quickLimit(dk) })).stdout.toString().trim();
   for (const id of made.containers) if ((await state(id)) !== "true") throw new Error(`container ${id} is gone or stopped`);
-  for (const id of made.networks) if (!(await exists("network", id, bin))) throw new Error(`network ${id} is gone`);
-  for (const v of made.volumes) if (!(await exists("volume", v, bin))) throw new Error(`volume ${v} is gone`);
+  for (const id of made.networks) if (!(await exists("network", id, dk))) throw new Error(`network ${id} is gone`);
+  for (const v of made.volumes) if (!(await exists("volume", v, dk))) throw new Error(`volume ${v} is gone`);
 }
 
 /**
@@ -230,43 +236,45 @@ async function createLocked(opts: SlotOptions): Promise<Slot> {
   const plan = planSlot(opts);
   const allow = normalizeAllowlist(opts.allowlist);
   const mirror = await bareRepoDir(opts.mirrorPath);
-  const base = openSlot(opts.projectId, opts.slotId, { bin: opts.bin, env: opts.env, labels: opts.labels });
+  const base = openSlot(opts.projectId, opts.slotId, { bin: opts.bin, quickMs: opts.quickMs, env: opts.env, labels: opts.labels });
   const slot: Slot = { ...base, ports: plan.ports, graderPorts: plan.graderPorts };
-  const image = opts.image ?? (await ensureRunnerImage({ bin: opts.bin, labels: opts.labels }));
+  const image = opts.image ?? (await ensureRunnerImage({ bin: opts.bin, quickMs: opts.quickMs, labels: opts.labels }));
   const lab = (role: string): Record<string, string> => ({ ...slot.labels, "kiln.role": role });
   const labelArgs = (role: string): string[] => Object.entries(lab(role)).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
   const made: Made = { containers: [], networks: [], volumes: [] };
-  const bin = opts.bin;
-  made.networks.push(await claim(slot, ["--internal", "-o", "com.docker.network.bridge.inhibit_ipv4=true", ...labelArgs("net")], bin));
+  const dk: Dk = { bin: opts.bin, quickMs: opts.quickMs };
+  made.networks.push(await claim(slot, ["--internal", "-o", "com.docker.network.bridge.inhibit_ipv4=true", ...labelArgs("net")], dk));
   let runnerDatabaseUrl: string | undefined;
   try {
     const names: Array<readonly ["container" | "volume" | "network", string]> = [["container", slot.proxy.name], ["container", slot.runner.name], ["volume", slot.workVolume], ["network", slot.egressNetwork]];
     if (opts.database) names.push(["container", slot.db.name], ["volume", dbNames(slot.key).volume]);
     for (const [kind, name] of names) {
-      if (await exists(kind, name, bin)) throw new SlotNameConflictError(`${kind} ${name}`);
+      if (await exists(kind, name, dk)) throw new SlotNameConflictError(`${kind} ${name}`);
     }
-    made.networks.push(await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], { bin }));
-    await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], { bin });
+    made.networks.push(await docker(["network", "create", ...labelArgs("out"), slot.egressNetwork], { bin: dk.bin, timeoutMs: quickLimit(dk) }));
+    await docker(["volume", "create", ...labelArgs("work"), slot.workVolume], { bin: dk.bin, timeoutMs: quickLimit(dk) });
     made.volumes.push(slot.workVolume);
-    await startProxy(slot, image, allow, lab("proxy"), made, bin);
+    await startProxy(slot, image, allow, lab("proxy"), made, dk);
     if (opts.database) {
-      await startDb(slot, lab("db"), made, bin);
+      await startDb(slot, lab("db"), made, opts.bin);
       runnerDatabaseUrl = (await createRunDatabase(slot, { name: RUNNER_DB })).url;
     }
     const extra: Record<string, string> = { ...(runnerDatabaseUrl ? { DATABASE_URL: runnerDatabaseUrl } : {}) };
     if (plan.ports["app"] !== undefined) extra["PORT"] = String(plan.ports["app"]);
     await startRunner(slot, image, mirror, { ...opts, noProxy: plan.noProxy }, lab("runner"), made, extra);
-    await verifyParts(made, bin);
+    await verifyParts(made, dk);
   } catch (e) {
-    const cleaned = await removeMade(made, bin);
+    let cleaned = await removeMade(made, dk);
+    // A create that timed out may have made its resource without us hearing of it: it is in no list of ours, but it has our labels.
+    if (e instanceof DockerTimeoutError) cleaned = (await destroyLocked(slot.projectId, slot.slotId, dk).then(() => true, () => false)) && cleaned;
     if (e instanceof SlotNameConflictError) throw e;
     throw new SlotCreateError(`creating slot ${slot.key} failed: ${e instanceof Error ? e.message : String(e)}`, !cleaned);
   }
   return { ...slot, runnerDatabaseUrl };
 }
 
-async function ids(args: string[], bin?: string): Promise<string[]> {
-  return (await docker(args, { bin })).split("\n").filter(Boolean);
+async function ids(args: string[], dk: Dk): Promise<string[]> {
+  return (await docker(args, { bin: dk.bin, timeoutMs: quickLimit(dk) })).split("\n").filter(Boolean);
 }
 
 function labelFilter(key: string): string[] {
@@ -278,23 +286,23 @@ function labelFilter(key: string): string[] {
  * slot that never existed. Things that only share the slot's name, without its labels, are not touched.
  * Serialized with createSlot for the same slot.
  */
-export async function destroySlot(projectId: string, slotId: string, opts: { bin?: string } = {}): Promise<void> {
+export async function destroySlot(projectId: string, slotId: string, opts: Dk = {}): Promise<void> {
   check({ projectId, slotId });
   await withKeyLock(`${projectId}.${slotId}`, () => destroyLocked(projectId, slotId, opts));
 }
 
-async function destroyLocked(projectId: string, slotId: string, opts: { bin?: string }): Promise<void> {
+async function destroyLocked(projectId: string, slotId: string, opts: Dk): Promise<void> {
   const key = `${projectId}.${slotId}`;
   const f = labelFilter(key);
-  const o = { bin: opts.bin };
+  const o = { bin: opts.bin, timeoutMs: quickLimit(opts) };
   const attempt = async (args: string[]): Promise<void> => { await docker(args, o).catch(() => {}); };
-  for (const id of await ids(["ps", "-aq", ...f], opts.bin)) await attempt(["rm", "-f", "--volumes", id]);
-  for (const id of await ids(["network", "ls", "-q", ...f], opts.bin)) await attempt(["network", "rm", id]);
-  for (const name of await ids(["volume", "ls", "-q", ...f], opts.bin)) await attempt(["volume", "rm", "--force", name]);
+  for (const id of await ids(["ps", "-aq", ...f], opts)) await attempt(["rm", "-f", "--volumes", id]);
+  for (const id of await ids(["network", "ls", "-q", ...f], opts)) await attempt(["network", "rm", id]);
+  for (const name of await ids(["volume", "ls", "-q", ...f], opts)) await attempt(["volume", "rm", "--force", name]);
   const left = [
-    ...(await ids(["ps", "-aq", ...f], opts.bin)).map((i) => `container ${i}`),
-    ...(await ids(["network", "ls", "-q", ...f], opts.bin)).map((i) => `network ${i}`),
-    ...(await ids(["volume", "ls", "-q", ...f], opts.bin)).map((i) => `volume ${i}`),
+    ...(await ids(["ps", "-aq", ...f], opts)).map((i) => `container ${i}`),
+    ...(await ids(["network", "ls", "-q", ...f], opts)).map((i) => `network ${i}`),
+    ...(await ids(["volume", "ls", "-q", ...f], opts)).map((i) => `volume ${i}`),
   ];
   if (left.length > 0) throw new SlotDestroyError(left);
 }
@@ -308,10 +316,10 @@ function parseKey(key: string): { projectId: string; slotId: string } | undefine
  * Every slot that still has a container, network or volume, found by label. Use after an engine
  * crash. `labels` narrows the search further (tests pass { "kiln.test": id }).
  */
-export async function listSlots(opts: { bin?: string; labels?: Readonly<Record<string, string>> } = {}): Promise<SlotInfo[]> {
+export async function listSlots(opts: { bin?: string; quickMs?: number; labels?: Readonly<Record<string, string>> } = {}): Promise<SlotInfo[]> {
   const extra = Object.entries(opts.labels ?? {}).flatMap(([k, v]) => ["--filter", `label=${k}=${v}`]);
   const f = ["--filter", "label=kiln.slot", ...extra];
-  const rows = async (args: string[]): Promise<string[][]> => (await ids(args, opts.bin)).map((l) => l.split("\t"));
+  const rows = async (args: string[]): Promise<string[][]> => (await ids(args, opts)).map((l) => l.split("\t"));
   const out = new Map<string, SlotInfo>();
   const get = (key: string): SlotInfo | undefined => {
     const k = parseKey(key);
@@ -328,7 +336,7 @@ export async function listSlots(opts: { bin?: string; labels?: Readonly<Record<s
   return [...out.values()];
 }
 
-export async function findSlot(projectId: string, slotId: string, opts: { bin?: string } = {}): Promise<SlotInfo | undefined> {
+export async function findSlot(projectId: string, slotId: string, opts: Dk = {}): Promise<SlotInfo | undefined> {
   check({ projectId, slotId });
   return (await listSlots(opts)).find((s) => s.projectId === projectId && s.slotId === slotId);
 }

@@ -1,0 +1,11 @@
+task_id: taskboard#58
+type: feature
+title: "Add due dates to tasks"
+objective: "Tasks can have a due date, and the list shows the soonest first."
+acceptance_criteria:
+  - "`POST /api/tasks` accepts an optional `due` date as YYYY-MM-DD and stores it"
+  - "A `due` that is not a real calendar date is refused with 400"
+  - "`GET /api/tasks` lists tasks with a due date first, earliest first, then the tasks without one in creation order"
+verification:
+  required: [V1, V2]
+readiness: ready

@@ -76,8 +76,8 @@ after(async () => {
   await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
   await fx.cleanup();
-  await docker(["image", "rm", evalImage]).catch(() => undefined);
-  await docker(["image", "rm", verifyImage]).catch(() => undefined);
+  await docker(["image", "rm", evalImage], { timeoutMs: 120_000 }).catch(() => undefined);
+  await docker(["image", "rm", verifyImage], { timeoutMs: 120_000 }).catch(() => undefined);
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
@@ -106,11 +106,11 @@ async function go(files: FixtureFiles = {}, mode = "ok", over: Partial<EvaluateH
     ...over,
   });
 }
-const roles = async (): Promise<string[]> => (await docker(["ps", "-a", "--filter", `label=kiln.slot=${slot.key}`, "--format", "{{.Label \"kiln.role\"}}"])).split("\n").filter(Boolean);
+const roles = async (): Promise<string[]> => (await docker(["ps", "-a", "--filter", `label=kiln.slot=${slot.key}`, "--format", "{{.Label \"kiln.role\"}}"], { timeoutMs: 120_000 })).split("\n").filter(Boolean);
 /** The eval container holds the API key: after any evaluation neither it nor its volume may exist. */
 const noBox = async (what: string): Promise<void> => {
   assert.ok(!(await roles()).includes("eval"), `${what}: the eval container is gone`);
-  const vols = (await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval-work"])).trim();
+  const vols = (await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval-work"], { timeoutMs: 120_000 })).trim();
   assert.equal(vols, "", `${what}: the eval volume is gone`);
 };
 const failure = async (p: Promise<unknown>): Promise<EvaluateFailure> => {

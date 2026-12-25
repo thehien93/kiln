@@ -23,8 +23,8 @@ function makePool(size: number): SlotPool {
 }
 const run = async (c: ContainerHandle, args: string[]): Promise<string> => (await probe(c, args)).stdout.trim();
 const sh = (c: ContainerHandle, script: string): Promise<string> => run(c, ["sh", "-c", script]);
-const bg = (c: ContainerHandle, args: string[]): Promise<string> => docker(["exec", "-d", c.name, ...args]);
-const ipOf = (name: string, network: string): Promise<string> => docker(["inspect", "--format", `{{(index .NetworkSettings.Networks "${network}").IPAddress}}`, name]);
+const bg = (c: ContainerHandle, args: string[]): Promise<string> => docker(["exec", "-d", c.name, ...args], { timeoutMs: 120_000 });
+const ipOf = (name: string, network: string): Promise<string> => docker(["inspect", "--format", `{{(index .NetworkSettings.Networks "${network}").IPAddress}}`, name], { timeoutMs: 120_000 });
 const tcp = async (from: ContainerHandle, host: string, port: number): Promise<string> => {
   const r = await probe(from, ["node", "-e", `const s = require("net").connect({ host: process.argv[1], port: Number(process.argv[2]), timeout: 8000 });
     s.on("connect", () => { console.log("open"); s.destroy(); }); s.on("timeout", () => { console.log("timeout"); s.destroy(); }); s.on("error", (e) => console.log("ERR " + e.code));`, host, String(port)]);
@@ -45,7 +45,7 @@ before(async () => {
   project = `t${t.id}`;
 }, { timeout: 25 * 60_000 });
 after(async () => {
-  await docker(["rm", "-f", `kiln.test.${t.id}.stray`]).catch(() => {});
+  await docker(["rm", "-f", `kiln.test.${t.id}.stray`], { timeoutMs: 120_000 }).catch(() => {});
   await t.cleanup();
 });
 
@@ -60,11 +60,11 @@ describe("I3: two slots of one pool, running side by side", () => {
     pool = makePool(2);
     [a, b] = await Promise.all([take(pool, "task-a"), take(pool, "task-b")]);
     // B's checkout for the evaluator: a container with its own volume, labelled for B so destroying B removes it.
-    await docker(["volume", "create", "--label", `kiln.slot=${b.key}`, "--label", `kiln.test=${t.id}`, `${b.workVolume}.eval`]);
+    await docker(["volume", "create", "--label", `kiln.slot=${b.key}`, "--label", `kiln.test=${t.id}`, `${b.workVolume}.eval`], { timeoutMs: 120_000 });
     await docker(["run", "-d", "--name", `kiln.${b.key}.eval`, "--label", `kiln.slot=${b.key}`, "--label", `kiln.test=${t.id}`, "--network", b.network,
-      "-v", `${b.workVolume}.eval:/checkout`, "--user", "10001:10001", t.image, "sleep", "infinity"]);
+      "-v", `${b.workVolume}.eval:/checkout`, "--user", "10001:10001", t.image, "sleep", "infinity"], { timeoutMs: 120_000 });
     await sh(b.runner, "echo b-work > /work/b-secret; echo b-tmp > /tmp/shared-name");
-    await docker(["exec", "--user", "0", `kiln.${b.key}.eval`, "sh", "-c", "echo head > /checkout/head.txt"]);
+    await docker(["exec", "--user", "0", `kiln.${b.key}.eval`, "sh", "-c", "echo head > /checkout/head.txt"], { timeoutMs: 120_000 });
     ipB = await ipOf(b.runner.name, b.network);
     ipBdb = await ipOf(b.db.name, b.network);
     await bg(b.runner, ["sleep", "7771"]);
@@ -94,7 +94,7 @@ describe("I3: two slots of one pool, running side by side", () => {
     assert.equal(await sh(a.runner, "ls /work"), "a-secret");
     assert.equal(await sh(a.runner, "find / -xdev \\( -name b-secret -o -name head.txt \\) 2>/dev/null | wc -l"), "0");
     assert.equal(await sh(b.runner, "ls /work"), "b-secret", "B's workspace has nothing of A");
-    assert.equal(await docker(["exec", `kiln.${b.key}.eval`, "ls", "/checkout"]), "head.txt", "B's checkout has nothing of A");
+    assert.equal(await docker(["exec", `kiln.${b.key}.eval`, "ls", "/checkout"], { timeoutMs: 120_000 }), "head.txt", "B's checkout has nothing of A");
     assert.equal(await sh(a.runner, "mount | grep -c -e eval -e b-secret || true"), "0");
   });
 
@@ -117,12 +117,12 @@ describe("I3: two slots of one pool, running side by side", () => {
   });
 
   test("the probe is sound: when B is attached to A's network on purpose, A does reach B", async () => {
-    await docker(["network", "connect", a.network, b.runner.name]);
+    await docker(["network", "connect", a.network, b.runner.name], { timeoutMs: 120_000 });
     try {
       const ipBonA = await ipOf(b.runner.name, a.network);
       assert.equal(await tcp(a.runner, ipBonA, b.ports["app"] ?? 0), "open");
     } finally {
-      await docker(["network", "disconnect", a.network, b.runner.name]);
+      await docker(["network", "disconnect", a.network, b.runner.name], { timeoutMs: 120_000 });
     }
     assert.match(await tcp(a.runner, ipB, b.ports["app"] ?? 0), /^(timeout|ERR )/);
   });
@@ -142,7 +142,7 @@ describe("I3: two slots of one pool, running side by side", () => {
     assert.equal(await procs(a.runner, "7771"), 0);
     assert.equal(await procs(b.runner, "7771"), 1);
     await sh(a.runner, "kill -9 -1 2>/dev/null; true");
-    await docker(["start", a.runner.name]).catch(() => {});
+    await docker(["start", a.runner.name], { timeoutMs: 120_000 }).catch(() => {});
     assert.equal(await procs(b.runner, "7771"), 1);
     assert.equal(await tcp(b.runner, ipB, b.ports["app"] ?? 0), "open", "B's listener is alive too");
   });
@@ -157,14 +157,14 @@ describe("I4: nothing of task 1 is left when task 2 gets the same slot", () => {
     await query(one.runner, one.runnerDatabaseUrl ?? "", "CREATE TABLE left_behind (v text)");
     await query(one.runner, one.runnerDatabaseUrl ?? "", "INSERT INTO left_behind VALUES ('x')");
     assert.equal(await procs(one.runner, "4242"), 1);
-    const idsOne = [await docker(["inspect", "--format", "{{.Id}}", one.runner.name]), await docker(["inspect", "--format", "{{.Id}}", one.db.name])];
+    const idsOne = [await docker(["inspect", "--format", "{{.Id}}", one.runner.name], { timeoutMs: 120_000 }), await docker(["inspect", "--format", "{{.Id}}", one.db.name], { timeoutMs: 120_000 })];
     assert.equal(await pool.release("task-1"), "released");
     assert.deepEqual(await leftovers(t.id), [], "release removed every container, network and volume");
     const two = await take(pool, "task-2");
     try {
       assert.equal(two.slotId, one.slotId, "same slot");
-      assert.notEqual(await docker(["inspect", "--format", "{{.Id}}", two.runner.name]), idsOne[0]);
-      assert.notEqual(await docker(["inspect", "--format", "{{.Id}}", two.db.name]), idsOne[1]);
+      assert.notEqual(await docker(["inspect", "--format", "{{.Id}}", two.runner.name], { timeoutMs: 120_000 }), idsOne[0]);
+      assert.notEqual(await docker(["inspect", "--format", "{{.Id}}", two.db.name], { timeoutMs: 120_000 }), idsOne[1]);
       assert.equal(await procs(two.runner, "4242"), 0);
       assert.equal(await sh(two.runner, "find /tmp /home/kiln /work -mindepth 1 | wc -l"), "0", "all three are empty");
       assert.deepEqual((await query(two.runner, two.runnerDatabaseUrl ?? "", "SELECT count(*) FROM information_schema.tables WHERE table_name = 'left_behind'")).rows, [["0"]]);
@@ -180,7 +180,7 @@ describe("a slot that cannot be removed is quarantined and reported", () => {
     const pool = makePool(1);
     const slot = await take(pool, "task-q");
     const stray = `kiln.test.${t.id}.stray`;
-    await docker(["run", "-d", "--name", stray, "--label", `kiln.test=${t.id}`, "--network", slot.network, "--user", "10001:10001", t.image, "sleep", "infinity"]);
+    await docker(["run", "-d", "--name", stray, "--label", `kiln.test=${t.id}`, "--network", slot.network, "--user", "10001:10001", t.image, "sleep", "infinity"], { timeoutMs: 120_000 });
     try {
       assert.equal(await pool.release("task-q"), "quarantined");
       assert.equal(reports.length, 1);
@@ -190,7 +190,7 @@ describe("a slot that cannot be removed is quarantined and reported", () => {
       assert.deepEqual(await pool.acquire("task-next"), { kind: "full", size: 1, quarantined: 1 });
       assert.equal(await pool.retryQuarantined(slot.slotId), false, "still blocked");
     } finally {
-      await docker(["rm", "-f", stray]);
+      await docker(["rm", "-f", stray], { timeoutMs: 120_000 });
     }
     assert.equal(await pool.retryQuarantined(slot.slotId), true);
     assert.deepEqual(await leftovers(t.id), []);
