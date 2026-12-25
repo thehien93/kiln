@@ -76,6 +76,7 @@ test("kiln status shows tasks per state, runs in progress, blocked tasks with re
     "  alpha: ok; spawning is paused by pause.alpha",
     "    daily budget: 1.2500 USD spent or reserved of 2 USD for the day 2026-12-06T00:00:00.000Z to 2026-12-07T00:00:00.000Z, time zone UTC (default)",
     "  beta: limit not known (no run has kept it yet)", "",
+    "Engine:", "  alpha: breaker closed", "  beta: breaker closed", "",
   ].join("\n"));
 });
 
