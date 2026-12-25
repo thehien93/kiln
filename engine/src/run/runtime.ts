@@ -231,7 +231,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
       startup: async () => {
         await sweepQuarantine(git, { tmpDir });
         return await recoverCrashed({
-          project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
+          self: { taskId: cfg.task.task_id }, project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
           pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
           ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
           ...(o.recoverSlots === undefined ? {} : { slots: o.recoverSlots }),
