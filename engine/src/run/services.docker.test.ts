@@ -150,17 +150,19 @@ describe("workspace.services: [postgres] in the loop", () => {
       const ending = runTask(c.rt.deps);
       let seenRunDb: string | undefined;
       let tainted: string | undefined;
+      let kept: string | undefined;
       for (let i = 0; i < 600 && seenRunDb === undefined; i++) {
         const dbs = (await psql(slot.db.name, "postgres", "select datname from pg_database where datname like 'run\\_%' and datname <> 'runner'").catch(() => "")).split("\n").filter(Boolean);
         if (dbs[0] !== undefined) {
           seenRunDb = dbs[0];
           tainted = await psql(slot.db.name, seenRunDb, `select count(*) from information_schema.tables where table_name = '${TAINT}'`);
+          kept = await psql(slot.db.name, "runner", `select count(*) from ${TAINT}`);
         } else await new Promise((r) => setTimeout(r, 500));
       }
       const end = await ending;
       assert.ok(seenRunDb !== undefined, "the grading run had a database while it ran");
       assert.equal(tainted, "0", "what the agent wrote into its own database is not in the database of the grading run");
-      assert.equal(await psql(slot.db.name, "runner", `select count(*) from ${TAINT}`).catch(() => "gone"), "1", "control: the agent's database kept it");
+      assert.equal(kept, "1", "control: the agent's own database kept what it wrote, at the same time");
       const v = c.rt.deps.store.listEvents(c.id).filter((e) => e.type === VERIFIED_EVENT).map((e) => e.payload as VerifiedPayload);
       assert.equal(v.at(-1)?.passed, true, `the verify saw a run database, ${JSON.stringify(v.at(-1)?.grading)}`);
       assert.equal(end?.status, "done");
