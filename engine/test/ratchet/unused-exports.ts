@@ -14,7 +14,7 @@ type Project = {
   checker: { getSymbolAtLocation(n: N): Sym | undefined; getAliasedSymbol(s: Sym): Sym; resolveName(name: string, meaning: number, location: N): Sym | undefined };
 };
 
-const NOT_PRODUCTION = /(\.test\.ts|test-[a-z-]+\.ts|test-helpers\.ts|testkit\.ts|[a-z-]*fixtures?\.ts|fake-world\.ts|[a-z-]*child\.ts)$|\/fixtures\//;
+const NOT_PRODUCTION = /(\.test\.ts|test-[a-z-]+\.ts|test-helpers\.ts|testkit\.ts|[a-z-]*fixtures?\.ts|fake-world\.ts|[a-z-]*child\.ts|[a-z]+-kit\.ts)$|\/fixtures\//;
 export const isProduction = (rel: string): boolean => /^engine\/src\//.test(rel) && !NOT_PRODUCTION.test(rel);
 
 export function openProject(cwd: string, tsconfig: string): { project: Project; close: () => void } {

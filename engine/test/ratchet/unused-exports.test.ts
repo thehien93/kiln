@@ -40,18 +40,20 @@ test("the scan counts a call, an import, a shorthand property and a namespace us
       "export function onlyFixture(): number { return 9; }",
       "export function sameName(): number { return 10; }",
       "export function callsSame(): number { return inSameFile(); }",
+      "export function onlyKit(): number { return 12; }",
       "export const notAFunction = 11;",
     ].join("\n"),
     "engine/src/b/use.ts": 'import { viaImport, arrowShort, callsSame } from "../a/lib.ts";\nimport * as ns from "../a/lib.ts";\nexport const o = { arrowShort };\nexport const v = [viaImport(), ns.viaNamespace(), callsSame()];\nexport function sameName(): number { return 0; }\n',
     "engine/src/b/index.ts": 'export { onlyReexport } from "../a/lib.ts";\n',
     "engine/src/b/use.test.ts": 'import { onlyTest } from "../a/lib.ts";\nonlyTest();\n',
     "engine/src/b/fixtures/f.ts": 'import { onlyFixture } from "../../a/lib.ts";\nexport const x = onlyFixture();\n',
+    "engine/src/b/y-kit.ts": 'import { onlyKit } from "../a/lib.ts";\nonlyKit();\n',
     "engine/src/b/x-child.ts": 'import { alone } from "../a/lib.ts";\nalone();\n',
     "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: "es2024", module: "nodenext", moduleResolution: "nodenext", allowImportingTsExtensions: true, types: [] }, include: ["engine/**/*.ts"] }),
   };
   for (const [name, text] of Object.entries(files)) put(name, text);
   assert.deepEqual(scan(dir), [
-    "engine/src/a/lib.ts#alone", "engine/src/a/lib.ts#arrowUnused", "engine/src/a/lib.ts#onlyFixture", "engine/src/a/lib.ts#onlyReexport",
+    "engine/src/a/lib.ts#alone", "engine/src/a/lib.ts#arrowUnused", "engine/src/a/lib.ts#onlyFixture", "engine/src/a/lib.ts#onlyKit", "engine/src/a/lib.ts#onlyReexport",
     "engine/src/a/lib.ts#onlyTest", "engine/src/a/lib.ts#sameName", "engine/src/b/use.ts#sameName",
   ]);
 });
