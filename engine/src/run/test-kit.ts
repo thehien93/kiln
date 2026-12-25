@@ -16,6 +16,7 @@ import { createProjectRepos, runGit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
 import { Store, StoreError } from "../store/index.ts";
+import { digestOf } from "./diff-facts.ts";
 import { gradedForTest } from "../grader/test-support.ts";
 import type { VerifyReport } from "../verify/index.ts";
 import type { Verdict } from "../contract/index.ts";
@@ -126,7 +127,9 @@ export type Env = {
   evalScript: (headSha: string, n: number) => EvaluateHeadResult | Promise<EvaluateHeadResult>;
   /** What the fake contract reviewer answers (n counts from 1). Default: agree. */
   reviewScript: (n: number) => ContractReview | Promise<ContractReview>;
-  evalCalls: { headSha: string; implementers: readonly { runtime: string; model: string }[] }[];
+  evalCalls: { headSha: string; implementers: readonly { runtime: string; model: string }[]; facts: string | undefined }[];
+  /** A port whose brief leaves the diff-check facts out (the engine must not take its accept). Default false: the brief carries them, as `evaluateHead` does. */
+  dropFacts: boolean;
   reviewCalls: number;
   /** Called inside `prepare`, e.g. to set a kill switch while the workspace is being made. */
   onPrepare: (() => void) | undefined;
@@ -139,11 +142,13 @@ export type Env = {
   pushErrorCount: number;
   /** H8a restores the fake checkpoint reports. */
   restores: { path: string; action: "restored" | "removed"; reason: "instruction-file" }[];
+  /** The files that the fake checkpoint commits on top of the base: a test changes them (inside a script) to play an agent that edits, deletes or adds a file. */
+  files: Record<string, string>;
   startupReport: () => Awaited<ReturnType<RunDeps["startup"]>>;
   close(): void;
 };
 
-export type Options = { /** false: no frozen contract, so the loop runs the Plan stage. */ frozen?: boolean; steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string; /** Extra files (root level) of the base commit. */ baseFiles?: Record<string, string> };
+export type Options = { /** Extra files of the base commit, by path (with directories), added to `a.txt`. */ baseFiles?: Record<string, string>; /** The body of the frozen contract.md. */ contract?: string; /** Changes the frozen plan (steps, descriptions) before it is frozen. */ plan?: (p: Plan) => Plan; /** false: no frozen contract, so the loop runs the Plan stage. */ frozen?: boolean; steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
 
 function project(o: Options): Project {
   return {
@@ -151,6 +156,25 @@ function project(o: Options): Project {
     commands: { setup: o.setup, setup_install: "make setup-install", setup_generate: "make setup-generate", verify: "scripts/verify" } as Project["commands"],
     agents: { implement: { runtime: o.runtime ?? "claude", model: "model-x" }, evaluate: { runtime: "codex", model: "gpt-5" }, plan: { runtime: "claude", model: "claude-sonnet-4-5" } }, ...(o.limits === undefined ? {} : { limits: o.limits }),
   };
+}
+
+/** `{ "src/a.ts": "x" }` as the nested tree that `commitFiles` takes. */
+type Tree = { [name: string]: string | Tree };
+function nest(flat: Record<string, string>): Tree {
+  const root: Tree = {};
+  for (const [path, text] of Object.entries(flat)) {
+    const parts = path.split("/");
+    let at = root;
+    for (const p of parts.slice(0, -1)) {
+      const next = at[p];
+      if (typeof next === "string") throw new Error(`${path}: ${p} is a file and a directory`);
+      const dir: Tree = next ?? {};
+      at[p] = dir;
+      at = dir;
+    }
+    at[parts.at(-1)!] = text;
+  }
+  return root;
 }
 
 function failPush(e: Env): void {
@@ -161,7 +185,7 @@ function failPush(e: Env): void {
 }
 
 /** A workspace that makes real commits in engine.git instead of running containers. */
-function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, string> }): Workspace {
+export function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, string> }): Workspace {
   return {
     slot: { projectId: "proj", slotId: "s1" }, agentExec: () => { throw new Error("the fake agent does not use exec"); },
     paths: { cwd: "/work", settings: "/home/kiln/.claude/settings.json", schema: "/home/kiln/handoff.schema.json", planSchema: "/home/kiln/plan.schema.json", home: "/home/kiln", codexHome: "/home/kiln/.codex" },
@@ -178,7 +202,7 @@ function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, str
       e.calls.checkpoints.push(req);
       const steps = req.handoff === null ? [WIP_CRASH_STEP] : req.handoff.completed_steps;
       Object.assign(env.files, e.checkpointFiles?.(req) ?? { [`f-${req.runId}`]: "x\n" });
-      const head = await commitFiles(git.engineGit, env.files, { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
+      const head = await commitFiles(git.engineGit, nest(env.files), { parent: req.assignedSha, message: buildMessage({ taskId: req.taskId, runId: req.runId, steps }), date: `2026-12-06T10:00:${String(e.calls.checkpoints.length).padStart(2, "0")}Z` });
       await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
       await req.beforePush?.(head);
       failPush(e);
@@ -216,12 +240,12 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   mkdirSync(home, { recursive: true });
   const git = await createProjectRepos(join(dir, "repos"));
   const files0: Record<string, string> = { "a.txt": "one\n", ...o.baseFiles };
-  const base = await commitFiles(git.engineGit, files0, { branch: "main" });
+  const base = await commitFiles(git.engineGit, nest(files0), { branch: "main" });
   const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => NOW });
   const lease = { lost: false };
   const taskYaml = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
   const { dossier } = initDossier(home, "proj", taskYaml);
-  if (o.frozen !== false) freezeContract(dossier, planWith(o.steps ?? 5), "# contract\n");
+  if (o.frozen !== false) freezeContract(dossier, o.plan?.(planWith(o.steps ?? 5)) ?? planWith(o.steps ?? 5), o.contract ?? "# contract\n");
   const prj = project(o);
   const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
   const env = { sw: undefined as SwitchInfo | undefined, files: { ...files0 } };
@@ -233,6 +257,8 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
     verifyScript: () => PASS, script: (i: RunInput) => resultOf({ handoff: handoffOf(i) }),
     startupReport: () => ({ outcomes: [], orphanSlots: [] }),
   } as unknown as Env;
+  e.files = env.files;
+  e.dropFacts = false;
   const workspace = fakeWorkspace(e, git, env);
   const agent = (): AgentRunner => ({ runtime: "claude", run: async (input) => { e.calls.agent.push(input); return await e.script(input, e.calls.agent.length); } });
   e.deps = {
@@ -242,7 +268,11 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
     startup: async () => { e.calls.startup++; return e.startupReport(); }, tmpDir: join(dir, "tmp"),
     evaluator: {
       identity: { runtime: "codex", model: "gpt-5" },
-      evaluate: async (req) => { e.evalCalls.push({ headSha: req.headSha, implementers: req.implementers }); return await e.evalScript(req.headSha, e.evalCalls.length); },
+      evaluate: async (req) => {
+        e.evalCalls.push({ headSha: req.headSha, implementers: req.implementers, facts: req.diffFacts?.text });
+        const r = await e.evalScript(req.headSha, e.evalCalls.length);
+        return r.kind === "verdict" && req.diffFacts !== undefined && !e.dropFacts ? { ...r, factsDigest: digestOf(req.diffFacts.text) } : r;
+      },
       reviewContract: async () => await e.reviewScript(++e.reviewCalls),
     },
   };
