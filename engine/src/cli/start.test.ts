@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -55,6 +55,7 @@ test("without the key the start is refused with the name of the variable, before
   assert.equal(code, 1);
   assert.match(f.err.join(""), /set ANTHROPIC_API_KEY/);
   assert.equal(built, 0, "nothing was built");
+  assert.equal(existsSync(f.home), false, "a refused start wrote nothing: no home, no database");
   assert.ok(!f.err.join("").includes("k-0123456789"));
 });
 
@@ -179,4 +180,12 @@ test("through the real entry: depends_on is read from the task file, so a task w
   const missing = await dispatchRun(false, null);
   assert.equal(missing.status, "QUEUED");
   assert.ok(missing.kinds.includes("task.file-unreadable"), missing.kinds.join(","));
+});
+
+test("a key file that does not exist is a configuration error, found before anything is written", async () => {
+  const f = fixture();
+  const code = await f.run({ buildParts: async () => ({ tick: async () => undefined, recover: async () => undefined }) }, { ...ENV, KILN_GITHUB_APP_KEY_FILE: join(f.dir, "no-such.pem") });
+  assert.equal(code, 1);
+  assert.match(f.err.join(""), /KILN_GITHUB_APP_KEY_FILE cannot be read/);
+  assert.equal(existsSync(f.home), false);
 });

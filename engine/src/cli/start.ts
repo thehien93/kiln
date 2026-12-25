@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -60,6 +60,15 @@ export function startProblems(project: Project, env: CliContext["env"], remoteUr
   const limit = resolveLimits(project).max_concurrency;
   if (limit > MAX_CONCURRENCY) out.push(`limits.max_concurrency is ${limit}: this engine runs at most ${MAX_CONCURRENCY} tasks at once`);
   if (/^https:\/\/github\.com\//.test(remoteUrl) && appEnvOf(env) === undefined) out.push("the remote is on GitHub: set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE and KILN_GITHUB_INSTALLATION_ID");
+  const keyFile = env["KILN_GITHUB_APP_KEY_FILE"];
+  if (keyFile !== undefined && keyFile !== "") {
+    try {
+      if (!statSync(keyFile).isFile()) out.push("KILN_GITHUB_APP_KEY_FILE is not a file");
+      else accessSync(keyFile, constants.R_OK);
+    } catch {
+      out.push("KILN_GITHUB_APP_KEY_FILE cannot be read: it must be the path of the App's .pem file");
+    }
+  }
   if (/^https:\/\/github\.com\//.test(remoteUrl)) {
     const login = env[APP_LOGIN_ENV] ?? "";
     if (login === "") out.push(`the remote is on GitHub: set ${APP_LOGIN_ENV} (the login of the App, <slug>[bot])`);
@@ -99,6 +108,12 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
   const seams = ctx.start ?? {};
   const project = loadProject(readFileSync(join(dir, ".kiln", "project.yaml"), "utf8"), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
   const remoteUrl = remoteUrlOf(project, dir);
+  // The configuration is judged before anything is written: a refused start leaves no home directory and no database behind.
+  const problems = startProblems(project, ctx.env, remoteUrl);
+  if (problems.length > 0) {
+    io.stderr(`kiln start: ${problems.join("\n")}\n`);
+    return 1;
+  }
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = Store.open(join(home, "kiln.sqlite"), { clock: ctx.clock });
   const limits = resolveLimits(project);
