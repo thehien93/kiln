@@ -14,7 +14,7 @@ import { LIMITS } from "../scheduler/testkit.ts";
 import { createClaudeRunner } from "../adapters/agent/index.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
-import { createSlot, destroySlot } from "../workspace/index.ts";
+import { createSlot } from "../workspace/index.ts";
 import type { SlotOptions } from "../workspace/index.ts";
 import { refTip } from "../run/facts.ts";
 import { containerExec, putHomeFile } from "../evaluate/container.ts";
@@ -129,7 +129,7 @@ function seams(): Record<string, unknown> {
   return {
     slot: { labels: d.labels, image: d.image },
     // The real docker functions, with the creation written down: the test counts the slots the pool makes.
-    slotRunner: { create: (o: SlotOptions) => { log("slots.log", `create ${o.slotId}`); return createSlot(o); }, destroy: async (p: string, id: string) => { await destroySlot(p, id); } },
+    slotRunner: { create: (o: SlotOptions) => { log("slots.log", `create ${o.slotId}`); return createSlot(o); } },
     runtime: { labels: d.labels, image: d.image, verifyImage: d.verifyImage, pushUrl: d.remote },
     open: async (o: RuntimeOptions) => {
       let rt: Runtime | undefined;
