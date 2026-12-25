@@ -178,3 +178,11 @@ test("a graded pass for ANOTHER base never starts the evaluator", async () => {
   await assert.rejects(port.evaluate(req), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused");
   assert.equal(inputs.length, 0);
 });
+
+test("the diff-check facts of the request reach the brief of evaluateHead as they are; without facts the brief has none", async () => {
+  const { port, req, inputs } = await setup((i) => verdict(i.headSha));
+  await port.evaluate(req);
+  assert.equal(inputs[0]!.brief.diffFacts, undefined);
+  await port.evaluate({ ...req, diffFacts: { text: "test_deleted src/a.test.ts" } });
+  assert.deepEqual(inputs[1]!.brief.diffFacts, { text: "test_deleted src/a.test.ts" });
+});
