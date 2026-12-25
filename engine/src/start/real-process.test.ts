@@ -120,7 +120,10 @@ for (const point of ["in-intake", "after-reserve", "after-accept"] as const) {
       const claim = readNet(r.net).issues[0]!.comments.filter((c2) => c2.user === "kiln-app[bot]");
       assert.equal(claim.length, new Set(claim.map((c2) => c2.body.split("\n", 1)[0])).size, "no claim comment twice");
       const s = reader(r);
-      try { assert.equal(s.listOpenRuns().length, 0, "no run is left open"); } finally { s.close(); }
+      try {
+        assert.equal(s.listOpenRuns().length, 0, "no run is left open");
+        if (point === "after-reserve") assert.ok(s.listEvents("site#1").some((e) => e.type === "run.recovered"), "the start wrote `run.recovered`, which the loop of the task reads to count the crash once");
+      } finally { s.close(); }
       await stopAndExpect(second);
     } finally { second.proc.kill("SIGKILL"); await r.cleanup(); }
   });

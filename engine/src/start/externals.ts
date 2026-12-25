@@ -13,7 +13,7 @@ import { createPrClient } from "../pr/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
 import { fencedStore, lockedWrite } from "../run/fenced-store.ts";
 import { sweepStaleGraderRefs } from "../run/grader-sweep.ts";
-import { recoverCrashed } from "../run/recovery.ts";
+import { recoverCrashed, recoverEngine } from "../run/recovery.ts";
 import { scannerFor } from "../run/runtime.ts";
 import { createGithubIssuesAdapter } from "../tracker/index.ts";
 import { cleanText } from "../state/clean.ts";
@@ -79,11 +79,18 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
       await sweepQuarantine(git, { tmpDir });
       // No task of this engine runs yet, so only a live lease, an open run or a held slot keeps a grader ref (the engine has no "own" task).
       await sweepStaleGraderRefs({ store: i.store, git, projectId: i.project.id, ownTask: "", baseBranch: base, notify: (line) => i.rep.event("grader.sweep", cleanText(line, redact, 300)) });
-      return await recoverCrashed({
-        project: git, store: fencedStore(i.store, lockedWrite(i.store, lock.lock)), clock: i.clock, tmpDir, home: i.home, redact,
-        ...(i.dockerBin === undefined ? {} : { slotBin: i.dockerBin }),
-        pushFor: () => ({ remoteUrl: i.remoteUrl, base: baseSha, scanner, tokenProvider: providers.publish }),
+      const store = fencedStore(i.store, lockedWrite(i.store, lock.lock));
+      // `recoverEngine` is what `kiln run` calls: besides the recovery it writes `run.recovered` for each task, which the loop of that task reads (a crashed run counts as infra once).
+      const swept = await recoverEngine({
+        store, agentEnv: Object.fromEntries(secrets.map((v, n) => [`SECRET_${n}`, v])),
+        startup: async () => await recoverCrashed({
+          project: git, store, clock: i.clock, tmpDir, home: i.home, redact,
+          ...(i.dockerBin === undefined ? {} : { slotBin: i.dockerBin }),
+          pushFor: () => ({ remoteUrl: i.remoteUrl, base: baseSha, scanner, tokenProvider: providers.publish }),
+        }),
       });
+      for (const f of swept.failed) i.rep.event("sweep.failed", cleanText(`could not remove the left-over folder ${f.dir}: ${f.error}`, redact, 300));
+      return swept;
     },
   };
 }
