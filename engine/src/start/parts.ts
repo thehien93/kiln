@@ -7,7 +7,7 @@ import type { PrClient } from "../pr/index.ts";
 import { gitPatchIds, gitRevertSource, githubTicketsPort, humanNotifier, newSlotMemory, reconcileTick, sqliteQuarantine } from "../reconciler/index.ts";
 import type { ReconcilerDeps, Signal } from "../reconciler/index.ts";
 import { activeSwitch } from "../run/switches.ts";
-import type { RunDeps } from "../run/types.ts";
+import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import type { TrackerAdapter } from "../tracker/types.ts";
 import type { PartsInput, StartParts } from "../cli/start.ts";
 import { cleanText } from "../state/clean.ts";
@@ -22,7 +22,7 @@ export type Externals = {
   /** Brings the base branch of `gitDir` up to date. */
   fetchBase: () => Promise<void>;
   /** The project-level start-up recovery of the loop (what `openRuntime` builds as `RunDeps.startup`). */
-  startup: RunDeps["startup"];
+  startup: (lock: ProjectSlotsLock) => Promise<unknown>;
   readiness: ReadinessModel;
   modelName: string;
   /** Every secret the engine holds: none reaches a comment, an event or the report. */
@@ -54,7 +54,7 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
     report: (f) => say(`finding.${f.code}`, `${f.phase}: ${f.detail}`, f.taskId ?? undefined),
   };
   return {
-    recover: async () => { await x.startup(); },
+    recover: async (lock) => { await x.startup(lock); },
     tick: async () => {
       const pass = await intakePass({
         store: i.store, tracker: x.tracker, home: i.home, project: i.project.id, limits, policy: DEFAULT_RISK_POLICY, model: x.readiness, modelName: x.modelName,

@@ -4,9 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { queued } from "../scheduler/testkit.ts";
+import { loadProject } from "../contract/index.ts";
+import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import type { SignalHost } from "../start/signals.ts";
 import { Store, listEngineEvents } from "../store/index.ts";
 import { runCli } from "./commands.ts";
+import { startProblems } from "./start.ts";
 import type { StartSeams } from "./start.ts";
 
 const YAML = (extra = "") => `kiln: 1
@@ -61,10 +64,10 @@ test("a project that asks for more than the engine runs at once is refused at th
   assert.match(f.err.join(""), /max_concurrency is 4: this engine runs at most 3/);
 });
 
-test("without the intake pass and the reconciler ports the command says what is missing and exits 1", async () => {
+test("with the real parts and a remote that is not GitHub, the command says so and exits 1", async () => {
   const f = fixture();
   assert.equal(await f.run({}), 1);
-  assert.match(f.err.join(""), /kiln start: .*#167.*#168/s);
+  assert.match(f.err.join(""), /kiln start: .*works on a GitHub repository/s);
 });
 
 test("a second start on the same home is refused and names the holder", async () => {
@@ -116,4 +119,9 @@ test("through the real entry: an open breaker stops the dispatch of its project,
   const r = await dispatchRun(true);
   assert.equal(r.status, "QUEUED", "nothing was claimed");
   assert.ok(r.kinds.includes("dispatch.stopped"), r.kinds.join(","));
+});
+
+test("a GitHub remote needs the login of the App as well as its id, key and installation", async () => {
+  const project = loadProject(YAML(), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
+  assert.equal(startProblems(project, { ANTHROPIC_API_KEY: "k" }, "https://github.com/acme/app").some((p) => /KILN_GITHUB_APP_LOGIN/.test(p)), true);
 });

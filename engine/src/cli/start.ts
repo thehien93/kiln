@@ -9,8 +9,11 @@ import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { EVALUATOR_KEY_NAME, evaluatorProblems } from "../run/evaluator-config.ts";
 import { remoteUrlOf } from "../run/runtime.ts";
 import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/index.ts";
+import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
+import { APP_LOGIN_ENV, externalsFromEnv } from "../start/externals.ts";
 import { dispatchGates } from "../start/gates.ts";
+import { composeParts } from "../start/parts.ts";
 import { EngineStartError, startEngine } from "../start/engine.ts";
 import { makeReporter } from "../start/report.ts";
 import { installShutdown } from "../start/signals.ts";
@@ -34,9 +37,9 @@ export type StartParts = {
   /** Finishes the tasks whose draft PR is not open yet (#169's `finalize`): called after every tick. */
   finalizePass?: () => Promise<void>;
   /** `recoverEngine` over the project's repos, scanner and token (the project-level part of `openRuntime`): runs once, under the project lock, before slots are touched. */
-  recover: () => Promise<void>;
+  recover: (lock: ProjectSlotsLock) => Promise<void>;
 };
-export type PartsInput = { project: Project; home: string; store: Store; pool: SlotPool; control: RunControl; rep: Reporter; clock: () => Date; env: CliContext["env"]; remoteUrl: string };
+export type PartsInput = { project: Project; /** The project directory (where the repository is fetched from). */ repo: string; home: string; store: Store; pool: SlotPool; control: RunControl; rep: Reporter; clock: () => Date; env: CliContext["env"]; remoteUrl: string };
 export type BuildParts = (i: PartsInput) => Promise<StartParts>;
 
 /** Test seams of `kiln start`. */
@@ -54,12 +57,11 @@ export function startProblems(project: Project, env: CliContext["env"], remoteUr
   const limit = resolveLimits(project).max_concurrency;
   if (limit > MAX_CONCURRENCY) out.push(`limits.max_concurrency is ${limit}: this engine runs at most ${MAX_CONCURRENCY} tasks at once`);
   if (/^https:\/\/github\.com\//.test(remoteUrl) && appEnvOf(env) === undefined) out.push("the remote is on GitHub: set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE and KILN_GITHUB_INSTALLATION_ID");
+  if (/^https:\/\/github\.com\//.test(remoteUrl) && (env[APP_LOGIN_ENV] ?? "") === "") out.push(`the remote is on GitHub: set ${APP_LOGIN_ENV} (the login of the App, <slug>[bot])`);
   return out;
 }
 
-const NOT_BUILT: BuildParts = async () => {
-  throw new Error("this build has no intake pass (#167) and no reconciler ports (#168): `kiln start` cannot dispatch without them");
-};
+const buildFromEnv: BuildParts = async (i) => composeParts(i, await externalsFromEnv(i));
 
 /** Slot options of the pool: the mirror of the project and the model key of the implementer (the workspace uses the same). */
 function poolFor(store: Store, project: Project, home: string, size: number, rep: Reporter, env: CliContext["env"], redact: (t: string) => string): SlotPool {
@@ -101,11 +103,11 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
     const pool = poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact);
     // Built after the configuration check and the project lock (startEngine asks for it at recovery), never before.
     let built: Promise<StartParts> | undefined;
-    const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? NOT_BUILT)({ project, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl }));
+    const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? buildFromEnv)({ project, repo: dir, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl }));
     const code = await startEngine({
       project: project.id, store, signal: ctl.signal, redact, line: io.stderr,
       checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
-      recover: async () => await (await parts()).recover(),
+      recover: async (lock) => await (await parts()).recover(lock),
       leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set() }); },
       tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass?.(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }),
       workers: {

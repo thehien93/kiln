@@ -34,7 +34,7 @@ export type EngineOptions = {
   /** Step 1: configuration and keys as `kiln doctor` checks them. Problems (one line each) refuse the start. */
   checkConfig: () => Promise<readonly string[]>;
   /** Step 3: engine-wide recovery of runs a dead engine left (`recoverEngine`). Runs under the project lock, before slots are touched. */
-  recover: () => Promise<void>;
+  recover: (lock: ProjectSlotsLock) => Promise<void>;
   /** Step 3: leftover slots (`startupSlots`); needs the proof of the lock. */
   leftoverSlots: (lock: ProjectSlotsLock) => Promise<void>;
   /** One pass of intake and reconciler. It may throw: that is an engine event and the next pass comes. */
@@ -139,7 +139,7 @@ export async function startEngine(o: EngineOptions): Promise<number> {
   const unkeep = keepLock(o, lock, rep, (r) => stopCtl.abort(r));
   try {
     try {
-      await o.recover();
+      await o.recover(lock);
       o.stage?.("recovery");
       await o.leftoverSlots(lock);
       o.stage?.("slots");

@@ -7,6 +7,7 @@ import type { PrClient } from "../pr/index.ts";
 import { Repo } from "../reconciler/ports-testkit.ts";
 import { runRegistry } from "./task-runner.ts";
 import { listEngineEvents, readBaseCursor } from "../store/index.ts";
+import { lockProjectSlots } from "../scheduler/index.ts";
 import { composeParts } from "./parts.ts";
 import type { Externals } from "./parts.ts";
 import { makeKit } from "./testkit.ts";
@@ -29,8 +30,8 @@ async function setup() {
   const kit = makeKit("site");
   const rep = makeReporter({ store: r.store, project: "site", redact: (t) => t, line: () => undefined });
   let startups = 0;
-  const x: Externals = { tracker: r.tracker, prs: noPr, gitDir: repo.dir, fetchBase: async () => undefined, startup: async () => { startups++; return { outcomes: [] } as never; }, readiness: r.model, modelName: "claude-test-1", secrets: ["canary-key-0123456789abcdef"] };
-  const parts = composeParts({ project, home: r.home, store: r.store, pool: kit.pool, control: runRegistry().control, rep, clock: r.clock.now, env: {}, remoteUrl: "" }, x);
+  const x: Externals = { tracker: r.tracker, prs: noPr, gitDir: repo.dir, fetchBase: async () => undefined, startup: async () => { startups++; }, readiness: r.model, modelName: "claude-test-1", secrets: ["canary-key-0123456789abcdef"] };
+  const parts = composeParts({ project, home: r.home, store: r.store, pool: kit.pool, control: runRegistry().control, rep, clock: r.clock.now, env: {}, remoteUrl: "", repo: "" }, x);
   return { r, repo, parts, startups: () => startups, done: async () => { await repo.done(); kit.store.close(); } };
 }
 
@@ -46,7 +47,7 @@ test("one tick is one intake pass and one reconciler tick, over the real parts",
 
 test("recover runs the start-up of the loop once per call", async () => {
   const s = await setup();
-  await s.parts.recover();
+  await s.parts.recover(lockProjectSlots(s.r.store, "site"));
   assert.equal(s.startups(), 1);
   assert.deepEqual(listEngineEvents(s.r.store, "site", 5).events, []);
   await s.done();

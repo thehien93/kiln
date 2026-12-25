@@ -125,7 +125,7 @@ async function load(o: RuntimeOptions) {
 }
 
 /** The scanner is Kiln's own copy in `kit/`, never a file of the product repo; its allow list is read at base. */
-async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof gitBaseReader>>): Promise<RunDeps["scanner"]> {
+export async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof gitBaseReader>>): Promise<RunDeps["scanner"]> {
   const raw = await baseReader(".kiln/secret-allow.json");
   const allow = raw === undefined ? [] : (JSON.parse(raw) as { allow?: unknown }).allow ?? [];
   return { modulePath: join(kitDir, "templates/.kiln/lib/secret-scan.mjs"), exportName: "scanText", allow };
