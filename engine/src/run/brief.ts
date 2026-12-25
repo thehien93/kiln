@@ -1,11 +1,11 @@
 import { cleanPlain, fenceClean, linesOf, say } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildBrief, loadLessons, loadSkill } from "../context/index.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
 import type { FindingsPayload } from "./summary.ts";
-import { contractFiles, contractVersion, readAllHandoffs, storeBrief } from "../dossier/index.ts";
+import { currentContract } from "./contract-current.ts";
+import { readAllHandoffs, storeBrief } from "../dossier/index.ts";
 import type { Dossier, Progress } from "../dossier/index.ts";
 import { lastFailedVerify } from "./facts.ts";
 import { gradingSection } from "./grading-brief.ts";
@@ -24,14 +24,6 @@ function findingsSection(d: RunDeps): CleanText | undefined {
 
 export type BriefRequest = { label: string; attempt: number; previousHandoffInvalid: boolean; stage?: "implement" | "plan"; feedback?: CleanText };
 
-function contractMd(dossier: Dossier): string | null {
-  try {
-    return readFileSync(join(dossier.root, contractFiles(Math.max(1, contractVersion(dossier))).md), "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw e;
-  }
-}
 
 /**
  * The brief of one implement run (spec 5.3), built from the dossier and from files read at the base SHA: the
@@ -44,7 +36,7 @@ export async function briefFor(d: RunDeps, req: BriefRequest, progress: Progress
   const lessons = await loadLessons(d.baseReader, []);
   const r = buildBrief({
     stage: plan ? "plan" : "implement", runId: req.label, attempt: req.attempt, baseSha: d.cfg.baseSha, task: d.cfg.task,
-    contractMd: contractMd(d.dossier), progress, handoffs: readAllHandoffs(d.dossier),
+    contractMd: currentContract(d.store, d.dossier, d.cfg.task.task_id)?.md ?? null, progress, handoffs: readAllHandoffs(d.dossier),
     previousHandoffInvalid: req.previousHandoffInvalid, lastVerify: lastFailedVerify(d.store, d.dossier.taskId),
     skill: { path: skill.path, text: skill.text }, lessons, knowledgeIndex: d.cfg.project.knowledge?.index, stepsPerRun: plan ? undefined : d.cfg.stepsPerRun,
   });

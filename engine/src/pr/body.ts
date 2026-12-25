@@ -1,5 +1,5 @@
 import type { Plan, Task, Verdict, VerifyResult } from "../contract/index.ts";
-import { openDossier, readPlan, readTask } from "../dossier/index.ts";
+import { openDossier, readTask } from "../dossier/index.ts";
 import { PrError } from "./errors.ts";
 import { assertNoSecrets, codeBlock, codeSpan, cutBytes, untrusted } from "./text.ts";
 
@@ -147,11 +147,9 @@ export function buildPrBody(input: PrBodyInput): string {
 /** Reads the task and the frozen plan from the dossier, so the body never takes them from the caller's memory. */
 export function buildPrFromDossier(
   d: { home: string; projectId: string; taskId: string },
-  rest: { verify: VerifyResult; grading: PrGrading; diff: PrDiff; verdict: Verdict; knownSecrets: readonly string[] },
+  rest: { plan: Plan; verify: VerifyResult; grading: PrGrading; diff: PrDiff; verdict: Verdict; knownSecrets: readonly string[] },
 ): { title: string; body: string } {
   const dossier = openDossier(d.home, d.projectId, d.taskId);
   const task = readTask(dossier);
-  const plan = readPlan(dossier);
-  if (plan === undefined) throw new PrError("BAD_ARGUMENT", "the contract is not frozen yet");
-  return { title: buildPrTitle(task, rest.knownSecrets), body: buildPrBody({ task, plan, ...rest }) };
+  return { title: buildPrTitle(task, rest.knownSecrets), body: buildPrBody({ task, ...rest }) };
 }

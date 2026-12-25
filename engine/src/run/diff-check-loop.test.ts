@@ -7,7 +7,7 @@ import type { RunInput } from "../adapters/agent/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import { FakeGithub } from "../pr/test-fixtures.ts";
 import { clientOf } from "./finalize-kit.ts";
-import { DIFF_ACCEPTED_EVENT, DIFF_CHECKED_EVENT, RISK_FLOOR_EVENT, contractAllows, diffClearance, diffFactsOf, ensureDiffFacts } from "./diff-facts.ts";
+import { DIFF_ACCEPTED_EVENT, DIFF_CHECKED_EVENT, RISK_FLOOR_EVENT, allowLines, contractAllows, diffClearance, diffFactsOf, ensureDiffFacts } from "./diff-facts.ts";
 import type { DiffFactsPayload } from "./diff-facts.ts";
 import { freezeContract } from "../dossier/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
@@ -300,5 +300,27 @@ describe("kinds that nothing can allow", () => {
     const d = { agentEnv: {} };
     assert.equal(contractAllows(d, plan("tests_unreadable"), payload("tests_unreadable")), false);
     assert.equal(contractAllows(d, plan("test_deleted"), payload("test_deleted")), true);
+  });
+});
+
+describe("the tier", () => {
+  test("with an Allow line and an accepting evaluator the tier floor is still high: the plan lifts the auto-reject, never the tier", async () => {
+    const e = await play((f) => { delete f[TEST_FILE]; }, { plan: allowing(ALLOW_TEST) });
+    const gh = new FakeGithub();
+    const bodies: string[] = [];
+    const c = clientOf(e, gh);
+    e.deps.finalize = { client: { ...c, createDraft: async (i) => { bodies.push(i.body); return await c.createDraft(i); } }, knownSecrets: [] };
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "done", end.detail);
+    assert.equal(e.evalCalls.length, 1, "the evaluator saw the head");
+    assert.equal(events(e, DIFF_ACCEPTED_EVENT).length, 1, "and accepted it");
+    const floors = events(e, RISK_FLOOR_EVENT).map((x) => (x.payload as { tier: string }).tier);
+    assert.deepEqual(floors, ["high"]);
+    assert.match(bodies[0]!, /The risk tier is high/);
+  });
+
+  test("an Allow line inside a code fence of a step counts (the plan skill says so)", () => {
+    const fenced = allowing("```", ALLOW_TEST, "```")(planWith(3));
+    assert.deepEqual(allowLines(fenced).map((a) => `${a.kind} ${a.path}`), [`test_deleted ${TEST_FILE}`]);
   });
 });
