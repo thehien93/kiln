@@ -42,8 +42,8 @@ const PERSON = say`A person can: fix the setup at the base branch (the command f
 
 /** The commit of the repair run that is on the task branch, if one was adopted. */
 const adoptedHead = (d: Pick<RunDeps, "store" | "cfg">): string | undefined => {
-  const e = d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === OOPS_EVENT && (x.payload as Settled).phase === "adopted").at(-1);
-  return (e?.payload as Settled | undefined)?.head;
+  const adopted = d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === OOPS_EVENT).map((x) => settledOf(x.payload)).filter((s) => s?.phase === "adopted");
+  return adopted.at(-1)?.head;
 };
 
 /** What a person can do. Two texts, each true in its case: the repair was adopted (its commit IS on the branch) or it was thrown away. */
@@ -222,7 +222,13 @@ export async function tryOops(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefi
   }
 }
 
-const settledRunId = (p: unknown): number | undefined => (typeof p === "object" && p !== null && "runId" in p && typeof p.runId === "number" ? p.runId : undefined);
+/** The parts of a stored `run.oops` payload that are read back, checked one by one. */
+const settledOf = (p: unknown): Pick<Settled, "phase" | "runId" | "head"> | undefined => {
+  if (typeof p !== "object" || p === null || !("phase" in p) || !("runId" in p)) return undefined;
+  if ((p.phase !== "adopted" && p.phase !== "refused") || typeof p.runId !== "number") return undefined;
+  return { phase: p.phase, runId: p.runId, ...("head" in p && typeof p.head === "string" ? { head: p.head } : {}) };
+};
+const settledRunId = (p: unknown): number | undefined => settledOf(p)?.runId;
 
 /** Settle one oops run from what is on the branch now (the check is made again: nothing from before is trusted). Idempotent. */
 async function settleRun(d: RunDeps, runId: number): Promise<Settled> {

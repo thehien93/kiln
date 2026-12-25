@@ -19,6 +19,9 @@ const SNAPSHOT_FIELDS = new Set(["dependencies", "optionalDependencies", "transi
 const IMPORTER_DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
 const MAPS = new Set(["importers", "packages", "snapshots"]);
 
+/** The plain value of a document; typed by what is used, so the library's `any` does not leak. */
+const valueOf = (d: { toJS(o: { maxAliasCount: number }): unknown }): unknown => d.toJS({ maxAliasCount: 0 });
+
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const plain = (v: unknown, re: RegExp): boolean => typeof v === "string" && re.test(v);
@@ -53,7 +56,7 @@ function load(buf: Buffer): Obj | string {
       },
     });
     if (odd !== undefined) return `it has ${odd}`;
-    const v: unknown = doc.toJS({ maxAliasCount: 0 });
+    const v = valueOf(doc);
     return isObj(v) ? v : "it is not a mapping";
   } catch (e) {
     return e instanceof RangeError ? "it is nested too deep" : "it cannot be parsed";
