@@ -1,18 +1,15 @@
 import { DossierError, diffSnapshots, healJournal, snapshotDossier, sweepTempFiles, watchWrites } from "../dossier/index.ts";
 import type { DossierDiff, DossierSnapshot } from "../dossier/index.ts";
+import { CHECKED_EVENT, EXPECTED_EVENT, MAX_LISTED, compareStoredExpectation } from "../checkpoint/index.ts";
 import { RunAborted } from "./abort.ts";
-import { cleanFor, joinClean, say, word } from "./clean.ts";
+import { cleanFor, joinClean, redactorOf, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { DossierTampered } from "./dossier-tampered.ts";
 import { writeEvent } from "./state.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
-/** The snapshot of the dossier before an agent run (the expected state: a process that dies in between is compared by the recovery). */
-export const EXPECTED_EVENT = "dossier.expected";
-/** The comparison was made (also the proof that the engine had not written yet): `intact`, or the paths that differ. */
-export const CHECKED_EVENT = "dossier.checked";
+export { CHECKED_EVENT, EXPECTED_EVENT };
 export const HEALED_EVENT = "dossier.healed";
-const MAX_LISTED = 10;
 const MAX_PATH_BYTES = 120;
 
 type Listed = { changed: CleanText[]; added: CleanText[]; removed: CleanText[]; more: number };
@@ -90,16 +87,14 @@ export async function aroundAgentRun<T>(d: RunDeps, run: { runId: number; label:
   return settle();
 }
 
-const filesOf = (p: unknown): Record<string, string> | undefined => {
-  if (typeof p !== "object" || p === null || !("files" in p) || typeof p.files !== "object" || p.files === null) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(p.files)) {
-    if (typeof v !== "string") return undefined;
-    out[k] = v;
-  }
-  return out;
-};
-const runIdOf = (p: unknown): number | undefined => (typeof p === "object" && p !== null && "runId" in p && typeof p.runId === "number" ? p.runId : undefined);
+/** What a stored comparison of the recovery found, as the same `Look` the live comparison makes. */
+function recoveredLook(d: RunDeps, p: object): Look {
+  const field = (k: string): unknown => Object.entries(p).find(([n]) => n === k)?.[1];
+  const list = (k: string): string[] => { const v = field(k); return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []; };
+  const why = field("why");
+  if (typeof why === "string") return { unreadable: cleanFor(d, why, 200, true) };
+  return { diff: { changed: list("changed"), added: list("added"), removed: list("removed") } };
+}
 
 /**
  * The recovery of a task (called where the process holds the task's lease or lock: nobody else works on it, as for the other repairs):
@@ -109,15 +104,13 @@ const runIdOf = (p: unknown): number | undefined => (typeof p === "object" && p 
  */
 export function recoverDossier(d: RunDeps): TaskEnd | undefined {
   const id = d.cfg.task.task_id;
+  compareStoredExpectation(d.store, d.dossier, redactorOf(d.agentEnv)); // normally made already, before the crash handoff (checkpoint/recover.ts)
   const events = d.store.listEvents(id);
-  const expected = events.filter((e) => e.type === EXPECTED_EVENT).at(-1);
-  const runId = runIdOf(expected?.payload);
-  const files = filesOf(expected?.payload);
-  if (expected !== undefined && runId !== undefined && files !== undefined && !events.some((e) => e.type === CHECKED_EVENT && runIdOf(e.payload) === runId)) {
-    const l = look(d, { checksum: "", files }, new Set());
-    const why = describe(d, l);
-    record(d, runId, "recovery", l, why, { recovered: true });
-    if (why !== undefined) return { status: "blocked", reason: "policy", detail: say`the dossier was changed during a run that a crash cut short (${why}): a person must look` };
+  const lastExpected = events.filter((e) => e.type === EXPECTED_EVENT).at(-1);
+  const found = events.filter((e) => e.type === CHECKED_EVENT).at(-1)?.payload;
+  if (lastExpected !== undefined && typeof found === "object" && found !== null && "recovered" in found && found.recovered === true && "intact" in found && found.intact === false) {
+    const why = describe(d, recoveredLook(d, found));
+    return { status: "blocked", reason: "policy", detail: say`the dossier was changed during a run that a crash cut short (${why ?? say`unknown`}): a person must look` };
   }
   try {
     const journal = healJournal(d.dossier);

@@ -9,6 +9,7 @@ import { CHECKED_EVENT, EXPECTED_EVENT, HEALED_EVENT } from "./dossier-guard.ts"
 import { TASK_ID, filesUnder, rig } from "./dossier-kit.ts";
 import type { Rig } from "./dossier-kit.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
 import { handoffOf, resultOf } from "./test-kit.ts";
 
 const open: Rig[] = [];
@@ -167,6 +168,37 @@ describe("a kill between the snapshot and the comparison is compared by the reco
     assert.equal(recovered.length, 1);
     assert.equal((recovered[0]!.payload as { intact: boolean }).intact, true);
     assert.equal(r.calls.length > 0, true, "the task went on");
+  });
+});
+
+describe("the crash handoff of the engine's own recovery is no difference, a write of the dead agent still is", () => {
+  const dead = async (tamper: ((root: string) => void) | undefined): Promise<Rig> => {
+    const r = await start();
+    const ctl = new AbortController();
+    r.rt.deps.signal = ctl.signal;
+    r.agent.run = (input) => { tamper?.(r.dossierRoot); ctl.abort(new Error("shutdown")); return resultOf({ exitReason: "aborted", handoff: handoffOf(input) }); };
+    await assert.rejects(runTask(r.rt.deps), (e: unknown) => e instanceof RunAborted);
+    const again = await r.reopen();
+    open.push(again);
+    return again;
+  };
+
+  test("after recoverEngine wrote the crash handoff the task goes on", async () => {
+    const r = await dead(undefined);
+    await recoverEngine(r.rt.deps);
+    assert.equal(filesUnder(r.dossierRoot).some((f) => f.startsWith("handoffs/") && f.endsWith("implement.json")), true, "the recovery wrote a crash handoff");
+    const end = await runTask(r.rt.deps);
+    assert.notEqual(end.reason, "policy", end.detail);
+    assert.equal(r.calls.length > 0, true);
+  });
+
+  test("a file the dead agent added is found before the crash handoff is written, and the task is blocked", async () => {
+    const r = await dead((root) => writeFileSync(join(root, "notes.txt"), "evil\n"));
+    await recoverEngine(r.rt.deps);
+    const end = await runTask(r.rt.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "policy"], end.detail);
+    assert.deepEqual(lastChecked(r).added, ["notes.txt"], "the crash handoff is not listed");
+    assert.equal(r.calls.length, 0);
   });
 });
 
