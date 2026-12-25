@@ -22,6 +22,15 @@ const tables = (path: string): string[] => {
   return t;
 };
 
+/** Tables and their columns, as one string: a migration that only adds a column still changes it. */
+const shape = (path: string): string => {
+  const raw = new DatabaseSync(path);
+  const names = (raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+  const out = names.map((n) => `${n}:${(raw.prepare(`PRAGMA table_info(${n})`).all() as { name: string }[]).map((c) => c.name).join(",")}`).join(";");
+  raw.close();
+  return out;
+};
+
 for (const from of [1, 2, 4]) {
   test(`a version ${from} database migrates to ${MIGRATIONS.length}, twice, and the reconciler tables work`, () => {
     const path = join(dir, `from-${from}.sqlite`);
@@ -44,17 +53,19 @@ for (const from of [1, 2, 4]) {
   });
 }
 
-test("a migration that dies halfway leaves the database at the old version without its tables; the next open finishes it", () => {
-  const path = join(dir, "crash.sqlite");
-  Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 4) }).close();
-  // Migration 6 creates revert_pending; later migrations (7: #168) are not part of what this test is about.
-  const last = MIGRATIONS[5];
-  assert.ok(last);
-  const broken = [...MIGRATIONS.slice(0, 5), { version: last.version, sql: `${last.sql}\nINSERT INTO no_such_table VALUES (1);` }];
-  assert.throws(() => Store.open(path, { clock, migrations: broken }), (e) => (e as { code?: string }).code === "MIGRATION_FAILED");
-  assert.equal(version(path), 5, "the failed migration is rolled back as a whole");
-  assert.ok(!tables(path).includes("revert_pending"));
-  Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 6) }).close();
-  assert.equal(version(path), 6);
-  assert.ok(tables(path).includes("revert_pending"));
+test("EVERY migration that dies halfway leaves the database at the version before it, with none of its tables; the next open finishes it", () => {
+  assert.ok(MIGRATIONS.length >= 7);
+  for (const [i, m] of MIGRATIONS.entries()) {
+    const path = join(dir, `crash-${m.version}.sqlite`);
+    if (i > 0) Store.open(path, { clock, migrations: MIGRATIONS.slice(0, i) }).close();
+    const before = i > 0 ? tables(path) : [];
+    const beforeShape = i > 0 ? shape(path) : "";
+    const broken = [...MIGRATIONS.slice(0, i), { version: m.version, sql: `${m.sql}\nINSERT INTO no_such_table VALUES (1);` }];
+    assert.throws(() => Store.open(path, { clock, migrations: broken }), (e) => (e as { code?: string }).code === "MIGRATION_FAILED", `migration ${m.version}`);
+    assert.equal(version(path), i, `migration ${m.version}: rolled back as a whole`);
+    assert.deepEqual(tables(path).sort(), before.sort(), `migration ${m.version}: none of its tables is left`);
+    Store.open(path, { clock, migrations: MIGRATIONS.slice(0, i + 1) }).close();
+    assert.equal(version(path), m.version, `migration ${m.version}: the next open finishes it`);
+    assert.notEqual(shape(path), beforeShape, `migration ${m.version}: its change is there`);
+  }
 });

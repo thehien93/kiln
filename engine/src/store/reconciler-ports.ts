@@ -62,6 +62,7 @@ export function clearBaseCursor(store: Store, project: string, by: string): bool
 export const NOTICE_KINDS = [
   "deps-unsatisfiable", "ticket-edited-untrusted", "ticket-closed-untrusted", "ticket-edited-after-merge", "revert", "revert-unmatched",
   "revert-cap", "ac-mismatch", "quarantine", "base-rewritten", "base-cursor-lost", "base-read-cut", "base-commit-too-large",
+  "comment-undecided", "comment-no-server-time", "base-baseline",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
@@ -124,4 +125,35 @@ export function listNotices(store: Store, project: string, limit = 20): { notice
       more: rows.length > n, dropped,
     };
   });
+}
+
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const MARKER = /^<!-- kiln:[a-z-]{1,20}(?: [A-Za-z0-9._-]{1,64})? -->$/;
+
+/**
+ * The engine's intent to post the comment `marker`, with the time to search from: GitHub's own time, taken from an answer of
+ * GitHub BEFORE the search and the post (never the engine's clock, which can be minutes or days off). Written once; the first
+ * writer wins when two processes race, and every caller then uses the stored time. Every comment of the engine with this marker
+ * is newer than it.
+ */
+export function recordCommentIntent(store: Store, project: string, marker: string, githubAt: string): string {
+  requireText("project", project);
+  if (!MARKER.test(marker)) throw new StoreError("INVALID_ARGUMENT", "the marker is not of the form `<!-- kiln:name id -->`");
+  if (!ISO.test(githubAt)) throw new StoreError("INVALID_ARGUMENT", "the intent time is not an ISO time in UTC");
+  return store.transaction((db) => {
+    db.prepare("INSERT INTO comment_intents (project, marker, at) VALUES (?, ?, ?) ON CONFLICT(project, marker) DO NOTHING").run(project, marker, githubAt);
+    return (db.prepare("SELECT at FROM comment_intents WHERE project = ? AND marker = ?").get(project, marker) as { at: string }).at;
+  });
+}
+
+export function readCommentIntent(store: Store, project: string, marker: string): string | undefined {
+  requireText("project", project);
+  return store.transaction((db) => (db.prepare("SELECT at FROM comment_intents WHERE project = ? AND marker = ?").get(project, marker) as { at: string } | undefined)?.at);
+}
+
+/** Replaces a stored intent time that was found to lie in the future. Only the row still holding `old` changes (compare-and-set). */
+export function replaceCommentIntent(store: Store, project: string, marker: string, old: string, fresh: string): void {
+  requireText("project", project);
+  if (!ISO.test(fresh) || !ISO.test(old)) throw new StoreError("INVALID_ARGUMENT", "the intent time is not an ISO time in UTC");
+  store.transaction((db) => { db.prepare("UPDATE comment_intents SET at = ? WHERE project = ? AND marker = ? AND at = ?").run(fresh, project, marker, old); });
 }

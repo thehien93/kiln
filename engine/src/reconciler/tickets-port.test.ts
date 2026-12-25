@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentHash, parseTicket } from "../intake/index.ts";
-import { listNotices } from "../store/index.ts";
+import { listNotices, recordCommentIntent } from "../store/index.ts";
 import { ENGINE_LOGIN, FakeIssues } from "./ports-testkit.ts";
 import { markerOf } from "./ids.ts";
 import { humanNotifier } from "./notify.ts";
@@ -12,8 +12,9 @@ import { reconcileTick } from "./tick.ts";
 async function world(redact: (t: string) => string = (t) => t) {
   const gh = await new FakeIssues().start();
   const r = rig();
-  const tickets = githubTicketsPort({ adapter: gh.adapter(), redact });
+  gh.time = () => r.clock.now().getTime();
   const n = humanNotifier({ store: r.store, project: PROJECT, redact });
+  const tickets = githubTicketsPort({ adapter: gh.adapter(), redact, store: r.store, clock: r.clock.now, project: PROJECT, notice: n.notice });
   r.deps.tickets = tickets;
   r.deps.signal = n.signal;
   r.task("proj#1", "RUNNING", { claimed: true });
@@ -95,7 +96,7 @@ test("a comment list that cannot be read to its end posts nothing, and a retry e
   const w = await world();
   await reconcileTick(w.r.deps);
   strangerEdit(w.gh);
-  for (let i = 0; i < 30; i++) w.gh.comments.push({ user: "bob", body: `chatter ${i}` });
+  for (let i = 0; i < 30; i++) w.gh.comments.push({ user: "bob", body: `chatter ${i}`, at: "2026-01-02T00:00:00.000Z" });
   w.gh.fault = (_m, p) => (p.includes("/comments?per_page=30&page=2") ? { status: 500 } : undefined);
   for (let i = 0; i < 3; i++) await reconcileTick(w.r.deps);
   assert.equal(w.gh.posts().length, 0, "page 2 failed: the marker cannot be ruled out, so nothing is posted");
@@ -134,5 +135,51 @@ test("the comment text is sanitized, redacted, then cut in bytes: a secret that 
   assert.ok(Array.from(body).length <= 10_000);
   assert.ok(body.includes("[redac"), "the redacted text was cut, not the raw one: the cut falls inside the placeholder");
   assert.ok(body.startsWith(marker));
+  await w.done();
+});
+
+const OLD = "2025-06-01T00:00:00.000Z";
+const LATER = "2026-01-02T00:00:00.000Z";
+const flood = (gh: FakeIssues, n: number, at: string): void => { for (let i = 0; i < n; i++) gh.comments.push({ user: `stranger${i % 7}`, body: `noise ${i}`, at }); };
+
+test("1,000 comments of strangers from before the intent do not silence the engine: it asks only since its intent and posts once", async () => {
+  const w = await world();
+  flood(w.gh, 1000, OLD);
+  const marker = markerOf("note", "proj#1", "k");
+  assert.deepEqual(await w.tickets.commentOnce("1", marker, "hello"), { posted: true });
+  assert.deepEqual(await w.tickets.commentOnce("1", marker, "hello"), { posted: false });
+  assert.equal(w.gh.posts().length, 1);
+  assert.ok(w.gh.log.filter((l) => l.includes("/comments?per_page=30")).every((l) => /&since=2025-12-31T23:59:50\.000Z$/.test(l)), "every search names GitHub's time at the intent minus the margin");
+  assert.equal(w.r.store.getTask("proj#1")?.status, "RUNNING");
+  await w.done();
+});
+
+test("a flood after the intent that cannot be read to its end: nothing is posted, one notice, the call answers and the other duties go on; a comment of the engine inside the flood is never doubled", async () => {
+  const w = await world();
+  const marker = markerOf("note", "proj#1", "k2");
+  recordCommentIntent(w.r.store, PROJECT, marker, "2026-01-01T00:00:00.000Z");
+  flood(w.gh, 1000, LATER);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await w.tickets.commentOnce("1", marker, "hello"), { posted: false });
+  assert.equal(w.gh.posts().length, 0);
+  assert.deepEqual(listNotices(w.r.store, PROJECT).notices.map((x) => [x.kind, x.count]), [["comment-undecided", 3]]);
+  w.gh.comments.splice(400, 0, { user: ENGINE_LOGIN, body: `${marker}\nhello`, at: LATER });
+  assert.deepEqual(await w.tickets.commentOnce("1", marker, "hello"), { posted: false });
+  assert.equal(w.gh.posts().length, 0, "still not posted, whether or not its own comment is in the part that was not read");
+  await w.done();
+});
+
+test("through the real tick: a flood after the intent leaves the other tasks and the other duties running, with no error finding", async () => {
+  const w = await world();
+  w.r.task("proj#2", "QUEUED");
+  await reconcileTick(w.r.deps);
+  strangerEdit(w.gh);
+  const hash = contentHash(parseTicket((await w.tickets.read("1")).ticket));
+  recordCommentIntent(w.r.store, PROJECT, markerOf("note", "proj#1", `edit-untrusted:${hash}`), "2026-01-01T00:00:00.000Z");
+  flood(w.gh, 1000, LATER);
+  const rep = await reconcileTick(w.r.deps);
+  assert.deepEqual(rep.findings.filter((f) => f.code === "error"), []);
+  assert.equal(w.gh.posts().length, 0);
+  assert.ok(listNotices(w.r.store, PROJECT).notices.some((x) => x.kind === "comment-undecided"));
+  assert.ok(rep.skipped.length === 0, "no task was skipped");
   await w.done();
 });

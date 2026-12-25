@@ -196,6 +196,12 @@ CREATE TABLE human_notices (
   UNIQUE (project, key)
 ) STRICT;
 CREATE INDEX human_notices_kind ON human_notices(project, kind, seq);
+CREATE TABLE comment_intents (
+  project TEXT NOT NULL,
+  marker  TEXT NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (project, marker)
+) STRICT;
 `,
   },
   {

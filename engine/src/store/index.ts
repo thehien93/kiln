@@ -31,5 +31,5 @@ export { MAX_PENDING_REVERTS, addPendingRevert, clearPendingCap, clearPendingRev
 export type { ClearedReverts, PendingRevert } from "./revert-pending.ts";
 export { MAX_ENGINE_EVENTS_KEPT, MAX_ENGINE_EVENTS_READ, listEngineEvents, recordEngineEvent } from "./engine-events.ts";
 export type { EngineEvent } from "./engine-events.ts";
-export { MAX_NOTICES_PER_KIND, MAX_NOTICES_READ, MAX_NOTICE_TEXT_BYTES, NOTICE_KINDS, clearBaseCursor, listNotices, readBaseCursor, recordNotice, setBaseCursor } from "./reconciler-ports.ts";
+export { MAX_NOTICES_PER_KIND, MAX_NOTICES_READ, MAX_NOTICE_TEXT_BYTES, NOTICE_KINDS, clearBaseCursor, listNotices, readBaseCursor, readCommentIntent, recordCommentIntent, replaceCommentIntent, recordNotice, setBaseCursor } from "./reconciler-ports.ts";
 export type { Notice, NoticeKind } from "./reconciler-ports.ts";

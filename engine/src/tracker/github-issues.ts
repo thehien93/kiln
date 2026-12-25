@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { call, config, guardRef } from "./http.ts";
+import { call, callWithDate, config, githubTime, guardRef } from "./http.ts";
 import type { GithubIssuesApi } from "./http.ts";
 import type { Ctx } from "./provenance.ts";
 import { canWriteOf, commentOnceOf, fetchEvents, provenanceOf } from "./provenance.ts";
-import { checkCreated, checkIssue, checkIssueList } from "./schemas.ts";
+import { checkComments, checkCreated, checkIssue, checkIssueList } from "./schemas.ts";
 import type { GithubIssue } from "./schemas.ts";
 import { TrackerError } from "./types.ts";
 import type {
+  CommentOnceOptions,
   CommentOnceReceipt,
   CommentReceipt,
   ListReadyResult,
@@ -130,7 +131,7 @@ class GithubIssuesAdapter implements TrackerAdapter {
   private async removeLabel(ref: string, name: string): Promise<void> {
     const path = `${this.base}/issues/${ref}/labels/${encodeURIComponent(name)}`;
     try {
-      await call(() => this.api.send("DELETE", path), [200]);
+      await call(() => this.api.send("DELETE", path), [200, 204]);
     } catch (e) {
       // Gone already is what we wanted; any other failure is reported.
       if (!(e instanceof TrackerError && e.code === "NOT_FOUND")) throw e;
@@ -203,8 +204,15 @@ class GithubIssuesAdapter implements TrackerAdapter {
     return canWriteOf(this.ctx, login);
   }
 
-  commentOnce(ref: string, marker: string, text: string): Promise<CommentOnceReceipt> {
-    return commentOnceOf(this.ctx, ref, marker, text, (r, t) => this.comment(r, t));
+  async serverTime(ref: string): Promise<string> {
+    guardRef(ref);
+    const { body, date } = await callWithDate(() => this.api.get(`${this.base}/issues/${ref}/comments?per_page=1&page=1`), [200]);
+    checkComments(body);
+    return githubTime(date);
+  }
+
+  commentOnce(ref: string, marker: string, text: string, opts: CommentOnceOptions = {}): Promise<CommentOnceReceipt> {
+    return commentOnceOf(this.ctx, ref, marker, text, (r, t) => this.comment(r, t), opts.since);
   }
 }
 
