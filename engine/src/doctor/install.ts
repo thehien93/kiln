@@ -1,7 +1,9 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { KIT_DIR } from "../guardrails/kit.ts";
+import { KIT_DIR, loadGuardrailPaths } from "../guardrails/kit.ts";
+import { dirTreeSource } from "../guardrails/tree-source.ts";
+import { resolveGuardrailImports } from "./guardrail-resolve/resolve.ts";
 
 export const TEMPLATES_DIR: string = join(KIT_DIR, "templates");
 const MAX_FILES = 200;
@@ -114,31 +116,43 @@ export async function installKit(o: InstallOptions): Promise<InstallResult> {
   const files: Source[] = [];
   await walk(templates, "", files);
   const result: InstallResult = { created: [], kept: [], changed: [] };
-  for (const f of files.sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
-    const raw = await readFile(join(templates, f.rel));
-    const body = f.rel === PROJECT_FILE ? Buffer.from(fill(raw.toString("utf8"), o)) : raw;
-    const slash = f.rel.lastIndexOf("/");
-    if (slash > 0) await ensureDir(realTarget, f.rel.slice(0, slash));
-    await o.hooks?.afterEnsureDir?.(f.rel);
-    if (!(await parentInside(realTarget, f.rel))) {
-      result.changed.push(f.rel);
-      continue;
+  const place = async (rel: string, mode: number, body: Buffer): Promise<void> => {
+    const slash = rel.lastIndexOf("/");
+    if (slash > 0) await ensureDir(realTarget, rel.slice(0, slash));
+    await o.hooks?.afterEnsureDir?.(rel);
+    if (!(await parentInside(realTarget, rel))) {
+      result.changed.push(rel);
+      return;
     }
-    await o.hooks?.beforeOpen?.(f.rel);
+    await o.hooks?.beforeOpen?.(rel);
     try {
       // O_NOFOLLOW is defence in depth: O_CREAT|O_EXCL already refuses a symlink in the last component.
-      const h = await open(join(realTarget, f.rel), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, f.mode);
+      const h = await open(join(realTarget, rel), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
       try {
         await h.writeFile(body);
       } finally {
         await h.close();
       }
-      await o.hooks?.afterWrite?.(f.rel);
-      (await parentInside(realTarget, f.rel) ? result.created : result.changed).push(f.rel);
+      await o.hooks?.afterWrite?.(rel);
+      (await parentInside(realTarget, rel) ? result.created : result.changed).push(rel);
     } catch (e) {
       if ((e as { code?: string }).code !== "EEXIST") throw e;
-      result.kept.push(f.rel);
+      result.kept.push(rel);
     }
+  };
+  for (const f of files.sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
+    const raw = await readFile(join(templates, f.rel));
+    await place(f.rel, f.mode, f.rel === PROJECT_FILE ? Buffer.from(fill(raw.toString("utf8"), o)) : raw);
   }
+  await writeGuardrailPaths(realTarget, place);
   return result;
+}
+
+const GUARDRAIL_FILE = ".kiln/guardrail-paths";
+const GUARDRAIL_HEADER = "# Guardrail paths of this project (spec 7.3), added to the kit list. Found by `kiln install`: files and folders that the grader config reads.\n# One glob per line. Only a person may remove a line.\n";
+
+/** Resolves what the grader config reads in the files that now exist and writes the lines that the kit list does not cover. An existing file is never touched (O_EXCL: it is reported as kept); `kiln doctor` then reports what is missing. */
+async function writeGuardrailPaths(root: string, place: (rel: string, mode: number, body: Buffer) => Promise<void>): Promise<void> {
+  const r = await resolveGuardrailImports(dirTreeSource(root), await loadGuardrailPaths());
+  if (r.lines.length > 0) await place(GUARDRAIL_FILE, 0o644, Buffer.from(`${GUARDRAIL_HEADER}${r.lines.join("\n")}\n`));
 }
