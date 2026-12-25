@@ -73,9 +73,9 @@ function acceptedHead(d: FinalizeDeps): Accepted | Unusable | undefined {
     verdict = loadVerdict(text, { task: d.cfg.task, expectedHeadSha: head });
   } catch (e) {
     const code = rec(e).code;
-    return { unusable: say`the verdict file of run ${run.seq} is ${word(code === "ENOENT" ? "missing" : "unreadable or invalid")}: no pull request is opened` };
+    return { unusable: code === "ENOENT" ? say`the verdict file of run ${run.seq} is missing: no pull request is opened` : say`the verdict file of run ${run.seq} is unreadable or invalid: no pull request is opened` };
   }
-  if (verdict.decision !== "accept") return { unusable: say`the verdict file of run ${run.seq} says ${word(verdict.decision)}, the events say accept: no pull request is opened` };
+  if (verdict.decision !== "accept") return { unusable: say`the verdict file of run ${run.seq} says ${word(String(verdict.decision))}, the events say accept: no pull request is opened` };
   return { head, verify: v.result, verdict };
 }
 
@@ -124,7 +124,7 @@ export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined
   const found = acceptedHead(d);
   if (found !== undefined && "unusable" in found) return needsPerson(d, "verdict_unusable", found.unusable);
   const accepted = found;
-  if (accepted === undefined) return recordEnd(d, { status: "blocked", reason: "policy", detail: say`no verified head with an accepting verdict is recorded: no pull request is opened` });
+  if (accepted === undefined) return needsPerson(d, "no_accepted_head", say`no verified head with an accepting verdict is recorded: no pull request is opened`);
   const tip = await refTip(d.git.engineGit, d.cfg.ref);
   if (tip !== accepted.head) return noteBlocked(d, move(d, "head-diverged", {}, say`the branch is at ${word(String(tip).slice(0, 8))}, the accepted head is ${word(accepted.head.slice(0, 8))}`));
   try {
@@ -156,7 +156,8 @@ export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined
   } catch (e) {
     const f = classifyFor(d, e);
     if (f.kind === "bug") throw e;
-    if (f.kind === "policy" || f.kind === "config") return recordEnd(d, { status: "blocked", reason: f.kind, detail: f.message });
+    // Policy and config end here with their reason, for a person: the table has no row from PR_OPEN to BLOCKED for them, and it is not bent.
+    if (f.kind === "policy" || f.kind === "config") return needsPerson(d, f.kind, f.message);
     return await retryLater(d, f.message);
   }
 }
