@@ -1,0 +1,10 @@
+diff --git a/public/style.css b/public/style.css
+index 1f8e8ec..48a6e79 100644
+--- a/public/style.css
++++ b/public/style.css
+@@ -2,4 +2,5 @@ body { font-family: sans-serif; max-width: 32rem; margin: 2rem auto; }
+ .item { display: flex; gap: 0.5rem; padding: 0.25rem 0; }
+ .item .title { flex: 1; }
+ .item.done .title { color: #777; }
++.item.donee .title { text-decoration: line-through; }
+ button { cursor: pointer; }

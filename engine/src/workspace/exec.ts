@@ -1,6 +1,6 @@
 import type { ContainerHandle } from "./container.ts";
 import { killContainerProcesses } from "./container.ts";
-import { runDocker, DEFAULT_MAX_OUTPUT } from "./docker-cli.ts";
+import { runDocker, DEFAULT_MAX_OUTPUT, MAX_DOCKER_TIMEOUT_MS } from "./docker-cli.ts";
 import type { RunResult } from "./docker-cli.ts";
 import { closeSync } from "node:fs";
 import { ENV_FILE_FD_PATH, openEnvFd, secretsOf } from "./env.ts";
@@ -16,9 +16,13 @@ export interface ExecOptions {
   onStderr?: (chunk: Buffer) => void;
   /** Per stream (default 8 MiB). */
   maxOutputBytes?: number;
+  /** The command is the work and has its own, longer limit (default EXEC_CEILING_MS). Past it the client is killed and the container's processes with it. */
   timeoutMs?: number;
   cwd?: string;
 }
+
+/** A command that was given no limit still ends: 2 hours. The stall rule of the run loop is shorter; this is the last resort. */
+export const EXEC_CEILING_MS = MAX_DOCKER_TIMEOUT_MS;
 
 export type ExecResult = RunResult;
 
@@ -41,7 +45,7 @@ export async function execInContainer(c: ContainerHandle, opts: ExecOptions): Pr
     if (fd3 !== undefined) args.push("--env-file", ENV_FILE_FD_PATH);
     args.push(c.name, ...opts.args);
     return runDocker(args, {
-      bin: c.bin, stdin: opts.stdin, fd3, timeoutMs: opts.timeoutMs, onStdout: opts.onStdout, onStderr: opts.onStderr,
+      bin: c.bin, stdin: opts.stdin, fd3, timeoutMs: opts.timeoutMs ?? EXEC_CEILING_MS, onStdout: opts.onStdout, onStderr: opts.onStderr,
       maxOutputBytes: opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT, secrets,
     });
   };

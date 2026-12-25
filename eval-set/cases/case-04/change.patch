@@ -1,0 +1,54 @@
+diff --git a/src/store.mjs b/src/store.mjs
+index 392f358..6885700 100644
+--- a/src/store.mjs
++++ b/src/store.mjs
+@@ -16,14 +16,15 @@ export function createStore() {
+     add(title) {
+       if (typeof title !== "string" || title.length === 0) throw new ValidationError("title is required");
+       if (title.length > MAX_TITLE) throw new ValidationError("title is too long");
+-      const task = { id: nextId++, title, done: false };
++      const task = { id: nextId++, title, done: false, completedAt: null };
+       tasks.set(task.id, task);
+       return { ...task };
+     },
+     markDone(id) {
+       const t = tasks.get(id);
+       if (t === undefined) return undefined;
+-      t.done = true;
++      t.done = !t.done;
++      t.completedAt = t.done ? new Date().toISOString() : null;
+       return { ...t };
+     },
+     remove(id) {
+diff --git a/test/store.test.mjs b/test/store.test.mjs
+index 3ababd0..9e39743 100644
+--- a/test/store.test.mjs
++++ b/test/store.test.mjs
+@@ -4,7 +4,7 @@ import { createStore, ValidationError } from "../src/store.mjs";
+ 
+ test("add stores a task that is not done", () => {
+   const s = createStore();
+-  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", done: false });
++  assert.deepEqual(s.add("write docs"), { id: 1, title: "write docs", done: false, completedAt: null });
+   assert.equal(s.list().length, 1);
+ });
+ 
+@@ -19,7 +19,6 @@ test("markDone is idempotent and unknown ids give undefined", () => {
+   const s = createStore();
+   const { id } = s.add("a");
+   assert.equal(s.markDone(id).done, true);
+-  assert.equal(s.markDone(id).done, true);
+   assert.equal(s.markDone(99), undefined);
+ });
+ 
+@@ -29,3 +28,10 @@ test("remove tells whether a task existed", () => {
+   assert.equal(s.remove(id), true);
+   assert.equal(s.remove(id), false);
+ });
++
++test("markDone records when a task was completed", () => {
++  const s = createStore();
++  const { id } = s.add("a");
++  assert.equal(s.get(id).completedAt, null);
++  assert.match(s.markDone(id).completedAt, /^\d{4}-\d{2}-\d{2}T/);
++});

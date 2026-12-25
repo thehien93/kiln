@@ -54,7 +54,7 @@ export async function setupTestEnv(): Promise<TestEnv> {
       // Only resources carrying this test's label, by exact id.
       for (const s of await listSlots({ labels })) await destroySlot(s.projectId, s.slotId).catch(() => {});
       for (const sid of slotIds) await destroySlot("t" + id, sid).catch(() => {});
-      await docker(["image", "rm", tag]).catch(() => {});
+      await docker(["image", "rm", tag], { timeoutMs: 120_000 }).catch(() => {});
       await rm(dir, { recursive: true, force: true });
     },
   };
@@ -65,7 +65,7 @@ export async function leftovers(id: string): Promise<string[]> {
   const f = ["--filter", `label=kiln.test=${id}`];
   const out: string[] = [];
   for (const [kind, args] of [["container", ["ps", "-aq"]], ["network", ["network", "ls", "-q"]], ["volume", ["volume", "ls", "-q"]]] as const) {
-    for (const l of (await docker([...args, ...f])).split("\n").filter(Boolean)) out.push(`${kind} ${l}`);
+    for (const l of (await docker([...args, ...f], { timeoutMs: 120_000 })).split("\n").filter(Boolean)) out.push(`${kind} ${l}`);
   }
   return out;
 }

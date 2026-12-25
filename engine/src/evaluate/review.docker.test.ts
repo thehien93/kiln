@@ -48,7 +48,7 @@ after(async () => {
   await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
   await fx.cleanup();
-  await docker(["image", "rm", evalImage]).catch(() => undefined);
+  await docker(["image", "rm", evalImage], { timeoutMs: 120_000 }).catch(() => undefined);
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
@@ -75,8 +75,8 @@ function go(result: string, mode = "ok", over: Partial<ContractReviewInput> = {}
 }
 const nothingLeft = async (what: string): Promise<void> => {
   const ours = ["ps", "-aq", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval"];
-  assert.equal((await docker(ours)).trim(), "", `${what}: the eval container (it holds the key) is gone`);
-  assert.equal((await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval-work"])).trim(), "", `${what}: no eval volume`);
+  assert.equal((await docker(ours, { timeoutMs: 120_000 })).trim(), "", `${what}: the eval container (it holds the key) is gone`);
+  assert.equal((await docker(["volume", "ls", "-q", "--filter", `label=kiln.slot=${slot.key}`, "--filter", "label=kiln.role=eval-work"], { timeoutMs: 120_000 })).trim(), "", `${what}: no eval volume`);
 };
 
 test("agree and object, end to end in a real box: everything is removed", async () => {
