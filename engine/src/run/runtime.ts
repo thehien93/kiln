@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import type { RecoverContext } from "../checkpoint/index.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
+import { keepLocks } from "./lock-keeper.ts";
 import type { WriteFn } from "./fenced-store.ts";
 import { redactorOf } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
@@ -48,6 +49,8 @@ export type RuntimeOptions = {
   allow?: readonly string[];
   codexPricing?: CodexPricing;
   slotId?: string;
+  /** Test seam: how often `kiln run` renews its project and task locks (default a third of their life). */
+  lockRenewMs?: number;
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
@@ -179,7 +182,14 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
       throw e;
     }
   }
-  const store = fencedStore(rawStore, o.write ?? lockedWrite(rawStore, lock!));
+  // A run that lost the project lock stops: no more writes (LOCK_LOST) and no more spawns (a switch that pauses the loop).
+  let lostLock: StoreError | undefined;
+  const stopKeeping = lock === undefined || projectLock === undefined ? () => undefined : keepLocks({ store: rawStore, locks: [projectLock.lock, lock], ...(o.lockRenewMs === undefined ? {} : { everyMs: o.lockRenewMs }), onLost: (e) => { lostLock = e; } });
+  const write: WriteFn | undefined = lock === undefined ? o.write : (fn) => {
+    if (lostLock !== undefined) throw lostLock;
+    return lockedWrite(rawStore, lock)(fn);
+  };
+  const store = fencedStore(rawStore, write!);
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
@@ -205,7 +215,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const deps: RunDeps = {
     cfg, store, git, home: o.home, dossier, workspace, evaluator, setupRunner: setupRunner(), appSetupRunner: appSetup, makeAgent: agentFactory(cfg.project, o.codexPricing), hostSchemaPath: fileURLToPath(schemaPath("handoff")), hostPlanSchemaPath: fileURLToPath(schemaPath("plan")),
     agentEnv, baseReader, kitReader: dirReader(join(kitDir, "skills")), scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }),
-    activeSwitch: () => activeSwitch(o.home, cfg.project.id), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
+    activeSwitch: () => (lostLock === undefined ? activeSwitch(o.home, cfg.project.id) : { name: "pause.lock-lost", source: "engine", at: clock().toISOString(), by: "engine" }), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
     startup: async () => {
       await sweepQuarantine(git, { tmpDir });
       return await recoverCrashed({
@@ -219,6 +229,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   return {
     deps,
     close: () => {
+      stopKeeping();
       if (lock !== undefined) rawStore.releaseTaskLock(lock);
       if (projectLock !== undefined) unlockProjectSlots(rawStore, projectLock);
       if (o.store === undefined) rawStore.close();
