@@ -2,6 +2,9 @@
 // reconciler over the store. Only GitHub (a file-backed fake, edited between two runs of the engine the way a person edits it) and the model are fake.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { PROJECT } from "../../src/start/process-kit.ts";
+import { ticket } from "../../src/start/fake-net.ts";
 import { readNet } from "../../src/start/fake-net.ts";
 import { lines, reader, start, stopAndExpect, wait } from "../../src/start/process-kit.ts";
 import type { Rig } from "../../src/start/process-kit.ts";
@@ -68,5 +71,36 @@ test("a ticket edited after the merge: one comment, one signal, the task stays m
     assert.equal(task(r, TASK_ID)?.status, merged, "no transition");
     assert.equal(task(r, `${TASK_ID}@v2`), undefined, "no new version");
     assert.equal(issueOf(net(r)).comments.filter((c) => /merged/i.test(c.body) && !/kiln:pr/.test(c.body)).length, 1, "one comment, not one per tick");
+  } finally { await r.cleanup(); }
+});
+
+test("a prerequisite that is reverted: its running dependent is BLOCKED and told, the dependent nobody claimed is told with deps-unsatisfiable, nothing else changes", async () => {
+  const r = await accepted(PROJECT.replace("kiln: 1", "kiln: 1\nlimits: { max_concurrency: 1 }"));
+  try {
+    const c0 = start(r);
+    await wait("the PR is open and linked", () => (net(r).pulls ?? []).length === 1 && eventsOf(r, TASK_ID).some((e) => e.type === "pr.linked"), c0, 60_000);
+    await wait("the ticket is seen once", () => eventsOf(r, TASK_ID).some((e) => e.type === "ticket.seen"), c0, 30_000);
+    await stopAndExpect(c0);
+    // A new task reads the project file at the base: the base of this project carries it (the fixture of the loop's kit has none).
+    const git = (...a: string[]) => execFileSync("git", ["-C", r.project, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" });
+    git("add", ".kiln/project.yaml");
+    git("commit", "-q", "-m", "chore: the project file");
+    const mergeSha = execFileSync("git", ["-C", r.project, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    asPerson(r, (s) => {
+      Object.assign(pullOf(s), { state: "closed", mergedAt: "2026-12-02T09:00:00Z", mergeSha });
+      for (const n of [2, 3]) { const t = ticket(n, `Dependent ${n}`); t.body = `${t.body}\n\nDepends on: #1`; s.issues.push(t); }
+    });
+    r.scenario.hold = true; // the agent of the claimed dependent keeps running
+    const c = start(r);
+    try {
+      await wait("the first dependent runs, the second waits for the free worker", () => task(r, "proj#2")?.status === "RUNNING" && task(r, "proj#3")?.status === "QUEUED", c, 60_000);
+      git("commit", "-q", "--allow-empty", "-m", `Revert the change\n\nThis reverts commit ${mergeSha}.`);
+      await wait("proj#1 is REVERTED, the dependents are told", () => task(r, TASK_ID)?.status === "REVERTED" && task(r, "proj#2")?.status === "BLOCKED"
+        && [2, 3].every((n) => issueOf(net(r), n).comments.some((x) => /depends on/i.test(x.body))), c, 60_000);
+      assert.equal(task(r, "proj#3")?.status, "QUEUED", "the dependent nobody claimed stays where it is");
+      assert.ok(!eventsOf(r, "proj#3").some((e) => e.type === "task.claimed"), "and was never claimed");
+      assert.ok(eventsOf(r, "proj#2").some((e) => e.type === "task.transition" && (e.payload as { to?: string }).to === "BLOCKED"), "the running dependent was moved to BLOCKED by a recorded transition");
+      await stopAndExpect(c);
+    } finally { c.proc.kill("SIGKILL"); }
   } finally { await r.cleanup(); }
 });

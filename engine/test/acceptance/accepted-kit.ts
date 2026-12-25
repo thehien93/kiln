@@ -14,9 +14,10 @@ export { TASK_ID };
 const git = (dir: string, ...args: string[]): string => execFileSync("git", ["--git-dir", dir, ...args], { encoding: "utf8" }).trim();
 
 /** A home that holds a task the loop accepted (the real accept path of the loop's test kit), a project clone at its base, and a fake GitHub that has the branch and no PR: `kiln start` opens the draft PR. */
-export async function accepted(): Promise<Rig> {
+export async function accepted(yaml: string = PROJECT): Promise<Rig> {
   const e = await crashedAfterAccept(new FakeGithub());
-  const base = await rig([], {}, PROJECT.replace("id: site", "id: proj"));
+  const text = yaml.replace("id: site", "id: proj");
+  const base = await rig([], {}, text);
   e.store.close();
   e.close = () => undefined;
   mkdirSync(base.home, { recursive: true });
@@ -30,7 +31,7 @@ export async function accepted(): Promise<Rig> {
   execFileSync("git", ["-C", base.project, "fetch", "-q", engineGit, "main:refs/remotes/e/main"]);
   execFileSync("git", ["-C", base.project, "reset", "-q", "--hard", "e/main"]);
   mkdirSync(join(base.project, ".kiln"), { recursive: true });
-  writeFileSync(join(base.project, ".kiln", "project.yaml"), PROJECT.replace("id: site", "id: proj"));
+  writeFileSync(join(base.project, ".kiln", "project.yaml"), text);
   const tip = git(engineGit, "rev-parse", REF);
   seedNet(base.net, [ticket(1, "Task number 1", [])]);
   return { ...base, scenario: { ...base.scenario, branches: { [REF.replace("refs/heads/", "")]: tip } } };
