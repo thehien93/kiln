@@ -51,6 +51,9 @@ export function revertsCommand(args: string[], io: Io, ctx: ReadContext, default
   }
 }
 
+/** What an argument of `kiln reverts clear` may look like: a sha (7 to 40 hex) or a target as the store writes it. Anything else is a mistake, not "nothing to clear". */
+const TARGET_ARG = /^(?:[0-9a-f]{7,40}|(?:sha|commit):[0-9a-f]{40}(?::\d+)?|pr:\d+)$/;
+
 /** `kiln reverts clear <commit>`: an argument names a row by its target, or by a commit or sha (7 or more hex characters) that the row holds. */
 function chosen(store: Store, project: string, args: string[]): string[] {
   const rows = listAllPendingReverts(store, project).map((r) => r.target);
@@ -66,6 +69,11 @@ function clear(store: Store, targets: string[], values: { project?: string | und
     io.stderr("kiln reverts clear: name the targets (as `kiln reverts` shows them) or pass --all\n");
     return 2;
   }
+  const badArg = targets.find((t) => !TARGET_ARG.test(t));
+  if (badArg !== undefined) {
+    io.stderr(`kiln reverts clear: ${JSON.stringify(oneLine(badArg))} is not a commit sha (7 to 40 hex characters) or a target as \`kiln reverts\` lists it\n`);
+    return 2;
+  }
   const by = oneLine(ctx.env["KILN_USER"] ?? ctx.env["USER"] ?? "unknown");
   let lock;
   try {
@@ -78,7 +86,12 @@ function clear(store: Store, targets: string[], values: { project?: string | und
     throw e;
   }
   try {
-    const out = clearPendingReverts(store, values.project, values.all === true ? "all" : chosen(store, values.project, targets), by);
+    const picked = values.all === true ? "all" : chosen(store, values.project, targets);
+    if (picked !== "all" && picked.length === 0) {
+      io.stderr(`kiln reverts clear: no row holds ${targets.map((t) => JSON.stringify(oneLine(t))).join(", ")} for project ${oneLine(values.project)}: nothing was cleared\n`);
+      return 1;
+    }
+    const out = clearPendingReverts(store, values.project, picked, by);
     if (out.cleared === 0) {
       io.stdout(`kiln reverts: nothing to clear for project ${oneLine(values.project)}${out.capLifted ? "; the cap was lifted" : ""}\n`);
       return 0;

@@ -106,3 +106,30 @@ test("clear needs a project and targets, a named commit clears only its row, and
   assert.equal(one.code, 0, one.err);
   assert.equal(listPendingReverts(r.store, PROJECT).length, 1, "only the row of that commit went");
 });
+
+test("`kiln reverts clear` refuses an argument that is not a commit sha or a listed target, with exit 2 and no write", async () => {
+  const { dir, r } = home();
+  r.state.commits = [commit(1, [hex(111)])];
+  await reconcileTick(r.deps);
+  const before = listPendingReverts(r.store, PROJECT).length;
+  assert.ok(before > 0);
+  for (const bad of ["nothing", "HEAD", "zz12345", "abc", "../x", "main", "0123456789abcdef0123456789abcdef0123456789a", "sha:xyz"]) {
+    const out = await cli(dir, r, "clear", "--project", PROJECT, bad);
+    assert.equal(out.code, 2, `${bad}: ${out.out}`);
+    assert.match(out.err, /is not a commit sha/);
+    assert.ok(!out.out.includes("nothing to clear"));
+  }
+  assert.equal(listPendingReverts(r.store, PROJECT).length, before, "nothing was cleared");
+});
+
+test("a well-formed sha that no row holds is an error too (a typo must not look like a success), and a sha that a row holds clears it", async () => {
+  const { dir, r } = home();
+  r.state.commits = [commit(1, [hex(111)])];
+  await reconcileTick(r.deps);
+  const none = await cli(dir, r, "clear", "--project", PROJECT, "ffffffffffff");
+  assert.equal(none.code, 1);
+  assert.match(none.err, /no row holds/);
+  const ok = await cli(dir, r, "clear", "--project", PROJECT, hex(111).slice(-12));
+  assert.equal(ok.code, 0, ok.err);
+  assert.match(ok.out, /cleared 1 row/);
+});
