@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,24 +141,43 @@ test("verify.json that does not read back as written is an error (overwritten, t
   }
 });
 
-// The background process lives far longer than the hang guard below. A verify that waits for it cannot finish before the
-// guard stops it (status null, and the message says so); one that does not wait finishes whenever the machine gets to it,
-// so there is no wall-clock limit on a slow run.
+// The condition is that the group of the command was killed once the command exited: the background process (which
+// would live 10 minutes) is gone a few seconds after its parent exited. A verify that does not kill it fails here, within
+// KILL_SEEN_MS, with an assertion that says what was still alive (L144), not after a long hang guard.
 const BG_LIFETIME_MS = 600_000;
-const VERIFY_HANG_GUARD_MS = 120_000;
+const PIDFILE_WAIT_MS = 60_000; // start-up of verify and node on a loaded machine: waited for by condition
+const KILL_SEEN_MS = 10_000; // after the pid file exists, the parent exits and verify kills the group at once
+const VERIFY_EXIT_MS = 30_000;
+
+const waitFor = async (what: () => boolean, ms: number): Promise<boolean> => {
+  const deadline = Date.now() + ms;
+  while (!what() && Date.now() < deadline) await new Promise((res) => setTimeout(res, 25));
+  return what();
+};
 
 test("a background process that holds stdout does not hang the tier and is killed", withProject(async (p) => {
   const pidFile = join(p.root, ".cache", "bg.pid");
   mkdirSync(join(p.root, ".cache"));
   const spawnBg = `const { spawn } = require("child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, ${BG_LIFETIME_MS})"], { stdio: ["ignore", "inherit", "inherit"] }); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(); process.exit(0)`;
   withV2(p, [node(spawnBg)]);
-  const r = spawnSync(join(p.root, "scripts", "verify"), [], { cwd: p.root, env: cleanEnv(p), encoding: "utf8", timeout: VERIFY_HANG_GUARD_MS });
-  assert.equal(r.status, 0, `verify did not finish (status ${r.status}, signal ${r.signal}): it waited for the background process (alive ${BG_LIFETIME_MS} ms) until the hang guard of ${VERIFY_HANG_GUARD_MS} ms stopped it\nstderr: ${r.stderr}`);
-  const pid = Number(readFileSync(pidFile, "utf8"));
-  // Killed means gone soon, not at this very instant: wait on the condition, up to a deadline.
-  const deadline = Date.now() + 30_000;
-  while (processAlive(pid) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
-  assert.ok(!processAlive(pid), "the background process is still running");
+  const verify = spawn(join(p.root, "scripts", "verify"), [], { cwd: p.root, env: cleanEnv(p), stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  verify.stderr.on("data", (c: Buffer) => { stderr += c.toString("utf8"); });
+  verify.stdout.resume();
+  let exit: { status: number | null; signal: string | null } | undefined;
+  verify.on("close", (status, signal) => { exit = { status, signal }; });
+  let pid = 0;
+  try {
+    assert.ok(await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8") !== "", PIDFILE_WAIT_MS), `the background process never started within ${PIDFILE_WAIT_MS} ms (verify exit: ${JSON.stringify(exit)})\nstderr: ${stderr}`);
+    pid = Number(readFileSync(pidFile, "utf8"));
+    const gone = await waitFor(() => !processAlive(pid), KILL_SEEN_MS);
+    assert.ok(gone, `the background process ${pid} was still alive ${KILL_SEEN_MS} ms after its parent exited, so the group was not killed; verify still running: ${exit === undefined}\nstderr: ${stderr}`);
+    assert.ok(await waitFor(() => exit !== undefined, VERIFY_EXIT_MS), `the background process is gone but verify did not finish within ${VERIFY_EXIT_MS} ms\nstderr: ${stderr}`);
+    assert.deepEqual(exit, { status: 0, signal: null }, `verify did not finish cleanly\nstderr: ${stderr}`);
+  } finally {
+    if (exit === undefined) verify.kill("SIGKILL");
+    if (pid > 0 && processAlive(pid)) process.kill(pid, "SIGKILL");
+  }
 }));
 
 function processAlive(pid: number): boolean {
