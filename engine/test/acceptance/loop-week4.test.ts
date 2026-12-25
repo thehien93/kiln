@@ -6,7 +6,7 @@ import type { RunInput } from "../../src/adapters/agent/index.ts";
 import { EvaluateFailure } from "../../src/evaluate/index.ts";
 import { runTask } from "../../src/run/loop.ts";
 import { move } from "../../src/run/transition.ts";
-import { PASS, TASK_ID, handoffOf, makeEnv, resultOf, seedRunning, verdictOf } from "../../src/run/test-kit.ts";
+import { PASS, TASK_ID, handoffOf, makeEnv, resultOf, seedRunning, planWith, verdictOf } from "../../src/run/test-kit.ts";
 import type { Env, Script } from "../../src/run/test-kit.ts";
 
 const open: Env[] = [];
@@ -45,4 +45,16 @@ test("the engine restarts while a task is VERIFYING: verify runs again for that 
   assert.equal(task(e).status, "PR_OPEN");
   assert.equal(e.evalCalls.length, 1);
   assert.equal(task(e).infra, 0);
+});
+
+test("max_runs counts the run of every role: the planner, the implementer and the evaluator each reserved one, and the task's counter is their sum", async () => {
+  const e = await makeEnv({ frozen: false });
+  open.push(e);
+  e.script = ((i: RunInput) => (i.stage === "plan" ? resultOf({ plan: planWith(3) }) : finishAll(i))) as Script;
+  const end = await runTask(e.deps);
+  assert.equal(end.status, "done", end.detail);
+  const roles = e.store.listEvents(TASK_ID).filter((x) => x.type === "run.reserved").map((x) => (x.payload as { role: string }).role);
+  for (const role of ["plan", "implement", "evaluate"]) assert.ok(roles.includes(role), `a run of the ${role} role was reserved: ${roles.join(",")}`);
+  assert.ok(roles.length >= 3, `more than one role reserved a run: ${roles.join(",")}`);
+  assert.equal(e.store.getTask(TASK_ID)!.runs, roles.length, "the counter that max_runs limits is the number of reservations, whatever the role");
 });
