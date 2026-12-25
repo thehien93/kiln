@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { Slot } from "../workspace/index.ts";
 import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
 import { Store, StoreError } from "../store/index.ts";
 import { openRuntime } from "../run/runtime.ts";
@@ -17,6 +18,8 @@ agents: { implement: { runtime: codex, model: gpt-5.1-codex }, evaluate: { runti
 `;
 const ENV = { ANTHROPIC_API_KEY: "k-0123456789", OPENAI_API_KEY: "k-9876543210" };
 
+const poolSlot = { projectId: "krun", slotId: "s1", ports: { app: 3000 }, runner: { name: "r" }, key: "krun.s1" } as unknown as Slot;
+
 async function setup(text: string = PROJECT) {
   const fixture = await buildFixture({ ".kiln/project.yaml": text });
   const dir = mkdtempSync(join(tmpdir(), "kiln-borrow-"));
@@ -30,7 +33,7 @@ test("a scheduler's write and the loop's writes use one connection: a write insi
   const s = await setup();
   const store = Store.open(join(s.home.replace(/home$/, ""), "kiln.sqlite"), { clock: () => new Date() });
   store.createTask({ id: "krun#1", project: "krun", maxRuns: 5 });
-  const rt = await openRuntime({ ...s.base, store, write: (fn) => store.transaction(() => fn()) });
+  const rt = await openRuntime({ ...s.base, store, slot: poolSlot, write: (fn) => store.transaction(() => fn()) });
   rt.deps.store.appendEvent({ taskId: "krun#1", type: "probe", payload: 1 });
   assert.equal(store.listEvents("krun#1").filter((e) => e.type === "probe").length, 1);
   rt.close();
@@ -39,11 +42,15 @@ test("a scheduler's write and the loop's writes use one connection: a write insi
   await s.fixture.cleanup();
 });
 
-test("store and write go together", async () => {
+test("store, write and slot go together", async () => {
   const s = await setup();
   const store = Store.open(join(s.home.replace(/home$/, ""), "kiln.sqlite"), { clock: () => new Date() });
+  // @ts-expect-error the type refuses it: the fence of a scheduler comes with its store and its slot
   await assert.rejects(openRuntime({ ...s.base, store }), /go together/);
-  await assert.rejects(openRuntime({ ...s.base, write: (fn) => fn() }), /go together/);
+  // @ts-expect-error
+  await assert.rejects(openRuntime({ ...s.base, write: (fn: () => unknown) => fn() }), /go together/);
+  // @ts-expect-error a fence without the slot of the pool would make a slot under a name of its own
+  await assert.rejects(openRuntime({ ...s.base, store, write: (fn: () => unknown) => fn() }), /go together/);
   store.close();
   await s.fixture.cleanup();
 });
@@ -75,8 +82,9 @@ test("`kiln run` and `kiln start` share the project lock: the second says who ho
 test("`kiln run` has its slot from a pool of one (named as given, made on first use, given back at the end), not from a name of its own", async () => {
   const s = await setup();
   const calls: string[] = [];
+  const given: { ports?: unknown; slotIndex?: number }[] = [];
   const slot = (id: string) => ({ projectId: "krun", slotId: id, runner: { name: "r" }, key: `krun.${id}` }) as unknown as Awaited<ReturnType<NonNullable<NonNullable<Parameters<typeof openRuntime>[0]["slotRunner"]>["create"]>>>;
-  const rt = await openRuntime({ ...s.base, slotRunner: { create: async (o) => { calls.push(`create ${o.slotId}${o.database === true ? " db" : ""}`); return slot(o.slotId); }, destroy: async (_p, id) => { calls.push(`destroy ${id}`); } } });
+  const rt = await openRuntime({ ...s.base, slotRunner: { create: async (o) => { given.push({ ports: o.ports, slotIndex: o.slotIndex }); calls.push(`create ${o.slotId}${o.database === true ? " db" : ""}`); return slot(o.slotId); }, destroy: async (_p, id) => { calls.push(`destroy ${id}`); } } });
   try {
     assert.equal(calls.length, 0, "nothing before the workspace needs a slot");
     await rt.deps.workspace.changedFiles().catch(() => undefined); // makes the slot, then fails to run git in a fake container
