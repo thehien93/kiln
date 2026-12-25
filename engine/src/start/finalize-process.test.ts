@@ -81,6 +81,8 @@ for (const point of POINTS) {
       assert.equal(died.signal, "SIGKILL");
       const before = (readNet(r.net).pulls ?? []).length;
       assert.equal(before, point === "before-pr-post" ? 0 : 1, "the PR exists exactly when the process died after the POST");
+      const linked = readNet(r.net).issues[0]!.comments.filter((x) => x.body.includes("kiln:pr")).length;
+      assert.equal(linked, point === "after-link" ? 1 : 0, "the ticket has its link exactly when the process died after the comment");
       const second = start(r);
       try {
         await expectDone(r, second);

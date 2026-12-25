@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createProjectRepos } from "../git/index.ts";
 import { Store, releaseLease } from "../store/index.ts";
+import { runCli } from "../cli/commands.ts";
+import { openRuntime } from "../run/runtime.ts";
 import { readNet } from "./fake-net.ts";
+import { taskFileOf } from "./task-runner.ts";
 import { PROJECT, T, lines, open, reader, rig, start, status, stopAndExpect, taskIds, wait } from "./process-kit.ts";
 
 test("three tickets from GitHub reach PR_OPEN through the real intake, one is rejected once; SIGTERM ends with 0 and no second agent", async () => {
@@ -118,3 +121,28 @@ for (const [name, text, want] of [["a project with a database service", PROJECT.
     } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
   });
 }
+
+test("`kiln run` against a `kiln start` in ANOTHER process is refused, names the holder and touches no slot of it", async () => {
+  const r = await rig([1], { hold: true });
+  const c = start(r);
+  try {
+    await wait("an agent runs", () => lines(r, "agent.log").length >= 1, c);
+    const slotsBefore = lines(r, "slots.log");
+    const touched: string[] = [];
+    const out: string[] = [];
+    const code = await runCli(["run", taskFileOf(r.home, "site", "site#1"), "--repo", r.project, "--home", r.home], { stdout: (x) => void out.push(x), stderr: (x) => void out.push(x) }, {
+      env: { ANTHROPIC_API_KEY: "k-0123456789" }, cwd: r.project, clock: () => new Date(),
+      open: async (o) => await openRuntime({
+        ...o,
+        slotRunner: { create: async () => { touched.push("create"); throw new Error("no slot may be made"); }, destroy: async () => { touched.push("destroy"); } },
+        recoverSlots: { list: async () => { touched.push("list"); return []; }, destroy: async () => { touched.push("recover-destroy"); } } as never,
+      }),
+    });
+    assert.notEqual(code, 0, out.join(""));
+    assert.match(out.join(""), /project site is already run by another engine or `kiln run` \(pid \d+/);
+    assert.deepEqual(touched, [], "not one slot function of kiln run was called");
+    assert.deepEqual(lines(r, "slots.log"), slotsBefore, "the engine's pool was not touched either");
+    assert.equal(lines(r, "agent.log").length, 1, "the task of the engine still runs once");
+    await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+});
