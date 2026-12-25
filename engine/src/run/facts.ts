@@ -20,7 +20,11 @@ export type VerifiedPayload = {
   grading: GradingPayload;
 };
 
-const isGradedPayload = (p: unknown): p is VerifiedPayload => typeof (p as { grading?: { base?: unknown } } | null)?.grading?.base === "string";
+function isGradedPayload(p: unknown): p is VerifiedPayload {
+  if (typeof p !== "object" || p === null || !("grading" in p)) return false;
+  const g = p.grading;
+  return typeof g === "object" && g !== null && "base" in g && typeof g.base === "string";
+}
 
 /** True when this event payload is a verdict of `verifyGraded` against exactly this base. */
 export const isGradedAt = (p: unknown, base: string): boolean => isGradedPayload(p) && p.grading.base === base;
@@ -41,7 +45,7 @@ export function verifiedBySha(store: Pick<Store, "listEvents">, taskId: string, 
 
 /** The newest recorded verify result that failed, for the brief (spec 5.3 item 5). Null when the last one passed. */
 export function lastFailedVerify(store: Pick<Store, "listEvents">, taskId: string): VerifyResult | null {
-  const all = store.listEvents(taskId).filter((e) => e.type === VERIFIED_EVENT && isGradedPayload(e.payload)).map((e) => e.payload as VerifiedPayload);
+  const all = store.listEvents(taskId).flatMap((e) => (e.type === VERIFIED_EVENT && isGradedPayload(e.payload) ? [e.payload] : []));
   const last = all.at(-1);
   return last !== undefined && !last.passed ? last.result : null;
 }

@@ -1,7 +1,7 @@
 import type { VerifyReport } from "../verify/index.ts";
 
 // What the loop accepts as the result of a verify (spec 2, P10). The brand is a type only; `issued` is the runtime half: a report that
-// `markGraded` did not make is refused by `assertGraded`, so a workspace that hands back a raw `verifyHead` report fails at once.
+// `markGraded` did not make is refused by `assertGraded`, so a workspace that hands back a raw single-run report fails at once.
 declare const GRADED: unique symbol;
 
 /** Which version of the grader failed. `branch`: the head's own grader (the base one passed). */
