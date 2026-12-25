@@ -97,11 +97,11 @@ test("a task that left the slot states is released; a quarantined release is an 
   await a.p.acquire("T1"); // s0
   await a.p.acquire("T2"); // s1
   const alerts: unknown[] = [];
-  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); } });
+  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); }, live: new Set() });
   assert.deepEqual([a.destroyed, alerts], [[], []], "both still RUNNING: nothing released");
   step(store, "T1", "blocked");
   step(store, "T2", "blocked");
-  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); } });
+  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); }, live: new Set() });
   assert.deepEqual(a.destroyed, ["s0"]);
   assert.deepEqual(alerts, [{ kind: "slot-quarantined", taskId: "T2" }]);
   assert.deepEqual(a.p.holders(), []);
@@ -192,10 +192,10 @@ test("MERGE_QUEUED and LEARNING hold a slot: the sweep leaves them alone, and re
   const a = pool({});
   await a.p.acquire("TM");
   await a.p.acquire("TL");
-  await releaseLeft({ store, pool: a.p, alert: () => {} });
+  await releaseLeft({ store, pool: a.p, alert: () => {}, live: new Set() });
   assert.deepEqual(a.p.holders().sort(), ["TL", "TM"]);
   step(store, "TL", "reflect-finished");
-  await releaseLeft({ store, pool: a.p, alert: () => {} });
+  await releaseLeft({ store, pool: a.p, alert: () => {}, live: new Set() });
   assert.deepEqual(a.p.holders(), ["TM"]);
 });
 

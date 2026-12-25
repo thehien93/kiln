@@ -10,8 +10,8 @@ import { rig as intakeRig } from "../intake/driver-testkit.ts";
 import type { PrClient } from "../pr/index.ts";
 import { Repo } from "../reconciler/ports-testkit.ts";
 import { runRegistry } from "./task-runner.ts";
-import { listEngineEvents, readBaseCursor } from "../store/index.ts";
-import { lockProjectSlots } from "../scheduler/index.ts";
+import { StoreError, listEngineEvents, readBaseCursor } from "../store/index.ts";
+import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
 import { composeParts } from "./parts.ts";
 import type { Externals } from "./parts.ts";
 import { makeKit } from "./testkit.ts";
@@ -67,5 +67,20 @@ test("recover writes again the journal lines that a crash between a handoff and 
   await s.parts.recover(lockProjectSlots(s.r.store, "wedding-invite"));
   assert.ok(readJournal(dossier).entries.some((e) => e.kind === "handoff" && e.handoff === 2), "the lost line is back");
   assert.ok(listEngineEvents(s.r.store, "wedding-invite", 5).events.some((e) => e.kind === "journal.healed"));
+  await s.done();
+});
+
+test("AN: recover heals nothing and runs no startup when the project lock was lost (someone else owns the project now)", async () => {
+  const { home, dossier } = makeDossier();
+  const s = await setup("wedding-invite", home);
+  s.r.store.createTask({ id: TASK_ID, project: "wedding-invite", maxRuns: 3 });
+  storeHandoff(dossier, JSON.stringify(handoff("r-1")), { runId: "r-1" });
+  writeFileSync(join(dossier.root, "handoffs", "002-implement.json"), JSON.stringify(handoff("r-2")));
+  const mine = lockProjectSlots(s.r.store, "wedding-invite");
+  unlockProjectSlots(s.r.store, mine);
+  lockProjectSlots(s.r.store, "wedding-invite"); // another owner takes the project
+  await assert.rejects(s.parts.recover(mine), (e: unknown) => e instanceof StoreError && e.code === "LOCK_LOST");
+  assert.ok(!readJournal(dossier).entries.some((e) => e.handoff === 2), "a journal of a project that is not ours was not written");
+  assert.equal(s.startups(), 0);
   await s.done();
 });

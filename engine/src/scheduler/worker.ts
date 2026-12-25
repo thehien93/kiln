@@ -76,23 +76,24 @@ export async function runWorkers(input: WorkerOptions): Promise<void> {
   if (o.deps.leaseMs <= stallMs + heartbeatMs + (o.stallCheckMs ?? STALL_CHECK_MS)) {
     throw new RangeError("leaseMs must exceed stallMs + heartbeatMs + stallCheckMs, or a lease would end before a stall is noticed");
   }
+  const running = new Set<string>(); // tasks whose runner is still going: their slots have a live owner
   const loops: Promise<void>[] = [];
-  for (let i = 1; i <= n; i++) loops.push(workerLoop(o, `${o.workerPrefix}-${i}`, heartbeatMs, stallMs));
+  for (let i = 1; i <= n; i++) loops.push(workerLoop(o, `${o.workerPrefix}-${i}`, heartbeatMs, stallMs, running));
   await Promise.all(loops);
 }
 
-async function workerLoop(o: WorkerOptions, worker: string, heartbeatMs: number, stallMs: number): Promise<void> {
+async function workerLoop(o: WorkerOptions, worker: string, heartbeatMs: number, stallMs: number, running: Set<string>): Promise<void> {
   const sleep = o.sleep ?? realSleep;
   const pollMs = o.pollMs ?? 5_000;
   while (!o.signal.aborted) {
     let ran = false;
     try {
       reapExpired(o.deps);
-      if (o.slots) await releaseLeft({ store: o.deps.store, ...o.slots });
+      if (o.slots) await releaseLeft({ store: o.deps.store, ...o.slots, live: running });
       const { claimed } = dispatchNext(o.deps, worker);
       if (claimed) {
         ran = true;
-        await runOne(o, worker, claimed.task, claimed.fence, heartbeatMs, stallMs);
+        await runOne(o, worker, claimed.task, claimed.fence, heartbeatMs, stallMs, running);
       }
     } catch (err) {
       o.onError(err, { worker });
@@ -102,7 +103,7 @@ async function workerLoop(o: WorkerOptions, worker: string, heartbeatMs: number,
   }
 }
 
-async function runOne(o: WorkerOptions, worker: string, task: Task, fence: number, heartbeatMs: number, stallMs: number): Promise<void> {
+async function runOne(o: WorkerOptions, worker: string, task: Task, fence: number, heartbeatMs: number, stallMs: number, running: Set<string>): Promise<void> {
   const { deps } = o;
   const ctl = new AbortController();
   const signal = AbortSignal.any([o.signal, ctl.signal]);
@@ -123,6 +124,7 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
     }
   });
   const ctx: RunContext = { task, worker, signal, event: hb.event, write: (fn) => withFence(deps.store, task.id, fence, fn) };
+  running.add(task.id);
   try {
     if (o.slots && !o.slots.pool.holders().includes(task.id)) {
       const got = await o.slots.pool.acquire(task.id);
@@ -139,7 +141,8 @@ async function runOne(o: WorkerOptions, worker: string, task: Task, fence: numbe
     abandonOwn(deps, task.id, fence, `runTask failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     stopWatch();
-    if (o.slots) await releaseLeft({ store: deps.store, ...o.slots }).catch((err: unknown) => o.onError(err, { worker, taskId: task.id }));
+    running.delete(task.id);
+    if (o.slots) await releaseLeft({ store: deps.store, ...o.slots, live: running }).catch((err: unknown) => o.onError(err, { worker, taskId: task.id }));
   }
 }
 

@@ -32,9 +32,14 @@ export type Externals = {
 
 const describe = (s: Signal): string => `${s.kind}${"taskId" in s ? ` ${s.taskId}` : ""}`;
 
-/** A crash between a handoff and its journal lines is repaired here, once, for every task of the project before anything runs. */
-function healJournals(i: PartsInput, say: (kind: string, text: string, taskId?: string) => void): void {
+/**
+ * A crash between a handoff and its journal lines is repaired here, once, for every task of the project before anything
+ * runs. A journal is written by whoever runs the task, so this runs only while the project lock is ours: it is renewed
+ * before each task, and a lock that was lost (another engine or `kiln run` owns the project now) stops the healing.
+ */
+function healJournals(i: PartsInput, lock: ProjectSlotsLock, say: (kind: string, text: string, taskId?: string) => void): void {
   for (const t of listTasks(i.store).filter((x) => x.project === i.project.id)) {
+    i.store.renewTaskLock(lock.lock);
     try {
       const healed = healJournal(openDossier(i.home, i.project.id, t.id));
       if (healed > 0) say("journal.healed", `${healed} journal line(s) were missing after a crash and were written again`, t.id);
@@ -69,7 +74,7 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
   };
   return {
     recover: async (lock) => {
-      healJournals(i, say);
+      healJournals(i, lock, say);
       await x.startup(lock);
     },
     tick: async () => {
