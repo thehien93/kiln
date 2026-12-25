@@ -53,7 +53,6 @@
  "engine/src/run/switches.ts :: e as NodeJS.ErrnoException #1cacb720",
  "engine/src/run/switches.ts :: e as NodeJS.ErrnoException #1cacb720",
  "engine/src/run/test-kit.ts :: undefined as SwitchInfo | undefined #0de00244",
- "engine/src/run/test-kit.ts :: { \"a.txt\": \"one\\n\" } as Record<string, string> #dc7e46cd",
  "engine/src/run/test-kit.ts :: { dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], #8ec05eca",
  "engine/src/run/test-kit.ts :: { dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], #b1b15341",
  "engine/src/run/test-kit.ts :: { setup: o.setup, setup_install: \"make setup-install\", setup_generate: #e47baeb9",

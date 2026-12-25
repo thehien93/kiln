@@ -7,52 +7,114 @@ import { MAX_SUMMARY_BYTES, wholeDiffProblems } from "./diff-whole.ts";
 import { ContextError, buildEvalBrief } from "./index.ts";
 import type { EvalBriefInput } from "./index.ts";
 import { TASK } from "./test-fixtures.ts";
+import { perUnitRatio } from "../../test/kit/cpu-growth.ts";
 
 // Finding 1 of #117: one long header line took quadratic time, and the size limit sat after parsing. Growth is measured as the
 // ratio of CPU time for the same number of characters in short and in long lines, never as wall time (the machine is shared).
-const cpuMs = (f: () => void): number => { const t = process.cpuUsage(); f(); const u = process.cpuUsage(t); return (u.user + u.system) / 1000; };
-function perChar(f: () => void, chars: number): number {
-  let k = 1;
-  let ms = cpuMs(() => { for (let i = 0; i < k; i++) f(); });
-  while (ms < 30) { k *= 2; ms = cpuMs(() => { for (let i = 0; i < k; i++) f(); }); } // at least 30 ms of work per sample, so that timer noise does not decide
-  return Math.min(...[0, 1, 2].map(() => cpuMs(() => { for (let i = 0; i < k; i++) f(); }))) / (k * chars);
+// The measure is `perUnitRatio` of test/kit/cpu-growth.ts: warm-up not measured, short and long samples in turns, the minimum
+// of equally many. The range is 300 to 15 000 characters (the limit of a names line is MAX_NAMES_LINE = 33 000, and a header
+// carries the names twice): 50x, so quadratic work gives about 40 and n^1.5 about 6 against the bound of 3 (it was 2 500 to
+// 15 000: 6x, where linear and quadratic lay close to the bound, and CI saw 3.05 once: issue #98).
+function growth(make: (n: number) => () => void, short = 300, long = 15000): number {
+  return perUnitRatio({ run: make(short), units: short }, { run: make(long), units: long }, RATIO).ratio;
 }
-/** CPU time per character in a long line divided by the same in a short line: about 1 when linear, long / short when quadratic. */
-function growth(make: (n: number) => () => void, short = 2500, long = 15000): number {
-  return perChar(make(long), long) / perChar(make(short), short);
+const RATIO = 3; // linear is about 1; quadratic is long / short = 50
+// The measure itself, on a fake CPU clock (1 ms per 10 000 characters of work, so linear work has ratio 1): a busy window that
+// covers the first samples of the long side only does not decide the ratio (the structure of the red run of issue #98: the
+// old code took all three long samples in a row, then the short ones), but a long side that is slower in every sample does.
+function fakeSides(slowLong: (longCall: number) => boolean): { short: { run: () => void; units: number }; long: { run: () => void; units: number }; cpu: (f: () => void) => number } {
+  let s = 0;
+  let l = 0;
+  let longCalls = 0;
+  return {
+    short: { run: () => { s += 300; }, units: 300 },
+    long: { run: () => { l += 15000; }, units: 15000 },
+    cpu: (f) => {
+      const [s0, l0] = [s, l];
+      f();
+      if (l > l0) return ((l - l0) / 1e4) * (slowLong(++longCalls) ? 3.5 : 1);
+      return (s - s0) / 1e4;
+    },
+  };
 }
-const RATIO = 3; // linear is about 1; quadratic is long / short = 6
+const CALIBRATION_CALLS = 6; // 1, 2, 4, 8, 16, 32 repetitions of 1.5 ms until a batch has 30 ms
+
+test("the ratio measure: a busy window on the first long samples does not decide; a long side that is slow in every sample does; a stopped clock is an error", () => {
+  const window = fakeSides((call) => call > CALIBRATION_CALLS && call <= CALIBRATION_CALLS + 3);
+  const inWindow = perUnitRatio(window.short, window.long, RATIO, window.cpu);
+  assert.ok(inWindow.ratio < 1.01 && inWindow.pairs >= 5, `ratio ${inWindow.ratio.toFixed(2)} after ${inWindow.pairs} pairs`);
+  const always = fakeSides(() => true);
+  const slow = perUnitRatio(always.short, always.long, RATIO, always.cpu);
+  assert.ok(slow.ratio > 3.4 && slow.pairs === 15, `ratio ${slow.ratio.toFixed(2)} after ${slow.pairs} pairs: a real slowdown uses every sample and stays over the bound`);
+  assert.throws(() => perUnitRatio({ run: () => {}, units: 1 }, { run: () => {}, units: 1 }, RATIO, () => 0), /does not move or the work is too small/);
+});
+
 const spaced = (n: number): string => "x ".repeat(n / 2);
 const section = (name: string): string => `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-a\n+b\n`;
 
 test("growth: one long `diff --git` line (plain names with spaces) takes linear time", () => {
-  const r = growth((n) => { const d = section(spaced(n)); return () => assert.equal(parseDiff(d).problem, undefined); });
+  const r = growth((n) => { const d = section(spaced(n)); parsedOk(d, spaced(n), "plain names with spaces"); return () => void parseDiff(d); });
   assert.ok(r < RATIO, `ratio ${r.toFixed(2)}`);
 });
 
+// Every growth case must really be parsed at BOTH sizes: an input over a limit, or one that is not a shape git prints, comes back
+// at once and would pass any growth test (a quadratic mutant in `prefixed()` stayed green for the quoted case of the first version
+// of this test, which was over MAX_NAMES_LINE at 15 000 and "not a shape" at 300). The line of names stays below every limit
+// (MAX_NAMES_LINE = 33 000 characters, MAX_SPLITS = 32); `parsedOk` checks the result, and the cases that must hit a limit are
+// separate tests that assert the limit.
+const header = (a: string, b: string): string => `diff --git ${a} ${b}\nindex 1111111..2222222 100644\n--- ${a}\n+++ ${b}\n@@ -1 +1 @@\n-a\n+b\n`;
+function parsedOk(d: string, nameBytes: string, what: string): void {
+  const r = parseDiff(d);
+  assert.equal(r.problem, undefined, `${what}: ${r.problem}`);
+  assert.equal(r.sections?.length, 1, what);
+  assert.equal(r.sections![0]!.file, labelOf(Buffer.from(nameBytes, "latin1")), `${what}: the name that was parsed`);
+}
+const QUOTED_UNIT = "\\303\\251 "; // the octal spelling of one é and a space: 9 characters of a quoted token, 3 bytes of the name
+const quotedName = (units: number): string => "\u00c3\u00a9 ".repeat(units); // the same name, as bytes (latin1)
+const B_PIECES = 16; // 16 pieces `b/yyy` per side: 31 ways to split, one under MAX_SPLITS
+const bName = (len: number): string => Array.from({ length: B_PIECES }, () => `b/${"y".repeat(len)}`).join(" ");
+
 test("growth: a long line of quoted names, of ` b/` names and of a Binary files line takes linear time", () => {
-  const quoted = (n: number): string => `"${"\\303\\251 ".repeat(n / 8)}"`;
-  const cases: [string, (n: number) => string][] = [
-    ["quoted", (n) => `diff --git "a/${quoted(n).slice(1)} "b/${quoted(n).slice(1)}\n`],
-    ["many b/", (n) => `diff --git a/${"b/ ".repeat(n / 3)} b/${"b/ ".repeat(n / 3)}\n`],
-    ["binary", (n) => `diff --git a/${spaced(n)} b/${spaced(n)}\nindex 1111111..2222222 100644\nBinary files a/${spaced(n)} and b/${spaced(n)} differ\n`],
+  // `n` is the length of the line of names (both sides): 600 to 27 000, under MAX_NAMES_LINE.
+  const cases: [string, (n: number) => string, number, number][] = [
+    ["quoted", (n) => { const m = Math.round(n / 18); const q = `"a/${QUOTED_UNIT.repeat(m)}"`; const q2 = `"b/${QUOTED_UNIT.repeat(m)}"`; const d = header(q, q2); parsedOk(d, quotedName(m), "quoted"); return d; }, 600, 27000],
+    ["many b/", (n) => { const len = Math.round(n / (2 * B_PIECES)) - 3; const d = header(`a/${bName(len)}`, `b/${bName(len)}`); parsedOk(d, bName(len), "many b/"); return d; }, 600, 27000],
+    ["binary", (n) => { const d = `diff --git a/${spaced(n)} b/${spaced(n)}\nindex 1111111..2222222 100644\nBinary files a/${spaced(n)} and b/${spaced(n)} differ\n`; parsedOk(d, spaced(n), "binary"); return d; }, 300, 15000],
   ];
-  for (const [what, line] of cases) {
-    const r = growth((n) => { const d = line(n); return () => void parseDiff(d); });
+  for (const [what, line, short, long] of cases) {
+    const r = growth((n) => { const d = line(n); return () => void parseDiff(d); }, short, long);
     assert.ok(r < RATIO, `${what}: ratio ${r.toFixed(2)}`);
   }
 });
 
+test("a line of names over the limits is refused at once: the inputs that cannot be growth cases", () => {
+  const q = (m: number): string => QUOTED_UNIT.repeat(m);
+  for (const m of [1900, 3000]) assert.match(parseDiff(header(`"a/${q(m)}"`, `"b/${q(m)}"`)).problem ?? "", /over the limit of 33000/, `quoted, ${m} units`);
+  for (const [pieces, len] of [[40, 5], [40, 800]] as const) {
+    const side = Array.from({ length: pieces }, () => `b/${"y".repeat(len)}`).join(" ");
+    assert.match(parseDiff(header(`a/${side}`, `b/${side}`)).problem ?? "", /more than 32 ways|over the limit of 33000/, `${pieces} pieces of ${len}`);
+  }
+  assert.equal(MAX_NAMES_LINE, 33_000, "the limit moved: re-check the sizes of the growth cases");
+  assert.equal(MAX_SPLITS, 32, "the limit moved: re-check B_PIECES");
+});
+
 test("growth: splitPair and binarySides on one long line, and every other long line of a diff", () => {
-  const sp = growth((n) => { const s = `a/${spaced(n)} b/${spaced(n)}`; return () => void splitPair(s); });
-  const bs = growth((n) => { const s = `a/${spaced(n)} and b/${spaced(n)}`; return () => void binarySides(s); });
+  const sp = growth((n) => {
+    const s = `a/${spaced(n)} b/${spaced(n)}`;
+    return () => { const r = splitPair(s); assert.equal(r.problem, undefined); assert.ok((r.pairs?.length ?? 0) >= 1, "splitPair found no split"); };
+  });
+  const bs = growth((n) => {
+    const s = `a/${spaced(n)} and b/${spaced(n)}`;
+    return () => { const r = binarySides(s); assert.equal(r.problem, undefined); assert.ok((r.sides?.length ?? 0) >= 1, "binarySides found no split"); };
+  });
   assert.ok(sp < RATIO && bs < RATIO, `${sp.toFixed(2)} ${bs.toFixed(2)}`);
   // a long line anywhere else: a hunk line, the heading after @@, ---/+++ and rename lines of one long name
   const rest = growth((n) => {
     const name = "y".repeat(n);
     const d = `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@ ${"h".repeat(n)}\n-${"a".repeat(n)}\n+${"b".repeat(n)}\n`;
-    return () => assert.equal(parseDiff(d).problem, undefined);
-  }, 2500, 15000);
+    parsedOk(d, name, "long lines everywhere");
+    return () => void parseDiff(d);
+  });
   assert.ok(rest < RATIO, `ratio ${rest.toFixed(2)}`);
 });
 

@@ -6,6 +6,7 @@ import { after, describe, test } from "node:test";
 import type { Handoff } from "../contract/index.ts";
 import { runGit } from "../git/index.ts";
 import { cleanup } from "../git/test-helpers.ts";
+import { readCheckpointRecord } from "./assignment.ts";
 import { CheckpointError, checkpointRun, isPolicyError } from "./index.ts";
 import { BASE_FILES, REF, RUN, TASK, listTree, makeFx, put, show, wgit } from "./test-fixtures.ts";
 import type { Fx } from "./test-fixtures.ts";
@@ -191,6 +192,31 @@ describe("checkpoint commit", () => {
     await put(f.work, "secret.txt", "x");
     await chmod(join(f.work, "secret.txt"), 0o000);
     await assert.rejects(checkpointRun(f.ctx, f.req()), (e) => e instanceof CheckpointError && e.code === "WORKSPACE_ADD_FAILED" && isPolicyError(e));
+  });
+});
+
+describe("beforePush", () => {
+  test("is called with the commit before anything is pushed; a throw stops the push and leaves the commit at the ref", async () => {
+    const f = await fx();
+    await put(f.work, "src/b.ts", "two\n");
+    let seen: string | undefined;
+    let remoteAtCall: string | null | undefined;
+    await assert.rejects(
+      checkpointRun(f.ctx, f.req({ handoff: handoff(), beforePush: async (head) => { seen = head; remoteAtCall = await remoteHead(f); throw new Error("refused by the caller"); } })),
+      /refused by the caller/,
+    );
+    assert.equal(remoteAtCall, null, "nothing was on the remote when the hook ran");
+    assert.equal(await remoteHead(f), null, "and nothing after the throw");
+    const tip = (await runGit(["rev-parse", REF], { gitDir: f.project.engineGit })).stdout.toString("utf8").trim();
+    assert.equal(tip, seen, "the commit the hook saw is at the ref");
+    assert.equal(readCheckpointRecord(f.store, TASK, tip)?.commit, tip, "its record is already written: a caller that drops the commit must not rely on there being none");
+  });
+
+  test("without a hook the push happens as before", async () => {
+    const f = await fx();
+    await put(f.work, "src/b.ts", "two\n");
+    const res = await checkpointRun(f.ctx, f.req({ handoff: handoff() }));
+    assert.equal(await remoteHead(f), res.head);
   });
 });
 
