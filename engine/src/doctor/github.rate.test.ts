@@ -100,7 +100,14 @@ test("a secondary limit (403, no retry-after, no remaining 0) is waited out: a m
     r.tick(MAX_RATE_WAIT_MS + 1);
   }
   assert.deepEqual(waits, [60_000, 120_000, 240_000, 480_000, 900_000]);
-  assert.equal((await r.client.get("/x")).status, 403, "after the bounded waits the 403 is the answer the owner reads");
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(r.client.get("/x"), (e) => limited(e) && e.retryAt === r.now() + MAX_RATE_WAIT_MS && /permissions/.test(e.message));
+    r.tick(MAX_RATE_WAIT_MS + 1);
+  }
+  await assert.rejects(r.client.get("/x"), limited);
+  const sent = r.calls.length;
+  for (let i = 0; i < 20; i++) await assert.rejects(r.client.get("/x"), limited);
+  assert.equal(r.calls.length, sent, "after the bound the gate stays closed: no request per tick");
   const perm = rig([{ status: 403, body: { message: "Resource not accessible by integration" } }]);
   for (let i = 0; i < 3; i++) assert.equal((await perm.client.get("/x")).status, 403);
   assert.equal(perm.calls.length, 3, "a missing permission is sent again at once and is never a wait");

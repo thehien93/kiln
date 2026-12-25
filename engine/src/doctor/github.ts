@@ -156,6 +156,46 @@ async function readBody(res: Response, max: number): Promise<string> {
   }
 }
 
+type FetchPlan = { method: string; token: string; userAgent: string; timeoutMs: number; unknown: boolean; payload?: string };
+
+/** One request; every failure is a GithubError that says whether a write may have been applied. A fetch error can carry the request, headers included: none of it is kept. */
+async function fetchOnce(doFetch: typeof fetch, url: string, p: FetchPlan): Promise<Response> {
+  try {
+    return await doFetch(url, {
+      method: p.method, redirect: "error", signal: AbortSignal.timeout(p.timeoutMs),
+      headers: {
+        Authorization: `Bearer ${p.token}`, Accept: "application/vnd.github+json", "User-Agent": p.userAgent, "X-GitHub-Api-Version": "2022-11-28",
+        ...(p.payload === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(p.payload === undefined ? {} : { body: p.payload }),
+    });
+  } catch (e) {
+    const name = (e as { name?: string } | null)?.name;
+    if (name === "TimeoutError" || name === "AbortError") throw new GithubError("TIMEOUT", `no answer from GitHub within ${p.timeoutMs} ms`, p.unknown);
+    throw new GithubError("NETWORK", "could not reach GitHub", p.unknown);
+  }
+}
+
+/**
+ * Documented: wait at least a minute, longer each time. After MAX_SECONDARY_WAITS the gate stays closed at the longest wait (never a request per
+ * tick) and the message tells the owner what else a 403 like this may be; a good answer is what ends the series.
+ */
+function secondaryWait(n: number): [number, string] {
+  const why = n <= MAX_SECONDARY_WAITS ? "GitHub secondary rate limit" : `GitHub keeps answering 403 as a secondary rate limit after ${MAX_SECONDARY_WAITS} waits (check the App's permissions and the installation: a refusal that is not a limit reads the same)`;
+  return [DEFAULT_RATE_WAIT_MS * 2 ** Math.min(n - 1, 10), why];
+}
+
+function parseAnswer(res: Response, text: string, unknown: boolean): GithubResponse {
+  const date = res.headers.get("date") ?? undefined;
+  const extra = date === undefined ? {} : { date };
+  if (text.trim() === "") return { status: res.status, body: undefined, ...extra };
+  try {
+    return { status: res.status, body: JSON.parse(text) as unknown, ...extra };
+  } catch {
+    throw new GithubError("NOT_JSON", "the answer from GitHub is not JSON", unknown);
+  }
+}
+
 export function createGithubClient(opts: GithubClientOptions): GithubWriteClient {
   const base = assertApiBase(opts.apiBaseUrl ?? DEFAULT_API);
   const doFetch = opts.fetch ?? fetch;
@@ -172,27 +212,7 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
     const unknown = method !== "GET";
     const blocked = gate.held();
     if (blocked !== undefined) throw new GithubError("RATE_LIMITED", "GitHub asked to wait: no request was sent", false, blocked.retryAt);
-    let res: Response;
-    try {
-      res = await doFetch(`${base}${path}`, {
-        method,
-        redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          Authorization: `Bearer ${opts.token}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": userAgent,
-          "X-GitHub-Api-Version": "2022-11-28",
-          ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        ...(payload === undefined ? {} : { body: payload }),
-      });
-    } catch (e) {
-      const name = (e as { name?: string } | null)?.name;
-      if (name === "TimeoutError" || name === "AbortError") throw new GithubError("TIMEOUT", `no answer from GitHub within ${timeoutMs} ms`, unknown);
-      // A fetch error can carry the request, headers included: none of it is kept.
-      throw new GithubError("NETWORK", "could not reach GitHub", unknown);
-    }
+    const res = await fetchOnce(doFetch, `${base}${path}`, { method, token: opts.token, userAgent, timeoutMs, unknown, ...(payload === undefined ? {} : { payload }) });
     const waitMs = rateLimitWaitMs(res.status, res.headers);
     if (waitMs !== undefined) {
       await res.body?.cancel().catch(() => undefined);
@@ -206,17 +226,11 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
       throw new GithubError("NETWORK", "the answer from GitHub was cut off", unknown);
     }
     if (isSecondaryLimit(res.status, text)) {
-      // Documented: wait at least a minute, longer each time. A bounded number of waits: after that the 403 is the answer the owner reads.
-      const n = gate.strike();
-      if (n <= MAX_SECONDARY_WAITS) throw limited(DEFAULT_RATE_WAIT_MS * 2 ** (n - 1), "GitHub secondary rate limit: the request was refused and nothing was applied");
-    } else gate.clear();
-    const date = res.headers.get("date") ?? undefined;
-    if (text.trim() === "") return { status: res.status, body: undefined, ...(date === undefined ? {} : { date }) };
-    try {
-      return { status: res.status, body: JSON.parse(text) as unknown, ...(date === undefined ? {} : { date }) };
-    } catch {
-      throw new GithubError("NOT_JSON", "the answer from GitHub is not JSON", unknown);
+      const [waitMs, why] = secondaryWait(gate.strike());
+      throw limited(waitMs, `${why}: the request was refused and nothing was applied`);
     }
+    gate.clear();
+    return parseAnswer(res, text, unknown);
   }
 
   return {

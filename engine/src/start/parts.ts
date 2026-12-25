@@ -68,17 +68,11 @@ export function redactorOf(secrets: readonly string[]): (text: string) => string
   return makeRedactor(Object.fromEntries(secrets.map((s, n) => [`SECRET_${n}`, s])));
 }
 
-/**
- * The tick and the recovery of `kiln start`, made from the real parts: the intake pass (#170) and the reconciler (#172) over
- * the injected externals. Nothing here decides state; every part is the module that owns it.
- */
-export function composeParts(i: PartsInput, x: Externals): StartParts {
-  const limits = resolveLimits(i.project);
-  const redact = redactorOf(x.secrets);
-  const notifier = humanNotifier({ store: i.store, project: i.project.id, redact });
-  const say = (kind: string, text: string, taskId?: string): void => i.rep.event(kind, cleanText(text, redact, 300), taskId);
-  const memory = newSlotMemory();
-  const deps: ReconcilerDeps = {
+type Say = (kind: string, text: string, taskId?: string) => void;
+type Limits = ReturnType<typeof resolveLimits>;
+
+function reconcilerDeps(i: PartsInput, x: Externals, limits: Limits, redact: ReturnType<typeof redactorOf>, notifier: ReturnType<typeof humanNotifier>, say: Say): ReconcilerDeps {
+  return {
     store: i.store, clock: i.clock, project: i.project.id, limits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps },
     redact, maxRuns: limits.max_runs, prs: x.prs, risk: DEFAULT_RISK_POLICY,
     tickets: githubTicketsPort({ adapter: x.tracker, redact, store: i.store, project: i.project.id, clock: i.clock, notice: notifier.notice }),
@@ -90,6 +84,10 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
     signal: (s) => say(`signal.${s.kind}`, describe(s), "taskId" in s ? s.taskId : undefined),
     report: (f) => say(`finding.${f.code}`, `${f.phase}: ${f.detail}`, f.taskId ?? undefined),
   };
+}
+
+/** The Finalize of the loop's tasks and the pass over the ones no worker holds. */
+function finalizing(i: PartsInput, x: Externals, limits: Limits, redact: ReturnType<typeof redactorOf>, say: Say): Pick<StartParts, "finalizeFor" | "finalizePass"> {
   const finalizeFor = (taskId: string): FinalizePort => ({
     client: x.prs,
     knownSecrets: x.secrets,
@@ -124,6 +122,21 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
       }
     }
   }
+  return { finalizeFor, finalizePass };
+}
+
+/**
+ * The tick and the recovery of `kiln start`, made from the real parts: the intake pass (#170) and the reconciler (#172) over
+ * the injected externals. Nothing here decides state; every part is the module that owns it.
+ */
+export function composeParts(i: PartsInput, x: Externals): StartParts {
+  const limits = resolveLimits(i.project);
+  const redact = redactorOf(x.secrets);
+  const notifier = humanNotifier({ store: i.store, project: i.project.id, redact });
+  const say = (kind: string, text: string, taskId?: string): void => i.rep.event(kind, cleanText(text, redact, 300), taskId);
+  const memory = newSlotMemory();
+  const deps = reconcilerDeps(i, x, limits, redact, notifier, say);
+  const { finalizeFor, finalizePass } = finalizing(i, x, limits, redact, say);
   return {
     finalizeFor, finalizePass,
     recover: async (lock) => {
