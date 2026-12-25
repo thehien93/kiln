@@ -177,7 +177,7 @@ test("tool config in JSON and YAML: names under the tool keys only, and product 
 });
 
 test("formats that are not followed (toml, ini) are one warning, and the kit's own files give no finding", async () => {
-  const r = await run({ "ruff.toml": "x=1\n", "mypy.ini": "[x]\n", "Makefile": "test:\n\t$(CC) tools/x.sh\n" });
+  const r = await run({ "ruff.toml": "x=1\n", "mypy.ini": "[x]\n", "Makefile": "test:\n\tpnpm test\n" });
   assert.deepEqual(guardrail(r), ["warn guardrail_format_unread"]);
   assert.equal(r.ok, true);
 });
@@ -303,7 +303,7 @@ test("shell: `. ./x`, $(dirname $0), ${0%/*} and $PWD are followed; any other va
   const files = { ".kiln/checks.json": checks, ".kiln/guardrail-paths": "tools/lint.sh\n", "tools/lint.sh": sh, "tools/helper.sh": "x", "tools/h3.sh": "x", "tools/h4.sh": "x", "tools/h5.sh": "x" };
   const r = await run(files);
   assert.deepEqual(msgs(r, "guardrail_unguarded").sort(), ["tools/h3.sh", "tools/h4.sh", "tools/h5.sh", "tools/helper.sh"]);
-  assert.match(lines(r, "guardrail_unresolved").join("\n"), /script path ".*FOO.*built by the shell/);
+  assert.match(lines(r, "guardrail_unresolved").join("\n"), /runs the program ".*FOO.*variable or a substitution/);
 });
 
 async function repo(files: Record<string, string>): Promise<string> {
@@ -360,4 +360,63 @@ test("kiln install from start to end in a hostile checkout: nothing outside, no 
   assert.ok((out + err).split("\n").every((l) => l.length < 2500), "bounded lines");
   assert.match(out + err, /guardrail_unresolved/, "the symlink, the computed require and the large file are findings");
   assert.ok(!(await readFile(join(outside, "x.js"), "utf8")).includes("kiln"));
+});
+
+const SH_CHECKS = JSON.stringify({ tiers: { V1: { commands: [["bash", "scripts/lint.sh"]] } } });
+const shellBase = { ".kiln/checks.json": SH_CHECKS, ".kiln/guardrail-paths": "scripts/lint.sh\n", "tools/x.py": "x = 1\n", "tools/n.js": "module.exports = 1;\n" };
+const unresolved = (r: Report): string => lines(r, "guardrail_unresolved").join("\n");
+const NOTHING_HIDDEN = (r: Report): boolean => r.ok === false && lines(r, "guardrail_unresolved").length > 0;
+
+test("rule 1: an interpreter is understood only when its program is a literal file; every other form is an error with a way out", async () => {
+  const forms = ["python3 - <<E\nimport tools.x\nE", "python3 <<E\nimport tools.x\nE", "node - <<E\nrequire('./tools/n.js')\nE", "python3 -m tools.x", "cat tools/x.py | python3", "python3", "python3 < tools/x.py", "node -e 'require(1)'", "sh -c 'tools/x.sh'", "ruby -r helper x.rb", "bash $HOME/x.sh"];
+  for (const body of forms) {
+    const r = await run({ ...shellBase, "scripts/lint.sh": `#!/bin/sh\n${body}\n` });
+    assert.ok(NOTHING_HIDDEN(r), `${body}: ${JSON.stringify(r.findings.map((f) => f.code))}`);
+    assert.match(unresolved(r), /put the code in a file with a literal path that the config runs, or guard its folder/, body);
+  }
+  const ok = await run({ ...shellBase, "scripts/lint.sh": "#!/bin/sh\npython3 tools/x.py --flag\nnode --no-warnings tools/n.js < /dev/null 2>&1\n" });
+  assert.deepEqual(lines(ok, "guardrail_unresolved"), [], "a literal program file is followed, redirects are not a program");
+  assert.deepEqual(msgs(ok, "guardrail_unguarded").sort(), ["tools/**"], "the python file is program code: its folder is the line");
+});
+
+test("rule 2: eval, exec of something unknown, xargs, find -exec, source with a substitution and a variable as command are errors", async () => {
+  for (const body of ['eval "$(cat tools/x.py)"', 'exec "$@"', "ls | xargs python3", "find tools -exec sh {} ;", 'source "$(ls tools/*.sh)"', '. "$X"', "$TOOL arg", "$(which python3) tools/x.py", "`echo sh` x"]) {
+    const r = await run({ ...shellBase, "scripts/lint.sh": `#!/bin/sh\n${body}\n` });
+    assert.ok(NOTHING_HIDDEN(r), body);
+  }
+});
+
+test("rule 3: any word that names an existing repo file is reached, in quotes, substitutions and here-documents", async () => {
+  for (const body of ['echo "tools/n.js"', "echo $(cat tools/n.js)", "cat <<E\nrequire('./tools/n.js')\nE", "x=--config=tools/n.js", "echo '{\"a\": \"tools/n.js\"}'"]) {
+    const r = await run({ ...shellBase, "scripts/lint.sh": `#!/bin/sh\n${body}\n` });
+    assert.ok(msgs(r, "guardrail_unguarded").includes("tools/n.js"), body);
+  }
+  const manifest = await run({ ...shellBase, "package.json": "{}", "scripts/lint.sh": "#!/bin/sh\necho package.json README.md\n" });
+  assert.deepEqual(guardrail(manifest), [], "manifests and documents are no grader file");
+});
+
+test("one rule for every source: checks.json, commands.verify, a package.json script, and a Makefile recipe", async () => {
+  const checks = await run({ ".kiln/checks.json": JSON.stringify({ tiers: { V1: { commands: [["python3", "-m", "tools.x"]] } } }) });
+  assert.match(unresolved(checks), /\.kiln\/checks\.json: python3 -m/);
+  const yaml = projectYaml().replace("verify: scripts/verify", "verify: python3 -m tools.x");
+  const verify = await doctor({ projectYaml: yaml, token: undefined, client: undefined, requireToken: false, localWorkflows: memorySource({ "ci.yml": CLEAN_WORKFLOW }), localRepo: async () => ({ source: memorySource({}), sha: undefined, note: undefined }) });
+  assert.match(unresolved(verify), /commands\.verify of \.kiln\/project\.yaml: python3 -m/);
+  const script = await run({ ".kiln/checks.json": JSON.stringify({ tiers: { V1: { commands: [["pnpm", "run", "lint"]] } } }), "package.json": JSON.stringify({ scripts: { lint: "python3 <<E\nx\nE\n" } }) });
+  assert.match(unresolved(script), /package\.json \(script lint\): python3 reads its program from stdin/);
+  const make = await run({ ".kiln/checks.json": JSON.stringify({ tiers: { V1: { commands: [["make", "-f", "Makefile", "lint"]] } } }), Makefile: "lint:\n\tpython3 <<E\n\tx\n\tE\n" });
+  assert.match(unresolved(make), /Makefile: python3 reads its program from stdin/);
+});
+
+test("no false alarm: the kit's own template, and a configured Makefile with variables and $(MAKE)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kiln-tpl-"));
+  await installKit({ target: dir });
+  const clean = await doctor({ token: undefined, client: undefined, requireToken: false, localWorkflows: memorySource({ "ci.yml": CLEAN_WORKFLOW }), localRepo: (b) => localRepoSource(dir, b, true) });
+  assert.deepEqual(guardrail(clean), [], "the template project has no finding");
+  const make = (await readFile(join(dir, "Makefile"), "utf8")).replace("INSTALL_CMD     :=", "PM := pnpm\nINSTALL_CMD     := $(PM) install --frozen-lockfile").replace("TEST_CMD        :=", "TEST_CMD        := node scripts/test.js");
+  await writeFile(join(dir, "Makefile"), make);
+  await mkdir(join(dir, "scripts"), { recursive: true });
+  await writeFile(join(dir, "scripts/test.js"), "process.exit(0);\n");
+  const configured = await doctor({ token: undefined, client: undefined, requireToken: false, localWorkflows: memorySource({ "ci.yml": CLEAN_WORKFLOW }), localRepo: (b) => localRepoSource(dir, b, true) });
+  assert.deepEqual(guardrail(configured), ["error guardrail_unguarded"]);
+  assert.deepEqual(msgs(configured, "guardrail_unguarded"), ["scripts/test.js"], "only the file that the configured Makefile runs: no false alarm for $(MAKE), variables or make functions");
 });

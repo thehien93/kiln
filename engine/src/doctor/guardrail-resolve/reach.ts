@@ -21,7 +21,7 @@ export function classify(path: string): Kind | undefined {
   if (CONFIG_RE.test(name)) return "config";
   if (name.startsWith(".") && /rc$/.test(name)) return "config";
   if (UNREAD_RE.test(name)) return "unread";
-  if (/^(?:Makefile|GNUmakefile|makefile)$/.test(name) || /\.(?:sh|bash|zsh)$/.test(name)) return "shell";
+  if (/^(?:Makefile|GNUmakefile|makefile)$/.test(name) || /\.mk$/.test(name) || /\.(?:sh|bash|zsh)$/.test(name)) return "shell";
   if (!name.includes(".") && /(?:^|\/)scripts\//.test(path)) return "shell";
   return undefined;
 }

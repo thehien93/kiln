@@ -1,10 +1,11 @@
 import { analyzeSource, decodeJsString } from "../../../../kit/templates/.kiln/lib/arch-imports.mjs";
 import { tokenize } from "../../../../kit/templates/.kiln/lib/arch-tokens.mjs";
-import { commandsOf, expandScriptDir, refsOfArgv } from "./commands.ts";
+import { commandsOf, expandScriptDir, makefileCommands, refsOfArgv, wordsOf } from "./commands.ts";
 import { configNames, parseConfig } from "./config-refs.ts";
 import type { Ctx, Item } from "./context.ts";
 import { MAX_FILE_BYTES, dirGuarded, issue, push, readText, unguarded } from "./context.ts";
 import { label } from "./line.ts";
+import { posix } from "node:path";
 import { classify, reachFile, resolveSpecifier, resolveString } from "./reach.ts";
 
 export const CHECKS_FILE = ".kiln/checks.json";
@@ -33,10 +34,10 @@ export function followCommand(ctx: Ctx, argv: readonly string[], from: Item, str
   for (const f of refs.files) {
     if (f.path.startsWith("../") || f.path.startsWith("/") || f.path.startsWith("node_modules/")) continue;
     const found = [f.path, ...(scriptDir !== undefined && scriptDir !== "" ? [`${scriptDir}/${f.path}`] : [])].filter((c) => ctx.files.has(c));
-    for (const c of found) reachRun(ctx, c, from);
+    for (const c of found) if (c !== from.path) reachRun(ctx, c, from);
     if (found.length === 0 && strict && f.required) push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)} runs ${label(f.path)}, which is not in the base commit`));
   }
-  for (const e of refs.expansions) push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)}: ${label(e)}, so what it runs cannot be known: guard the folder by hand`));
+  for (const e of refs.unknown) push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)}: ${label(e)}, so what it runs cannot be known: put the code in a file with a literal path that the config runs, or guard its folder in .kiln/guardrail-paths`));
   for (const name of refs.scripts) {
     for (const s of [`pre${name}`, name, `post${name}`]) {
       const text = ctx.scripts.get(s);
@@ -112,8 +113,24 @@ export async function scanItem(ctx: Ctx, item: Item): Promise<void> {
   if (ctx.kitFiles.get(item.path) === text) return; // a file of the kit, unchanged
   if (kind === "js") await scanJs(ctx, item, text);
   else if (kind === "config") await scanConfig(ctx, item, text);
-  else {
-    const dir = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "";
-    for (const argv of commandsOf(expandScriptDir(text, dir))) followCommand(ctx, argv, item, false, 0, new Set(), dir);
+  else scanShell(ctx, item, text);
+}
+
+const MANIFEST_RE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|composer\.(?:json|lock)|pyproject\.toml|poetry\.lock|Cargo\.(?:toml|lock)|go\.(?:mod|sum))$/;
+const MAKE_FILE_RE = /(?:^|\/)(?:Makefile|GNUmakefile|makefile)$|\.mk$/;
+
+/** A shell script or a Makefile. Rules 1 and 2 (an interpreter needs a literal file, no eval or variable command) run on its commands; rule 3 is the net: every word that names an existing file of the repo is reached. */
+function scanShell(ctx: Ctx, item: Item, text: string): void {
+  const dir = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "";
+  const expanded = expandScriptDir(text, dir);
+  const commands = MAKE_FILE_RE.test(item.path) ? makefileCommands(expanded).flatMap((c) => commandsOf(c)) : commandsOf(expanded);
+  for (const argv of commands) followCommand(ctx, argv, item, false, 0, new Set(), dir);
+  for (const w of wordsOf(expanded)) {
+    for (const c of [posix.normalize(w), ...(dir === "" ? [] : [posix.normalize(`${dir}/${w}`)])]) {
+      if (c.startsWith("../") || c.startsWith("/") || ctx.files.get(c) !== "file" || MANIFEST_RE.test(c)) continue;
+      if (c === item.path) continue;
+      if (runsUnreadable(c) && PROGRAM_RE.test(c)) reachRun(ctx, c, item);
+      else if (classify(c) !== undefined) reachFile(ctx, c, item);
+    }
   }
 }
