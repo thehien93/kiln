@@ -29,6 +29,7 @@ test("the loop gets the scheduler's store and fence, the pool's slot and the tas
   assert.equal(seen.open?.store, k.store);
   assert.equal(seen.open?.write, ctx.write);
   assert.equal(seen.open?.slotId, "s2");
+  assert.equal(seen.open?.slotIndex, 2, "the ports of the slot follow its number");
   assert.equal(seen.open?.taskFile, taskFileOf("/h", "p", "p#1"));
   assert.equal(seen.closed, 1);
 });

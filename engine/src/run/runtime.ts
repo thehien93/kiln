@@ -45,6 +45,8 @@ export type RuntimeOptions = {
   allow?: readonly string[];
   codexPricing?: CodexPricing;
   slotId?: string;
+  /** The number of the slot, for its ports (`base + index*10`). A scheduler passes the pool's number: two slots of one project must not share ports. Default 0. */
+  slotIndex?: number;
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
@@ -157,7 +159,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
-    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
     beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? "s1"),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });

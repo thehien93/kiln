@@ -37,6 +37,13 @@ export type TaskRunnerOptions = {
   runtime?: Partial<RuntimeOptions>;
 };
 
+/** The pool names its slots `s<N>`. */
+export function slotIndexOf(slotId: string): number {
+  const m = /^s(\d+)$/.exec(slotId);
+  if (m === null) throw new Error(`slot ${JSON.stringify(slotId.slice(0, 40))} is not named s<N>`);
+  return Number(m[1]);
+}
+
 /** The `taskFile` that intake wrote: `<home>/projects/<project>/tasks/<task dir>/task.yaml` (`initDossier`). */
 export const taskFileOf = (home: string, project: string, taskId: string): string => join(home, "projects", project, "tasks", taskDirName(taskId), "task.yaml");
 
@@ -49,7 +56,7 @@ export function taskRunner(o: TaskRunnerOptions): (ctx: RunContext) => Promise<v
     if (ctx.slot === undefined) throw new Error(`task ${ctx.task.id} has no slot from the pool: it is not run`);
     const rt = await (o.open ?? openRuntime)({
       ...o.runtime, taskFile: taskFileOf(o.home, ctx.task.project, ctx.task.id), repo: o.repo, baseBranch: o.baseBranch, home: o.home, env: o.env, clock: o.clock, notify: o.notify,
-      store: o.store, write: ctx.write, slotId: ctx.slot.slotId,
+      store: o.store, write: ctx.write, slotId: ctx.slot.slotId, slotIndex: slotIndexOf(ctx.slot.slotId),
     });
     const tracked = o.registry.track(ctx.task.id, ctx.signal);
     try {
