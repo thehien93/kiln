@@ -129,7 +129,7 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
     if (cmd === "report") return reportCommand(rest, io, ctx, join(homedir(), ".kiln"));
     if (cmd === "slots") return await slotsCommand(rest, io, { ...ctx, ...(ctx.clearSlot === undefined ? {} : { clear: ctx.clearSlot }) }, join(homedir(), ".kiln"));
     if (cmd === "breaker") return breakerCommand(rest, io, ctx, join(homedir(), ".kiln"));
-    if (cmd === "reverts") return revertsCommand(rest, io, ctx, join(homedir(), ".kiln"));
+    if (cmd === "reverts") return await revertsCommand(rest, io, ctx, join(homedir(), ".kiln"));
   } catch (e) {
     io.stderr(`kiln ${cmd}: ${e instanceof Error ? e.message : String(e)}\n`);
     return (e as { code?: string }).code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? USAGE_ERROR : FAILED;

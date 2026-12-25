@@ -8,7 +8,7 @@ import { findPlaceholders } from "../../../kit/templates/.kiln/lib/project-check
 import { RULES, redactPath, scanText } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
 import { writeVerified } from "../../../kit/templates/.kiln/lib/write-result.mjs";
 import type { Project } from "./helpers.ts";
-import { MIB, MIN_SAMPLE_MS, batchedCpuMs, growthRatios, repeatTo } from "./cpu-growth.ts";
+import { MIB, MIN_SAMPLE_MS, NOISE_FLOOR_MS, SMALL, batchedCpuMs, cpuMs, growthRatios, repeatTo } from "./cpu-growth.ts";
 import { runSuite } from "./cpu-growth-run.ts";
 import { TEMPLATES, cleanEnv, configure, fakeSecrets, installKit, passingChecks, runVerify } from "./helpers.ts";
 
@@ -57,31 +57,49 @@ test("a scan that does not return is killed after the step limit and counts as g
   assert.deepEqual(bad, ["selftest-stuck: one scan at 65536 bytes: no result within 1500 ms, the child was killed: it grows too fast"]);
 });
 
-// The measure itself: a scan whose work grows as n^power is red, one that grows linearly is not. `steps` is chosen
-// so that 1 MiB costs about 5e7 additions whatever the power; a power that is mutated into the scan makes it red.
+// The measure itself: a scan whose work grows as n^power is red, one that grows linearly is not.
+// The load is sized in CPU time, not in additions: `smallMs` is what the 64 KiB scan costs on THIS host, so the small side
+// is far above NOISE_FLOOR_MS on a fast host and on a slow one. (Issue #98: a fixed 5e7 additions took 25 ms at 1 MiB on a
+// fast CI host, the 64 KiB side was lifted to the 1 ms floor, the ratio came out under 32 and the self-test read n^1.5 as
+// "linear".) The large run then costs smallMs * 16^power: 48 ms for power 1, 192 ms for 1.5.
 let sink = 0;
-function syntheticScan(power: number, addsAtMiB = 5e7): (text: string) => void {
-  const perUnit = addsAtMiB / Math.pow(MIB, power);
-  return (text) => {
-    const steps = Math.pow(text.length, power) * perUnit;
-    let x = 0;
-    for (let i = 0; i < steps; i++) x += i;
-    sink += x;
-  };
+const burn = (steps: number): void => {
+  let x = 0;
+  for (let i = 0; i < steps; i++) x += i;
+  sink += x;
+};
+function addsPerMs(): number {
+  const n = 5e6;
+  burn(n); // warm-up
+  return n / Math.max(Math.min(...[1, 2, 3].map(() => cpuMs(() => burn(n)))), 0.05);
+}
+const SYNTHETIC_SMALL_MS = 3;
+function syntheticScan(power: number, rate: number): (text: string) => void {
+  const perUnit = (rate * SYNTHETIC_SMALL_MS) / Math.pow(SMALL, power);
+  return (text) => burn(Math.pow(text.length, power) * perUnit);
 }
 const syntheticInput = (bytes: number): [string, string][] => [["synthetic", "x".repeat(bytes)]];
 
-test("the growth measure: linear work passes, n^1.5 work and n^2 work are red", () => {
-  assert.deepEqual(growthRatios(syntheticScan(1), syntheticInput), []);
-  for (const power of [1.5, 2]) {
-    const bad = growthRatios(syntheticScan(power), syntheticInput);
+/** A load that is too small must fail the test loudly: it would be read as "linear". */
+function assertLoadAboveFloor(scan: (text: string) => void, what: string): void {
+  const small = Math.min(...[1, 2, 3].map(() => cpuMs(() => scan("x".repeat(SMALL)))));
+  assert.ok(small >= 2 * NOISE_FLOOR_MS, `${what}: the 64 KiB scan costs ${small.toFixed(2)} ms of CPU, under 2x the noise floor of ${NOISE_FLOOR_MS} ms: the self-test load is too small to tell growth from noise on this host`);
+}
+
+test("the growth measure: linear work passes; n^1.4 (between the bound 32x and 2x the bound), n^1.5 and n^2 work are red", () => {
+  const rate = addsPerMs();
+  for (const power of [1, 1.4, 1.5, 2]) assertLoadAboveFloor(syntheticScan(power, rate), `n^${power}`);
+  assert.deepEqual(growthRatios(syntheticScan(1, rate), syntheticInput), [], "linear work must pass");
+  // 16^1.4 = 48x: over the bound of 32x and under 64x, so a bound that is doubled does not pass this test.
+  for (const power of [1.4, 1.5]) {
+    const bad = growthRatios(syntheticScan(power, rate), syntheticInput);
     assert.equal(bad.length, 1, `a rule with n^${power} work must be red`);
     assert.match(bad[0]!, /best of 15 each/, "a fail that reaches the 1 MiB run uses every sample");
   }
-  // Heavy enough that the 256 KiB step already shows 16x over the 64 KiB step: it stops there, without the 1 MiB run.
-  const heavy = growthRatios(syntheticScan(2, 1e9), syntheticInput);
-  assert.equal(heavy.length, 1);
-  assert.match(heavy[0]!, /stopped before the 1 MiB run/);
+  // 16x for 4x the size: stops at the 16 KiB / 64 KiB step, without the 1 MiB run.
+  const quad = growthRatios(syntheticScan(2, rate), syntheticInput);
+  assert.equal(quad.length, 1, "a rule with n^2 work must be red");
+  assert.match(quad[0]!, /stopped before the 1 MiB run/);
   assert.ok(Number.isFinite(sink));
 });
 
