@@ -11,6 +11,14 @@ export type Manifest = Readonly<Record<string, string>>;
 export type DossierSnapshot = { checksum: string; files: Manifest };
 export type DossierDiff = { changed: string[]; added: string[]; removed: string[] };
 
+/**
+ * What a snapshot may cost. `maxEntries`: more paths than this and the snapshot is refused (`too_large`), so the caller treats the
+ * dossier as unreadable, never as intact. `hashBytes`: a file larger than this is not read; it is listed as `big:<size>:<mtimeMs>:<ino>`
+ * (evidence holds screenshots and traces), so a change of its bytes is seen only when size, time or inode move too.
+ */
+export type SnapshotLimits = { maxEntries: number; hashBytes: number };
+export const DEFAULT_SNAPSHOT_LIMITS: SnapshotLimits = Object.freeze({ maxEntries: 5000, hashBytes: 4 * 1024 * 1024 });
+
 function hashFile(path: string): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -27,18 +35,19 @@ function hashFile(path: string): string {
   }
 }
 
-function walk(dir: string, prefix: string, out: Record<string, string>): void {
+function walk(dir: string, prefix: string, out: Record<string, string>, limits: SnapshotLimits): void {
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
     const rel = prefix === "" ? name : `${prefix}/${name}`;
     const st = lstatSync(full);
+    if (Object.keys(out).length >= limits.maxEntries) throw new DossierError("too_large", `the dossier has more than ${limits.maxEntries} paths`);
     if (st.isSymbolicLink()) out[rel] = `symlink:${readlinkSync(full)}`; // never followed
     else if (st.isDirectory()) {
       out[rel] = "dir";
-      walk(full, rel, out);
+      walk(full, rel, out, limits);
     } else if (st.isFile()) {
       if (isOsNoiseName(name)) continue; // Finder litter is not tampering
-      out[rel] = hashFile(full);
+      out[rel] = st.size > limits.hashBytes ? `big:${st.size}:${st.mtimeMs}:${st.ino}` : hashFile(full);
     }
     else out[rel] = "other";
   }
@@ -50,12 +59,13 @@ function walk(dir: string, prefix: string, out: Record<string, string>): void {
  * snapshot while no write is in flight (the engine snapshots before and after a run), or sweep first.
  * Keep the returned `files` to learn afterwards what changed.
  */
-export function snapshotDossier(d: Dossier): DossierSnapshot {
+export function snapshotDossier(d: Dossier, limits: SnapshotLimits = DEFAULT_SNAPSHOT_LIMITS): DossierSnapshot {
   assertRealDirectory(d.root);
   const files: Record<string, string> = {};
   try {
-    walk(d.root, "", files);
+    walk(d.root, "", files, limits);
   } catch (err) {
+    if (err instanceof DossierError) throw err;
     throw new DossierError("io", `cannot checksum ${d.root}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
   const h = createHash("sha256");

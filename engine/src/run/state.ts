@@ -1,5 +1,6 @@
 import { AgentInputError } from "../adapters/agent/index.ts";
 import { RunAborted } from "./abort.ts";
+import { DossierTampered } from "./dossier-tampered.ts";
 import type { FencedStore } from "./fenced-store.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import type { DecideContext, Transition } from "../state/index.ts";
@@ -103,7 +104,7 @@ export function classifyFor(d: Pick<RunDeps, "agentEnv">, e: unknown): { kind: F
 export function classifyError(e: unknown): Failure {
   const message = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 500) : String(e).slice(0, 500);
   if (e instanceof PrError) return { kind: e.kind, message }; // every PrError code has its class in the type (pr/errors.ts)
-  if (isPolicyError(e)) return { kind: "policy", message };
+  if (isPolicyError(e) || e instanceof DossierTampered) return { kind: "policy", message };
   if (isConfigError(e)) return { kind: "config", message };
   const graded = gradingFailureKind(e);
   if (graded !== undefined) return { kind: graded, message };

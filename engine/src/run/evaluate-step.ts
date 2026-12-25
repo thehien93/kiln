@@ -7,6 +7,7 @@ import type { CleanText } from "./clean.ts";
 import type { Verdict } from "../contract/index.ts";
 import { cleanFor } from "./clean.ts";
 import { storeEvidence } from "../dossier/index.ts";
+import { aroundAgentRun } from "./dossier-guard.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import type { AgentIdentity } from "../evaluate/index.ts";
 import { refTip } from "./facts.ts";
@@ -124,7 +125,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const runLabel = label(run.seq);
   let recorded: FindingsPayload;
   try {
-    const r = await abortable(d, port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }), evaluateLimitMs(d.cfg));
+    const r = await abortable(d, aroundAgentRun(d, { runId: run.id, label: runLabel }, () => port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } })), evaluateLimitMs(d.cfg));
     if (r.kind === "app_failed") {
       closeRun(d.store, run.id, "app_failed");
       const end = await classifyAppFailure(d, head, r.failure);

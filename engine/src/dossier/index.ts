@@ -15,6 +15,7 @@ export {
 export type { StoredFile } from "./evidence.ts";
 export { QUICK_TIERS, computeProgress, newlyDone, writeProgress } from "./progress.ts";
 export type { CheckpointFacts, Progress, ProgressInput, StepProgress } from "./progress.ts";
-export { diffSnapshots, snapshotDossier, verifyDossier } from "./checksum.ts";
-export type { DossierDiff, DossierSnapshot, Manifest } from "./checksum.ts";
+export { DEFAULT_SNAPSHOT_LIMITS, diffSnapshots, snapshotDossier, verifyDossier } from "./checksum.ts";
+export type { DossierDiff, DossierSnapshot, Manifest, SnapshotLimits } from "./checksum.ts";
+export { watchWrites } from "./safe-fs.ts";
 export { sweepTempFiles } from "./sweep.ts";
