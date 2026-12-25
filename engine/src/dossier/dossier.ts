@@ -57,28 +57,47 @@ export function readTask(d: Dossier): Task {
   return loadTask(buf);
 }
 
+const MAX_CONTRACT_VERSIONS = 64;
+
+/** The files of contract version `n`: version 1 keeps the week 1 names, a re-plan writes `plan.v<n>.json` and `contract.v<n>.md` next to them. */
+export function contractFiles(n: number): { plan: string; md: string } {
+  return n <= 1 ? { plan: "plan.json", md: "contract.md" } : { plan: `plan.v${n}.json`, md: `contract.v${n}.md` };
+}
+
+/** The newest frozen contract version: 0 before the Plan stage ends, then 1, and one more for each re-plan. */
+export function contractVersion(d: Dossier): number {
+  let n = 0;
+  while (n < MAX_CONTRACT_VERSIONS && readFileSafe(d.root, [contractFiles(n + 1).plan], MAX_FILE) !== undefined) n += 1;
+  return n;
+}
+
 /**
- * Write the frozen contract: `contract.md` (rendered by the caller) and `plan.json`, the validated plan the
- * progress computation uses as the frozen step list (spec 5.1). Written once: the same content again is a
- * no-op, anything else is `frozen`. A re-plan needs its own contract version, which this module does not model.
+ * Write a frozen contract: `contract.md` (rendered by the caller) and `plan.json`, the validated plan the
+ * progress computation uses as the frozen step list (spec 5.1). Each version is written once: the same content
+ * again is a no-op, anything else is `frozen`. A re-plan is the next version (`version` defaults to 1); an older
+ * version is kept, never replaced, and a version cannot skip one.
  */
-export function freezeContract(d: Dossier, plan: Plan, contractMd: string): void {
+export function freezeContract(d: Dossier, plan: Plan, contractMd: string, version = 1): void {
   const task = readTask(d);
+  if (!Number.isInteger(version) || version < 1 || version > MAX_CONTRACT_VERSIONS) throw new DossierError("mismatch", `contract version ${String(version)}`);
+  if (version > 1 && contractVersion(d) < version - 1) throw new DossierError("missing", `contract version ${version - 1} is not frozen yet`);
   const checked = loadPlan(JSON.stringify(plan), { task });
   const md = enc.encode(contractMd);
   if (md.length > MAX_CONTRACT_MD_BYTES) throw new DossierError("too_large", `contract.md over ${MAX_CONTRACT_MD_BYTES} bytes`);
-  writeOnceOrSame(d, "plan.json", enc.encode(`${JSON.stringify(checked, null, 2)}\n`));
-  writeOnceOrSame(d, "contract.md", md);
+  const files = contractFiles(version);
+  writeOnceOrSame(d, files.plan, enc.encode(`${JSON.stringify(checked, null, 2)}\n`));
+  writeOnceOrSame(d, files.md, md);
 }
 
-/** The frozen plan, or undefined before the Plan stage ends. A plan.json edited into invalid shape is `corrupt`. */
-export function readPlan(d: Dossier): Plan | undefined {
-  const buf = readFileSafe(d.root, ["plan.json"], MAX_FILE);
+/** The frozen plan of `version` (default: the newest), or undefined before the Plan stage ends. A plan file edited into invalid shape is `corrupt`. */
+export function readPlan(d: Dossier, version?: number): Plan | undefined {
+  const file = contractFiles(version ?? Math.max(1, contractVersion(d))).plan;
+  const buf = readFileSafe(d.root, [file], MAX_FILE);
   if (buf === undefined) return undefined;
   try {
     return loadPlan(buf, { task: readTask(d) });
   } catch (err) {
-    if (err instanceof ContractError) throw new DossierError("corrupt", `plan.json: ${err.message}`, { cause: err });
+    if (err instanceof ContractError) throw new DossierError("corrupt", `${file}: ${err.message}`, { cause: err });
     throw err;
   }
 }

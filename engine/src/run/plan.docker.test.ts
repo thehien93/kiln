@@ -18,6 +18,8 @@ import { docker } from "../workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
+import { acceptingEvaluator } from "./test-kit.ts";
 import { PLAN_CHANGED_EVENT } from "./plan-stage.ts";
 import { openRuntime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
@@ -33,12 +35,17 @@ commands:
   setup: sh tools/noop.sh
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   writable_paths: [.cache, coverage, test-results]
   dependency_paths: [node_modules]
 agents:
-  implement: { runtime: claude, model: fake-model }
+  implement: { runtime: claude, model: claude-sonnet-4-5 }
+  evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -81,16 +88,18 @@ test("no contract and no --plan: a planner run, then the implement run; the file
     env: { ANTHROPIC_API_KEY: KEY }, labels: t.labels, image: t.image, verifyImage, slotId,
   });
   rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: AGENT_PATH });
+  rt.deps.evaluator = acceptingEvaluator();
+  await recoverEngine(rt.deps);
   const end = await runTask(rt.deps);
   assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
   assert.equal(readPlan(rt.deps.dossier)?.steps.length, 3);
   const task = rt.deps.store.getTask("kpln#1")!;
-  assert.equal(task.runs, 2);
+  assert.equal(task.runs, 4);
   assert.equal(task.attempts, 0, "the plan arrived through the plan schema on the first try");
 
   const ref = "refs/heads/kiln/kpln-1";
   const log = (await runGit(["log", "--format=%s", ref], { gitDir: remote })).stdout.toString();
-  assert.match(log, /kiln: checkpoint r-0002/);
+  assert.match(log, /kiln: checkpoint r-0003/);
   assert.doesNotMatch(log, /r-0001/, "the plan run was not checkpointed");
   const tree = (await runGit(["ls-tree", "-r", "--name-only", ref], { gitDir: remote })).stdout.toString().split("\n");
   assert.ok(tree.includes("src/step3.txt"));

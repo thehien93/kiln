@@ -1,4 +1,5 @@
 import { checkpointRun, pushHead } from "../checkpoint/index.ts";
+import type { FencedStore } from "./fenced-store.ts";
 import type { CheckpointRequest, CheckpointResult } from "../checkpoint/index.ts";
 import type { BaseReader } from "../context/index.ts";
 import type { ProjectGit } from "../git/index.ts";
@@ -8,7 +9,7 @@ import type { PushResult } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
 import { verifyHead } from "../verify/index.ts";
-import type { VerifyReport } from "../verify/index.ts";
+import type { VerifyOptions, VerifyReport } from "../verify/index.ts";
 import { createSlot, destroySlot, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { containerExec } from "./agent-exec.ts";
@@ -25,7 +26,8 @@ const CODEX_HOME = "/home/kiln/.codex";
 export type DockerWorkspaceOptions = {
   cfg: RunConfig;
   git: ProjectGit;
-  store: Store;
+  /** Fenced: the checkpoint and the push write through it. The raw store does not fit this type. */
+  store: FencedStore;
   tmpDir: string;
   clock: () => Date;
   baseReader: BaseReader;
@@ -37,6 +39,15 @@ export type DockerWorkspaceOptions = {
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
+  /**
+   * `workspace.ports` of the project at base, from `portsOf(cfg.project)`. Required, with no default: a caller that forgets it gets a slot
+   * with no grader port, and the evaluator's app then cannot start (evaluate/app.ts). An empty record is an explicit "none".
+   */
+  ports: Readonly<Record<string, number>>;
+  /** The number of the slot (ports are `base + index*10`). Default 0: one slot per process until the scheduler hands out numbers. */
+  slotIndex?: number;
+  /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
+  beforeCreate?: () => void;
   /** Test seam: the docker-backed functions. Default: the real ones. */
   api?: Partial<{ createSlot: typeof createSlot; destroySlot: typeof destroySlot; verifyHead: typeof verifyHead }>;
 };
@@ -59,8 +70,26 @@ function port(slot: Slot): PrespawnPort {
   };
 }
 
+/** What every grading container of the task shares, from the project config at BASE (never from the graded head). */
+export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "verifyImage" | "labels">): Pick<VerifyOptions, "writablePaths" | "dependencyPaths" | "rebuild" | "image" | "labels"> {
+  const w = cfg.project.workspace;
+  return {
+    writablePaths: w?.writable_paths ?? [],
+    ...(w?.dependency_paths === undefined ? {} : { dependencyPaths: w.dependency_paths }),
+    ...(w?.rebuild === undefined ? {} : { rebuild: w.rebuild }),
+    ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
+    ...(o.labels === undefined ? {} : { labels: o.labels }),
+  };
+}
+
+/** The ports the project declares (`workspace.ports`), for `DockerWorkspaceOptions.ports`. */
+export const portsOf = (project: RunConfig["project"]): Readonly<Record<string, number>> => project.workspace?.ports ?? {};
+
+/** The workspace, and the slot behind it for the evaluator (it grades in the same slot, spec 7.4). */
+export type DockerWorkspace = Workspace & { slotHandle(): Promise<Slot>; readonly slotIndex: number };
+
 /** One slot for the whole task, made on first use and removed by `destroy` (spec 7.4 rule 1). */
-export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
+export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
   const { cfg, git } = o;
   const projectId = cfg.project.id;
   const api = { createSlot, destroySlot, verifyHead, ...o.api };
@@ -68,15 +97,20 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): Workspace {
   let guard: GlobSet | undefined;
   const ensure = async (): Promise<Slot> => {
     if (slot !== undefined) return slot;
+    o.beforeCreate?.();
     await api.destroySlot(projectId, o.slotId);
     slot = await api.createSlot({
       projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }),
+      // The evaluator grades the app on the grader lane of this slot: without `workspace.ports.app` it cannot start (evaluate/app.ts).
+      ...(Object.keys(o.ports).length === 0 ? {} : { ports: o.ports, slotIndex: o.slotIndex ?? 0 }),
     });
     return slot;
   };
   const agentExec: ExecFn = async (req) => containerExec(await ensure().then((s) => s.runner))(req);
   return {
+    slotHandle: ensure,
+    slotIndex: o.slotIndex ?? 0,
     slot: { projectId, slotId: o.slotId },
     agentExec,
     paths: { cwd: WORK, settings: `${HOME}/.claude/settings.json`, schema: `${HOME}/${SCHEMA_FILE}`, planSchema: `${HOME}/${PLAN_SCHEMA_FILE}`, home: HOME, codexHome: CODEX_HOME },
