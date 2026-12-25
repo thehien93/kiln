@@ -48,7 +48,7 @@ async function stopped(): Promise<{ e: Env; path: string; runId: number }> {
 /** The real recovery of an engine start, on its own handle of the file (docker stubbed: no slot exists). */
 function ctxOn(e: Env, store: Store, now: () => Date, self?: string): RecoverContext {
   return {
-    project: e.git, store, clock: now, tmpDir: e.deps.tmpDir, outputPaths: [], home: e.home, redact: (t: string) => t,
+    project: e.git, store, clock: now, tmpDir: e.deps.tmpDir, home: e.home, redact: (t: string) => t,
     pushFor: () => { throw new Error("nothing is pushed for a run without an assignment"); },
     slots: { list: async () => [], destroy: async () => undefined },
     ...(self === undefined ? {} : { self: { taskId: self } }),

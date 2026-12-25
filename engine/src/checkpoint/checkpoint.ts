@@ -32,6 +32,8 @@ export interface CheckpointContext {
   identity?: Identity;
   /** `workspace.writable_paths` of the project file at the base of the task: new files under them are never committed (#199). */
   outputPaths: readonly string[];
+  /** Set by a caller that could not read the paths (the recovery): nothing is left out and the event says why. */
+  outputPathsUnread?: string;
   paths?: Partial<BuildPaths>;
   buildLimits?: Partial<BuildLimits>;
   transferLimits?: Partial<TransferLimits>;
@@ -165,7 +167,7 @@ export async function checkpointRun(ctx: CheckpointContext, req: CheckpointReque
     }
     head = got.newSha;
     restores = built.restores;
-    omitted = built.omitted;
+    omitted = ctx.outputPathsUnread === undefined ? built.omitted : { ...built.omitted, unread: ctx.outputPathsUnread };
     recordCheckpoint(ctx.store, req.taskId, req.storeRunId, { commit: head, restores, omitted });
     await ctx.onStage?.("received");
   }

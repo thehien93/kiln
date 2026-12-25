@@ -10,10 +10,12 @@ import { checkpointRun, pushHead, readCommit } from "./checkpoint.ts";
 import type { CheckpointContext, CheckpointRequest, CheckpointResult } from "./checkpoint.ts";
 import { buildCrashHandoff, diffStat, eventTail, journalTail, storeCrashHandoff } from "./crash-handoff.ts";
 import { parseTrailers } from "./message.ts";
+import { outputPathsAt } from "./output-paths.ts";
 import type { RestoreAction } from "./restore.ts";
 import { runGit } from "../git/index.ts";
 
-export interface RecoverContext extends Omit<CheckpointContext, "runner" | "store"> {
+/** The output paths come from the project file at the base of each recovered run (`outputPathsAt`), never from the caller. */
+export interface RecoverContext extends Omit<CheckpointContext, "runner" | "store" | "outputPaths" | "outputPathsUnread"> {
   store: Store;
   /** `$KILN_HOME`: the dossiers are under it. */
   home: string;
@@ -164,7 +166,8 @@ async function recoverOne(
   let action: RecoveryAction = "checkpointed";
   if (slot) {
     const runner = ctx.runnerFor?.(a) ?? openSlot(a.projectId, a.slotId, { ...(ctx.slotBin ? { bin: ctx.slotBin } : {}) }).runner;
-    result = await checkpointRun({ ...ctx, runner }, req);
+    const out = await outputPathsAt(ctx.project.engineGit, a.assignedSha);
+    result = await checkpointRun({ ...ctx, runner, outputPaths: out.paths, ...(out.unread === undefined ? {} : { outputPathsUnread: out.unread }) }, req);
   } else {
     result = await pushExisting(ctx, req, a);
     action = result === undefined ? "lost" : "already-checkpointed";

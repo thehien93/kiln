@@ -18,7 +18,7 @@ const snap = (e: Env): string => JSON.stringify([e.store.listEvents(TASK_ID), e.
 /** The REAL recovery of the engine start (docker stubbed: no slot exists), then the task is run again. */
 async function recoverThenGoOn(e: Env, goOn: () => void): Promise<void> {
   const ctx = {
-    project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, outputPaths: [], home: e.home, redact: (t: string) => t,
+    project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, home: e.home, redact: (t: string) => t,
     pushFor: () => { throw new Error("nothing is pushed for a run without an assignment"); },
     slots: { list: async () => [], destroy: async () => undefined },
   };

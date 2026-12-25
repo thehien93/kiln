@@ -1,15 +1,21 @@
-import { sanitize } from "../context/index.ts";
+import { gitBaseReader } from "../context/index.ts";
+import { labelOf } from "../context/diff-paths.ts";
+import { loadProject } from "../contract/index.ts";
 import { CheckpointError } from "./errors.ts";
 import type { IndexEntry } from "./restore.ts";
 
 /** What a checkpoint left out: how many new files under the output paths, and the first few, cleaned. */
 export interface Omitted {
   count: number;
+  /** One line per path (`labelOf`: control characters, line separators and bytes above 0x7e escaped; two names never look alike). */
   paths: string[];
+  /** Set when the project file at the base could not be read: nothing was left out, and this says why. */
+  unread?: string;
 }
 
 export const MAX_OMITTED_LISTED = 20;
 const MAX_PATH_CHARS = 200;
+const PROJECT_FILE = ".kiln/project.yaml";
 
 /**
  * `workspace.writable_paths` of the BASE project file as exact git paths in the form of the index listing (Latin-1 of the UTF-8
@@ -20,7 +26,7 @@ export function outputPrefixes(paths: readonly string[]): string[] {
   return paths.map((raw) => {
     const p = raw.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
     const bad = p === "" || p.startsWith("/") || p.includes("\0") || p.split("/").some((s) => s === "" || s === "." || s === "..");
-    if (bad) throw new CheckpointError("BAD_REQUEST", `an output path must be a plain relative path: ${JSON.stringify(sanitize(raw).slice(0, 80))}`);
+    if (bad) throw new CheckpointError("BAD_REQUEST", `an output path must be a plain relative path: ${labelOf(Buffer.from(raw, "utf8")).slice(0, 80)}`);
     return Buffer.from(p, "utf8").toString("latin1");
   });
 }
@@ -49,6 +55,21 @@ export function dropNewOutput(index: readonly IndexEntry[], parent: readonly Ind
 
 /** The record for the event: the count and a bounded list, each path decoded, cleaned and cut. */
 export function summariseOmitted(dropped: readonly string[]): Omitted {
-  const paths = [...dropped].sort().slice(0, MAX_OMITTED_LISTED).map((p) => sanitize(Buffer.from(p, "latin1").toString("utf8")).slice(0, MAX_PATH_CHARS));
+  const paths = [...dropped].sort().slice(0, MAX_OMITTED_LISTED).map((p) => labelOf(Buffer.from(p, "latin1")).slice(0, MAX_PATH_CHARS));
   return { count: dropped.length, paths };
+}
+
+/**
+ * The `workspace.writable_paths` of the project file as it is at `sha` in engine.git: the base of the run that is checkpointed, never
+ * the project of whoever runs the recovery (a path can be source at one base and output at another). A file that cannot be read or
+ * is not a valid project gives no paths and the reason: the caller leaves nothing out and says so.
+ */
+export async function outputPathsAt(gitDir: string, sha: string): Promise<{ paths: string[]; unread?: string }> {
+  try {
+    const text = await (await gitBaseReader(gitDir, sha))(PROJECT_FILE);
+    if (text === undefined) return { paths: [], unread: `${PROJECT_FILE} does not exist at ${sha.slice(0, 12)}` };
+    return { paths: loadProject(text).workspace?.writable_paths ?? [] };
+  } catch (e) {
+    return { paths: [], unread: `${PROJECT_FILE} at ${sha.slice(0, 12)} cannot be read: ${labelOf(Buffer.from(e instanceof Error ? e.name : "error", "utf8"))}` };
+  }
 }

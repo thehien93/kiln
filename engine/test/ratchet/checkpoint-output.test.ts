@@ -25,9 +25,14 @@ test("only the checkpoint module names buildCheckpoint", () => {
   assert.deepEqual(names.sort(), ALLOWED, "commit a work tree through checkpointRun (engine/src/checkpoint/checkpoint.ts), not with a new call of buildCheckpoint");
 });
 
-test("the production contexts of the checkpoint carry the writable_paths of the base project", () => {
-  const WIRING = ["engine/src/run/docker-workspace.ts", "engine/src/run/runtime.ts"];
-  for (const f of WIRING) assert.match(text(f), /outputPaths:\s*cfg\.project\.workspace\?\.writable_paths\s*\?\?\s*\[\]/, `${f} must pass the writable_paths of cfg.project as outputPaths`);
+test("the production contexts of the checkpoint carry the writable_paths of the right base project", () => {
+  // The loop's own checkpoint: the project of the run (`cfg.project`, read at its base).
+  assert.match(text("engine/src/run/docker-workspace.ts"), /outputPaths:\s*cfg\.project\.workspace\?\.writable_paths\s*\?\?\s*\[\]/, "docker-workspace.ts must pass the writable_paths of cfg.project as outputPaths");
+  // The recovery of any task: the project file at the base of the recovered assignment, never the caller's project (a path can be source at one base and output at another).
+  const recover = text("engine/src/checkpoint/recover.ts");
+  assert.match(recover, /outputPathsAt\(ctx\.project\.engineGit,\s*a\.assignedSha\)/);
+  assert.match(recover, /outputPaths:\s*out\.paths/);
+  assert.ok(!/outputPaths/.test(text("engine/src/run/runtime.ts")), "runtime.ts gives the recovery no paths: the recovery reads them at each base");
   const makers = prod.filter((f) => /(?<![\w$])(checkpointRun|recoverCrashed)\(/.test(text(f)) && !f.startsWith("engine/src/checkpoint/") && f !== "engine/src/run/recovery.ts");
-  assert.deepEqual(makers.sort(), WIRING, "a new place that calls checkpointRun or recoverCrashed must be added here, with its outputPaths from cfg.project");
+  assert.deepEqual(makers.sort(), ["engine/src/run/docker-workspace.ts", "engine/src/run/runtime.ts"], "a new place that calls checkpointRun or recoverCrashed must be added here, with its paths from the right base");
 });

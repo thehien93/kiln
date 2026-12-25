@@ -5,7 +5,7 @@ import { after, describe, test } from "node:test";
 import { cleanup } from "../git/test-helpers.ts";
 import { readCheckpointRecord } from "./assignment.ts";
 import { CheckpointError, checkpointRun } from "./index.ts";
-import { MAX_OMITTED_LISTED } from "./output-paths.ts";
+import { MAX_OMITTED_LISTED, summariseOmitted } from "./output-paths.ts";
 import { listTree, makeFx, put, show } from "./test-fixtures.ts";
 import type { Fx } from "./test-fixtures.ts";
 
@@ -110,5 +110,20 @@ describe("new files under an output path are not committed", () => {
       await put(f.work, "src/b.ts", "b\n");
       await assert.rejects(checkpointRun(f.ctx, f.req()), (e) => e instanceof CheckpointError && e.code === "BAD_REQUEST", JSON.stringify(bad));
     }
+  });
+});
+
+describe("the listed paths are one line each, and two names never look the same", () => {
+  test("a line break, U+2028, U+2029, a terminal escape and a name that is not UTF-8 are escaped; different names give different labels", async () => {
+    const f = await fx();
+    for (const name of ["a\nb.txt", "a\rb.txt", "a\u2028b.txt", "a\u2029b.txt", "a\u001b[31mb.txt", "a\u202eb.txt"]) await put(f.work, `coverage/${name}`, "x");
+    const res = await checkpointRun(f.ctx, f.req());
+    assert.equal(res.omitted.count, 6);
+    for (const p of res.omitted.paths) assert.ok(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202e]/u.test(p), `one clean line: ${JSON.stringify(p)}`);
+    assert.equal(new Set(res.omitted.paths).size, 6, "no two names show the same");
+    // Names that are not UTF-8 (a file system that allows them): both would decode to U+FFFD, the label must tell them apart.
+    const bytes = summariseOmitted(["coverage/\xff", "coverage/\xfe", "coverage/\u00e2\u0082", "coverage/ok"]);
+    assert.equal(new Set(bytes.paths).size, 4);
+    assert.ok(bytes.paths.every((p) => !p.includes("\ufffd") && !p.includes("\xff")), JSON.stringify(bytes.paths));
   });
 });

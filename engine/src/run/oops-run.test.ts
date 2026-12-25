@@ -44,7 +44,7 @@ describe("the oops run under the scheduler (signal, recovery, graded heads, Fina
     const e = await killedInRepair();
     assert.equal(e.store.listOpenRuns().length, 1, "the killed run is open");
     const ctx = {
-      project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, outputPaths: [], home: e.home, redact: (t: string) => t,
+      project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, home: e.home, redact: (t: string) => t,
       pushFor: () => { throw new Error("an oops run is never pushed by the recovery"); },
       slots: { list: async () => [], destroy: async () => undefined },
     };
