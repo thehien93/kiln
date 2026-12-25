@@ -119,3 +119,20 @@ test("workspace.ports and a slot index reach createSlot, so the evaluator's app 
     e.close();
   }
 });
+
+test("a slot handed out by the pool is used as it is: none is made or destroyed here, verify runs in it", async () => {
+  const e = await makeEnv({ steps: 1 });
+  const calls: string[] = [];
+  const slot = { projectId: "proj", slotId: "pool-1", runner: { name: "r" }, key: "proj.pool-1" } as unknown as Slot;
+  const ws = dockerWorkspace({
+    cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "pool-1", slotEnv: {}, ports: {}, allowlist: [], slot,
+    api: {
+      destroySlot: async () => void calls.push("destroy"), createSlot: async () => { calls.push("create"); return slot; },
+      verifyHead: async (o) => { calls.push(`verify:${o.slot === slot}`); return PASS; },
+    },
+  });
+  await ws.verify("a".repeat(40), "vtest-0009");
+  await ws.destroy();
+  assert.deepEqual(calls, ["verify:true"], "no create, no destroy: the pool owns the slot");
+  e.close();
+});

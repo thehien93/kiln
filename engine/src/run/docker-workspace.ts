@@ -46,6 +46,8 @@ export type DockerWorkspaceOptions = {
   ports: Readonly<Record<string, number>>;
   /** The number of the slot (ports are `base + index*10`). Default 0: one slot per process until the scheduler hands out numbers. */
   slotIndex?: number;
+  /** The slot the scheduler's pool handed out (`RunContext.slot`). Borrowed: this workspace makes no slot of its own and never destroys it; the pool releases it. */
+  slot?: Slot;
   /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
   beforeCreate?: () => void;
   /** Test seam: the docker-backed functions. Default: the real ones. */
@@ -93,7 +95,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
   const { cfg, git } = o;
   const projectId = cfg.project.id;
   const api = { createSlot, destroySlot, verifyHead, ...o.api };
-  let slot: Slot | undefined;
+  let slot: Slot | undefined = o.slot;
   let guard: GlobSet | undefined;
   const ensure = async (): Promise<Slot> => {
     if (slot !== undefined) return slot;
@@ -149,6 +151,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
       });
     },
     async destroy() {
+      if (o.slot !== undefined) return; // borrowed from the pool
       if (slot !== undefined) await api.destroySlot(projectId, o.slotId);
       slot = undefined;
     },

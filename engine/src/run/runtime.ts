@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import type { Slot } from "../workspace/index.ts";
 import type { RecoverContext } from "../checkpoint/index.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
 import type { WriteFn } from "./fenced-store.ts";
@@ -57,6 +58,8 @@ export type RuntimeOptions = {
   write?: WriteFn;
   /** The scheduler's own handle: `write` runs a transaction on it, so the loop must write on the same connection (a second one is BUSY inside that transaction). Borrowed: `close` leaves it open. */
   store?: Store;
+  /** The slot of the scheduler's pool (`RunContext.slot`): used as it is, never made or destroyed here. Absent: `kiln run` makes its own (see the PR body). */
+  slot?: Slot;
   /** Test seam: the docker slot functions of the start-up recovery (default: the real ones). */
   recoverSlots?: RecoverContext["slots"];
   /** Test seam: the docker-backed functions of the evaluator. */
@@ -162,6 +165,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const workspace = dockerWorkspace({
     cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
     beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? "s1"),
+    ...(o.slot === undefined ? {} : { slot: o.slot }),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });
   const agentEnv = { [KEY_NAME[runtime]]: key };
