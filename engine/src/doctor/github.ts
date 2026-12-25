@@ -16,7 +16,7 @@ export interface GithubWriteClient extends GithubClient {
    * Sends a write. Never retried here. A GithubError with `outcomeUnknown` set means the request may have been
    * applied (no answer, a cut-off answer): the caller reads the state back before it does anything else.
    */
-  send(method: GithubMethod, path: string, body: unknown): Promise<GithubResponse>;
+  send(method: GithubMethod, path: string, body?: unknown): Promise<GithubResponse>;
 }
 
 export type GithubErrorCode = "TIMEOUT" | "NETWORK" | "TOO_LARGE" | "NOT_JSON" | "BAD_REQUEST";
@@ -123,8 +123,9 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
   return {
     get: (path) => request("GET", path),
     async send(method, path, body) {
-      const payload = JSON.stringify(body);
-      if (Buffer.byteLength(payload) > MAX_GITHUB_REQUEST_BYTES) throw new GithubError("TOO_LARGE", `the request is over ${MAX_GITHUB_REQUEST_BYTES} bytes`);
+      // No body (a DELETE, for one) is sent as no body: JSON.stringify(undefined) is undefined, not text.
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      if (payload !== undefined && Buffer.byteLength(payload) > MAX_GITHUB_REQUEST_BYTES) throw new GithubError("TOO_LARGE", `the request is over ${MAX_GITHUB_REQUEST_BYTES} bytes`);
       return request(method, path, payload);
     },
   };

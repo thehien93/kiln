@@ -7,6 +7,7 @@ import { checkCreated, checkIssue, checkIssueList } from "./schemas.ts";
 import type { GithubIssue } from "./schemas.ts";
 import { TrackerError } from "./types.ts";
 import type {
+  CommentOnceOptions,
   CommentOnceReceipt,
   CommentReceipt,
   ListReadyResult,
@@ -130,7 +131,7 @@ class GithubIssuesAdapter implements TrackerAdapter {
   private async removeLabel(ref: string, name: string): Promise<void> {
     const path = `${this.base}/issues/${ref}/labels/${encodeURIComponent(name)}`;
     try {
-      await call(() => this.api.send("DELETE", path), [200]);
+      await call(() => this.api.send("DELETE", path), [200, 204]);
     } catch (e) {
       // Gone already is what we wanted; any other failure is reported.
       if (!(e instanceof TrackerError && e.code === "NOT_FOUND")) throw e;
@@ -203,8 +204,8 @@ class GithubIssuesAdapter implements TrackerAdapter {
     return canWriteOf(this.ctx, login);
   }
 
-  commentOnce(ref: string, marker: string, text: string): Promise<CommentOnceReceipt> {
-    return commentOnceOf(this.ctx, ref, marker, text, (r, t) => this.comment(r, t));
+  commentOnce(ref: string, marker: string, text: string, opts: CommentOnceOptions = {}): Promise<CommentOnceReceipt> {
+    return commentOnceOf(this.ctx, ref, marker, text, (r, t) => this.comment(r, t), opts.since);
   }
 }
 

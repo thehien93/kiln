@@ -14,7 +14,8 @@ export const ENGINE_LOGIN = "kiln-app[bot]";
 const open = new Set<Server>();
 after(async () => { for (const s of open) { s.closeAllConnections(); s.close(); } });
 
-export type Comment = { user: string; body: string };
+/** `at`: when GitHub last changed the comment (what `since` compares). Default: long before any test's clock. */
+export type Comment = { user: string; body: string; at?: string };
 export type Fault = { status: number; body?: string };
 
 /** A local GitHub that serves what the tickets port reads (issue, events, comments, permission, graphql) over real HTTP. */
@@ -77,9 +78,13 @@ export class FakeIssues {
       } };
     }
     if (method === "GET" && p === "/repos/acme/app/issues/1/events") return { status: 200, body: this.events.slice((page - 1) * per, page * per) };
-    if (method === "GET" && p === "/repos/acme/app/issues/1/comments") return { status: 200, body: this.comments.slice((page - 1) * per, page * per).map((c) => ({ body: c.body, user: { login: c.user } })) };
+    if (method === "GET" && p === "/repos/acme/app/issues/1/comments") {
+      const since = u.searchParams.get("since");
+      const list = since === null ? this.comments : this.comments.filter((c) => (c.at ?? "2020-01-01T00:00:00.000Z") >= since);
+      return { status: 200, body: list.slice((page - 1) * per, page * per).map((c) => ({ body: c.body, user: { login: c.user } })) };
+    }
     if (method === "POST" && p === "/repos/acme/app/issues/1/comments") {
-      this.comments.push({ user: ENGINE_LOGIN, body: (JSON.parse(raw) as { body: string }).body });
+      this.comments.push({ user: ENGINE_LOGIN, body: (JSON.parse(raw) as { body: string }).body, at: new Date().toISOString() });
       return { status: 201, body: { id: this.comments.length, created_at: "2026-03-01T00:00:00Z" } };
     }
     if (method === "POST" && p === "/graphql") {
