@@ -23,7 +23,11 @@ export interface GraderTree {
   tree: string;
   /** Paths where the grader tree differs from the head tree (changed, removed or added). Sorted. */
   changed: string[];
-  /** Whether the head touches the grader: the grader tree is not the head tree. */
+  /**
+   * Whether the head touches the grader: the grader tree is not the head tree. This is also true when only the BASE moved (a guardrail file
+   * changed on base after the branch left it): the head's old copy differs from base's. That is the safe side: the head is graded with both
+   * versions, and the risk tier of spec 4.5 reads it as a touch.
+   */
   touched: boolean;
 }
 

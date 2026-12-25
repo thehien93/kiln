@@ -16,6 +16,7 @@ import { createProjectRepos, runGit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
 import { Store, StoreError } from "../store/index.ts";
+import { gradedForTest } from "../grader/test-support.ts";
 import type { VerifyReport } from "../verify/index.ts";
 import type { Verdict } from "../contract/index.ts";
 import type { EvaluateHeadResult } from "../evaluate/index.ts";
@@ -202,7 +203,7 @@ function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, str
     },
     async verify(sha) {
       e.calls.verify.push(sha);
-      return { ...(await e.verifyScript(sha, e.calls.verify.length)), sha };
+      return gradedForTest({ ...(await e.verifyScript(sha, e.calls.verify.length)), sha }, e.base);
     },
     async destroy() { e.calls.destroyed++; },
   };

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { loadProject } from "../contract/index.ts";
 import { gitBaseReader } from "../context/index.ts";
+import { verifyGradedWith } from "../grader/verify.ts";
+import { runGit } from "../git/index.ts";
 import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { openRuntime } from "./runtime.ts";
 import type { VerifyOptions } from "../verify/index.ts";
@@ -21,7 +23,7 @@ async function setup() {
     api: {
       destroySlot: async () => void calls.push("destroy"),
       createSlot: async () => { calls.push("create"); return slot; },
-      verifyHead: async (o) => { calls.push(`verify:${o.slot === slot}`); return PASS; },
+      grade: async (o) => await verifyGradedWith(o, async (r) => { calls.push(`verify:${r.slot === slot}`); return PASS; }),
     },
   });
   return { e, calls, ws };
@@ -29,9 +31,9 @@ async function setup() {
 
 test("verify as the first call after a restart makes the slot instead of failing", async () => {
   const { e, calls, ws } = await setup();
-  await ws.verify("a".repeat(40), "vtest-0001");
+  await ws.verify(e.base, "vtest-0001");
   assert.deepEqual(calls, ["destroy", "create", "verify:true"]);
-  await ws.verify("b".repeat(40), "vtest-0002");
+  await ws.verify(e.base, "vtest-0002");
   assert.deepEqual(calls.slice(3), ["verify:true"], "the slot is made once");
   await ws.destroy();
   assert.equal(calls.at(-1), "destroy");
@@ -42,7 +44,7 @@ test("destroy with no slot made does nothing, and the next call makes one again"
   const { e, calls, ws } = await setup();
   await ws.destroy();
   assert.deepEqual(calls, []);
-  await ws.verify("a".repeat(40), "vtest-0003");
+  await ws.verify(e.base, "vtest-0003");
   assert.deepEqual(calls, ["destroy", "create", "verify:true"]);
   e.close();
 });
@@ -73,10 +75,11 @@ async function graded(baseYaml: string, headYaml: string): Promise<{ given: Veri
     const d = rt.deps;
     const ws = dockerWorkspace({
       cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
-      api: { destroySlot: async () => undefined, createSlot: async () => slot, verifyHead: async (o) => { given = o; return PASS; } },
+      api: { destroySlot: async () => undefined, createSlot: async () => slot, grade: async (o) => await verifyGradedWith(o, async (r) => { given = r; return PASS; }) },
     });
+    await runGit(["fetch", "--quiet", source, "refs/heads/kiln/demo-1:refs/heads/kiln/demo-1"], { gitDir: d.git.engineGit });
     await ws.verify(head, "vtest-0004");
-    assert.ok(given !== undefined, "verifyHead was called");
+    assert.ok(given !== undefined, "a grading run was made");
     const text = await (await gitBaseReader(source, head))(".kiln/project.yaml");
     return { given, atHead: loadProject(text!).workspace?.rebuild };
   } finally {
