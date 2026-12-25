@@ -2,7 +2,6 @@ export { ContractError } from "./errors.ts";
 export type { ContractErrorCode, ContractIssue } from "./errors.ts";
 export { findWritableGuardrailConflicts } from "./guardrail.ts";
 export {
-  assertWritablePathsAvoidGuardrails,
   loadHandoff,
   loadPlan,
   loadProject,

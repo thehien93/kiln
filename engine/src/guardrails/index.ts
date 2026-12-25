@@ -1,5 +1,5 @@
 export { AGENT_INSTRUCTION_GLOBS } from "./constants.ts";
-export { compileGlobSet, compileUnicodeSet, findGuardedPaths, guardedInAnyForm, matchGuardrail } from "./match.ts";
+export { compileGlobSet, compileUnicodeSet, guardedInAnyForm, matchGuardrail } from "./match.ts";
 export type { GlobSet } from "./match.ts";
 export { KIT_DIR, dataLines, loadGuardrailPaths, loadManifestFields } from "./kit.ts";
 export { checkImports, importTokens, scanTreeImports } from "./imports.ts";

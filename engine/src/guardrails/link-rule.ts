@@ -126,5 +126,3 @@ export function linkClassifier(listing: Listing, guarded: (p: string) => boolean
   };
 }
 
-/** One-off form of linkClassifier (it sorts the listing each call: use linkClassifier for many links). */
-export const classifyGuardedLink = (path: string, target: string, listing: Listing, guarded: (p: string) => boolean, isManifest: boolean, read: (oid: string) => Promise<string>): Promise<LinkVerdict> => linkClassifier(listing, guarded, read)(path, target, isManifest);

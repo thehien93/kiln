@@ -42,12 +42,6 @@ export function loadProject(input: Input, options: LoadProjectOptions = {}): Pro
   return project;
 }
 
-/** Check a project's writable_paths against guardrail globs after the fact. Throws ContractError. */
-export function assertWritablePathsAvoidGuardrails(project: Project, guardrailGlobs: readonly string[]): void {
-  const issues = findWritableGuardrailConflicts(project.workspace?.writable_paths ?? [], guardrailGlobs);
-  if (issues.length > 0) throw new ContractError("writable_path_guardrail", issues);
-}
-
 export function loadTask(input: Input, options: LoadOptions = {}): Task {
   return validateAgainst<Task>("task", parseUntrusted(input, "yaml", options.maxBytes));
 }

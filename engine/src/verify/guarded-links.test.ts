@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { Listing } from "../grader/tree.ts";
-import { MAX_DIR_SCAN, MAX_LINK_HOPS, classifyGuardedLink, linkClassifier } from "./guarded-links.ts";
+import { MAX_DIR_SCAN, MAX_LINK_HOPS, linkClassifier } from "./guarded-links.ts";
 
 // A fake tree: no git, no disk. Links keep their target text in `blobs`, keyed by oid.
 const blobs = new Map<string, string>();
@@ -18,6 +18,8 @@ const tree = (files: Record<string, string | [string, string]>): Listing => {
   }
   return out;
 };
+/** One link through a classifier built for it (the listing is sorted each call: fine for a test). */
+const classifyGuardedLink = (path: string, target: string, listing: Listing, guarded: (p: string) => boolean, isManifest: boolean, read: (oid: string) => Promise<string>) => linkClassifier(listing, guarded, read)(path, target, isManifest);
 const read = async (oid: string): Promise<string> => blobs.get(oid) ?? "";
 const guardedNames = (p: string): boolean => p === "AGENTS.md" || p.startsWith(".claude/") || p.startsWith("kit/");
 const link = (t: string): [string, string] => ["120000", t];
