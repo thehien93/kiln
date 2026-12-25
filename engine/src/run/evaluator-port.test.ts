@@ -22,10 +22,10 @@ afterEach(() => { for (const e of envs.splice(0)) e.close(); });
 
 const GRADING = (base: string) => ({ base, grader: "0".repeat(40), touched: false, failed: "none", changed: [], changedTotal: 0, baseRun: { verifyId: "v-b", passed: true, stage: "verify", outcome: "passed", reason: "ok" }, graderRefLeft: false });
 
-async function setup(result: (i: EvaluateHeadInput) => EvaluateHeadResult | Promise<EvaluateHeadResult>, record = true) {
+async function setup(result: (i: EvaluateHeadInput) => EvaluateHeadResult | Promise<EvaluateHeadResult>, record = true, services?: string[]) {
   const e = await makeEnv();
   envs.push(e);
-  const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, agents: { ...e.deps.cfg.project.agents, evaluate: { runtime: "claude", model: "claude-opus-4-5" } }, workspace: { writable_paths: ["out"], dependency_paths: ["node_modules"], rebuild: { manager: "pnpm", packages: ["esbuild"] } } } } as typeof e.deps.cfg;
+  const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, agents: { ...e.deps.cfg.project.agents, evaluate: { runtime: "claude", model: "claude-opus-4-5" } }, workspace: { writable_paths: ["out"], dependency_paths: ["node_modules"], rebuild: { manager: "pnpm", packages: ["esbuild"] }, ...(services === undefined ? {} : { services }) } } } as typeof e.deps.cfg;
   e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
   const head = e.base;
   if (record) e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: head, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING(e.base) } });
@@ -40,6 +40,15 @@ async function setup(result: (i: EvaluateHeadInput) => EvaluateHeadResult | Prom
   const req = { headSha: head, baseSha: e.base, label: "r-0003", attempt: 1, implementers: [{ runtime: "claude", model: "claude-sonnet-4-5" }], spend: { runId: 7, budgetUsd: 0.37 } };
   return { e, port, req, inputs, told, slot };
 }
+
+test("the app of the evaluator gets its own database when the project at base asks for postgres, and none otherwise", async () => {
+  const withDb = await setup((i) => verdict(i.headSha), true, ["postgres"]);
+  await withDb.port.evaluate(withDb.req);
+  assert.equal(withDb.inputs[0]!.app.database, true);
+  const without = await setup((i) => verdict(i.headSha));
+  await without.port.evaluate(without.req);
+  assert.equal(without.inputs[0]!.app.database, undefined);
+});
 
 const verdict = (sha: string, cleanupFailed = false): EvaluateHeadResult => ({ kind: "verdict", verdict: verdictOf(sha, "accept"), healthchecks: 1, cleanupFailed });
 

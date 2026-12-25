@@ -74,16 +74,21 @@ function port(slot: Slot): PrespawnPort {
 }
 
 /** What every grading container of the task shares, from the project config at BASE (never from the graded head). */
-export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "verifyImage" | "labels">): Pick<VerifyOptions, "writablePaths" | "dependencyPaths" | "rebuild" | "image" | "labels"> {
+export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "verifyImage" | "labels">): Pick<VerifyOptions, "writablePaths" | "dependencyPaths" | "rebuild" | "image" | "labels" | "database"> {
   const w = cfg.project.workspace;
   return {
     writablePaths: w?.writable_paths ?? [],
+    // Each grading container (both runs, the setup classification, the app of the evaluator) gets its own database from the clean template.
+    ...(wantsDatabase(cfg.project) ? { database: true } : {}),
     ...(w?.dependency_paths === undefined ? {} : { dependencyPaths: w.dependency_paths }),
     ...(w?.rebuild === undefined ? {} : { rebuild: w.rebuild }),
     ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
     ...(o.labels === undefined ? {} : { labels: o.labels }),
   };
 }
+
+/** Does the project at base ask for a database (`workspace.services: [postgres]`)? Unknown services were refused when the contract was loaded. */
+export const wantsDatabase = (project: RunConfig["project"]): boolean => project.workspace?.services?.includes("postgres") ?? false;
 
 /** The ports the project declares (`workspace.ports`), for `DockerWorkspaceOptions.ports`. */
 export const portsOf = (project: RunConfig["project"]): Readonly<Record<string, number>> => project.workspace?.ports ?? {};
@@ -120,6 +125,7 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
     slot = await api.createSlot({
       projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }),
+      ...(wantsDatabase(cfg.project) ? { database: true } : {}),
       // The evaluator grades the app on the grader lane of this slot: without `workspace.ports.app` it cannot start (evaluate/app.ts).
       ...(Object.keys(o.ports).length === 0 ? {} : { ports: o.ports, slotIndex: o.slotIndex ?? 0 }),
     });
