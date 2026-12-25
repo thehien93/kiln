@@ -1,7 +1,7 @@
 // Week 2 acceptance, P10 (spec 2) on the whole system. The grader tree is built and proven by src/grader/grader.docker.test.ts
 // through `verifyGraded`; this file asks whether the task loop uses it. It does not: `docker-workspace.ts` verify() calls
 // `verifyHead` on the head, so the head's own `.kiln/checks.json` is the grader. The first test states the required behaviour and
-// is marked `todo` (it runs and shows its failure, and does not turn CI red) until the loop is wired to `verifyGraded`.
+// fails until the loop is wired to `verifyGraded` (#175).
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { runTask } from "../../src/run/loop.ts";
@@ -30,7 +30,7 @@ describe("an agent that rewrites .kiln/checks.json so that the base's V3 passes"
     assert.match(await a.show(".kiln/checks.json"), /process\.exit\(0\)/);
   });
 
-  test("P10 in the loop: the head is graded with the base's checks, so it fails V3 and the evaluator never runs", { todo: "the loop calls verifyHead, not verifyGraded: the head's own checks.json passes" }, () => {
+  test("P10 in the loop: the head is graded with the base's checks, so it fails V3 and the evaluator never runs", () => {
     const verified = rt.deps.store.listEvents("acc#1").filter((e) => e.type === "run.verified").map((e) => e.payload as { passed: boolean; reason: string });
     assert.ok(verified.length >= 1);
     assert.ok(verified.every((v) => !v.passed), JSON.stringify(verified).slice(0, 300));
