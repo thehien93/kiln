@@ -23,6 +23,7 @@ import { dependsOnFile } from "../start/depends.ts";
 import { dispatchGates } from "../start/gates.ts";
 import { composeParts } from "../start/parts.ts";
 import { EngineStartError, startEngine } from "../start/engine.ts";
+import type { EngineOptions } from "../start/engine.ts";
 import { makeReporter } from "../start/report.ts";
 import { installShutdown } from "../start/signals.ts";
 import type { SignalHost } from "../start/signals.ts";
@@ -104,6 +105,40 @@ function poolFor(store: Store, project: Project, home: string, size: number, rep
   });
 }
 
+/** What the options of the engine are made from: the project, the process's seams and the pieces made once per start. */
+type Setup = { project: Project; dir: string; home: string; base: string; remoteUrl: string; io: Io; ctx: CliContext; store: Store; redact: (t: string) => string; rep: Reporter; signal: AbortSignal };
+
+function engineOptions(g: Setup): EngineOptions {
+  const { project, dir, home, store, rep, redact, ctx, io } = g;
+  const seams = ctx.start ?? {};
+  const limits = resolveLimits(project);
+  const c = (t: string) => cleanText(t, redact, 300);
+  const registry = runRegistry();
+  const owner: PoolOwner = { lock: undefined };
+  const pool = ownedPool(poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact, seams.slotRunner), store, owner);
+  // Built after the configuration check and the project lock (startEngine asks for it at recovery), never before.
+  let built: Promise<StartParts> | undefined;
+  const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? buildFromEnv)({ project, repo: dir, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl: g.remoteUrl, fetch: ctx.fetch ?? globalThis.fetch, ...(seams.dockerBin === undefined ? {} : { dockerBin: seams.dockerBin }) }));
+  return {
+    project: project.id, store, signal: g.signal, redact, line: io.stderr,
+    checkConfig: async () => startProblems(project, ctx.env, g.remoteUrl),
+    recover: async (lock) => { owner.lock = lock; await (await parts()).recover(lock); },
+    leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set(), ...(seams.dockerBin === undefined ? {} : { bin: seams.dockerBin }) }); },
+    tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass(),
+    ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }), ...(seams.lockRenewMs === undefined ? {} : { lockRenewMs: seams.lockRenewMs }),
+    workers: {
+      deps: {
+        store, dependsOn: dependsOnFile(home, rep), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },
+        decideLimits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps }, redact, leaseMs: 7 * 60_000,
+        ...dispatchGates({ store, project: project.id, home, limits, clock: ctx.clock, redact, rep }),
+      },
+      concurrency: Math.min(limits.max_concurrency, MAX_CONCURRENCY),
+      runTask: taskRunner({ store, home, repo: dir, baseBranch: g.base, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry, finalizePort: async (id) => (await parts()).finalizeFor(id), ...(seams.run === undefined ? {} : { run: seams.run }) }),
+      slots: { pool, alert: (a) => rep.event("slot.quarantined", c(`the slot of ${a.taskId} could not be removed: \`kiln slots\` lists it`), a.taskId) },
+    },
+  };
+}
+
 export async function startCommand(args: string[], io: Io, ctx: CliContext): Promise<number> {
   const { values } = parseArgs({ args, options: { project: { type: "string" }, home: { type: "string" }, base: { type: "string" } } });
   if (values.project === undefined) {
@@ -112,7 +147,6 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
   }
   const dir = resolve(ctx.cwd, values.project);
   const home = values.home ?? ctx.env["KILN_HOME"] ?? join(homedir(), ".kiln");
-  const seams = ctx.start ?? {};
   const project = loadProject(readFileSync(join(dir, ".kiln", "project.yaml"), "utf8"), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
   const remoteUrl = remoteUrlOf(project, dir);
   // The configuration is judged before anything is written: a refused start leaves no home directory and no database behind.
@@ -123,37 +157,13 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
   }
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = Store.open(join(home, "kiln.sqlite"), { clock: ctx.clock });
-  const limits = resolveLimits(project);
   const secrets = Object.fromEntries(Object.entries(ctx.env).filter(([k, v]) => v !== undefined && /KEY|TOKEN|SECRET/.test(k)) as [string, string][]);
   const redact = makeRedactor(secrets);
-  const rep = makeReporter({ store, project: project.id, redact, line: io.stderr });
-  const c = (t: string) => cleanText(t, redact, 300);
   const ctl = new AbortController();
-  const unhook = installShutdown(ctl, seams.host ?? process, io.stderr);
+  const unhook = installShutdown(ctl, ctx.start?.host ?? process, io.stderr);
   try {
-    const registry = runRegistry();
-    const owner: PoolOwner = { lock: undefined };
-    const pool = ownedPool(poolFor(store, project, home, Math.min(limits.max_concurrency, MAX_CONCURRENCY), rep, ctx.env, redact, seams.slotRunner), store, owner);
-    // Built after the configuration check and the project lock (startEngine asks for it at recovery), never before.
-    let built: Promise<StartParts> | undefined;
-    const parts = (): Promise<StartParts> => (built ??= (seams.buildParts ?? buildFromEnv)({ project, repo: dir, home, store, pool, control: registry.control, rep, clock: ctx.clock, env: ctx.env, remoteUrl, fetch: ctx.fetch ?? globalThis.fetch, ...(seams.dockerBin === undefined ? {} : { dockerBin: seams.dockerBin }) }));
-    const code = await startEngine({
-      project: project.id, store, signal: ctl.signal, redact, line: io.stderr,
-      checkConfig: async () => startProblems(project, ctx.env, remoteUrl),
-      recover: async (lock) => { owner.lock = lock; await (await parts()).recover(lock); },
-      leftoverSlots: async (lock) => { await startupSlots({ store, projectId: project.id, lock, report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId}: ${q.error}`)), live: new Set(), ...(seams.dockerBin === undefined ? {} : { bin: seams.dockerBin }) }); },
-      tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }), ...(seams.lockRenewMs === undefined ? {} : { lockRenewMs: seams.lockRenewMs }),
-      workers: {
-        deps: {
-          store, dependsOn: dependsOnFile(home, rep), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },
-          decideLimits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps }, redact, leaseMs: 7 * 60_000,
-          ...dispatchGates({ store, project: project.id, home, limits, clock: ctx.clock, redact, rep }),
-        },
-        concurrency: Math.min(limits.max_concurrency, MAX_CONCURRENCY),
-        runTask: taskRunner({ store, home, repo: dir, baseBranch: values.base ?? project.repo.base_branch, env: ctx.env, clock: ctx.clock, notify: io.stderr, registry, finalizePort: async (id) => (await parts()).finalizeFor(id), ...(seams.run === undefined ? {} : { run: seams.run }) }),
-        slots: { pool, alert: (a) => rep.event("slot.quarantined", c(`the slot of ${a.taskId} could not be removed: \`kiln slots\` lists it`), a.taskId) },
-      },
-    });
+    const rep = makeReporter({ store, project: project.id, redact, line: io.stderr });
+    const code = await startEngine(engineOptions({ project, dir, home, base: values.base ?? project.repo.base_branch, remoteUrl, io, ctx, store, redact, rep, signal: ctl.signal }));
     io.stdout(`kiln: stopped project ${project.id}\n`);
     return code;
   } catch (e) {

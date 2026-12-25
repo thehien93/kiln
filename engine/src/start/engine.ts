@@ -167,6 +167,26 @@ async function lateAfter(signal: AbortSignal, ms: number, sleep: (ms: number, s:
   return "late";
 }
 
+/** Waits for the workers and the tick loop to end after the stop; "late" when they did not within `stopMs`. */
+async function runUntilStopped(o: EngineOptions, signal: AbortSignal, running: Promise<unknown>[]): Promise<"stopped" | "late"> {
+  const end = new AbortController();
+  const done = Promise.all(running).then(() => "stopped" as const);
+  try {
+    return await Promise.race([done, lateAfter(signal, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep, end.signal)]);
+  } finally {
+    end.abort();
+  }
+}
+
+/** After the stop: the passes still running are told about, and the slots go, unless the lock was lost (lesson AN: they are not ours then). */
+async function settleShutdown(o: EngineOptions, rep: Reporter, passes: Passes, winner: "stopped" | "late", lost: boolean): Promise<void> {
+  const stopMs = o.stopMs ?? DEFAULT_STOP_MS;
+  if (!(await settleWithin(passes, stopMs, o.sleep ?? realSleep))) rep.event("shutdown.late", cleanText(`a tick did not stop within ${stopMs} ms: it is left, and what it still writes is dropped`, o.redact, 200));
+  if (winner === "late") rep.event("shutdown.late", cleanText(`running work did not stop within ${stopMs} ms: its slots are removed`, o.redact, 200));
+  if (lost) rep.event("slots.left", cleanText("the project lock was lost: the slots of this engine were left alone, the engine that owns the project now cleans them", o.redact, 200));
+  else await releaseSlots(o, rep);
+}
+
 /**
  * The whole engine of one project. Start order (issue #155): configuration, the project lock, recovery, leftover slots,
  * the first tick, and only then the first dispatch. Returns the exit code after `signal` aborted: workers stopped, slots
@@ -203,16 +223,8 @@ export async function startEngine(o: EngineOptions): Promise<number> {
     const workers = runWorkers({ ...o.workers, signal, workerPrefix: `${o.project}-w`, onError: (err, info) => { if (!passes.closed) rep.error("worker.failed", err, info.taskId); } })
       .catch((e: unknown) => { stopCtl.abort(e); throw e; }); // a refused option must not leave the tick loop running
     const ticks = tickLoop(o, rep, signal, passes);
-    const end = new AbortController();
-    const done = Promise.all([workers, ticks]).then(() => "stopped" as const);
-    const winner = await Promise.race([done, lateAfter(signal, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep, end.signal)]);
-    end.abort();
-    const passesEnded = await settleWithin(passes, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep);
-    if (!passesEnded) rep.event("shutdown.late", cleanText(`a tick did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: it is left, and what it still writes is dropped`, o.redact, 200));
-    if (winner === "late") rep.event("shutdown.late", cleanText(`running work did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: its slots are removed`, o.redact, 200));
-    // A lost lock means another engine may own the slots now: they are not ours to remove (lesson AN).
-    if (lost) rep.event("slots.left", cleanText("the project lock was lost: the slots of this engine were left alone, the engine that owns the project now cleans them", o.redact, 200));
-    else await releaseSlots(o, rep);
+    const winner = await runUntilStopped(o, signal, [workers, ticks]);
+    await settleShutdown(o, rep, passes, winner, lost);
     o.stage?.("stopped");
     return lost ? 1 : 0;
   } finally {
