@@ -1,0 +1,68 @@
+import { readFileSync } from "node:fs";
+import { resolveLimits } from "../contract/index.ts";
+import { loadTask } from "../contract/index.ts";
+import { DEFAULT_RISK_POLICY, intakePass } from "../intake/index.ts";
+import type { ReadinessModel } from "../intake/index.ts";
+import type { PrClient } from "../pr/index.ts";
+import { gitPatchIds, gitRevertSource, githubTicketsPort, humanNotifier, newSlotMemory, reconcileTick, sqliteQuarantine } from "../reconciler/index.ts";
+import type { ReconcilerDeps, Signal } from "../reconciler/index.ts";
+import { activeSwitch } from "../run/switches.ts";
+import type { RunDeps } from "../run/types.ts";
+import type { TrackerAdapter } from "../tracker/types.ts";
+import type { PartsInput, StartParts } from "../cli/start.ts";
+import { cleanText } from "../state/clean.ts";
+import { taskFileOf } from "./task-runner.ts";
+
+/** What `kiln start` takes from outside the process: the tracker, the pull requests, the engine repository and the model of the readiness check. Each is built from the environment by `externalsFromEnv`, or by a fake in a test. */
+export type Externals = {
+  tracker: TrackerAdapter;
+  prs: PrClient;
+  /** `engine.git`: the base branch is read here (reverts, patch-ids). */
+  gitDir: string;
+  /** Brings the base branch of `gitDir` up to date. */
+  fetchBase: () => Promise<void>;
+  /** The project-level start-up recovery of the loop (what `openRuntime` builds as `RunDeps.startup`). */
+  startup: RunDeps["startup"];
+  readiness: ReadinessModel;
+  modelName: string;
+  /** Every secret the engine holds: none reaches a comment, an event or the report. */
+  secrets: readonly string[];
+};
+
+const describe = (s: Signal): string => `${s.kind}${"taskId" in s ? ` ${s.taskId}` : ""}`;
+
+/**
+ * The tick and the recovery of `kiln start`, made from the real parts: the intake pass (#170) and the reconciler (#172) over
+ * the injected externals. Nothing here decides state; every part is the module that owns it.
+ */
+export function composeParts(i: PartsInput, x: Externals): StartParts {
+  const limits = resolveLimits(i.project);
+  const redact = (t: string): string => x.secrets.reduce((acc, s) => (s === "" ? acc : acc.split(s).join("***")), t);
+  const notifier = humanNotifier({ store: i.store, project: i.project.id, redact });
+  const say = (kind: string, text: string, taskId?: string): void => i.rep.event(kind, cleanText(text, redact, 300), taskId);
+  const memory = newSlotMemory();
+  const deps: ReconcilerDeps = {
+    store: i.store, clock: i.clock, project: i.project.id, limits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps },
+    redact, maxRuns: limits.max_runs, prs: x.prs, risk: DEFAULT_RISK_POLICY,
+    tickets: githubTicketsPort({ adapter: x.tracker, redact, store: i.store, project: i.project.id, clock: i.clock, notice: notifier.notice }),
+    dependsOn: (task) => loadTask(readFileSync(taskFileOf(i.home, i.project.id, task.id), "utf8")).depends_on ?? [],
+    base: gitRevertSource({ store: i.store, project: i.project.id, gitDir: x.gitDir, baseBranch: i.project.repo.base_branch, notify: notifier.notice, refresh: x.fetchBase }),
+    control: i.control,
+    slots: { pool: i.pool, quarantine: sqliteQuarantine(i.store, i.project.id), notifyHuman: notifier.notifyHuman },
+    patchIds: gitPatchIds({ store: i.store, gitDir: x.gitDir, fetch: x.fetchBase }),
+    signal: (s) => say(`signal.${s.kind}`, describe(s), "taskId" in s ? s.taskId : undefined),
+    report: (f) => say(`finding.${f.code}`, `${f.phase}: ${f.detail}`, f.taskId ?? undefined),
+  };
+  return {
+    recover: async () => { await x.startup(); },
+    tick: async () => {
+      const pass = await intakePass({
+        store: i.store, tracker: x.tracker, home: i.home, project: i.project.id, limits, policy: DEFAULT_RISK_POLICY, model: x.readiness, modelName: x.modelName,
+        clock: i.clock, secrets: x.secrets, activeSwitch: () => activeSwitch(i.home, i.project.id),
+        signal: (s) => say(`signal.${s.kind}`, `${s.taskId}: ${s.detail}`, s.taskId),
+      });
+      if (pass.listError !== undefined) say("intake.list-failed", pass.listError);
+      await reconcileTick(deps, memory);
+    },
+  };
+}
