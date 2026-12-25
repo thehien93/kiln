@@ -1,3 +1,4 @@
+import { RunAborted } from "./abort.ts";
 import { parseTrailers, readCommit, recordAssignment, readAssignment } from "../checkpoint/index.ts";
 import type { Assignment, CheckpointRequest } from "../checkpoint/index.ts";
 import { loadSkill } from "../context/index.ts";
@@ -182,6 +183,7 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
   try {
     outcome = await spawnAndCheck(d, c, run.id, runLabel);
   } catch (e) {
+    if (e instanceof RunAborted) throw e; // the scheduler stopped us: the run row stays open for the recovery, nothing is written
     const f = classifyFor(d, e);
     closeRun(d.store, run.id, `error-${f.kind}`);
     if (f.kind === "bug") throw e;
@@ -219,6 +221,7 @@ export async function tryOops(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefi
     if (sw !== undefined) return { status: "paused", reason: "kill_switch", detail: say`${cleanPlain(sw.name, 100)} set by ${cleanPlain(sw.source, 100)} at ${cleanPlain(sw.at, 100)}` };
     return await oneRun(d, c);
   } catch (e) {
+    if (e instanceof RunAborted) throw e;
     const f = classifyFor(d, e);
     if (f.kind === "bug") throw e;
     if (f.kind === "infra" && !oopsUsed(d)) {
