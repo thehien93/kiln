@@ -1,4 +1,5 @@
 import { ASSIGNED_EVENT } from "../checkpoint/index.ts";
+import { abortable } from "./abort.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import type { Verdict } from "../contract/index.ts";
@@ -115,7 +116,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const runLabel = label(run.seq);
   let recorded: FindingsPayload;
   try {
-    const r = await port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } });
+    const r = await abortable(d, port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }));
     if (r.kind === "app_failed") {
       closeRun(d.store, run.id, "app_failed");
       const end = await classifyAppFailure(d, head, r.failure);

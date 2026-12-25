@@ -1,4 +1,5 @@
 import type { Plan } from "../contract/index.ts";
+import { abortable } from "./abort.ts";
 import { cleanFor, joinClean, say } from "./clean.ts";
 import { contractVersion, freezeContract } from "../dossier/index.ts";
 import { assertEvaluatorDiffers, EvaluateFailure } from "../evaluate/index.ts";
@@ -44,7 +45,7 @@ export async function reviewAndFreeze(d: RunDeps, planLabel: string, plan: Plan,
   if ("status" in run) return run;
   let review: ContractReview;
   try {
-    review = checkReview(await port.reviewContract({ label: label(run.seq), contractMd: markdown, plan, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }));
+    review = checkReview(await abortable(d, port.reviewContract({ label: label(run.seq), contractMd: markdown, plan, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } })));
   } catch (e) {
     closeRun(d.store, run.id, "error");
     return await evaluatorFailure(d, e, run.id);

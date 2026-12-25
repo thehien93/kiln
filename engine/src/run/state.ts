@@ -1,4 +1,5 @@
 import { AgentInputError } from "../adapters/agent/index.ts";
+import { RunAborted } from "./abort.ts";
 import type { FencedStore } from "./fenced-store.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import type { DecideContext, Transition } from "../state/index.ts";
@@ -102,7 +103,7 @@ export function classifyError(e: unknown): Failure {
   if (isPolicyError(e)) return { kind: "policy", message };
   if (isConfigError(e)) return { kind: "config", message };
   const code = (e as { code?: unknown } | null)?.code;
-  const bug = e instanceof AgentInputError || e instanceof TypeError || e instanceof RangeError || code === "ERR_ASSERTION"
+  const bug = e instanceof RunAborted || e instanceof AgentInputError || e instanceof TypeError || e instanceof RangeError || code === "ERR_ASSERTION"
     || (e instanceof StoreError && BUG_CODES.has(e.code));
   return { kind: bug ? "bug" : "infra", message };
 }
@@ -112,10 +113,11 @@ export function classifyError(e: unknown): Failure {
 // here, where the fenced store of the deps (see run/fenced-store.ts) checks the lease or the lock on each write.
 
 /** Append an event of this task (or of the `taskId` given). */
-export const writeEvent = (d: Pick<RunDeps, "store"> & Partial<Pick<RunDeps, "cfg">>, input: { taskId?: string; runId?: number; type: string; payload?: unknown }): void => {
+export const writeEvent = (d: Pick<RunDeps, "store"> & Partial<Pick<RunDeps, "cfg" | "onEvent">>, input: { taskId?: string; runId?: number; type: string; payload?: unknown }): void => {
   const taskId = input.taskId ?? d.cfg?.task.task_id;
   if (taskId === undefined) throw new RangeError("writeEvent needs a taskId");
   d.store.appendEvent({ ...input, taskId });
+  d.onEvent?.();
 };
 
 /** Record a handoff row of this task. */

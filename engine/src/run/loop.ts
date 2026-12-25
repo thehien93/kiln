@@ -1,4 +1,5 @@
 import { refTip, verifiedBySha } from "./facts.ts";
+import { throwIfAborted } from "./abort.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import { limitEnd } from "./limits.ts";
 import { ownRecovery } from "./recovery.ts";
@@ -21,6 +22,7 @@ function begin(d: RunDeps): TaskEnd | undefined {
 
 /** One turn of the loop: the persisted state decides the step (spec 4.2); the dossier and the store tell what is already done. */
 async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
+  throwIfAborted(d);
   const id = d.cfg.task.task_id;
   const stored = storedEnd(d.store, id);
   if (stored !== undefined) return stored;

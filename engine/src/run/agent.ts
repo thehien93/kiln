@@ -1,4 +1,5 @@
 import { cleanFor } from "./clean.ts";
+import { throwIfAborted } from "./abort.ts";
 import { writeEvent } from "./state.ts";
 import type { RunInput, RunResult } from "../adapters/agent/index.ts";
 import { AGENT_EVENT } from "../checkpoint/index.ts";
@@ -46,8 +47,11 @@ export async function runAgent(d: RunDeps, req: AgentRequest): Promise<RunResult
     budgetUsd: runBudgetUsd(d.store, d.cfg, task.task_id, req.runId),
     timeoutMs: remainingMs(limits.stage_timeout_min, req.startedAt, d.now()),
     env: { ...d.agentEnv, HOME: ws.home, CODEX_HOME: ws.codexHome },
+    ...(d.signal === undefined ? {} : { signal: d.signal }),
     // A planner only reads (the skill says so): no verify or setup command, and Edit and Write are denied on top of the kit settings that allow them.
     ...(spec.runtime === "claude" ? plan ? { allowedTools: allowedTools(), disallowedTools: PLAN_DISALLOWED } : { allowedTools: allowedTools({ verify: project.commands.verify, ...(project.commands.setup === undefined ? {} : { setup: project.commands.setup }) }) } : {}),
   };
-  return await agent.run(input);
+  const result = await agent.run(input);
+  throwIfAborted(d);
+  return result;
 }
