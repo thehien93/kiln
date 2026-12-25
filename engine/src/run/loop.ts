@@ -59,7 +59,7 @@ async function implementTurn(d: RunDeps): Promise<TaskEnd | undefined> {
   // The agent asked for a re-plan and the engine stopped before the move: finish it (the request is the event, the move is the second write).
   if (replanPending(d)) return noteBlocked(d, move(d, "replan", {}, say`the agent asks for a new plan`));
   const head = (await refTip(d.git.engineGit, d.cfg.ref)) ?? d.cfg.baseSha;
-  if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id).has(head)) {
+  if (head !== d.cfg.baseSha && !verifiedBySha(d.store, id, d.cfg.baseSha).has(head)) {
     return await guarded(d, async () => verifyCommit(d, head, "r-0000"));
   }
   const prog = await progressAt(d, head);

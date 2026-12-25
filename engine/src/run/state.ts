@@ -9,6 +9,7 @@ import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
 import { StoreError } from "../store/index.ts";
 import { assertKnownReason } from "./failure-class.ts";
+import { gradingFailureKind } from "./grading-errors.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 export const TASK_BLOCKED = "task.blocked";
@@ -99,6 +100,8 @@ export function classifyError(e: unknown): Failure {
   const message = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 500) : String(e).slice(0, 500);
   if (isPolicyError(e)) return { kind: "policy", message };
   if (isConfigError(e)) return { kind: "config", message };
+  const graded = gradingFailureKind(e);
+  if (graded !== undefined) return { kind: graded, message };
   const code = (e as { code?: unknown } | null)?.code;
   const bug = e instanceof AgentInputError || e instanceof TypeError || e instanceof RangeError || code === "ERR_ASSERTION"
     || (e instanceof StoreError && BUG_CODES.has(e.code));

@@ -106,3 +106,58 @@ test("clear needs a project and targets, a named commit clears only its row, and
   assert.equal(one.code, 0, one.err);
   assert.equal(listPendingReverts(r.store, PROJECT).length, 1, "only the row of that commit went");
 });
+
+test("`kiln reverts clear` refuses an argument that is not a commit sha or a listed target, with exit 2 and no write", async () => {
+  const { dir, r } = home();
+  r.state.commits = [commit(1, [hex(111)])];
+  await reconcileTick(r.deps);
+  const before = listPendingReverts(r.store, PROJECT).length;
+  assert.ok(before > 0);
+  for (const bad of ["nothing", "HEAD", "zz12345", "abc", "../x", "main", "0123456789abcdef0123456789abcdef0123456789a", "sha:xyz"]) {
+    const out = await cli(dir, r, "clear", "--project", PROJECT, bad);
+    assert.equal(out.code, 2, `${bad}: ${out.out}`);
+    assert.match(out.err, /is not a commit sha/);
+    assert.ok(!out.out.includes("nothing to clear"));
+  }
+  assert.equal(listPendingReverts(r.store, PROJECT).length, before, "nothing was cleared");
+});
+
+const HEX_A = "1234567" + "a".repeat(33);
+const HEX_B = "9999999" + "1234567" + "b".repeat(26); // holds 1234567 in the middle, not at the start
+const HEX_C = "1234567" + "c".repeat(33); // starts like HEX_A
+
+test("a sha prefix matches only the START of a commit: the text in the middle of another sha clears nothing of it", async () => {
+  const { dir, r } = home();
+  r.state.commits = [commit(1, [HEX_A, HEX_B])];
+  await reconcileTick(r.deps);
+  const before = listPendingReverts(r.store, PROJECT).map((x) => x.target).sort();
+  assert.equal(before.length, 2, before.join());
+  const out = await cli(dir, r, "clear", "--project", PROJECT, "1234567");
+  assert.equal(out.code, 0, out.err);
+  const left = listPendingReverts(r.store, PROJECT).map((x) => x.target);
+  assert.deepEqual(left.map((t) => t.includes(HEX_B)), [true], `only the row that starts with 1234567 was cleared; left: ${left.join()}`);
+});
+
+test("a prefix that fits two different commits is refused with both listed, and nothing is cleared", async () => {
+  const { dir, r } = home();
+  r.state.commits = [commit(1, [HEX_A, HEX_C])];
+  await reconcileTick(r.deps);
+  const before = listPendingReverts(r.store, PROJECT).length;
+  const out = await cli(dir, r, "clear", "--project", PROJECT, "1234567");
+  assert.equal(out.code, 1);
+  assert.match(out.err, /fits 2 different commits/);
+  assert.ok(out.err.includes(HEX_A) && out.err.includes(HEX_C));
+  assert.equal(listPendingReverts(r.store, PROJECT).length, before);
+  const exact = await cli(dir, r, "clear", "--project", PROJECT, HEX_A.slice(0, 20));
+  assert.equal(exact.code, 0, exact.err);
+  assert.equal(listPendingReverts(r.store, PROJECT).length, before - 1);
+});
+
+test("a well-formed sha that no row holds is an error too (a typo must not look like a success)", async () => {
+  const { dir, r } = home();
+  r.state.commits = [commit(1, [HEX_A])];
+  await reconcileTick(r.deps);
+  const none = await cli(dir, r, "clear", "--project", PROJECT, "ffffffffffff");
+  assert.equal(none.code, 1);
+  assert.match(none.err, /no row holds/);
+});
