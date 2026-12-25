@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { loadTask } from "../contract/index.ts";
-import { dossierPath } from "../dossier/index.ts";
+import { dossierPath, writeTaskYamlBeforeClaim } from "../dossier/index.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import { Store } from "../store/index.ts";
 import { ModelCallError, createAnthropicReadiness } from "./anthropic.ts";
@@ -108,13 +108,14 @@ test("crash after the comment before the state: the comment is not posted again"
 test("crash after task.yaml was written, before the commit: no half task, the next pass finishes it with no new call", async () => {
   const r = rig();
   r.tracker.add("42");
-  const real = r.store.commitTransition.bind(r.store);
-  let armed = true;
-  r.store.commitTransition = (c) => { if (armed) { armed = false; throw new Error("crash"); } return real(c); };
+  // The commit fails after task.yaml was written: a trigger refuses the move to QUEUED, as a crash at that point would.
+  r.store.transaction((db) => db.exec("CREATE TRIGGER boom BEFORE UPDATE ON tasks WHEN NEW.status = 'QUEUED' BEGIN SELECT RAISE(ABORT, 'crash'); END"));
   const a = await r.pass();
   assert.equal(a.results[0]!.outcome, "failed");
   assert.equal(statusOf(r), "INTAKE", "the state did not move");
   assert.equal(eventsOf(r, "task.transition").length, 0);
+  assert.equal(loadTask(yamlOf(r)).task_id, "site#42", "the file is there, the row is not queued: the next pass writes the same text");
+  r.store.transaction((db) => db.exec("DROP TRIGGER boom"));
   r.clock.advance(61_000);
   const b = await r.pass();
   assert.equal(b.results[0]!.outcome, "queued");
@@ -323,13 +324,32 @@ test("the key is in no event, no report, no signal and no error, whatever the se
   assert.equal(rep.results[0]!.outcome, "failed");
 });
 
-test("a task row that is not in INTAKE is not touched, and a closed ticket is skipped without a comment", async () => {
+test("a task that left INTAKE is not read again, and a closed ticket is skipped without a comment", async () => {
   const r = rig();
-  r.tracker.add("42", { open: false });
-  r.store.createTask({ id: "site#7", project: "site", maxRuns: 5, status: "QUEUED" });
   r.tracker.add("7");
+  await r.pass();
+  assert.equal(statusOf(r, "site#7"), "QUEUED");
+  r.tracker.add("42", { open: false });
+  r.tracker.log.length = 0;
   const rep = await r.pass();
   assert.equal(rep.results.length, 0);
-  assert.equal(r.model.log.length, 0);
+  assert.equal(r.model.log.length, 1);
   assert.equal(r.tracker.count("get:"), 0);
+  assert.equal(r.store.getTask("site#42"), undefined, "a closed ticket gets no row");
+});
+
+test("task.yaml is replaced only with the proof of an unclaimed INTAKE task of the same id", async () => {
+  const r = rig();
+  r.tracker.add("42");
+  await r.pass();
+  const text = yamlOf(r);
+  const other = text.replace("RSVP form loses emoji", "Another title");
+  const proof = { taskId: "site#42", state: "INTAKE", everClaimed: false } as const;
+  for (const bad of [{ ...proof, everClaimed: true }, { ...proof, state: "QUEUED" }, { ...proof, taskId: "site#43" }]) {
+    assert.throws(() => writeTaskYamlBeforeClaim(r.home, "site", other, bad as never), /may be replaced only/);
+  }
+  assert.equal(yamlOf(r), text, "nothing changed");
+  writeTaskYamlBeforeClaim(r.home, "site", other, proof);
+  assert.equal(yamlOf(r), other);
+  writeTaskYamlBeforeClaim(r.home, "site", other, proof);
 });
