@@ -96,7 +96,7 @@ describe("a verify that timed out", () => {
     move(e.deps, "done"); // RUNNING[implement] -> VERIFYING at the base head
     e.store.beginPush("proj", REF, e.base);
     e.store.promotePush("proj", REF);
-    e.store.appendEvent({ taskId: TASK_ID, type: "run.verified", payload: { sha: e.base, passed: false, stage: "verify", reason: "verify timed out and was killed", result: null, timedOut: true } });
+    e.store.appendEvent({ taskId: TASK_ID, type: "run.verified", payload: { sha: e.base, passed: false, stage: "verify", reason: "verify timed out and was killed", result: null, timedOut: true, grading: { base: e.base, grader: "0".repeat(40), touched: false, failed: "base", changed: [], changedTotal: 0, baseRun: { verifyId: "v-b", passed: false, stage: "verify", outcome: "timed_out", reason: "t" }, graderRefLeft: false } } });
     const end = await runTask(e.deps);
     assert.equal(end.status, "done", end.detail);
     const t = events(e, "task.transition").map((x) => x.payload as { event: string; detail?: string });

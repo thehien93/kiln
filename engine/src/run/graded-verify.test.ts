@@ -23,6 +23,7 @@ const slot = { projectId: "proj", slotId: "s1", runner: { name: "r" }, key: "pro
 async function setup(says: (o: VerifyOptions, i: number) => VerifyReport | Promise<VerifyReport>) {
   const e = await makeEnv({ steps: 1 });
   const { deps } = e;
+  e.store.createTask({ id: deps.cfg.task.task_id, project: "proj", maxRuns: 20 });
   const calls: VerifyOptions[] = [];
   const ws = dockerWorkspace({
     cfg: deps.cfg, git: e.git, store: deps.store, tmpDir: deps.tmpDir, clock: deps.clock, baseReader: deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
