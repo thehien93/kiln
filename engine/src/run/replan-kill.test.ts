@@ -6,7 +6,9 @@ import type { RunInput } from "../adapters/agent/index.ts";
 import { contractVersion, readPlan } from "../dossier/index.ts";
 import type { Store } from "../store/index.ts";
 import { currentContract, mustContract } from "./contract-current.ts";
+import { recoverCrashedRuns } from "../checkpoint/index.ts";
 import { RunAborted } from "./abort.ts";
+import { CONTRACT_REVIEWED_EVENT } from "./contract-review.ts";
 import { briefFor } from "./brief.ts";
 import { runTask } from "./loop.ts";
 import { REPLAN_EVENT, VERSION_EVENT, replanPending, stepFloor } from "./replan.ts";
@@ -66,6 +68,17 @@ function killAt(e: Env, point: Point): { disarm: () => void } {
   return { disarm: () => { armed = false; e.deps.store = real; if (point === "plan-file") rmdirSync(dir); } };
 }
 
+/** The real recovery of the engine start, on the state that the code left behind. */
+async function recover(e: Env): Promise<void> {
+  const ctx = {
+    project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, home: e.home, redact: (t: string) => t,
+    pushFor: () => { throw new Error("nothing is pushed by the recovery of a re-plan"); },
+    slots: { list: async () => [], destroy: async () => undefined },
+  };
+  await recoverCrashedRuns(ctx);
+}
+const ledger = (e: Env): string => JSON.stringify({ runs: e.store.listRuns(TASK_ID).map((r) => [r.id, r.role, r.endedAt === null ? "open" : "closed"]), attempts: e.store.getTask(TASK_ID)!.attempts, infra: e.store.getTask(TASK_ID)!.infra, costs: events(e, "run.cost").length });
+
 /** Every reader of the contract, in one place: they must name the same version. */
 async function readers(e: Env): Promise<Record<string, number | string>> {
   const d = e.deps;
@@ -92,6 +105,13 @@ describe("a kill during a re-plan", () => {
       const have = (n: string): boolean => existsSync(join(e.deps.dossier.root, n));
       assert.deepEqual([have("plan.v2.json"), have("contract.v2.md")], point === "version-event" ? [false, false] : point === "plan-file" ? [true, false] : [true, true], "the kill left exactly this state on disk");
       assert.equal(events(e, VERSION_EVENT).length, 1, "the version was announced before any file");
+      const afterKill = ledger(e);
+      await recover(e);
+      const once = ledger(e);
+      await recover(e);
+      assert.equal(ledger(e), once, "a second recovery changes nothing");
+      assert.deepEqual(e.store.listOpenRuns(), [], "the recovery left no run open");
+      assert.equal(JSON.parse(once).attempts, JSON.parse(afterKill).attempts, "the recovery counts no attempt");
       const r = await readers(e);
       assert.deepEqual([r["current"], r["must"], r["briefVersion"], r["dossier"]], [version, version, version, version], `readers after the kill: ${JSON.stringify(r)}`);
       assert.equal(r["planSteps"], r["newestPlan"], "the plan that every reader gets is the same");
@@ -105,6 +125,10 @@ describe("a kill during a re-plan", () => {
       assert.equal(contractVersion(e.deps.dossier), 2, "and there is no version 3");
       assert.match(readFileSync(join(e.deps.dossier.root, "contract.v2.md"), "utf8"), /plan#2/);
       assert.equal(e.store.getTask(TASK_ID)!.attempts, 1, "the re-plan is counted once");
+      const runs = e.store.listRuns(TASK_ID);
+      assert.equal(new Set(runs.map((x) => x.id)).size, runs.length);
+      assert.deepEqual(runs.filter((x) => x.endedAt === null), [], "every run is closed at the end");
+      assert.equal(events(e, CONTRACT_REVIEWED_EVENT).length, point === "contract-file" ? 1 : 2, "the contract review of a re-plan that must be made again is paid again, one that was whole is not");
       assert.equal(events(e, REPLAN_EVENT).length, 1, "one request");
       assert.equal(replanPending(e.deps), false);
     });

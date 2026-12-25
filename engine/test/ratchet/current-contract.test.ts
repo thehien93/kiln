@@ -11,6 +11,8 @@ const ROOT = new URL("../../../", import.meta.url).pathname;
 const ALLOWED_PREFIX = ["engine/src/dossier/"];
 const ALLOWED_FILES = ["engine/src/run/contract-current.ts"];
 const NAME = /(?<![\p{L}\p{N}_$])(readPlan|contractVersion|contractFiles)(?![\p{L}\p{N}_$])/u;
+// A raw read of a contract file by its name: a string that is exactly the name of a file of a version (a comment or a longer text does not match).
+const FILE = /(["'])(?:contract|plan)(?:\.v[\w${}.]*)?\.(?:md|json)\1|(["'`])(?:contract|plan)\.v\$\{/u;
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -22,7 +24,7 @@ function sources(dir: string): string[] {
 
 /** Files that name one of the three and are not allowed to. The planted test runs it on any text. */
 export function pickers(list: readonly string[], text: (rel: string) => string): string[] {
-  return list.filter((rel) => !ALLOWED_PREFIX.some((p) => rel.startsWith(p)) && !ALLOWED_FILES.includes(rel)).filter((rel) => NAME.test(text(rel)));
+  return list.filter((rel) => !ALLOWED_PREFIX.some((p) => rel.startsWith(p)) && !ALLOWED_FILES.includes(rel)).filter((rel) => NAME.test(text(rel)) || (rel.startsWith("engine/src/") && FILE.test(text(rel))));
 }
 
 const files = ["engine/src", "engine/test"].flatMap((d) => sources(join(ROOT, d))).map((p) => relative(ROOT, p));
@@ -40,7 +42,9 @@ test("a planted picker is found, a lookalike and the dossier are not", () => {
     "engine/src/run/brief.ts": "contractFiles(Math.max(1, contractVersion(dossier)))",
     "engine/src/pr/body.ts": "const plan = readPlan(dossier);",
     "engine/src/dossier/dossier.ts": "export function readPlan(d) {}",
-    "engine/src/run/lookalike.ts": "const myreadPlan = 1; readPlans(); contractVersions;",
+    "engine/src/run/raw.ts": 'readFileSync(join(root, "contract.md"))',
+    "engine/src/run/raw2.ts": "readFileSync(join(root, `plan.v${n}.json`))",
+    "engine/src/run/lookalike.ts": "const myreadPlan = 1; readPlans(); contractVersions; // contract.md --plan <plan.json>",
   };
-  assert.deepEqual(pickers(Object.keys(planted), (rel) => planted[rel]!), ["engine/src/run/brief.ts", "engine/src/pr/body.ts"]);
+  assert.deepEqual(pickers(Object.keys(planted), (rel) => planted[rel]!), ["engine/src/run/brief.ts", "engine/src/pr/body.ts", "engine/src/run/raw.ts", "engine/src/run/raw2.ts"]);
 });
