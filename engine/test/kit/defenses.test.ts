@@ -8,6 +8,8 @@ import { findPlaceholders } from "../../../kit/templates/.kiln/lib/project-check
 import { RULES, redactPath, scanText } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
 import { writeVerified } from "../../../kit/templates/.kiln/lib/write-result.mjs";
 import type { Project } from "./helpers.ts";
+import { MIB, MIN_SAMPLE_MS, NOISE_FLOOR_MS, SMALL, batchedCpuMs, cpuMs, growthRatios, repeatTo } from "./cpu-growth.ts";
+import { runSuite } from "./cpu-growth-run.ts";
 import { TEMPLATES, cleanEnv, configure, fakeSecrets, installKit, passingChecks, runVerify } from "./helpers.ts";
 
 function withProject(fn: (p: Project) => void | Promise<void>): () => Promise<void> {
@@ -28,80 +30,85 @@ function withV2(p: Project, commands: string[][]): void {
   configure(p, checks);
 }
 
-// Catastrophic backtracking: the engine scans hostile diffs in-process.
-const MIB = 1024 * 1024;
-const repeatTo = (unit: string, bytes = MIB): string => unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);
-
-/** Every input is built to `bytes`; the counted variants (x40) grow with it, so each input has a small and a large form. */
-function adversarialInputs(bytes: number): [string, string][] {
-  const inputs: [string, string][] = [];
-  const count = Math.max(1, Math.round((40 * bytes) / MIB));
-  for (const [rule, secret] of Object.entries(fakeSecrets())) {
-    inputs.push([`${rule}: repeated`, repeatTo(`${secret}\n`, bytes)]);
-    inputs.push([`${rule}: near miss`, repeatTo(`${secret.slice(0, -1)}!\n`, bytes)]);
-    for (const filler of ["A", "-", "_", "a", "0", ".", "/"]) inputs.push([`${rule}: prefix + ${filler}`, secret.slice(0, 12) + repeatTo(filler, bytes)]);
-    inputs.push([`${rule}: halves`, repeatTo(`${secret.slice(0, secret.length >> 1)}${secret.slice(0, secret.length >> 1)}`, bytes)]);
-  }
-  const head = "-----BEGIN RSA PRIVATE KEY-----";
-  for (const unit of ["a: ", "Proc-Type: ", "a:\t", "\\n", "# ", "// ", " ", "\n", "A: b\n"]) {
-    inputs.push([`pem: header + ${JSON.stringify(unit)} + !`, `${head}${repeatTo(unit, bytes)}!`]);
-    inputs.push([`pem: header + ${JSON.stringify(unit)} counted + !`, `${head}${unit.repeat(count)}!`]);
-  }
-  inputs.push(["pem: headers", repeatTo(`${head} `, bytes)], ["pem: BEGIN", repeatTo("-----BEGIN ", bytes)], ["pem: BEGIN words", `-----BEGIN ${repeatTo("A ", bytes)}`]);
-  inputs.push(["url: scheme", repeatTo("a://x:", bytes)], ["url: long parts", repeatTo(`a://${"x".repeat(64)}:${"y".repeat(128)} `, bytes)]);
-  inputs.push(["jwt: parts", repeatTo(`eyJ${"a".repeat(10)}.`, bytes)], ["jwt: long", `eyJ${repeatTo("a", bytes)}`]);
-  return inputs;
-}
-
-/**
- * CPU time of `fn` (user + system of this process), in ms. The scan is synchronous, so while it runs the process
- * does nothing else; a loaded machine stretches the wall clock but not the CPU time the scan itself needs.
- */
-function cpuMs(fn: () => void): number {
-  const t0 = process.cpuUsage();
-  fn();
-  const d = process.cpuUsage(t0);
-  return (d.user + d.system) / 1000;
-}
-
-const best = (fn: () => void, runs = 3): number => Math.min(...Array.from({ length: runs }, () => cpuMs(fn)));
-
-const SMALL = 64 * 1024;
-const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, quadratic work 256x
-// Linear work grows 16x; n^1.5 work grows 64x and quadratic work 256x. The bound is 2x the linear growth (32x), so
-// even n^1.5 is caught, whatever the machine's speed. It is a security bound: do not raise it to quiet a flake.
-const MAX_GROWTH = GROWTH * 2;
-// A fixed cost that does not grow with the input (regex setup, JIT) must not make a small input look "too fast".
-const NOISE_FLOOR_MS = 1;
-
-function growthRatios(scan: (text: string) => void, inputs: (bytes: number) => [string, string][]): string[] {
-  const small = new Map(inputs(SMALL));
-  const bad: string[] = [];
-  for (const [name, large] of inputs(MIB)) {
-    const small1 = small.get(name)!;
-    const cpuSmall = Math.max(best(() => scan(small1), 5), NOISE_FLOOR_MS);
-    const cpuLarge = best(() => scan(large), 3);
-    if (cpuLarge > cpuSmall * MAX_GROWTH) bad.push(`${name}: ${cpuSmall.toFixed(1)} ms at ${SMALL} bytes, ${cpuLarge.toFixed(1)} ms at ${MIB} bytes`);
-  }
-  return bad;
-}
-
-test("no rule can be made to backtrack: the CPU time of every adversarial input grows no faster than linearly from 64 KiB to 1 MiB", { timeout: 600000 }, () => {
-  assert.deepEqual(growthRatios((text) => scanText(text, { path: "adversarial.txt" }), adversarialInputs), []);
+test("a CPU clock that stands still fails the batch within a second or two, with a message; it is never 'fast enough'", () => {
+  const t0 = Date.now();
+  assert.throws(() => batchedCpuMs(() => {}, () => 0), /the CPU clock does not measure this scan: 5000 repetitions/);
+  let wall = 0;
+  assert.throws(() => batchedCpuMs(() => {}, () => 0, () => (wall += 4000)), /the CPU clock does not measure this scan: 3 repetitions/);
+  assert.ok(Date.now() - t0 < 2000, "the test itself must not wait");
+  assert.equal(batchedCpuMs(() => {}, () => MIN_SAMPLE_MS), MIN_SAMPLE_MS, "a clock that moves ends the batch at once");
 });
 
-test("the scanner's private key rule is linear on the input that hung the regex", () => {
-  const pem = (n: number): [string, string][] => [["pem", `-----BEGIN PRIVATE KEY-----${"a: ".repeat(n)}!`]];
-  const inputs = (bytes: number): [string, string][] => pem(Math.round(bytes / 3));
-  assert.deepEqual(growthRatios((text) => scanText(text), inputs), []);
+test("no rule can be made to backtrack: the CPU time of every adversarial input grows no faster than linearly from 64 KiB to 1 MiB", { timeout: 600000 }, async () => {
+  assert.deepEqual(await runSuite("rules"), []);
 });
 
-test("redactPath is linear on adversarial paths too", () => {
-  const inputs = (bytes: number): [string, string][] => [
-    ["pem path", `-----BEGIN PRIVATE KEY-----${"a: ".repeat(Math.round(bytes / 3))}!`],
-    ["token prefix", repeatTo("ghp_", bytes)],
-  ];
-  assert.deepEqual(growthRatios((text) => redactPath(text), inputs), []);
+// The measurement runs in a child process that the parent kills when one scan does not come back in STEP_LIMIT_MS. A rule
+// that is really quadratic therefore ends the test as a failure within seconds, naming the input and the size (a run in
+// this process could not be interrupted: the first version of PR 164 hung for 800 s on such a rule).
+test("a rule that grows quadratically fails at the 16 KiB / 64 KiB probe and names the input; the run stops there", async () => {
+  const bad = await runSuite("selftest-quadratic");
+  assert.equal(bad.length, 1);
+  assert.match(bad[0]!, /^selftest-quadratic: .* ms at 16384 bytes, .* ms at 65536 bytes \(.*x for 4x the size, over 12x: it grows too fast, stopped before the 1 MiB run\)$/);
+});
+
+test("a scan that does not return is killed after the step limit and counts as growing too fast, with its input and size", async () => {
+  const bad = await runSuite("selftest-stuck", 1500);
+  assert.deepEqual(bad, ["selftest-stuck: one scan at 65536 bytes: no result within 1500 ms, the child was killed: it grows too fast"]);
+});
+
+// The measure itself: a scan whose work grows as n^power is red, one that grows linearly is not.
+// The load is sized in CPU time, not in additions: `smallMs` is what the 64 KiB scan costs on THIS host, so the small side
+// is far above NOISE_FLOOR_MS on a fast host and on a slow one. (Issue #98: a fixed 5e7 additions took 25 ms at 1 MiB on a
+// fast CI host, the 64 KiB side was lifted to the 1 ms floor, the ratio came out under 32 and the self-test read n^1.5 as
+// "linear".) The large run then costs smallMs * 16^power: 48 ms for power 1, 192 ms for 1.5.
+let sink = 0;
+const burn = (steps: number): void => {
+  let x = 0;
+  for (let i = 0; i < steps; i++) x += i;
+  sink += x;
+};
+function addsPerMs(): number {
+  const n = 5e6;
+  burn(n); // warm-up
+  return n / Math.max(Math.min(...[1, 2, 3].map(() => cpuMs(() => burn(n)))), 0.05);
+}
+const SYNTHETIC_SMALL_MS = 3;
+function syntheticScan(power: number, rate: number): (text: string) => void {
+  const perUnit = (rate * SYNTHETIC_SMALL_MS) / Math.pow(SMALL, power);
+  return (text) => burn(Math.pow(text.length, power) * perUnit);
+}
+const syntheticInput = (bytes: number): [string, string][] => [["synthetic", "x".repeat(bytes)]];
+
+/** A load that is too small must fail the test loudly: it would be read as "linear". */
+function assertLoadAboveFloor(scan: (text: string) => void, what: string): void {
+  const small = Math.min(...[1, 2, 3].map(() => cpuMs(() => scan("x".repeat(SMALL)))));
+  assert.ok(small >= 2 * NOISE_FLOOR_MS, `${what}: the 64 KiB scan costs ${small.toFixed(2)} ms of CPU, under 2x the noise floor of ${NOISE_FLOOR_MS} ms: the self-test load is too small to tell growth from noise on this host`);
+}
+
+test("the growth measure: linear work passes; n^1.4 (between the bound 32x and 2x the bound), n^1.5 and n^2 work are red", () => {
+  const rate = addsPerMs();
+  for (const power of [1, 1.4, 1.5, 2]) assertLoadAboveFloor(syntheticScan(power, rate), `n^${power}`);
+  assert.deepEqual(growthRatios(syntheticScan(1, rate), syntheticInput), [], "linear work must pass");
+  // 16^1.4 = 48x: over the bound of 32x and under 64x, so a bound that is doubled does not pass this test.
+  for (const power of [1.4, 1.5]) {
+    const bad = growthRatios(syntheticScan(power, rate), syntheticInput);
+    assert.equal(bad.length, 1, `a rule with n^${power} work must be red`);
+    assert.match(bad[0]!, /best of 15 each/, "a fail that reaches the 1 MiB run uses every sample");
+  }
+  // 16x for 4x the size: stops at the 16 KiB / 64 KiB step, without the 1 MiB run.
+  const quad = growthRatios(syntheticScan(2, rate), syntheticInput);
+  assert.equal(quad.length, 1, "a rule with n^2 work must be red");
+  assert.match(quad[0]!, /stopped before the 1 MiB run/);
+  assert.ok(Number.isFinite(sink));
+});
+
+test("the scanner's private key rule is linear on the input that hung the regex", async () => {
+  assert.deepEqual(await runSuite("pem"), []);
+});
+
+test("redactPath is linear on adversarial paths too", async () => {
+  assert.deepEqual(await runSuite("redact-path"), []);
 });
 
 test("every rule still finds a key that follows its own near-miss text", () => {
