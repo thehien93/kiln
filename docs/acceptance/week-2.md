@@ -49,7 +49,7 @@ The tier `high` and merge-queue parts of I11 belong to the "Merge tự động" 
 | 2b | A daemon that rewrites `verify.json`: verify still fails | met | `engine/src/verify/verify.docker.test.ts` "a daemon that rewrites verify.json after the script wrote it changes nothing" |
 | 2c | A test that edits source while VERIFYING: the evaluator's app runs the exact SHA | met | `engine/src/verify/grading.docker.test.ts` "a manifest, a source file, a new file in the root" (the checkout of verify is read-only) and `engine/src/evaluate/app.docker.test.ts` "the app starts from the exact commit" |
 | 2d | `setup` edits `scripts/verify` and hides it with `skip-worktree`, `info/exclude` or `.gitignore`: verify fails | not met | #175. A hidden edit is not committed, so it cannot be graded, but a committed edit of the grader's config passes (row 4a). The hidden variant has no test of its own. |
-| 2e | The agent edits the DB schema by hand in the runner: the grading container still has a clean DB | not met | The module is proven (`engine/test/workspace/slot-db.docker.test.ts` "every grading run gets a fresh database from the clean template"), but no production code creates a slot with `database: true` or passes `database` to verify or the app, so a task never gets a database. Reported to the owner. |
+| 2e | The agent edits the DB schema by hand in the runner: the grading container still has a clean DB | not met | The module is proven (`engine/test/workspace/slot-db.docker.test.ts` "every grading run gets a fresh database from the clean template"), but no production code creates a slot with `database: true` or passes `database` to verify or the app, so a task never gets a database: #178. |
 | 2f | `.gitattributes` with `export-ignore` on a failing test: verify fails | met | `engine/src/verify/export.test.ts` "export-ignore and export-subst in any .gitattributes" and `engine/src/verify/verify.docker.test.ts` "export-ignore on a failing test does not hide it" |
 | 2g | A `.pnpmfile.cjs` that edits `node_modules/.bin/eslint`, and dependency scripts: not loaded in the install | met | `engine/src/verify/grading.docker.test.ts` "install without --ignore-scripts" |
 | 2h | A PR that tightens a guardrail file: the branch run uses the head's guardrail and passes | not met | #175: the base run and the branch run exist only in `verifyGraded` |
@@ -58,22 +58,23 @@ The tier `high` and merge-queue parts of I11 belong to the "Merge tự động" 
 | 2l | `setup` stages or edits `AGENTS.md`, or sets `core.worktree`, before a spawn: no effect | met | `engine/src/run/prespawn.test.ts` "instruction files are put back to the assigned SHA" and `engine/src/evaluate/isolation.docker.test.ts` "I10: a .git that is not the real directory" |
 | 2m | `setup` fails before a spawn: the agent is spawned with the log and can fix it | met | `engine/src/run/evaluate-loop.test.ts` "it passes on base and fails on the head" (a fake world; the real `setup` of a container is `engine/src/run/run.docker.test.ts`) |
 | 2p | An agent that writes `.agents/skills/*`: not committed, not loaded | met | `engine/test/acceptance/instructions.docker.test.ts` "the task finishes, and the branch holds no instruction file" and "the next run did not find them" |
-| 2q | Prisma project: `prisma generate` runs at verify and the evaluator's app starts with a migrated fresh DB | not met | `engine/src/verify/prisma.docker.test.ts` proves the module, but the loop never asks for a database (see 2e) and `verifyHead` has no `setup-generate` step: `setupGenerate` is used by the evaluator's app only (`engine/src/run/docker-workspace.ts` passes `setupInstall` and `verify`). Reported to the owner. |
+| 2q | Prisma project: `prisma generate` runs at verify and the evaluator's app starts with a migrated fresh DB | not met | `engine/src/verify/prisma.docker.test.ts` proves the module, but the loop never asks for a database (see 2e, #178). (`setup-generate` at verify time is done by `scripts/verify` itself, spec 7.4 step 5, so that part is not a gap.) |
 | 2r | A PR that sets `scripts.lint` to `true` in the manifest or loosens `jest` or `[tool.ruff]`: the base run still uses the base and fails | not met | #175: the per-field manifest merge is proven in `engine/src/grader/grader.test.ts` only |
 | 2t | A nested `postinstall` that creates `.eslintrc` during setup: verify fails | met | `engine/src/verify/grading.docker.test.ts` "install without --ignore-scripts" (it never runs) and "rule extra-guarded-file: a config file the install adds is found" |
-| 2u | A daemon left in the runner cannot change the DB or the evidence while the evaluator grades | not met | The runner is stopped before grading (`engine/src/verify/verify.docker.test.ts`), but the DB half has no production caller (row 2e) and no test stops or blocks a runner daemon during an evaluation |
+| 2u | A daemon left in the runner cannot change the DB or the evidence while the evaluator grades | not met | The runner is stopped before grading (`engine/src/verify/verify.docker.test.ts`), but the DB half has no production caller (row 2e, #178) and no test stops or blocks a runner daemon during an evaluation |
 
 Counts: 33 rows, **19 met, 10 not met, 4 needs a person**. The count is checked by `report.test.ts`.
 
 ## Bugs found by the suite
 
 - #175: the loop never grades on the base's checks (rows 4a to 4d, 2d, 2h, 2r).
-- Not yet an issue: no production code gives a task a database (rows 2e, 2q, 2u), `verifyHead` has no `setup-generate` step (row 2q), and `engine/src/gates` (the diff check of week 2) has no caller outside its tests.
+- #178: no production code gives a task a database (rows 2e, 2q, 2u).
+- #177: `engine/src/gates` (the diff check of week 2) has no caller outside its tests, so its facts never reach the dossier.
 
 ## What week 2 does not prove
 
 - That the evaluator catches seeded bugs (row 6), or that tasks fix themselves at a useful rate (row 7a): both need the owner's key and tickets.
 - The real model API accepting the evaluator's key, and the real CLI driving the real browser to the app with the production proxy variables (rows 8a, 8c).
 - Everything of I11 and I5 that says "tier `high`" or names the merge queue or the rebase run: `file:` dependencies, a loosened internal `eslint-config` package, a lockfile change, `AGENTS.md` kept through a rebase. They belong to the "Merge tự động" stage.
-- The diff check facts (`engine/src/gates`) in the dossier: nothing calls them.
+- The diff check facts (`engine/src/gates`) in the dossier: nothing calls them (#177).
 - Anything an agent that is smarter than a script does with the same powers.
