@@ -37,8 +37,8 @@ export type FinalizePort = {
 };
 
 /** A payload read without a cast: the record, or an empty one. */
-const rec = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : {});
-const str = (r: Record<string, unknown>, k: string): string | undefined => (typeof r[k] === "string" ? r[k] : undefined);
+export const rec = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : {});
+export const str = (r: Record<string, unknown>, k: string): string | undefined => (typeof r[k] === "string" ? r[k] : undefined);
 
 /** What Finalize reads: the task, its fenced store and its dossier, git for the branch tip, and the port. No slot, no agent, no workspace. */
 export type FinalizeDeps = TaskDeps & Pick<RunDeps, "git" | "home" | "dossier" | "finalize">;
@@ -72,7 +72,7 @@ function acceptedHead(d: FinalizeDeps): Accepted | Unusable | undefined {
     const text = readFileSync(join(d.dossier.root, "evidence", runDirName(label(run.seq)), "verdict.json"), "utf8");
     verdict = loadVerdict(text, { task: d.cfg.task, expectedHeadSha: head });
   } catch (e) {
-    const code = (e as { code?: unknown }).code;
+    const code = rec(e).code;
     return { unusable: say`the verdict file of run ${run.seq} is ${word(code === "ENOENT" ? "missing" : "unreadable or invalid")}: no pull request is opened` };
   }
   if (verdict.decision !== "accept") return { unusable: say`the verdict file of run ${run.seq} says ${word(verdict.decision)}, the events say accept: no pull request is opened` };
@@ -134,6 +134,10 @@ export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined
       case "opened": {
         const n = res.pr.number;
         if (!has(d, PR_OPENED_EVENT, n)) writeEvent(d, { type: PR_OPENED_EVENT, payload: res.event.payload });
+        // A cancel or a new version of the ticket can arrive while the PR is being made. The PR stays recorded (`pr.opened`), because the
+        // reconciler closes the PR of a cancelled task from it (spec 4.2); but a task that is not PR_OPEN any more is not completed and the ticket is not told.
+        const now = d.store.getTask(d.cfg.task.task_id)?.status;
+        if (now !== "PR_OPEN") return { status: "paused", reason: "task_changed", detail: say`the task is ${word(String(now))} now; pull request #${n} is left to the reconciler` };
         if (port.linkTracker !== undefined && !has(d, PR_LINKED_EVENT, n)) {
           await port.linkTracker({ number: n, url: res.pr.url });
           writeEvent(d, { type: PR_LINKED_EVENT, payload: { number: n } });

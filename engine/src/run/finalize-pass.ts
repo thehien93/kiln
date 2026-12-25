@@ -4,8 +4,8 @@ import { throwIfAborted } from "./abort.ts";
 import { backoffMs } from "./classify.ts";
 import { cleanPlain, say } from "./clean.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
-import { FINALIZE_SCOPE, INFRA_EVENT, NEEDS_PERSON_EVENT, STUCK_EVENT, finalizeStep } from "./finalize.ts";
-import type { FinalizeDeps } from "./finalize.ts";
+import { FINALIZE_SCOPE, INFRA_EVENT, NEEDS_PERSON_EVENT, STUCK_EVENT, finalizeStep, rec, str } from "./finalize.ts";
+import type { FinalizeDeps, FinalizePort } from "./finalize.ts";
 import { limitEnd } from "./limits.ts";
 import { TASK_COMPLETED } from "./state.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
@@ -28,7 +28,8 @@ export function unfinalizedTasks(store: Store, project: string): { tasks: Task[]
   return { tasks: waiting.slice(0, MAX_UNFINALIZED), truncated: waiting.length > MAX_UNFINALIZED };
 }
 
-export type FinalizeOnlyInput = Omit<FinalizeDeps, "store"> & {
+export type FinalizeOnlyInput = Omit<FinalizeDeps, "store" | "finalize"> & {
+  finalize: FinalizePort;
   /** The raw store: this function takes the task's locks itself and fences every write with them. */
   store: Store;
   clock: () => Date;
@@ -43,7 +44,7 @@ export type FinalizeOutcome =
 
 /** The wait before the next try, from the events alone (never from a sleep): the newest of the three Finalize markers decides. */
 export function finalizeWaitMs(events: readonly StoreEvent[]): { last: StoreEvent; waitMs: number } | undefined {
-  const marks = events.filter((e) => FINALIZE_WAIT_EVENTS.includes(e.type) && (e.type !== INFRA_EVENT || (e.payload as { scope?: unknown } | null)?.scope === FINALIZE_SCOPE));
+  const marks = events.filter((e) => FINALIZE_WAIT_EVENTS.includes(e.type) && (e.type !== INFRA_EVENT || str(rec(e.payload), "scope") === FINALIZE_SCOPE));
   const last = marks.at(-1);
   if (last === undefined) return undefined;
   if (last.type !== INFRA_EVENT) return { last, waitMs: PERSON_WAIT_MS };
