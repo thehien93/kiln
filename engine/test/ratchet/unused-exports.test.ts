@@ -20,7 +20,7 @@ test("every exported function of production code has a production user, or is pi
   const found = scan(ROOT);
   assert.ok(found.length > 20, "the scan reads the production files");
   assert.deepEqual(found.filter((k) => !Object.hasOwn(PINNED, k)), [], "no production code calls this function: wire it in the same PR, with a test through the real entry. Never add it to the pinned list.");
-  assert.deepEqual(Object.keys(PINNED).filter((k) => !found.includes(k)), [], "this function now has a user, or is gone: delete its line from unused-exports.pinned.json");
+  assert.deepEqual(Object.keys(PINNED).filter((k) => !found.includes(k)), [], "this function now has a production user, or is gone: delete its line from engine/test/ratchet/unused-exports.pinned.json (the list shrinks with each merge that wires a caller; never edit another line, never add one)");
   assert.deepEqual(Object.entries(PINNED).filter(([, why]) => why.trim().length < 10).map(([k]) => k), [], "every pinned function has a reason");
 });
 
