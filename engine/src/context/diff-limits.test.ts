@@ -7,21 +7,48 @@ import { MAX_SUMMARY_BYTES, wholeDiffProblems } from "./diff-whole.ts";
 import { ContextError, buildEvalBrief } from "./index.ts";
 import type { EvalBriefInput } from "./index.ts";
 import { TASK } from "./test-fixtures.ts";
+import { perUnitRatio } from "../../test/kit/cpu-growth.ts";
 
 // Finding 1 of #117: one long header line took quadratic time, and the size limit sat after parsing. Growth is measured as the
 // ratio of CPU time for the same number of characters in short and in long lines, never as wall time (the machine is shared).
-const cpuMs = (f: () => void): number => { const t = process.cpuUsage(); f(); const u = process.cpuUsage(t); return (u.user + u.system) / 1000; };
-function perChar(f: () => void, chars: number): number {
-  let k = 1;
-  let ms = cpuMs(() => { for (let i = 0; i < k; i++) f(); });
-  while (ms < 30) { k *= 2; ms = cpuMs(() => { for (let i = 0; i < k; i++) f(); }); } // at least 30 ms of work per sample, so that timer noise does not decide
-  return Math.min(...[0, 1, 2].map(() => cpuMs(() => { for (let i = 0; i < k; i++) f(); }))) / (k * chars);
+// The measure is `perUnitRatio` of test/kit/cpu-growth.ts: warm-up not measured, short and long samples in turns, the minimum
+// of equally many. The range is 300 to 15 000 characters (the limit of a names line is MAX_NAMES_LINE = 33 000, and a header
+// carries the names twice): 50x, so quadratic work gives about 40 and n^1.5 about 6 against the bound of 3 (it was 2 500 to
+// 15 000: 6x, where linear and quadratic lay close to the bound, and CI saw 3.05 once: issue #98).
+function growth(make: (n: number) => () => void, short = 300, long = 15000): number {
+  return perUnitRatio({ run: make(short), units: short }, { run: make(long), units: long }, RATIO).ratio;
 }
-/** CPU time per character in a long line divided by the same in a short line: about 1 when linear, long / short when quadratic. */
-function growth(make: (n: number) => () => void, short = 2500, long = 15000): number {
-  return perChar(make(long), long) / perChar(make(short), short);
+const RATIO = 3; // linear is about 1; quadratic is long / short = 50
+// The measure itself, on a fake CPU clock (1 ms per 10 000 characters of work, so linear work has ratio 1): a busy window that
+// covers the first samples of the long side only does not decide the ratio (the structure of the red run of issue #98: the
+// old code took all three long samples in a row, then the short ones), but a long side that is slower in every sample does.
+function fakeSides(slowLong: (longCall: number) => boolean): { short: { run: () => void; units: number }; long: { run: () => void; units: number }; cpu: (f: () => void) => number } {
+  let s = 0;
+  let l = 0;
+  let longCalls = 0;
+  return {
+    short: { run: () => { s += 300; }, units: 300 },
+    long: { run: () => { l += 15000; }, units: 15000 },
+    cpu: (f) => {
+      const [s0, l0] = [s, l];
+      f();
+      if (l > l0) return ((l - l0) / 1e4) * (slowLong(++longCalls) ? 3.5 : 1);
+      return (s - s0) / 1e4;
+    },
+  };
 }
-const RATIO = 3; // linear is about 1; quadratic is long / short = 6
+const CALIBRATION_CALLS = 6; // 1, 2, 4, 8, 16, 32 repetitions of 1.5 ms until a batch has 30 ms
+
+test("the ratio measure: a busy window on the first long samples does not decide; a long side that is slow in every sample does; a stopped clock is an error", () => {
+  const window = fakeSides((call) => call > CALIBRATION_CALLS && call <= CALIBRATION_CALLS + 3);
+  const inWindow = perUnitRatio(window.short, window.long, RATIO, window.cpu);
+  assert.ok(inWindow.ratio < 1.01 && inWindow.pairs >= 5, `ratio ${inWindow.ratio.toFixed(2)} after ${inWindow.pairs} pairs`);
+  const always = fakeSides(() => true);
+  const slow = perUnitRatio(always.short, always.long, RATIO, always.cpu);
+  assert.ok(slow.ratio > 3.4 && slow.pairs === 15, `ratio ${slow.ratio.toFixed(2)} after ${slow.pairs} pairs: a real slowdown uses every sample and stays over the bound`);
+  assert.throws(() => perUnitRatio({ run: () => {}, units: 1 }, { run: () => {}, units: 1 }, RATIO, () => 0), /does not move or the work is too small/);
+});
+
 const spaced = (n: number): string => "x ".repeat(n / 2);
 const section = (name: string): string => `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-a\n+b\n`;
 
@@ -52,7 +79,7 @@ test("growth: splitPair and binarySides on one long line, and every other long l
     const name = "y".repeat(n);
     const d = `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@ ${"h".repeat(n)}\n-${"a".repeat(n)}\n+${"b".repeat(n)}\n`;
     return () => assert.equal(parseDiff(d).problem, undefined);
-  }, 2500, 15000);
+  });
   assert.ok(rest < RATIO, `ratio ${rest.toFixed(2)}`);
 });
 
