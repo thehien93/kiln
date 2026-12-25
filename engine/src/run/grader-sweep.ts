@@ -11,13 +11,19 @@ import type { Store } from "../store/index.ts";
 export async function sweepStaleGraderRefs(o: {
   store: Pick<Store, "listBusyTaskIds">; git: ProjectGit; projectId: string; ownTask: string; baseBranch: string; notify: (line: string) => void;
 }): Promise<void> {
-  let busy: Set<string>;
-  try {
-    busy = new Set(o.store.listBusyTaskIds(o.projectId).filter((id) => id !== o.ownTask).map(graderSlug));
-  } catch (e) {
-    o.notify(`kiln: stale grader refs were not swept: ${e instanceof Error ? e.message : String(e)}\n`);
+  let readFailure: unknown;
+  const running = (): Set<string> => {
+    try {
+      return new Set(o.store.listBusyTaskIds(o.projectId).filter((id) => id !== o.ownTask).map(graderSlug));
+    } catch (e) {
+      readFailure = e;
+      throw e;
+    }
+  };
+  const r = await sweepGraderRefs(o.git, o.baseBranch, running);
+  if (readFailure !== undefined) {
+    o.notify(`kiln: stale grader refs were not swept: ${readFailure instanceof Error ? readFailure.message : String(readFailure)}\n`);
     return;
   }
-  const r = await sweepGraderRefs(o.git, o.baseBranch, busy);
   if (!r.ok) o.notify(`kiln: the sweep of stale grader refs (kiln-grade/*) failed after removing ${r.removed.length}: remove them by hand with git update-ref -d\n`);
 }

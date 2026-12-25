@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { createProjectRepos, publish, runGit } from "../git/index.ts";
+import { createProjectRepos, publish, runGit, withLock } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { cleanup, commitFiles, tmp } from "../git/test-helpers.ts";
 import type { Files } from "../git/test-helpers.ts";
@@ -171,13 +171,35 @@ describe("what is not a verdict", () => {
     const base = await commit({ a: "1" });
     for (const slug of ["gone-1", "busy-1"]) await runGit(["update-ref", `refs/heads/kiln-grade/${slug}/${"4".repeat(40)}`, base], { gitDir: project.engineGit });
     await publish(project, { base: "main" });
-    const r = await sweepGraderRefs(project, "main", new Set(["busy-1"]));
+    const r = await sweepGraderRefs(project, "main", () => new Set(["busy-1"]));
     assert.equal(r.ok, true);
     assert.deepEqual(r.removed, [`refs/heads/kiln-grade/gone-1/${"4".repeat(40)}`]);
     assert.match(await refsOf(project.engineGit), /busy-1/);
     assert.ok(!(await refsOf(project.mirrorGit)).includes("gone-1"));
-    await sweepGraderRefs(project, "main", new Set());
+    await sweepGraderRefs(project, "main", () => new Set());
     assert.equal(await refsOf(project.engineGit), "");
+  });
+
+  test("the sweep asks which tasks are running only once it holds the project lock, so a task claimed while it waited keeps its ref", async () => {
+    const base = await commit({ a: "1" });
+    await runGit(["update-ref", `refs/heads/kiln-grade/late-1/${"6".repeat(40)}`, base], { gitDir: project.engineGit });
+    await publish(project, { base: "main" });
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const holder = withLock(project.lockPath, async () => { await gate; });
+    let busy = false; // late-1 becomes busy while the sweep waits for the lock
+    let asked = 0;
+    const sweep = sweepGraderRefs(project, "main", () => { asked += 1; return new Set(busy ? ["late-1"] : []); });
+    await new Promise((r) => setTimeout(r, 50));
+    const askedWhileHeld = asked;
+    busy = true;
+    open();
+    await holder;
+    assert.equal(askedWhileHeld, 0, "not asked while another holder has the lock");
+    const r = await sweep;
+    assert.equal(r.ok, true);
+    assert.equal(asked, 1);
+    assert.match(await refsOf(project.engineGit), /late-1/);
   });
 
   test("task ids with # and @ get a ref slug from the task branch", () => {

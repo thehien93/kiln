@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { runGit, publish } from "../git/index.ts";
+import { createProjectRepos, runGit, publish } from "../git/index.ts";
 import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { markRunning } from "../store/fixtures/busy-task.ts";
 import { sweepStaleGraderRefs } from "./grader-sweep.ts";
@@ -41,12 +41,15 @@ test("engine start removes the grader refs that a killed run left, and keeps the
   }
 });
 
-test("a sweep that fails is told to a person, and a task whose id cannot be a slug is told too", async () => {
+test("a sweep that fails is told to a person, and so is a failure to read which tasks are running", async () => {
   const told: string[] = [];
   const broken = { engineGit: "/nonexistent/engine.git", mirrorGit: "/nonexistent/mirror.git", lockPath: "/nonexistent/lock" } as never;
   await sweepStaleGraderRefs({ store: { listBusyTaskIds: () => [] }, git: broken, projectId: "p", ownTask: "p#1", baseBranch: "main", notify: (l) => void told.push(l) });
   assert.match(told.join(""), /sweep of stale grader refs/);
+  const root = await tmp();
+  dirs.push(root);
+  const real = await createProjectRepos(root);
   const told2: string[] = [];
-  await sweepStaleGraderRefs({ store: { listBusyTaskIds: () => ["not a task id"] }, git: broken, projectId: "p", ownTask: "p#1", baseBranch: "main", notify: (l) => void told2.push(l) });
-  assert.match(told2.join(""), /were not swept/);
+  await sweepStaleGraderRefs({ store: { listBusyTaskIds: () => { throw new Error("db gone"); } }, git: real, projectId: "p", ownTask: "p#1", baseBranch: "main", notify: (l) => void told2.push(l) });
+  assert.match(told2.join(""), /were not swept: db gone/);
 });
