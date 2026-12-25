@@ -109,13 +109,18 @@ describe("Finalize opens the draft PR after the accept", () => {
     assert.equal((events(e, "task.transition").at(-1)!.payload as { reason?: string }).reason, "head-diverged");
   });
 
-  test("a PR that a person opened on the task branch is `foreign-pr`: blocked with its reason, never recorded as ours", async () => {
+  test("a PR that a person opened on the task branch is `foreign-pr`: the task stays PR_OPEN (not marked head-diverged), a person sees the event with the reason, nothing is recorded as ours", async () => {
     const gh = new FakeGithub();
     gh.addPr({ headRef: BRANCH, author: "someone", headSha: sha(3) });
     const e = await env(gh);
     const end = await runTask(e.deps);
-    assert.equal(end.status, "blocked", end.detail);
-    assert.match(JSON.stringify(events(e, "task.transition").at(-1)!.payload), /not the engine's/);
+    assert.deepEqual([end.status, end.reason], ["paused", "foreign_pr"], end.detail);
+    assert.match(end.detail, /not the engine's/);
+    assert.equal(e.store.getTask(TASK_ID)!.status, "PR_OPEN");
+    assert.equal(events(e, "task.transition").filter((x) => (x.payload as { reason?: string }).reason === "head-diverged").length, 0);
+    assert.equal(events(e, "finalize.needs_person").length, 1);
+    await runTask(e.deps);
+    assert.equal(events(e, "finalize.needs_person").length, 1, "the same reason is not written twice");
     assert.equal(events(e, PR_OPENED_EVENT).length, 0);
     assert.equal(gh.prs.length, 1, "no second PR");
   });
@@ -135,16 +140,23 @@ describe("Finalize opens the draft PR after the accept", () => {
     assert.equal(gh.prs.length, 1);
   });
 
-  test("GitHub being down is counted, backed off and bounded: the task ends BLOCKED with the reason in its detail, no PR", async () => {
+  test("GitHub being down is counted, backed off and bounded in one pass: paused with the event, the task stays PR_OPEN, the next pass tries again and opens the PR", async () => {
     const gh = new FakeGithub();
     const e = await env(gh);
     const ok = e.deps.finalize!.client;
-    e.deps.finalize = { ...e.deps.finalize!, client: { ...ok, listByBranch: async () => { throw new PrError("GITHUB_UNAVAILABLE", "GitHub answered 503", 503); } } };
+    let down = true;
+    e.deps.finalize = { ...e.deps.finalize!, client: { ...ok, listByBranch: async (b) => { if (down) throw new PrError("GITHUB_UNAVAILABLE", "GitHub answered 503", 503); return await ok.listByBranch(b); } } };
     const end = await runTask(e.deps);
-    assert.equal(end.status, "blocked", end.detail);
-    assert.match(JSON.stringify(events(e, "task.transition").at(-1)!.payload), /retries to open the pull request/);
+    assert.deepEqual([end.status, end.reason], ["paused", "finalize_infra"], end.detail);
+    assert.equal(e.store.getTask(TASK_ID)!.status, "PR_OPEN");
+    assert.equal(events(e, "task.transition").filter((x) => (x.payload as { reason?: string }).reason === "head-diverged").length, 0);
     assert.equal(gh.prs.length, 0);
     assert.equal(events(e, "run.infra").length, e.deps.cfg.limits.max_infra_retries);
-    assert.ok(e.calls.sleeps.length >= 1);
+    assert.ok(e.calls.sleeps.length >= 1, "backed off between the tries");
+    assert.equal(events(e, "finalize.needs_person").length, 1);
+    down = false;
+    const again = await runTask(e.deps);
+    assert.equal(again.status, "done", again.detail);
+    assert.equal(gh.prs.length, 1);
   });
 });

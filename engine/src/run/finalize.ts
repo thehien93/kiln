@@ -19,6 +19,8 @@ import type { RunDeps, TaskEnd } from "./types.ts";
 
 export const PR_OPENED_EVENT = "pr.opened";
 export const PR_LINKED_EVENT = "pr.linked";
+export const NEEDS_PERSON_EVENT = "finalize.needs_person";
+const STUCK_EVENT = "finalize.stuck";
 
 /**
  * What Finalize needs (spec 4.1). Absent: the loop ends at the accept, as it did before (`kiln run` without a GitHub repository).
@@ -51,14 +53,30 @@ function acceptedHead(d: RunDeps): Accepted | undefined {
 }
 
 /**
- * An infrastructure failure of Finalize (GitHub, the network). The table has no `infra-error` row for PR_OPEN (the task is not
- * running), so the retries are counted here, in `run.infra` events of the scope `finalize`, with the same ceiling and backoff as
- * everywhere (spec 4.3), and the end is BLOCKED through the only row that blocks a PR_OPEN task for a person (`head-diverged`, class policy, detail says why): the table has no PR_OPEN row for the infra ceiling, which is a gap to name to the owner. Never an attempt.
+ * Spec 4.2 has no row for a failed Finalize (PR_OPEN has none for infrastructure, a foreign PR or a settled one), and the table is not bent:
+ * the task STAYS in PR_OPEN and nothing is marked `head-diverged` when the head did not diverge. A person sees the event
+ * `finalize.needs_person` (written again only when the reason changes) and the run ends `paused`; the next pass tries again.
+ */
+function needsPerson(d: RunDeps, reason: string, detail: CleanText): TaskEnd {
+  const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === NEEDS_PERSON_EVENT).at(-1)?.payload as { reason?: string; detail?: string } | undefined;
+  if (last?.reason !== reason || last.detail !== detail) writeEvent(d, { type: NEEDS_PERSON_EVENT, payload: { reason, detail } });
+  return { status: "paused", reason, detail };
+}
+
+/**
+ * An infrastructure failure of Finalize (GitHub, the network): counted in `run.infra` events of the scope `finalize`, backed off
+ * (spec 4.3), at most `max_infra_retries` times in one pass. After that the pass ends `paused` with `finalize.needs_person`, and the
+ * next pass counts again from the marker `finalize.stuck`.
  */
 async function retryLater(d: RunDeps, why: CleanText): Promise<TaskEnd | undefined> {
-  const n = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === "run.infra" && (e.payload as { scope?: string }).scope === "finalize").length + 1;
+  const events = d.store.listEvents(d.cfg.task.task_id);
+  const since = events.filter((e) => e.type === STUCK_EVENT).at(-1)?.seq ?? 0;
+  const n = events.filter((e) => e.seq > since && e.type === "run.infra" && (e.payload as { scope?: string }).scope === "finalize").length + 1;
   writeEvent(d, { type: "run.infra", payload: { scope: "finalize", why: why.slice(0, 500), infra: n } });
-  if (n >= d.cfg.limits.max_infra_retries) return noteBlocked(d, move(d, "head-diverged", {}, say`${n} retries to open the pull request did not work; the last: ${why}`));
+  if (n >= d.cfg.limits.max_infra_retries) {
+    writeEvent(d, { type: STUCK_EVENT, payload: { retries: n } });
+    return needsPerson(d, "finalize_infra", say`${n} tries to open the pull request did not work; the last: ${why}`);
+  }
   await d.sleep(backoffMs(n));
   return undefined;
 }
@@ -94,9 +112,9 @@ export async function finalizeStep(d: RunDeps): Promise<TaskEnd | undefined> {
       case "head-diverged":
         return noteBlocked(d, move(d, "head-diverged", {}, say`the pull request or the branch is at ${word(res.headSha.slice(0, 8))}, the accepted head is ${word(res.verifiedSha.slice(0, 8))}`));
       case "foreign-pr":
-        return noteBlocked(d, move(d, "head-diverged", {}, say`pull request #${res.pr.number} on the task branch is not the engine's: a person must look`));
+        return needsPerson(d, "foreign_pr", say`pull request #${res.pr.number} on the task branch is not the engine's: a person must look`);
       case "settled":
-        return noteBlocked(d, move(d, "head-diverged", {}, say`pull request #${res.pr.number} on the task branch is ${word(res.pr.state)}: a person must decide`));
+        return needsPerson(d, "pr_settled", say`pull request #${res.pr.number} on the task branch is ${word(res.pr.state)}: a person must decide`);
       case "head-not-pushed":
         return await retryLater(d, say`the accepted head ${word(accepted.head.slice(0, 8))} is not on GitHub yet`);
     }
