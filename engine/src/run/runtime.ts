@@ -163,8 +163,8 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
-    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
-    beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? "s1"),
+    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slot?.slotId ?? o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slot?.slotId ?? o.slotId ?? "s1"),
     ...(o.slot === undefined ? {} : { slot: o.slot }),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });

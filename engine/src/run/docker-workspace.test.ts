@@ -123,7 +123,7 @@ test("workspace.ports and a slot index reach createSlot, so the evaluator's app 
 test("a slot handed out by the pool is used as it is: none is made or destroyed here, verify runs in it", async () => {
   const e = await makeEnv({ steps: 1 });
   const calls: string[] = [];
-  const slot = { projectId: "proj", slotId: "pool-1", runner: { name: "r" }, key: "proj.pool-1" } as unknown as Slot;
+  const slot = { projectId: "proj", slotId: "pool-1", ports: {}, runner: { name: "r" }, key: "proj.pool-1" } as unknown as Slot;
   const ws = dockerWorkspace({
     cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "pool-1", slotEnv: {}, ports: {}, allowlist: [], slot,
     api: {
@@ -134,5 +134,17 @@ test("a slot handed out by the pool is used as it is: none is made or destroyed 
   await ws.verify("a".repeat(40), "vtest-0009");
   await ws.destroy();
   assert.deepEqual(calls, ["verify:true"], "no create, no destroy: the pool owns the slot");
+  e.close();
+});
+
+test("a borrowed slot that is not the one the options describe is refused: another project, another slot id, other port names", async () => {
+  const e = await makeEnv({ steps: 1 });
+  const base = { cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotEnv: {}, allowlist: [] };
+  const mk = (over: object) => ({ projectId: "proj", slotId: "pool-1", ports: {}, runner: { name: "r" }, key: "proj.pool-1", ...over }) as unknown as Slot;
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: {}, slot: mk({ projectId: "other" }) }), /belongs to project other/);
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "s1", ports: {}, slot: mk({}) }), /borrowed slot is pool-1/);
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({}) }), /has ports \[\]/);
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: {}, slot: mk({ ports: { app: 3010 } }) }), /has ports \[app\]/);
+  assert.doesNotThrow(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({ ports: { app: 3010 } }) }));
   e.close();
 });

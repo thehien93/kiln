@@ -8,6 +8,7 @@ import { cleanFor, cleanPlain, redactorOf, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
+import { PrError } from "../pr/index.ts";
 import { StoreError } from "../store/index.ts";
 import { assertKnownReason } from "./failure-class.ts";
 import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
@@ -100,6 +101,7 @@ export function classifyFor(d: Pick<RunDeps, "agentEnv">, e: unknown): { kind: F
 
 export function classifyError(e: unknown): Failure {
   const message = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 500) : String(e).slice(0, 500);
+  if (e instanceof PrError) return { kind: e.kind, message }; // every PrError code has its class in the type (pr/errors.ts)
   if (isPolicyError(e)) return { kind: "policy", message };
   if (isConfigError(e)) return { kind: "config", message };
   const code = (e as { code?: unknown } | null)?.code;

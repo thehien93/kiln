@@ -11,6 +11,7 @@ import { refTip, verifiedBySha } from "./facts.ts";
 import { label } from "./perform.ts";
 import { classifyFor, recordEnd, writeEvent } from "./state.ts";
 import { noteBlocked } from "./steps.ts";
+import { VERDICT_EVENT } from "./evaluate-step.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
 import { move } from "./transition.ts";
 import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
@@ -44,19 +45,38 @@ export type FinalizeDeps = TaskDeps & Pick<RunDeps, "git" | "home" | "dossier" |
 
 type Accepted = { head: string; verify: VerifyResult; verdict: Verdict };
 
-/** The accepted head, from the store: the newest `accept` of the evaluator, its verify result, and its verdict file from the dossier. */
-function acceptedHead(d: FinalizeDeps): Accepted | undefined {
+/** The accepted head cannot be used: what a person must look at, in words that hold no path and no text of the file. */
+type Unusable = { unusable: CleanText };
+
+/**
+ * The accepted head, from the store: the newest evaluator findings must be an `accept`; the `eval.verdict` event of the same run
+ * must agree (decision, head); the head must have passed verify; and the verdict FILE in the dossier must say the same (task, head,
+ * decision `accept`). `undefined`: nothing was accepted. `Unusable`: something was, but the record is missing, cut or disagrees: no
+ * pull request, and a person is told once.
+ */
+function acceptedHead(d: FinalizeDeps): Accepted | Unusable | undefined {
   const id = d.cfg.task.task_id;
   const events = d.store.listEvents(id);
-  const accepted = events.filter((e) => e.type === FINDINGS_EVENT && str(rec(e.payload), "decision") === "accept").at(-1);
-  const head = str(rec(accepted?.payload), "headSha");
-  if (accepted === undefined || head === undefined) return undefined;
+  const accepted = events.filter((e) => e.type === FINDINGS_EVENT).at(-1);
+  if (accepted === undefined || str(rec(accepted.payload), "decision") !== "accept") return undefined;
+  const head = str(rec(accepted.payload), "headSha");
+  if (head === undefined) return undefined;
   const v = verifiedBySha(d.store, id).get(head);
   if (v === undefined || !v.passed || v.result === null) return undefined;
   const run = d.store.getRun(accepted.runId ?? -1);
-  if (run === undefined) return undefined;
-  const text = readFileSync(join(d.dossier.root, "evidence", runDirName(label(run.seq)), "verdict.json"), "utf8");
-  return { head, verify: v.result, verdict: loadVerdict(text, { task: d.cfg.task, expectedHeadSha: head }) };
+  if (run === undefined) return { unusable: say`the run of the accepting findings is not in the store` };
+  const ev = events.filter((e) => e.type === VERDICT_EVENT && e.runId === run.id).at(-1);
+  if (str(rec(ev?.payload), "decision") !== "accept" || str(rec(ev?.payload), "headSha") !== head) return { unusable: say`the verdict event of run ${run.seq} does not say accept for ${word(head.slice(0, 8))}` };
+  let verdict: Verdict;
+  try {
+    const text = readFileSync(join(d.dossier.root, "evidence", runDirName(label(run.seq)), "verdict.json"), "utf8");
+    verdict = loadVerdict(text, { task: d.cfg.task, expectedHeadSha: head });
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    return { unusable: say`the verdict file of run ${run.seq} is ${word(code === "ENOENT" ? "missing" : "unreadable or invalid")}: no pull request is opened` };
+  }
+  if (verdict.decision !== "accept") return { unusable: say`the verdict file of run ${run.seq} says ${word(verdict.decision)}, the events say accept: no pull request is opened` };
+  return { head, verify: v.result, verdict };
 }
 
 /**
@@ -101,7 +121,9 @@ const has = (d: FinalizeDeps, type: string, n: number): boolean => d.store.listE
 export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined> {
   const port = d.finalize;
   if (port === undefined) return recordEnd(d, { status: "done", reason: "complete", detail: say`the evaluator accepted the head` });
-  const accepted = acceptedHead(d);
+  const found = acceptedHead(d);
+  if (found !== undefined && "unusable" in found) return needsPerson(d, "verdict_unusable", found.unusable);
+  const accepted = found;
   if (accepted === undefined) return recordEnd(d, { status: "blocked", reason: "policy", detail: say`no verified head with an accepting verdict is recorded: no pull request is opened` });
   const tip = await refTip(d.git.engineGit, d.cfg.ref);
   if (tip !== accepted.head) return noteBlocked(d, move(d, "head-diverged", {}, say`the branch is at ${word(String(tip).slice(0, 8))}, the accepted head is ${word(accepted.head.slice(0, 8))}`));
