@@ -191,7 +191,6 @@ async function apply(d: IntakePassDeps, task: Task, ref: string, result: IntakeR
   await d.tracker.commentOnce(ref, marker, result.comment);
   alive();
   await d.tracker.transition(ref, "needs-clarification");
-  alive();
   commitDecision(d, task, "readiness-fail", alive);
   return "needs-clarification";
 }

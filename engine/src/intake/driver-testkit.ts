@@ -40,7 +40,7 @@ export class FakeTracker implements TrackerAdapter {
     if (this.failOnce.delete(m)) throw new Error(`${m} failed`);
   }
   async listReady(): Promise<ListReadyResult> { this.enter("listReady"); return { tickets: [...this.tickets.values()].filter((t) => t.open), truncated: false }; }
-  async get(ref: string): Promise<TrackerTicket> { this.enter(`get:${ref}`); const t = this.tickets.get(ref); if (!t) throw new Error("no ticket"); return { ...t }; }
+  async get(ref: string): Promise<TrackerTicket> { this.enter(`get:${ref}`); await this.wait("get"); const t = this.tickets.get(ref); if (!t) throw new Error("no ticket"); return { ...t }; }
   async transition(ref: string, to: TicketPhase): Promise<TransitionReceipt> { this.enter(`transition:${ref}:${to}`); await this.wait("transition"); return { phase: to }; }
   async comment(ref: string): Promise<{ id: number; at: string }> { this.enter(`comment:${ref}`); return { id: 1, at: "2026-12-01T00:00:00Z" }; }
   async linkPr(): Promise<{ id: number; at: string }> { return { id: 1, at: "2026-12-01T00:00:00Z" }; }

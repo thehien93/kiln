@@ -359,6 +359,21 @@ test("the lock is lost during the call: the answer is kept, there is no comment 
   thief.close();
 });
 
+test("the lock is lost while the ticket is read: nothing is reserved and no call is made", async () => {
+  const r = rig({}, {}, undefined, undefined, 30);
+  r.tracker.add("42");
+  r.tracker.delays.set("get", 150);
+  const thief = Store.open(r.db.path, { clock: r.clock.now });
+  let stolen: ReturnType<Store["acquireTaskLock"]> | undefined;
+  r.tracker.hook = (m) => { if (m === "get:42") { r.clock.advance(1_000); stolen = thief.acquireTaskLock("site#42"); } };
+  const rep = await r.pass();
+  assert.deepEqual(rep.results, [{ taskId: "site#42", outcome: "skipped", reason: "lock-lost" }]);
+  assert.equal(r.model.log.length, 0);
+  assert.equal(r.store.listRuns("site#42").length, 0);
+  thief.releaseTaskLock(stolen!);
+  thief.close();
+});
+
 for (const slow of ["commentOnce", "transition"] as const) {
   test(`the lock is lost while the tracker works (${slow}): the next step is not taken`, async () => {
     const r = rig({ model: scriptedModel([ASK("Which one?")]) }, {}, undefined, undefined, 30);
