@@ -27,7 +27,7 @@ export async function recoverEngine(d: Pick<RunDeps, "startup" | "store" | "agen
   const fileLists = await sweepFileListDirs(o);
   const report = await d.startup();
   for (const o of report.outcomes) {
-    if (d.store.getTask(o.taskId) === undefined) continue;
+    if (o.action === "skipped" || d.store.getTask(o.taskId) === undefined) continue; // somebody works on it: nothing is written, a later pass recovers it
     const failed = o.action === "failed" ? classifyFor(d, o.error) : {};
     writeEvent(d, { taskId: o.taskId, type: RECOVERED_EVENT, payload: { runId: o.runId, action: o.action, ...failed } });
   }
@@ -47,7 +47,7 @@ export async function ownRecovery(d: RunDeps): Promise<TaskEnd | undefined> {
   for (const r of fresh) {
     writeEvent(d, { taskId: id, type: RECOVERY_SEEN_EVENT, payload: { runId: r.runId } });
     if (r.action === "failed") bad.push(r);
-    else if (["checkpointed", "already-checkpointed", "lost"].includes(r.action)) await countInfra(d, say`run ${r.runId} was recovered after an engine crash (${word(r.action)})`);
+    else if (["checkpointed", "already-checkpointed", "lost", "unassigned"].includes(r.action)) await countInfra(d, say`run ${r.runId} was recovered after an engine crash (${word(r.action)})`);
   }
   if (bad.length === 0) return undefined;
   const what = bad.map((r) => `${id} run ${r.runId}: ${r.message ?? ""}`).join("; ");

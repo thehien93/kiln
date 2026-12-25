@@ -1,3 +1,4 @@
+import { RunAborted } from "./abort.ts";
 import type { RunResult } from "../adapters/agent/index.ts";
 import { cleanPlain, fenceClean, linesOf, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
@@ -58,6 +59,8 @@ export async function planStage(d: RunDeps): Promise<TaskEnd | undefined> {
     run = reserved;
     return await execute(d, run, startedAt);
   } catch (e) {
+    // A stopped run writes nothing: its row stays open as after a kill of the engine, and the recovery at the next start closes it with the whole reservation as its cost.
+    if (e instanceof RunAborted) throw e;
     const f = classifyFor(d, e);
     if (run !== undefined) closeRun(d.store, run.id, `error-${f.kind}`);
     if (f.kind === "bug") throw e;
