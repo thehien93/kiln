@@ -43,8 +43,6 @@ test("case 2: .kiln/checks.json runs scripts/lint.sh, which is not guarded", asy
   const missing = await run({ ".kiln/checks.json": checks });
   assert.match(lines(missing, "guardrail_unresolved")[0] ?? "", /runs scripts\/lint\.sh, which is not in the base commit/);
 });
-  assert.deepEqual(guardrail(bare), ["error guardrail_unresolved"]);
-});
 
 test("case 2: scripts/lint.sh from checks.json and a root package.json script that checks.json calls", async () => {
   const checks = JSON.stringify({ tiers: { V1: { commands: [["./scripts/lint.sh"]] }, V2: { commands: [["pnpm", "run", "lint"]] } } });
@@ -235,15 +233,15 @@ test("kiln install: a fresh install in a committed repo reports no guardrail err
     return { out: o, err: e };
   };
   const first = await out(["install", dir, "--id", "app", "--remote", "github.com/acme/app"]);
-  assert.match(first.out, /warn guardrail_unguarded: tools\/r\.js is read by eslint\.config\.js/);
-  assert.match(first.out, /install wrote it/);
+  assert.ok(!/guardrail_/.test(first.out + first.err), "the working copy has the list that install wrote, so nothing is missing");
+  assert.match(await readFile(join(dir, ".kiln/guardrail-paths"), "utf8"), /^tools\/r\.js$/m);
   assert.ok(!/error guardrail_/.test(first.err), first.err);
   const git = (...a: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });
   git("init", "-q", "-b", "main");
   git("add", "."); // a throw-away repo made by the test
   git("commit", "-q", "-m", "base");
   const committed = await out(["doctor", dir]);
-  assert.ok(!/guardrail_/.test(committed.err + committed.out.replace(/warn guardrail_format_unread[^\n]*/g, "")), committed.err + committed.out);
+  assert.ok(!/guardrail_/.test(committed.err + committed.out), committed.err + committed.out);
   await writeFile(join(dir, ".kiln/guardrail-paths"), "# emptied\n");
   git("commit", "-q", "-am", "empty");
   const kept = await out(["doctor", dir]);
@@ -258,4 +256,17 @@ test("a symlinked directory in the working copy is never followed by install", a
   await writeFile(join(dir, "eslint.config.js"), `import "./tools/x.js";\n`);
   const r = await installKit({ target: dir });
   assert.ok(!r.created.includes(".kiln/guardrail-paths"), "a path through a symlink is not a repo file, so no line");
+});
+
+test("install: lines it just wrote are warnings while the base lacks them; a name that has no line stays an error", async () => {
+  const files = { ...BASE_FILES, "eslint.config.js": `import "./tools/r.js";\nimport "./tools/a*b.js";\n`, "tools/r.js": "x", "tools/a*b.js": "x" };
+  const r = await doctor({ routes: cleanRoutes(undefined, files), guardrailLinesWritten: true });
+  const by = r.findings.filter((f) => f.code === "guardrail_unguarded");
+  assert.equal(by.length, 2);
+  assert.deepEqual(by.map((f) => f.level).sort(), ["warn", "warn"], "a ? line exists for the glob name, so both are fixable");
+  assert.ok(by.every((f) => f.message.endsWith("(install wrote it: commit .kiln/guardrail-paths to the base branch)")));
+  const plain = await doctor({ routes: cleanRoutes(undefined, files) });
+  assert.deepEqual(plain.findings.filter((f) => f.code === "guardrail_unguarded").map((f) => f.level), ["error", "error"]);
+  const nameless = await doctor({ routes: cleanRoutes(undefined, { ...files, "eslint.config.js": `import "./${"d".repeat(250)}.js";\n`, [`${"d".repeat(250)}.js`]: "x" }), guardrailLinesWritten: true });
+  assert.deepEqual(nameless.findings.filter((f) => f.code === "guardrail_unguarded").map((f) => f.level), ["error"], "a line that cannot be printed whole is never downgraded");
 });

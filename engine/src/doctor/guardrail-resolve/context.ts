@@ -32,7 +32,7 @@ export type Ctx = {
   visited: Set<string>;
   queue: Item[];
   unread: Set<string>;
-  kitLib: Map<string, string>;
+  kitFiles: Map<string, string>;
   reads: number;
   bytes: number;
   hidden: number;

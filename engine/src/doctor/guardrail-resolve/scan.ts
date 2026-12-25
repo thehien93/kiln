@@ -90,8 +90,7 @@ export async function scanItem(ctx: Ctx, item: Item): Promise<void> {
   }
   const text = await readText(ctx, item.path);
   if (text === undefined) return;
-  const kit = item.path.startsWith(".kiln/lib/") ? ctx.kitLib.get(item.path.slice(".kiln/lib/".length)) : undefined;
-  if (kit === text) return; // the kit's own runner file, unchanged: it imports only its siblings
+  if (ctx.kitFiles.get(item.path) === text) return; // a file of the kit, unchanged
   if (kind === "js") await scanJs(ctx, item, text);
   else if (kind === "config") await scanConfig(ctx, item, text);
   else for (const argv of commandsOf(text)) followCommand(ctx, argv, item, false);

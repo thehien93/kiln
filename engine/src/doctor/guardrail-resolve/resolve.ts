@@ -25,13 +25,15 @@ export type Resolution = {
   listed: boolean;
 };
 
-async function kitLib(): Promise<Map<string, string>> {
+/** The files that the kit ships and that a project may run unchanged: they are known to read only their own siblings, so an identical copy is not read again. */
+async function kitFiles(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const dir = `${KIT_DIR}templates/.kiln/lib`;
+  const root = `${KIT_DIR}templates`;
   try {
-    for (const name of (await readdir(dir)).slice(0, 100)) out.set(name, await readFile(`${dir}/${name}`, "utf8"));
+    for (const name of (await readdir(`${root}/.kiln/lib`)).slice(0, 100)) out.set(`.kiln/lib/${name}`, await readFile(`${root}/.kiln/lib/${name}`, "utf8"));
+    for (const name of ["Makefile", "scripts/verify"]) out.set(name, await readFile(`${root}/${name}`, "utf8"));
   } catch {
-    // Without the kit's copies every file under .kiln/lib is read in full: stricter, never looser.
+    // Without the kit's copies every file is read in full: stricter, never looser.
   }
   return out;
 }
@@ -80,7 +82,7 @@ function summarize(ctx: Ctx): void {
  * requires, plugin and preset names, and the files that commands run, up to MAX_FILES_READ files.
  */
 export async function resolveGuardrailImports(source: TreeSource, kitGlobs: readonly string[], opts: { commands?: readonly string[] } = {}): Promise<Resolution> {
-  const ctx = { source, files: new Map(), sorted: [], pkgs: new Map(), scripts: new Map(), findings: [], fixable: new Set(), lines: new Set(), keys: new Set(), reported: new Set(), covered: new Set(), visited: new Set(), queue: [], unread: new Set(), kitLib: await kitLib(), reads: 0, bytes: 0, hidden: 0, limitHit: false } as unknown as Ctx;
+  const ctx = { source, files: new Map(), sorted: [], pkgs: new Map(), scripts: new Map(), findings: [], fixable: new Set(), lines: new Set(), keys: new Set(), reported: new Set(), covered: new Set(), visited: new Set(), queue: [], unread: new Set(), kitFiles: await kitFiles(), reads: 0, bytes: 0, hidden: 0, limitHit: false } as unknown as Ctx;
   const done = (listed: boolean): Resolution => ({ findings: ctx.findings, fixable: ctx.fixable, lines: fewer(ctx.lines), listed });
   let entries: TreeEntry[];
   try {
