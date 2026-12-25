@@ -1,4 +1,5 @@
 import { AgentInputError } from "../adapters/agent/index.ts";
+import type { FencedStore } from "./fenced-store.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import type { DecideContext, Transition } from "../state/index.ts";
 import { spentUsd } from "./limits.ts";
@@ -73,7 +74,7 @@ export function storedEnd(store: Pick<Store, "getTask" | "listEvents">, taskId: 
 }
 
 /** Finish a run unless it is already finished (an error path can arrive here after the normal one). */
-export function closeRun(store: Store, runId: number, outcome: string): void {
+export function closeRun(store: FencedStore, runId: number, outcome: string): void {
   if (store.getRun(runId)?.endedAt === null) store.finishRun(runId, outcome);
 }
 

@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import type { RecoverContext } from "../checkpoint/index.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
 import type { WriteFn } from "./fenced-store.ts";
 import { redactorOf } from "./clean.ts";
@@ -8,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createClaudeRunner, createCodexRunner } from "../adapters/agent/index.ts";
 import type { AgentRunner, CodexPricing, ExecFn } from "../adapters/agent/index.ts";
 import { writeBudgetSnapshot } from "../budget/index.ts";
-import { recoverCrashedRuns } from "../checkpoint/index.ts";
+import { recoverCrashed } from "./recovery.ts";
 import { loadProject, loadTask, resolveLimits, schemaPath } from "../contract/index.ts";
 import type { Project } from "../contract/index.ts";
 import { DEFAULT_STEPS_PER_RUN, dirReader, gitBaseReader } from "../context/index.ts";
@@ -17,9 +18,7 @@ import { createProjectRepos, fetchBase, taskBranch } from "../git/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { createTokenProvider } from "../publish/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
-import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
-import type { ProjectSlotsLock } from "../scheduler/index.ts";
-import { Store, StoreError } from "../store/index.ts";
+import { Store } from "../store/index.ts";
 import type { TaskLock } from "../store/index.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
@@ -47,8 +46,6 @@ export type RuntimeOptions = {
   allow?: readonly string[];
   codexPricing?: CodexPricing;
   slotId?: string;
-  /** The number of the slot, for its ports (`base + index*10`). A scheduler passes the pool's number: two slots of one project must not share ports. Default 0. */
-  slotIndex?: number;
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
@@ -60,6 +57,8 @@ export type RuntimeOptions = {
   write?: WriteFn;
   /** The scheduler's own handle: `write` runs a transaction on it, so the loop must write on the same connection (a second one is BUSY inside that transaction). Borrowed: `close` leaves it open. */
   store?: Store;
+  /** Test seam: the docker slot functions of the start-up recovery (default: the real ones). */
+  recoverSlots?: RecoverContext["slots"];
   /** Test seam: the docker-backed functions of the evaluator. */
   evaluatorApi?: EvaluatorPortOptions["api"];
   /** Test seam: a fake evaluator CLI in the real eval container. */
@@ -155,31 +154,13 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   const rawStore = o.store ?? Store.open(join(o.home, "kiln.sqlite"), { clock });
   // `kiln run` has no scheduler: it holds the lock `run:<task>` and every write checks it. NOT the lock `<task>`: a push and a crash recovery take that one themselves, and it is not reentrant. A scheduler passes its own `write` (the lease).
-  // The project lock is shared with `kiln start`: only one of them works on a project at a time, and the second says who holds it.
   let lock: TaskLock | undefined;
-  let projectLock: ProjectSlotsLock | undefined;
-  if (o.write === undefined) {
-    try {
-      projectLock = lockProjectSlots(rawStore, cfg.project.id);
-    } catch (e) {
-      rawStore.close();
-      if (!(e instanceof StoreError) || e.code !== "LOCK_HELD") throw e;
-      const d = e.details as { pid?: number; host?: string } | undefined;
-      throw new Error(`project ${cfg.project.id} is already run by another engine or \`kiln run\` (pid ${String(d?.pid)} on ${String(d?.host)}): stop it first`, { cause: e });
-    }
-    try {
-      lock = rawStore.acquireTaskLock(`run:${cfg.task.task_id}`);
-    } catch (e) {
-      unlockProjectSlots(rawStore, projectLock);
-      rawStore.close();
-      throw e;
-    }
-  }
+  if (o.write === undefined) lock = rawStore.acquireTaskLock(`run:${cfg.task.task_id}`);
   const store = fencedStore(rawStore, o.write ?? lockedWrite(rawStore, lock!));
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
   const workspace = dockerWorkspace({
-    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+    cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
     beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? "s1"),
     ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
   });
@@ -204,10 +185,11 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     activeSwitch: () => activeSwitch(o.home, cfg.project.id), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), clock, tmpDir,
     startup: async () => {
       await sweepQuarantine(git, { tmpDir });
-      return await recoverCrashedRuns({
+      return await recoverCrashed({
         project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
         pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
         ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
+        ...(o.recoverSlots === undefined ? {} : { slots: o.recoverSlots }),
       });
     },
   };
@@ -215,7 +197,6 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     deps,
     close: () => {
       if (lock !== undefined) rawStore.releaseTaskLock(lock);
-      if (projectLock !== undefined) unlockProjectSlots(rawStore, projectLock);
       if (o.store === undefined) rawStore.close();
     },
   };

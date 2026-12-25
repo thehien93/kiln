@@ -1,0 +1,10 @@
+task_id: taskboard#203
+type: feature
+title: "Record when a task was completed"
+objective: "Done tasks carry the time they were completed."
+acceptance_criteria:
+  - "A completed task has `completedAt`, an ISO timestamp; an open task has `completedAt: null`"
+  - "Marking a done task done again keeps it done and keeps the first `completedAt`"
+verification:
+  required: [V1, V2]
+readiness: ready

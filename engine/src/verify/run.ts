@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { assertSha, hasCommit } from "../git/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import { DEFAULT_LIMITS, checkLimits, createRunDatabase } from "../workspace/index.ts";
+import { MAX_DOCKER_TIMEOUT_MS } from "../workspace/docker-cli.ts";
 import type { ContainerHandle, Limits, Slot } from "../workspace/index.ts";
 import { claimId, cleanupCtx, runDatabaseName } from "./docker-run.ts";
 import type { MainResult, RunCtx } from "./docker-run.ts";
@@ -72,11 +73,10 @@ export interface VerifyOptions {
 export type PrepareOptions = Omit<VerifyOptions, "commands"> & { commands: { setupInstall: string; verify?: string } };
 
 const MIN = 60_000;
-const MAX_TIMEOUT = 24 * 60 * MIN;
 
 function timeout(v: number | undefined, fallback: number, what: string): number {
   const ms = v ?? fallback;
-  if (!Number.isInteger(ms) || ms < 1000 || ms > MAX_TIMEOUT) throw new VerifyInputError(`${what} must be an integer between 1000 and ${MAX_TIMEOUT}`);
+  if (!Number.isInteger(ms) || ms < 1000 || ms > MAX_DOCKER_TIMEOUT_MS) throw new VerifyInputError(`${what} must be an integer between 1000 and ${MAX_DOCKER_TIMEOUT_MS} (the longest limit of a docker call)`);
   return ms;
 }
 

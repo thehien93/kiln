@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { docker } from "./docker-cli.ts";
+import { docker, quickLimit } from "./docker-cli.ts";
 import { closeSync } from "node:fs";
 import { ENV_FILE_FD_PATH, openEnvFd, secretsOf } from "./env.ts";
 import { DockerCommandError, InvalidSpecError } from "./errors.ts";
@@ -50,6 +50,8 @@ export interface ContainerSpec {
   command?: readonly string[];
   /** docker binary; tests point this at a fake. */
   bin?: string;
+  /** Limit of the quick calls on this container (default DOCKER_QUICK_MS); tests pass a short one. */
+  quickMs?: number;
 }
 
 /** What exec, kill and remove need to talk to a container. */
@@ -58,6 +60,8 @@ export interface ContainerHandle {
   /** Id docker returned from create (absent for handles rebuilt from a name). */
   id?: string;
   bin?: string;
+  /** Limit of the quick calls on this container (default DOCKER_QUICK_MS); tests pass a short one. */
+  quickMs?: number;
   /** Env values to scrub from error text. */
   secrets: readonly string[];
 }
@@ -117,19 +121,19 @@ export async function createContainer(spec: ContainerSpec): Promise<ContainerHan
   const fd3 = openEnvFd(env);
   const secrets = secretsOf(env);
   try {
-    const id = await docker(createArgs(spec, fd3 !== undefined), { bin: spec.bin, secrets, fd3 });
-    return { name: spec.name, id, bin: spec.bin, secrets };
+    const id = await docker(createArgs(spec, fd3 !== undefined), { bin: spec.bin, secrets, fd3, timeoutMs: quickLimit(spec) });
+    return { name: spec.name, id, bin: spec.bin, secrets, quickMs: spec.quickMs };
   } finally {
     if (fd3 !== undefined) closeSync(fd3);
   }
 }
 
 export async function startContainer(c: ContainerHandle): Promise<void> {
-  await docker(["start", c.name], { bin: c.bin, secrets: c.secrets });
+  await docker(["start", c.name], { bin: c.bin, secrets: c.secrets, timeoutMs: quickLimit(c) });
 }
 
 export async function connectNetwork(c: ContainerHandle, network: string): Promise<void> {
-  await docker(["network", "connect", network, c.name], { bin: c.bin, secrets: c.secrets });
+  await docker(["network", "connect", network, c.name], { bin: c.bin, secrets: c.secrets, timeoutMs: quickLimit(c) });
 }
 
 export interface KillOptions {
@@ -139,7 +143,7 @@ export interface KillOptions {
 
 /** Is the container running right now? A container that does not exist, or a docker that does not answer, is an error and never "no". */
 export async function isContainerRunning(c: ContainerHandle): Promise<boolean> {
-  const state = await docker(["inspect", "--format", "{{.State.Running}}", c.name], { bin: c.bin, secrets: c.secrets });
+  const state = await docker(["inspect", "--format", "{{.State.Running}}", c.name], { bin: c.bin, secrets: c.secrets, timeoutMs: quickLimit(c) });
   if (state !== "true" && state !== "false") throw new DockerCommandError("inspect", null, `unexpected State.Running: ${JSON.stringify(state.slice(0, 40))}`);
   return state === "true";
 }
@@ -166,7 +170,7 @@ function serialised<T>(name: string, f: () => Promise<T>): Promise<T> {
  */
 export function killContainerProcesses(c: ContainerHandle, opts: KillOptions = {}): Promise<void> {
   return serialised(c.name, async () => {
-    const o = { bin: c.bin, secrets: c.secrets };
+    const o = { bin: c.bin, secrets: c.secrets, timeoutMs: quickLimit(c) };
     if (await isContainerRunning(c)) {
       try {
         await docker(["kill", "--signal", "KILL", c.name], o);

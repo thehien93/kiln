@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { FencedStore } from "./fenced-store.ts";
 import { join } from "node:path";
 import type { VerifyResult } from "../contract/index.ts";
 import { loadSkill } from "../context/index.ts";
@@ -29,7 +30,8 @@ const STALL_MS = 10 * 60_000;
 export type EvaluatorPortOptions = {
   cfg: RunConfig;
   git: ProjectGit;
-  store: Store;
+  /** Fenced: the quarantine write goes through it. */
+  store: FencedStore;
   dossier: Dossier;
   home: string;
   clock: () => Date;

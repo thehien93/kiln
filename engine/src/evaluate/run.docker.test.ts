@@ -59,7 +59,7 @@ before(async () => {
 after(async () => {
   await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
-  await docker(["image", "rm", image]).catch(() => undefined);
+  await docker(["image", "rm", image], { timeoutMs: 120_000 }).catch(() => undefined);
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
@@ -95,11 +95,11 @@ const failure = async (p: Promise<unknown>): Promise<EvaluateFailure> => {
   return assert.fail("expected a failure");
 };
 const seen = async (box: { container: { name: string } }): Promise<{ key: string; keyMode: string; argv: string[]; env: Record<string, string>; cwd: string; stdin: string; ls: string[]; home: string[] }> => {
-  await docker(["start", box.container.name]);
+  await docker(["start", box.container.name], { timeoutMs: 120_000 });
   const r = await execInContainer(box.container as never, { args: ["cat", "/work/test-results/seen.json"] });
   return JSON.parse(r.stdout.toString());
 };
-const containers = async (): Promise<string[]> => (await docker(["ps", "-a", "--filter", `label=kiln.test=${t.id}`, "--filter", "label=kiln.role=eval", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
+const containers = async (): Promise<string[]> => (await docker(["ps", "-a", "--filter", `label=kiln.test=${t.id}`, "--filter", "label=kiln.role=eval", "--format", "{{.Names}}"], { timeoutMs: 120_000 })).split("\n").filter(Boolean);
 
 test("an honest run gives the verdict; the CLI saw the brief on stdin, an explicit env without the key, and the PR's CLAUDE.md, .mcp.json, .claude and AGENTS.md only as files", async () => {
   const out = await go();

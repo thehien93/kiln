@@ -17,7 +17,7 @@ async function setup() {
   const calls: string[] = [];
   const slot = { projectId: "proj", slotId: "s1", runner: { name: "r" }, key: "proj.s1" } as unknown as Slot;
   const ws = dockerWorkspace({
-    cfg: e.deps.cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
+    cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
     api: {
       destroySlot: async () => void calls.push("destroy"),
       createSlot: async () => { calls.push("create"); return slot; },
@@ -109,7 +109,7 @@ test("workspace.ports and a slot index reach createSlot, so the evaluator's app 
     assert.deepEqual(portsOf(cfg.project), { app: 3000 }, "the project's ports are what the runtime passes");
     assert.deepEqual(portsOf(e.deps.cfg.project), {});
     const ws = dockerWorkspace({
-      cfg, git: e.git, store: e.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [],
+      cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [],
       api: { destroySlot: async () => undefined, createSlot: async (o) => { given = o; return { key: "k" } as unknown as Slot; } },
     });
     await ws.slotHandle();
