@@ -46,6 +46,7 @@ describe("setup plants instruction files, a HOME file and a daemon, and breaks o
 
   test("the daemon of setup is dead before the spawn, and the daemon of the run before is dead before setup starts", async () => {
     const s = await seen(3);
+    console.log("DEBUG", JSON.stringify(s));
     assert.equal(s.setupDaemonAlive, false, "the kill after setup");
     assert.equal(s.leftoverDaemonAlive, false);
     assert.equal((await a.show("probe/setup-saw-daemon.txt")).trim().split("\n").at(-1), "none", "the kill before setup: setup did not see the daemon of run 2");

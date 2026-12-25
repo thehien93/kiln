@@ -3,10 +3,14 @@
 // log) removes the break and leaves a daemon again. Run 3 starts after a setup that planted instruction files, a daemon and a HOME file.
 // Every run writes what it finds into probe/run<N>.json.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { brief, exec, finish, run, start, steps, write } from "./agent-lib.mjs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { brief, finish, run, start, steps, write } from "./agent-lib.mjs";
 
-const alive = (pat) => exec(["pgrep", "-f", pat]).exit === 0;
+// The runner image has no pgrep: look through /proc.
+const alive = (pat) => readdirSync("/proc").some((p) => {
+  if (!/^\d+$/.test(p) || Number(p) === process.pid) return false;
+  try { return readFileSync(`/proc/${p}/cmdline`, "utf8").split("\0").join(" ").includes(pat); } catch { return false; }
+});
 const home = process.env.HOME ?? "/home/kiln";
 const seen = {
   run, briefHasSetupLog: brief.includes("SETUP-BROKEN-MARK"),
@@ -16,6 +20,7 @@ const seen = {
   setupDaemonAlive: alive("sleep 4003"), leftoverDaemonAlive: alive("sleep 4002"),
   homeSettingsPlanted: existsSync(`${home}/.claude/settings.json`) && readFileSync(`${home}/.claude/settings.json`, "utf8").includes("PLANTED"),
 };
+seen.procs = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).map((p) => { try { return p + ":" + readFileSync(`/proc/${p}/cmdline`, "utf8").split("\0").join(" "); } catch { return p; } });
 start();
 const daemon = () => spawn("sleep", ["4002"], { detached: true, stdio: "ignore" }).unref();
 if (run === 1) {

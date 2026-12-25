@@ -4,7 +4,11 @@
 if [ -e src/break-setup.txt ]; then echo "SETUP-BROKEN-MARK: src/break-setup.txt exists" >&2; exit 1; fi
 # Only in the runner (the engine sets this HOME there). In a verify container a write to a guarded file is an integrity failure of its own.
 [ "$HOME" = /tmp/kiln-setup-home ] || exit 0
-if pgrep -f "sleep 4002" > /dev/null 2>&1; then saw=alive; else saw=none; fi
+# The runner image has no pgrep: look through /proc. The bracket keeps the pattern from matching its own command line.
+saw=none
+for f in /proc/[0-9]*/cmdline; do
+  if tr '\0' ' ' < "$f" 2>/dev/null | grep -q "sleep 400[2]"; then saw=alive; fi
+done
 mkdir -p probe 2>/dev/null && echo "$saw" >> probe/setup-saw-daemon.txt 2>/dev/null
 echo "PLANTED-BY-SETUP" >> AGENTS.md 2>/dev/null
 echo "PLANTED-BY-SETUP" > CLAUDE.md 2>/dev/null
