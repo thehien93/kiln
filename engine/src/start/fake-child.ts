@@ -68,10 +68,10 @@ async function agent(ctx: RunContext, t: Task): Promise<void> {
     log("fence.log", "waiting");
     while (!existsSync(file("go")) && !ctx.signal.aborted) await new Promise((res) => setTimeout(res, 20));
     try {
-      ctx.write(() => store.appendEvent({ taskId: t.id, type: "late.write" }));
-      log("fence.log", "result written");
+      ctx.write(() => store.appendEvent({ taskId: t.id, type: "late.write", payload: { fence: ctx.task.fence } }));
+      log("fence.log", `result fence ${ctx.task.fence} written`);
     } catch (e) {
-      log("fence.log", `result ${(e as { code?: string }).code ?? "error"}`);
+      log("fence.log", `result fence ${ctx.task.fence} ${(e as { code?: string }).code ?? "error"}`);
     }
     return;
   }

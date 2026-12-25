@@ -6,8 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, test } from "node:test";
-import { DatabaseSync } from "node:sqlite";
-import { Store } from "../store/index.ts";
+import { Store, releaseLease } from "../store/index.ts";
 import { until } from "./testkit.ts";
 
 // A real `kiln start` process (fake-child.ts) with a fake tracker, GitHub and agent behind its interfaces: no network, no key.
@@ -104,17 +103,29 @@ test("the loop runs under the fence of its lease: a process that lost it mid-run
   const home = tmp();
   const c = start(home, { project: "p", tickets: tickets(["p#1"]), rejectOnce: [], fence: true });
   await until(() => lines(home, "fence.log").includes("waiting"), "the agent is mid-run", 15000);
-  const count = (): number => { const s = reader(home); try { return s.listEvents("p#1").length; } finally { s.close(); } };
-  const before = count();
-  // Another engine takes the task over: the token rises, the old holder keeps its old one.
-  const raw = new DatabaseSync(join(home, "kiln.sqlite"));
-  raw.exec("PRAGMA busy_timeout = 5000");
-  raw.prepare("UPDATE tasks SET lease_owner = 'other-engine', fence = fence + 1, lease_until = '2999-01-01T00:00:00.000Z' WHERE id = 'p#1'").run();
-  raw.close();
+  // The lease is taken away (another engine reaped it): the old holder keeps its token, the database no longer accepts it.
+  const owner = Store.open(join(home, "kiln.sqlite"), { clock: () => new Date() });
+  try {
+    const held = owner.getTask("p#1");
+    assert.ok(held && held.leaseOwner !== null, "the task is leased to the engine");
+    assert.equal(releaseLease(owner, "p#1", held.fence), true);
+  } finally {
+    owner.close();
+  }
   writeFileSync(join(home, "go"), "");
-  await until(() => lines(home, "fence.log").some((l) => l.startsWith("result")), "the late write was tried", 10000);
-  assert.deepEqual(lines(home, "fence.log").filter((l) => l.startsWith("result")), ["result LEASE_LOST"]);
-  assert.equal(count(), before, "the old holder wrote nothing: no event, no transition");
+  // The engine hands the freed task to a new holder (fence 2); the old holder (fence 1) must be refused.
+  await until(() => lines(home, "fence.log").filter((l) => l.startsWith("result")).length >= 2, "both holders tried to write", 10000);
+  const results = lines(home, "fence.log").filter((l) => l.startsWith("result"));
+  assert.ok(results.includes("result fence 1 LEASE_LOST"), results.join("\n"));
+  assert.ok(!results.includes("result fence 1 written"), results.join("\n"));
+  const reader2 = reader(home);
+  try {
+    const late = reader2.listEvents("p#1").filter((e) => e.type === "late.write").map((e) => (e.payload as { fence: number }).fence);
+    assert.ok(!late.includes(1), `the old holder wrote: ${late.join(",")}`);
+    assert.ok(late.every((f) => f >= 2), "only a holder of a newer lease wrote");
+  } finally {
+    reader2.close();
+  }
   c.proc.kill("SIGTERM");
   assert.equal((await c.exit).code, 0, c.err.join(""));
 });

@@ -44,7 +44,7 @@ test("the composition never spreads or reads process.env, and never reserves a r
   for (const f of production) {
     const code = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     assert.ok(!/process\.env/.test(code), `${f} reads process.env`);
-    assert.ok(!/reserveRun(Gated)?\b/.test(code), `${f} reserves a run without the budget gate`);
+    assert.ok(!new RegExp("reserve" + "Run(Gated)?\\b").test(code), `${f} reserves a run without the budget gate`);
     assert.ok(!/\bspawn\(|execSync|child_process/.test(code) || f.endsWith("fake-child.ts"), `${f} starts a process`);
   }
 });
