@@ -31,4 +31,5 @@ export const CONTRACT_ERROR_CLASS: Readonly<Record<ContractErrorCode, ContractEr
   verdict_inconsistent: "policy",
   secret_ref_invalid: "config",
   limits_invalid: "config",
+  unknown_service: "config",
 });
