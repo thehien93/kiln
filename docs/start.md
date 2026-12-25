@@ -2,7 +2,7 @@
 
 `kiln start` chạy một tiến trình cho một project: intake, scheduler, vòng chạy task và reconciler cùng nhau (issue #155).
 
-**Trạng thái:** phần ghép đã có. Ba phần còn phải vào main trước khi nó chạy ticket thật: intake (#167), các cổng của reconciler (#168), bước mở PR nháp (#169). Khi thiếu, lệnh dừng với exit 1 và nói "this build has no intake pass (#167) and no reconciler ports (#168)".
+**Trạng thái:** intake (#170) và các cổng của reconciler (#172) đã nối thật. Còn thiếu bước mở PR nháp và tín hiệu dừng agent (#173): một task ở PR_OPEN chưa có PR nháp chờ cho tới khi #173 vào main. Repo phải ở GitHub (`repo.remote`), và `tracker.query.labels`, `tracker.states` (claimed, review, blocked) phải có trong `project.yaml`.
 
 ## Chạy
 
@@ -19,6 +19,8 @@ Thư mục project phải có `.kiln/project.yaml`. Thứ tự khởi động c�
 5. Chỉ sau đó mới dispatch task đầu tiên.
 
 Mỗi 30 giây reconciler chạy một tick. Lỗi của một tick hay một worker không làm tiến trình chết: nó thành một sự kiện (`tick.failed`, `worker.failed`) và một dòng trên stderr, với key đã bị che.
+
+Biến môi trường cho GitHub: `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE`, `KILN_GITHUB_INSTALLATION_ID` và `KILN_GITHUB_APP_LOGIN` (login của App, dạng `<slug>[bot]`: bình luận, đóng ticket và PR của nó là của engine).
 
 Token GitHub: hai token riêng, mỗi token quyền nhỏ nhất. Tracker chỉ có Issues; việc push và mở PR có Contents, Pull requests, Checks, Commit statuses. Xem `docs/setup.md`.
 
