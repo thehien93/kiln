@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { listEngineEvents } from "../store/index.ts";
+import { queued } from "../scheduler/testkit.ts";
+import { EngineStartError, bounded, makeKit, run, until } from "./testkit.ts";
+
+test("start order: config, lock, recovery, leftover slots, the first tick, and only then the first dispatch", async () => {
+  const k = makeKit();
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  const code = await bounded(run(k.options({ runTask: async (c) => { k.log.push(`dispatch:${c.task.id}`); k.ctl.abort(); } })), "engine");
+  assert.equal(code, 0);
+  const order = k.log.filter((l) => l !== "tick");
+  assert.deepEqual(order, ["config", "stage:config", "stage:lock", "recover", "stage:recovery", "slots", "stage:slots", "stage:first-tick", "stage:dispatch", "dispatch:p#1", "stage:stopped"]);
+  assert.ok(k.log.indexOf("tick") < k.log.indexOf("dispatch:p#1"), "the first tick came before the first dispatch");
+  k.store.close();
+});
+
+test("a second engine on the same project is refused with the holder named, and it did no recovery", async () => {
+  const k = makeKit();
+  const first = run(k.options({ runTask: async () => undefined, recover: async () => { k.log.push("recover"); await new Promise((r) => setTimeout(r, 50)); } }));
+  await until(() => k.log.includes("recover"), "recovery started");
+  const second = makeKit("p");
+  const other = second.options();
+  const clash = { ...other, store: k.store, checkConfig: async () => { second.log.push("config"); return []; } };
+  await assert.rejects(bounded(run(clash), "second"), (e: unknown) => e instanceof EngineStartError && e.code === "LOCKED" && /pid \d+ on /.test(e.message));
+  assert.deepEqual(second.log.filter((l) => l === "recover" || l === "slots"), [], "the second engine did not recover or touch slots");
+  k.ctl.abort();
+  await bounded(first, "first");
+  k.store.close();
+});
+
+test("a configuration problem refuses the start before the lock is taken", async () => {
+  const k = makeKit();
+  await assert.rejects(run(k.options({ checkConfig: async () => ["ANTHROPIC_API_KEY is not set"] })), (e: unknown) => e instanceof EngineStartError && e.code === "CONFIG" && /ANTHROPIC_API_KEY/.test(e.message));
+  assert.deepEqual(k.log, []);
+  k.ctl.abort(); // the lock is free: a later engine starts and stops at once
+  assert.equal(await bounded(run(k.options()), "later engine"), 0);
+  k.store.close();
+});
+
+test("a failed tick and a failed worker are engine events, and the engine goes on", async () => {
+  const k = makeKit();
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  let ticks = 0;
+  await bounded(run(k.options({
+    tick: async () => { if (++ticks === 1) throw new Error("tracker is down"); if (ticks === 3) k.ctl.abort(); },
+    runTask: async () => { throw new Error("worker blew up"); },
+  })), "engine");
+  const kinds = listEngineEvents(k.store, "p", 50).events.map((e) => `${e.kind}:${e.text}`);
+  assert.ok(kinds.some((x) => /^tick\.failed:Error: tracker is down/.test(x)), kinds.join("\n"));
+  assert.ok(kinds.some((x) => /^worker\.failed:Error: worker blew up/.test(x)), kinds.join("\n"));
+  assert.ok(ticks >= 3, "the tick ran again after it failed");
+  k.store.close();
+});
+
+test("a failed recovery refuses the start: nothing is dispatched and the lock is released", async () => {
+  const k = makeKit();
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  await assert.rejects(run(k.options({ recover: async () => { throw new Error("db locked"); }, runTask: async () => { k.log.push("dispatch"); } })), (e: unknown) => e instanceof EngineStartError && e.code === "RECOVERY");
+  assert.ok(!k.log.includes("dispatch") && !k.log.includes("tick"));
+  k.ctl.abort();
+  assert.equal(await bounded(run(k.options()), "next engine"), 0);
+  k.store.close();
+});
+
+test("shutdown: no new dispatch, a running task sees the signal, its slot is released, exit 0, lock released", async () => {
+  const k = makeKit();
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  queued(k.store, { id: "p#2", project: "p", maxRuns: 5 });
+  const started: string[] = [];
+  const done = run(k.options({
+    runTask: async (c) => { started.push(c.task.id); await new Promise<void>((r) => c.signal.addEventListener("abort", () => r(), { once: true })); },
+    workers: { concurrency: 1 },
+  }));
+  await until(() => started.length > 0, "a task started");
+  assert.deepEqual(k.pool.holders(), [started[0]]);
+  k.ctl.abort();
+  assert.equal(await bounded(done, "shutdown"), 0);
+  assert.deepEqual(started.length, 1, "the second task was never dispatched");
+  assert.deepEqual(k.pool.holders(), [], "every slot is released");
+  assert.doesNotThrow(() => k.store.releaseTaskLock(k.store.acquireTaskLock("slots:p")), "the project lock is free");
+  k.store.close();
+});
+
+test("a runner that ignores the shutdown does not hold the process: after stopMs the slots are released and an event says so", async () => {
+  const k = makeKit();
+  queued(k.store, { id: "p#1", project: "p", maxRuns: 5 });
+  let running = false;
+  const done = run(k.options({
+    stopMs: 50,
+    runTask: async () => { running = true; await new Promise<void>(() => undefined); },
+    workers: { abortGraceMs: 10_000 },
+  }));
+  await until(() => running, "the runner started");
+  k.ctl.abort();
+  assert.equal(await bounded(done, "late shutdown"), 0);
+  assert.deepEqual(k.pool.holders(), []);
+  assert.ok(listEngineEvents(k.store, "p", 10).events.some((e) => e.kind === "shutdown.late"));
+  k.store.close();
+});

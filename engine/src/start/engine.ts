@@ -1,0 +1,160 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { lockProjectSlots, runWorkers, unlockProjectSlots } from "../scheduler/index.ts";
+import type { ProjectSlotsLock, SlotAlert, WorkerOptions } from "../scheduler/index.ts";
+import { cleanText } from "../state/clean.ts";
+import { StoreError } from "../store/index.ts";
+import type { Store } from "../store/index.ts";
+import type { SlotPool } from "../workspace/index.ts";
+import { makeReporter } from "./report.ts";
+import type { Reporter } from "./report.ts";
+
+/** The engine could not start: nothing was dispatched. `code` tells a person what to do. */
+export class EngineStartError extends Error {
+  readonly code: "CONFIG" | "LOCKED" | "RECOVERY";
+  constructor(code: EngineStartError["code"], message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "EngineStartError";
+    this.code = code;
+  }
+}
+
+export const DEFAULT_TICK_MS = 30_000;
+/** Running agents get this long to stop after a shutdown; then the engine goes on to release the slots and exit. */
+export const DEFAULT_STOP_MS = 30_000;
+
+export type Stage = "config" | "lock" | "recovery" | "slots" | "first-tick" | "dispatch" | "stopped";
+
+export type EngineOptions = {
+  project: string;
+  store: Store;
+  signal: AbortSignal;
+  redact: (text: string) => string;
+  /** One line for a person (stderr). */
+  line: (s: string) => void;
+  /** Step 1: configuration and keys as `kiln doctor` checks them. Problems (one line each) refuse the start. */
+  checkConfig: () => Promise<readonly string[]>;
+  /** Step 3: engine-wide recovery of runs a dead engine left (`recoverEngine`). Runs under the project lock, before slots are touched. */
+  recover: () => Promise<void>;
+  /** Step 3: leftover slots (`startupSlots`); needs the proof of the lock. */
+  leftoverSlots: (lock: ProjectSlotsLock) => Promise<void>;
+  /** One pass of intake and reconciler. It may throw: that is an engine event and the next pass comes. */
+  tick: () => Promise<void>;
+  tickMs?: number;
+  /** The scheduler's own options; `signal`, `workerPrefix` and `onError` are set here. */
+  workers: Omit<WorkerOptions, "signal" | "workerPrefix" | "onError" | "slots"> & { slots: { pool: SlotPool; alert: (a: SlotAlert) => void | Promise<void> } };
+  stopMs?: number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Called at each step of the start, in order (tests read the order). */
+  stage?: (name: Stage) => void;
+};
+
+const realSleep = (ms: number, signal: AbortSignal): Promise<void> => delay(ms, undefined, { signal }).catch(() => undefined);
+
+async function guarded(rep: Reporter, kind: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+  } catch (e) {
+    rep.error(kind, e);
+  }
+}
+
+function takeLock(o: EngineOptions): ProjectSlotsLock {
+  try {
+    return lockProjectSlots(o.store, o.project);
+  } catch (e) {
+    if (e instanceof StoreError && e.code === "LOCK_HELD") {
+      const d = e.details as { pid?: number; host?: string } | undefined;
+      throw new EngineStartError("LOCKED", `project ${o.project} is already run by another engine or \`kiln run\` (pid ${String(d?.pid)} on ${String(d?.host)}): stop it first`, { cause: e });
+    }
+    throw e;
+  }
+}
+
+/** Renews the project lock; a lost lock stops the engine, because another one may now own the slots. */
+function keepLock(o: EngineOptions, lock: ProjectSlotsLock, rep: Reporter, stop: (reason: unknown) => void): () => void {
+  const every = Math.max(10, Math.floor(o.store.lockTtlMs / 3));
+  const h = setInterval(() => {
+    try {
+      o.store.renewTaskLock(lock.lock);
+    } catch (e) {
+      if (e instanceof StoreError && e.code === "LOCK_LOST") {
+        rep.error("lock.lost", e);
+        stop(e);
+      } else rep.error("lock.renew-failed", e);
+    }
+  }, every);
+  h.unref();
+  return () => clearInterval(h);
+}
+
+async function tickLoop(o: EngineOptions, rep: Reporter, signal: AbortSignal): Promise<void> {
+  const sleep = o.sleep ?? realSleep;
+  while (!signal.aborted) {
+    await sleep(o.tickMs ?? DEFAULT_TICK_MS, signal);
+    if (signal.aborted) return;
+    await guarded(rep, "tick.failed", o.tick);
+  }
+}
+
+async function releaseSlots(o: EngineOptions, rep: Reporter): Promise<void> {
+  const { pool, alert } = o.workers.slots;
+  for (const id of pool.holders()) {
+    try {
+      if ((await pool.release(id)) === "quarantined") await alert({ kind: "slot-quarantined", taskId: id });
+    } catch (e) {
+      rep.error("slot.release-failed", e, id);
+    }
+  }
+}
+
+/** Resolves "late" `ms` after `signal` aborted. */
+async function lateAfter(signal: AbortSignal, ms: number, sleep: (ms: number, s: AbortSignal) => Promise<void>, end: AbortSignal): Promise<"late"> {
+  await new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener("abort", () => r(), { once: true })));
+  await sleep(ms, end);
+  return "late";
+}
+
+/**
+ * The whole engine of one project. Start order (issue #155): configuration, the project lock, recovery, leftover slots,
+ * the first tick, and only then the first dispatch. Returns the exit code after `signal` aborted: workers stopped, slots
+ * released, lock released. A failing tick or worker is an engine event and never ends the process.
+ */
+export async function startEngine(o: EngineOptions): Promise<number> {
+  const rep = makeReporter({ store: o.store, project: o.project, redact: o.redact, line: o.line });
+  const problems = await o.checkConfig();
+  if (problems.length > 0) throw new EngineStartError("CONFIG", problems.join("\n"));
+  o.stage?.("config");
+  const lock = takeLock(o);
+  o.stage?.("lock");
+  const stopCtl = new AbortController();
+  const signal = AbortSignal.any([o.signal, stopCtl.signal]);
+  const unkeep = keepLock(o, lock, rep, (r) => stopCtl.abort(r));
+  try {
+    try {
+      await o.recover();
+      o.stage?.("recovery");
+      await o.leftoverSlots(lock);
+      o.stage?.("slots");
+    } catch (e) {
+      throw new EngineStartError("RECOVERY", `recovery failed, nothing was dispatched: ${cleanText(e instanceof Error ? e.message : String(e), o.redact, 300)}`, { cause: e });
+    }
+    await guarded(rep, "tick.failed", o.tick);
+    o.stage?.("first-tick");
+    if (signal.aborted) return 0;
+    o.stage?.("dispatch");
+    const workers = runWorkers({ ...o.workers, signal, workerPrefix: `${o.project}-w`, onError: (err, info) => rep.error("worker.failed", err, info.taskId) })
+      .catch((e: unknown) => { stopCtl.abort(e); throw e; }); // a refused option must not leave the tick loop running
+    const ticks = tickLoop(o, rep, signal);
+    const end = new AbortController();
+    const done = Promise.all([workers, ticks]).then(() => "stopped" as const);
+    const winner = await Promise.race([done, lateAfter(signal, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep, end.signal)]);
+    end.abort();
+    if (winner === "late") rep.event("shutdown.late", cleanText(`running work did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: its slots are removed`, o.redact, 200));
+    await releaseSlots(o, rep);
+    o.stage?.("stopped");
+    return 0;
+  } finally {
+    unkeep();
+    unlockProjectSlots(o.store, lock);
+  }
+}
