@@ -89,6 +89,8 @@ export interface TrackerAdapter {
    * the post and the record never posts twice. Comments of other accounts never count: a stranger cannot plant the marker.
    */
   commentOnce(ref: string, marker: string, text: string, opts?: CommentOnceOptions): Promise<CommentOnceReceipt>;
+  /** The time GitHub says it is (ISO, from the `Date` header of a real answer). Throws BAD_ANSWER without a usable header: the caller must not fall back to its own clock. */
+  serverTime(ref: string): Promise<string>;
 }
 
 export type TrackerErrorCode =

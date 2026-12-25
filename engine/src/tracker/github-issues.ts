@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { call, config, guardRef } from "./http.ts";
+import { call, callWithDate, config, githubTime, guardRef } from "./http.ts";
 import type { GithubIssuesApi } from "./http.ts";
 import type { Ctx } from "./provenance.ts";
 import { canWriteOf, commentOnceOf, fetchEvents, provenanceOf } from "./provenance.ts";
-import { checkCreated, checkIssue, checkIssueList } from "./schemas.ts";
+import { checkComments, checkCreated, checkIssue, checkIssueList } from "./schemas.ts";
 import type { GithubIssue } from "./schemas.ts";
 import { TrackerError } from "./types.ts";
 import type {
@@ -202,6 +202,13 @@ class GithubIssuesAdapter implements TrackerAdapter {
 
   canWrite(login: string): Promise<boolean> {
     return canWriteOf(this.ctx, login);
+  }
+
+  async serverTime(ref: string): Promise<string> {
+    guardRef(ref);
+    const { body, date } = await callWithDate(() => this.api.get(`${this.base}/issues/${ref}/comments?per_page=1&page=1`), [200]);
+    checkComments(body);
+    return githubTime(date);
   }
 
   commentOnce(ref: string, marker: string, text: string, opts: CommentOnceOptions = {}): Promise<CommentOnceReceipt> {

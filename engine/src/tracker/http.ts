@@ -18,7 +18,7 @@ export function config(ok: boolean, what: string): void {
   if (!ok) throw new TrackerError("INVALID_CONFIG", `the GitHub Issues setting ${what} is not valid`);
 }
 
-export async function call(run: () => Promise<GithubResponse>, expected: readonly number[]): Promise<unknown> {
+export async function callWithDate(run: () => Promise<GithubResponse>, expected: readonly number[]): Promise<{ body: unknown; date: string | undefined }> {
   let res: GithubResponse;
   try {
     res = await run();
@@ -28,7 +28,20 @@ export async function call(run: () => Promise<GithubResponse>, expected: readonl
   }
   if (res.status === 404 || res.status === 410) throw new TrackerError("NOT_FOUND", "the ticket or the repository does not exist for this token");
   if (!expected.includes(res.status)) throw new TrackerError("UNEXPECTED_STATUS", `GitHub answered with status ${res.status}`);
-  return res.body;
+  return { body: res.body, date: res.date };
+}
+
+export async function call(run: () => Promise<GithubResponse>, expected: readonly number[]): Promise<unknown> {
+  return (await callWithDate(run, expected)).body;
+}
+
+const IMF = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+/** The time GitHub says it is, from a `Date` header: the one fixed format, a real date, or a TrackerError. Never the engine's own clock. */
+export function githubTime(header: string | undefined): string {
+  const t = header !== undefined && IMF.test(header) ? Date.parse(header) : Number.NaN;
+  if (!Number.isFinite(t)) throw new TrackerError("BAD_ANSWER", "GitHub gave no usable Date header");
+  return new Date(t).toISOString();
 }
 
 export function guardRef(ref: string): void {

@@ -37,6 +37,12 @@ export class FakeIssues {
   /** Returns a fault for a request, or undefined to answer normally. */
   fault: ((method: string, path: string) => Fault | undefined) | undefined;
   log: string[] = [];
+  /** GitHub's clock (ms). The engine's clock is the rig's; a test moves one against the other. */
+  time: () => number = () => Date.now();
+  /** What the `Date` header says: undefined, the real GitHub time; "none", no header; any other text is sent as it is. */
+  dateHeader: string | undefined;
+  /** Holds the answer to a list of comments, so two processes are inside the search together. */
+  listDelayMs = 0;
 
   async start(): Promise<this> {
     this.server = createServer((req, res) => {
@@ -49,8 +55,13 @@ export class FakeIssues {
         const f = this.fault?.(method, u.pathname + u.search);
         if (f !== undefined) { res.writeHead(f.status); res.end(f.body ?? ""); return; }
         const out = this.route(method, u, Buffer.concat(chunks).toString("utf8"));
-        res.writeHead(out.status, { "content-type": "application/json" });
-        res.end(JSON.stringify(out.body));
+        const delay = method === "GET" && u.pathname.endsWith("/comments") && u.searchParams.get("per_page") === "30" ? this.listDelayMs : 0;
+        setTimeout(() => {
+          if (this.dateHeader === "none") res.sendDate = false;
+          else res.setHeader("Date", this.dateHeader ?? new Date(this.time()).toUTCString());
+          res.writeHead(out.status, { "content-type": "application/json" });
+          res.end(JSON.stringify(out.body));
+        }, delay);
       });
     });
     await new Promise<void>((r) => this.server.listen(0, "127.0.0.1", r));
@@ -85,7 +96,7 @@ export class FakeIssues {
       return { status: 200, body: list.slice((page - 1) * per, page * per).map((c) => ({ body: c.body, user: { login: c.user } })) };
     }
     if (method === "POST" && p === "/repos/acme/app/issues/1/comments") {
-      this.comments.push({ user: ENGINE_LOGIN, body: (JSON.parse(raw) as { body: string }).body, at: new Date().toISOString() });
+      this.comments.push({ user: ENGINE_LOGIN, body: (JSON.parse(raw) as { body: string }).body, at: new Date(this.time()).toISOString() });
       return { status: 201, body: { id: this.comments.length, created_at: "2026-03-01T00:00:00Z" } };
     }
     if (method === "POST" && p === "/graphql") {
@@ -99,12 +110,7 @@ export class FakeIssues {
     return { status: 404, body: { message: "Not Found" } };
   }
 
-  adapter(): TrackerAdapter {
-    const client = createGithubClient({ token: "t".repeat(40), userAgent: "kiln-test", timeoutMs: 5000, fetch: (url, init) => fetch(String(url).replace("https://api.github.com", this.base), init) });
-    return createGithubIssuesAdapter({
-      api: client, owner: "acme", repo: "app", readyLabels: ["kiln:ready"], states: { claimed: "kiln:running", review: "kiln:review", blocked: "kiln:blocked" }, engineLogin: ENGINE_LOGIN,
-    });
-  }
+  adapter(): TrackerAdapter { return adapterFor(this.base); }
 }
 
 /** A bare repo with `main`, built with `commit-tree` (identity set by `-c`). */
@@ -138,4 +144,12 @@ export class Repo {
     if (branch === "main") this.tip = sha;
   }
   done(): Promise<void> { return cleanup(this.dir); }
+}
+
+/** The tracker adapter of the engine, talking to a fake GitHub at `base` over real HTTP. */
+export function adapterFor(base: string): TrackerAdapter {
+  const client = createGithubClient({ token: "t".repeat(40), userAgent: "kiln-test", timeoutMs: 5000, fetch: (url, init) => fetch(String(url).replace("https://api.github.com", base), init) });
+  return createGithubIssuesAdapter({
+    api: client, owner: "acme", repo: "app", readyLabels: ["kiln:ready"], states: { claimed: "kiln:running", review: "kiln:review", blocked: "kiln:blocked" }, engineLogin: ENGINE_LOGIN,
+  });
 }

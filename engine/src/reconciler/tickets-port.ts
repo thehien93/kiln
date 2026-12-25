@@ -1,7 +1,7 @@
 import { readTicketSnapshot } from "../intake/index.ts";
 import { MAX_COMMENT_CHARS, TrackerError } from "../tracker/index.ts";
 import type { TrackerAdapter } from "../tracker/index.ts";
-import { recordCommentIntent } from "../store/index.ts";
+import { readCommentIntent, recordCommentIntent } from "../store/index.ts";
 import type { Store } from "../store/index.ts";
 import { cleanForPerson } from "./clean.ts";
 import type { NoticeInput } from "./notify.ts";
@@ -9,8 +9,8 @@ import type { TicketRead, TicketsPort } from "./types.ts";
 
 /** Room that the marker line and the cut marker need inside one comment. Bytes, so that a text of four-byte characters still fits `MAX_COMMENT_CHARS`. */
 const COMMENT_TEXT_BYTES = MAX_COMMENT_CHARS - 200;
-/** The engine's clock and GitHub's differ: the search starts this much before the intent. */
-export const INTENT_MARGIN_MS = 5 * 60_000;
+/** GitHub's time has whole seconds only: the search starts this much before the intent. */
+export const INTENT_MARGIN_MS = 10_000;
 
 /** The ticket changed during every attempt of the snapshot: nothing is known this tick (read again next tick), and nothing is said to anyone. */
 export class TicketUnsettledError extends Error {
@@ -47,8 +47,11 @@ export function githubTicketsPort(opts: GithubTicketsPortOptions): TicketsPort {
       return { ticket: s.ticket, closure: s.closure, editTrusted: s.editTrusted, closeTrusted: s.closeTrusted };
     },
     async commentOnce(ref, marker, text) {
-      const at = recordCommentIntent(opts.store, opts.project, marker);
+      const at = await intentOf(opts, ref, marker);
       const since = new Date(Date.parse(at) - INTENT_MARGIN_MS).toISOString();
+      // One process at a time searches and posts for a marker: the lock `comment:<project>:<marker>` in SQLite (a held lock throws
+      // LOCK_HELD, which is "unknown": the caller tries again next tick, and by then the first one has posted).
+      const lock = opts.store.acquireTaskLock(`comment:${opts.project}:${marker}`);
       try {
         const r = await opts.adapter.commentOnce(ref, marker, cleanForPerson(text, opts.redact, COMMENT_TEXT_BYTES), { since });
         return { posted: r.posted };
@@ -56,7 +59,28 @@ export function githubTicketsPort(opts: GithubTicketsPortOptions): TicketsPort {
         if (!(e instanceof TrackerError && e.code === "TRUNCATED")) throw e;
         opts.notice({ kind: "comment-undecided", key: `comment-undecided:${marker}`, text: `Kiln could not tell whether it already commented on ticket ${ref}: more comments than it can read came after it meant to. It posted nothing. A person should look at the ticket.` });
         return { posted: false };
+      } finally {
+        opts.store.releaseTaskLock(lock);
       }
     },
   };
+}
+
+/**
+ * The time to search from, stored before anything is posted. Without a stored one it is read from GitHub's `Date` header; when
+ * GitHub gives none that can be used, a person is told, nothing is posted and the call throws, so the duty tries again later.
+ */
+async function intentOf(opts: GithubTicketsPortOptions, ref: string, marker: string): Promise<string> {
+  const have = readCommentIntent(opts.store, opts.project, marker);
+  if (have !== undefined) return have;
+  let now: string;
+  try {
+    now = await opts.adapter.serverTime(ref);
+  } catch (e) {
+    if (e instanceof TrackerError && e.code === "BAD_ANSWER") {
+      opts.notice({ kind: "comment-no-server-time", key: `comment-no-server-time:${marker}`, text: `GitHub gave no usable Date header for ticket ${ref}, so Kiln cannot tell its own comments from older ones. It posted nothing and will try again.` });
+    }
+    throw e;
+  }
+  return recordCommentIntent(opts.store, opts.project, marker, now);
 }

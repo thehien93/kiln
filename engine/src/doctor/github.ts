@@ -6,7 +6,8 @@ export interface GithubClient {
   get(path: string): Promise<GithubResponse>;
 }
 
-export type GithubResponse = { status: number; body: unknown };
+/** `date`: the `Date` header of the answer, exactly as GitHub sent it (not checked here; the reader that needs a time validates it). */
+export type GithubResponse = { status: number; body: unknown; date?: string };
 
 export type GithubMethod = "POST" | "PATCH" | "PUT" | "DELETE";
 
@@ -112,9 +113,10 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
       if (e instanceof GithubError) throw new GithubError(e.code, e.message, unknown);
       throw new GithubError("NETWORK", "the answer from GitHub was cut off", unknown);
     }
-    if (text.trim() === "") return { status: res.status, body: undefined };
+    const date = res.headers.get("date") ?? undefined;
+    if (text.trim() === "") return { status: res.status, body: undefined, ...(date === undefined ? {} : { date }) };
     try {
-      return { status: res.status, body: JSON.parse(text) as unknown };
+      return { status: res.status, body: JSON.parse(text) as unknown, ...(date === undefined ? {} : { date }) };
     } catch {
       throw new GithubError("NOT_JSON", "the answer from GitHub is not JSON", unknown);
     }
