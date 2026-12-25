@@ -131,6 +131,17 @@ test("through the real entry: an open breaker stops the dispatch of its project,
   assert.ok(r.kinds.includes("dispatch.stopped"), r.kinds.join(","));
 });
 
+test("through the real entry: the pending Finalize pass of the parts runs after the ticks, and one that fails does not stop the engine", async () => {
+  const f = fixture();
+  let ticks = 0;
+  let passes = 0;
+  const done = f.run({ tickMs: 10, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined, finalizePass: async () => { passes++; if (passes === 1) throw new Error("github is down"); } }) });
+  await until(() => passes >= 3 && ticks >= 3);
+  f.handlers["SIGTERM"]!();
+  assert.equal(await done, 0, f.err.join(""));
+  assert.ok(passes >= 3, "the pass kept running after the first one failed");
+});
+
 test("a GitHub remote needs the login of the App as well as its id, key and installation", async () => {
   const project = loadProject(YAML(), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
   assert.equal(startProblems(project, { ANTHROPIC_API_KEY: "k" }, "https://github.com/acme/app").some((p) => /KILN_GITHUB_APP_LOGIN/.test(p)), true);

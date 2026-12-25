@@ -1,4 +1,14 @@
-import { resolveLimits } from "../contract/index.ts";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { loadTask, resolveLimits } from "../contract/index.ts";
+import { DEFAULT_STEPS_PER_RUN } from "../context/index.ts";
+import { createProjectRepos, taskBranch } from "../git/index.ts";
+import { KIT_DIR } from "../guardrails/kit.ts";
+import { finalizeOnly, unfinalizedTasks } from "../run/finalize-pass.ts";
+import type { FinalizePort } from "../run/finalize.ts";
+import { ticketRefOf } from "../reconciler/facts.ts";
+import type { Task } from "../store/index.ts";
+import { taskFileOf } from "./task-runner.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
 import { DossierError, healJournal, openDossier } from "../dossier/index.ts";
 import { listTasks } from "../store/index.ts";
@@ -22,6 +32,8 @@ export type Externals = {
   gitDir: string;
   /** Brings the base branch of `gitDir` up to date. */
   fetchBase: () => Promise<void>;
+  /** Fetches the base branch and answers the SHA it is at (the base a pending Finalize is read against). */
+  baseSha: () => Promise<string>;
   /** The project-level start-up recovery of the loop (what `openRuntime` builds as `RunDeps.startup`). */
   startup: (lock: ProjectSlotsLock) => Promise<unknown>;
   readiness: ReadinessModel;
@@ -77,7 +89,42 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
     signal: (s) => say(`signal.${s.kind}`, describe(s), "taskId" in s ? s.taskId : undefined),
     report: (f) => say(`finding.${f.code}`, `${f.phase}: ${f.detail}`, f.taskId ?? undefined),
   };
+  const finalizeFor = (taskId: string): FinalizePort => ({
+    client: x.prs,
+    knownSecrets: x.secrets,
+    // Idempotent by the marker: a crash between this comment and the `pr.linked` event runs it again and posts nothing twice.
+    linkTracker: async (pr) => {
+      const marker = `<!-- kiln:pr ${taskId} ${pr.number} -->`;
+      await x.tracker.commentOnce(ticketRefOf({ id: taskId }), marker, `${marker}\nKiln opened a draft pull request for this ticket: ${cleanText(pr.url, redact, 300)}`);
+    },
+  });
+  /** What Finalize needs for a task that no worker holds: its config at the current base, read from the task file intake wrote. */
+  async function pendingInput(t: Task, baseSha: string): Promise<Parameters<typeof finalizeOnly>[0]> {
+    const task = loadTask(readFileSync(taskFileOf(i.home, i.project.id, t.id), "utf8"));
+    const git = await createProjectRepos(dirname(x.gitDir)); // the repos folder that holds `engine.git`
+    return {
+      cfg: { project: i.project, task, limits, baseSha, ref: `refs/heads/${taskBranch(task.task_id)}`, remoteUrl: i.remoteUrl, stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: KIT_DIR },
+      git, home: i.home, dossier: openDossier(i.home, i.project.id, t.id), agentEnv: {}, store: i.store, clock: i.clock,
+      activeSwitch: () => activeSwitch(i.home, i.project.id), finalize: finalizeFor(t.id),
+    };
+  }
+  /** Every task that is PR_OPEN without its draft PR recorded (an accept whose process died, a GitHub outage): one task's failure does not stop the others. */
+  async function finalizePass(): Promise<void> {
+    const { tasks, truncated } = unfinalizedTasks(i.store, i.project.id);
+    if (truncated) say("finalize.truncated", "more tasks wait for Finalize than one pass walks: the rest follow in a later pass");
+    if (tasks.length === 0) return;
+    const baseSha = await x.baseSha();
+    for (const t of tasks) {
+      try {
+        const out = await finalizeOnly(await pendingInput(t, baseSha));
+        if (out.kind === "ran" && out.end !== undefined) say("finalize.end", `${out.end.status}: ${out.end.reason}${out.end.detail === undefined ? "" : ` (${out.end.detail})`}`, t.id);
+      } catch (e) {
+        say("finalize.failed", e instanceof Error ? e.message : String(e), t.id);
+      }
+    }
+  }
   return {
+    finalizeFor, finalizePass,
     recover: async (lock) => {
       healJournals(i, lock, say);
       await x.startup(lock);

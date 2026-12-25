@@ -65,3 +65,24 @@ test("the shutdown signal of the worker reaches the run, and a finished run is f
   assert.equal(signal?.aborted, true);
   await reg.control.stop("p#1");
 });
+
+test("the loop's deps carry the signal of the run, the heartbeat of the worker and the Finalize port of the task", async () => {
+  const { k, reg } = setup();
+  const port = { client: {} as never, knownSecrets: [] };
+  const asked: string[] = [];
+  const ctl = new AbortController();
+  let beats = 0;
+  let got: Runtime["deps"] | undefined;
+  await taskRunner({
+    store: k.store, home: "/h", repo: "/r", baseBranch: "main", env: {}, clock: () => new Date(), notify: () => undefined, registry: reg,
+    open: async () => ({ deps: {} as Runtime["deps"], close: () => undefined }),
+    finalizePort: async (id) => { asked.push(id); return port; },
+    run: async (d) => { got = d; },
+  })(ctxOf(k, { signal: ctl.signal, event: () => { beats++; } }));
+  assert.deepEqual(asked, ["p#1"]);
+  assert.equal(got?.finalize, port);
+  got?.onEvent?.();
+  assert.equal(beats, 1);
+  ctl.abort();
+  assert.equal(got?.signal?.aborted, true, "a lost lock or a shutdown aborts the signal the loop stops on");
+});

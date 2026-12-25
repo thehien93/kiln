@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { taskDirName } from "../dossier/index.ts";
 import { runTask } from "../run/loop.ts";
+import type { FinalizePort } from "../run/finalize.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import type { RunContext } from "../scheduler/index.ts";
@@ -31,6 +32,8 @@ export type TaskRunnerOptions = {
   registry: ReturnType<typeof runRegistry>;
   /** Test seam: default `openRuntime`. */
   open?: (o: RuntimeOptions) => Promise<Runtime>;
+  /** The Finalize port of one task (spec 4.1): present, the loop opens the draft PR after an accept. */
+  finalizePort?: (taskId: string) => Promise<FinalizePort | undefined>;
   /** Test seam: default `runTask`. */
   run?: (deps: Runtime["deps"], ctx: { signal: AbortSignal }) => Promise<unknown>;
   /** Extra runtime options (image, labels, codex pricing, allowed hosts). */
@@ -60,7 +63,10 @@ export function taskRunner(o: TaskRunnerOptions): (ctx: RunContext) => Promise<v
     });
     const tracked = o.registry.track(ctx.task.id, ctx.signal);
     try {
-      await (o.run ?? ((deps) => runTask(deps)))(rt.deps, { signal: tracked.signal });
+      const finalize = await o.finalizePort?.(ctx.task.id);
+      // The scheduler's signal (shutdown, a lost project lock, a stall) and its heartbeat reach the loop: the agent, the verify and the evaluation stop on it.
+      const deps = { ...rt.deps, signal: tracked.signal, onEvent: ctx.event, ...(finalize === undefined ? {} : { finalize }) };
+      await (o.run ?? ((d) => runTask(d)))(deps, { signal: tracked.signal });
     } finally {
       tracked.done();
       rt.close();

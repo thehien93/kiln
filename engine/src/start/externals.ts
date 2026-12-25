@@ -71,7 +71,7 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const redact = redactorOf(secrets);
   const evaluate = i.project.agents.evaluate;
   return {
-    tracker, prs, gitDir: git.engineGit, fetchBase: fetch, secrets,
+    tracker, prs, gitDir: git.engineGit, fetchBase: fetch, baseSha: async () => await fetchBase(git, { url: i.repo, base }), secrets,
     readiness: readinessFromConfig(evaluate, i.env, i.fetch), modelName: evaluate?.model ?? "",
     startup: async (lock) => {
       const baseSha = await fetchBase(git, { url: i.repo, base });
