@@ -1,6 +1,5 @@
 [
  "engine/src/run/brief.ts :: d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === FINDIN #26ace3cd",
- "engine/src/run/brief.ts :: e as NodeJS.ErrnoException #1cacb720",
  "engine/src/run/contract-review.ts :: e.payload as { decision: string } #4d346e9e",
  "engine/src/run/contract-review.ts :: r as Partial<ContractReview> | null #d811c584",
  "engine/src/run/contract-review.ts :: x as ContractReview #0ad25670",

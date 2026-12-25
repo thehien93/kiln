@@ -2,7 +2,8 @@ import type { Plan } from "../contract/index.ts";
 import { RunAborted, abortable } from "./abort.ts";
 import { reviewLimitMs } from "./step-limits.ts";
 import { cleanFor, joinClean, say } from "./clean.ts";
-import { contractVersion, freezeContract } from "../dossier/index.ts";
+import { freezeContract } from "../dossier/index.ts";
+import { contractNumber } from "./contract-current.ts";
 import { aroundAgentRun } from "./dossier-guard.ts";
 import { assertEvaluatorDiffers, EvaluateFailure } from "../evaluate/index.ts";
 import { evaluatorFailure } from "./evaluate-step.ts";
@@ -61,7 +62,7 @@ export async function reviewAndFreeze(d: RunDeps, planLabel: string, plan: Plan,
   const before = d.store.listEvents(id, cycleStart(d)).filter((e) => e.type === CONTRACT_REVIEWED_EVENT && (e.payload as { decision: string }).decision === "object").length;
   writeEvent(d, { taskId: id, runId: run.id, type: CONTRACT_REVIEWED_EVENT, payload: { decision: review.decision, plan: planLabel, objections: lines } });
   if (review.decision === "agree") {
-    const version = contractVersion(d.dossier) + 1;
+    const version = contractNumber(d.store, d.dossier, id) + 1;
     if (version > 1) noteVersion(d, version, run.seq);
     freezeContract(d.dossier, plan, markdown, version);
     return noteBlocked(d, move(d, "contract-agreed"));

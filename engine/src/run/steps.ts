@@ -1,4 +1,5 @@
 import type { CleanText } from "./clean.ts";
+import { mustContract } from "./contract-current.ts";
 import { abortable } from "./abort.ts";
 import { VERIFY_STEP_LIMIT_MS } from "./step-limits.ts";
 import { cleanFor, say, word } from "./clean.ts";
@@ -22,7 +23,7 @@ import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
 export async function progressAt(d: RunDeps, head: string): Promise<Progress> {
   const all = await checkpointFacts(d.git.engineGit, d.store, d.cfg.task.task_id, d.cfg.baseSha, head);
   const floor = stepFloor(d);
-  return writeProgress(d.dossier, floor === 0 ? all : all.filter((f) => runNumber(f.run_id) > floor));
+  return writeProgress(d.dossier, floor === 0 ? all : all.filter((f) => runNumber(f.run_id) > floor), mustContract(d.store, d.dossier, d.cfg.task.task_id).plan);
 }
 
 export function isComplete(p: Progress, head: string): boolean {

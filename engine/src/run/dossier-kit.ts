@@ -47,7 +47,7 @@ export async function rig(o: { home?: string; dir?: string; noPlan?: boolean } =
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), "kiln-dossier-"));
   const taskFile = join(dir, "task.yaml");
   writeFileSync(taskFile, TASK);
-  const planFile = join(dir, "plan.json");
+  const planFile = join(dir, "plan-input.txt");
   writeFileSync(planFile, JSON.stringify(PLAN));
   const home = o.home ?? join(dir, "home");
   mkdirSync(home, { recursive: true });
