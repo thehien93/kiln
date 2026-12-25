@@ -1,5 +1,6 @@
 import { refTip, verifiedBySha } from "./facts.ts";
 import { throwIfAborted } from "./abort.ts";
+import { finalizeStep } from "./finalize.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import { limitEnd } from "./limits.ts";
 import { ownRecovery } from "./recovery.ts";
@@ -8,7 +9,6 @@ import { replanPending } from "./replan.ts";
 import { hasPlan, planStage } from "./plan-stage.ts";
 import { classifyFor, recordEnd, storedEnd } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
-import { finalizeStep } from "./finalize.ts";
 import { evaluateStep } from "./evaluate-step.ts";
 import { move } from "./transition.ts";
 import { fixOwed, verifyStep } from "./verify-step.ts";
