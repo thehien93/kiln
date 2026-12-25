@@ -31,15 +31,15 @@
 // - A hostile head can make its own process exit 137 (kill -9 of itself). That is graded as a fail; only a
 //   `kill` event from the docker API (docker kill or stop by someone else) is treated as infrastructure.
 export { ExportRejectedError, VERIFY_ERROR_CLASS, VerifyError, VerifyInfraError, VerifyInputError, classifyVerifyError } from "./errors.ts";
-export { prepareHead, verifyHead } from "./run.ts";
+export { VERIFY_DEFAULT_MS, prepareHead, verifyHead } from "./run.ts";
 export type { IntegrityFinding, PrepareOptions, PreparedHead, VerifyOptions, VerifyOutcome, VerifyReport, VerifyStage } from "./run.ts";
-export { cleanupVerify, runDatabaseName } from "./docker-run.ts";
+export { DOCKER_CALL_MS, cleanupVerify, runDatabaseName } from "./docker-run.ts";
 export { exportTree, exportTreeObject, ATTRIBUTES, EXPORT_LIMITS } from "./export.ts";
 export { planGraderFiles, isGuarded, MAX_GUARDED_FILES } from "./grader-files.ts";
 export type { GraderFiles, GraderFilesInput } from "./grader-files.ts";
 export { INTEGRITY_LIMITS, judgeListing, parseIntegrityOutput, runIntegrity } from "./integrity.ts";
 export type { IntegrityPlan, IntegrityResult, Listed } from "./integrity.ts";
-export { PACKAGE_MANAGERS, BASE_ENV, TMPFS, USER, execArgv, gradedMounts, guardMounts, rebuildArgv } from "./steps.ts";
+export { EXTRACT_MS, PACKAGE_MANAGERS, BASE_ENV, TMPFS, USER, execArgv, gradedMounts, guardMounts, rebuildArgv } from "./steps.ts";
 export type { Export, ExportOptions } from "./export.ts";
 export { checkTar } from "./tar-check.ts";
 export { MAX_GUARD_MOUNT_BYTES, guardMountArgBytes, guardMountsBytes } from "./mount-budget.ts";

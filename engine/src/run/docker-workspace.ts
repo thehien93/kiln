@@ -47,6 +47,8 @@ export type DockerWorkspaceOptions = {
   ports: Readonly<Record<string, number>>;
   /** The number of the slot (ports are `base + index*10`). Default 0: one slot per process until the scheduler hands out numbers. */
   slotIndex?: number;
+  /** The slot the scheduler's pool handed out (`RunContext.slot`). Borrowed: this workspace makes no slot of its own and never destroys it; the pool releases it. */
+  slot?: Slot;
   /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
   beforeCreate?: () => void;
   /** Test seam: the docker-backed functions. Default: the real ones. `grade` replaces `verifyGraded`; a result it accepts can only be made by the grader module, or by test-only support that a ratchet keeps out of production files. */
@@ -94,12 +96,27 @@ export const portsOf = (project: RunConfig["project"]): Readonly<Record<string, 
 /** The workspace, and the slot behind it for the evaluator (it grades in the same slot, spec 7.4). */
 export type DockerWorkspace = Workspace & { slotHandle(): Promise<Slot>; readonly slotIndex: number };
 
+/**
+ * A borrowed slot decides its own id: the id of the options is the slot's (a different one is refused), and the project and the port
+ * names must be the slot's. A mismatch is a mistake of the caller's wiring, so it is a RangeError (a bug: it stops the run and is not retried).
+ */
+function borrowed(o: DockerWorkspaceOptions): DockerWorkspaceOptions {
+  const s = o.slot;
+  if (s === undefined) return o;
+  if (s.projectId !== o.cfg.project.id) throw new RangeError(`the borrowed slot ${s.key} belongs to project ${s.projectId}, not ${o.cfg.project.id}`);
+  if (o.slotId !== s.slotId) throw new RangeError(`the borrowed slot is ${s.slotId}, the workspace was given slotId ${o.slotId}`);
+  const [want, have] = [Object.keys(o.ports).sort().join(","), Object.keys(s.ports).sort().join(",")];
+  if (want !== have) throw new RangeError(`the borrowed slot ${s.key} has ports [${have}], the project declares [${want}]`);
+  return o;
+}
+
 /** One slot for the whole task, made on first use and removed by `destroy` (spec 7.4 rule 1). */
-export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
+export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace {
+  const o = borrowed(input);
   const { cfg, git } = o;
   const projectId = cfg.project.id;
   const api = { createSlot, destroySlot, grade: verifyGraded, ...o.api };
-  let slot: Slot | undefined;
+  let slot: Slot | undefined = o.slot;
   let guard: GlobSet | undefined;
   const ensure = async (): Promise<Slot> => {
     if (slot !== undefined) return slot;
@@ -157,6 +174,7 @@ export function dockerWorkspace(o: DockerWorkspaceOptions): DockerWorkspace {
       });
     },
     async destroy() {
+      if (o.slot !== undefined) return; // borrowed from the pool
       if (slot !== undefined) await api.destroySlot(projectId, o.slotId);
       slot = undefined;
     },

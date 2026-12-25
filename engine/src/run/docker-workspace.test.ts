@@ -10,6 +10,7 @@ import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { openRuntime } from "./runtime.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import type { Slot } from "../workspace/index.ts";
+import { gradedForTest } from "../grader/test-support.ts";
 import { dockerWorkspace, gradingBase, portsOf } from "./docker-workspace.ts";
 import { makeEnv, PASS } from "./test-kit.ts";
 
@@ -163,4 +164,33 @@ test("services: [postgres] at base gives the slot a database and every grading c
 
 test("an unknown service is a config error when the project is loaded, before anything is made or paid", async () => {
   await assert.rejects(runtimeOf(withServices("[postgres, mysql]")), (e: unknown) => e instanceof ContractError && e.code === "unknown_service" && /mysql/.test(e.message));
+});
+
+test("a slot handed out by the pool is used as it is: none is made or destroyed here, verify runs in it", async () => {
+  const e = await makeEnv({ steps: 1 });
+  const calls: string[] = [];
+  const slot = { projectId: "proj", slotId: "pool-1", ports: {}, runner: { name: "r" }, key: "proj.pool-1" } as unknown as Slot;
+  const ws = dockerWorkspace({
+    cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "pool-1", slotEnv: {}, ports: {}, allowlist: [], slot,
+    api: {
+      destroySlot: async () => void calls.push("destroy"), createSlot: async () => { calls.push("create"); return slot; },
+      grade: async (o) => { calls.push(`verify:${o.slot === slot}`); return gradedForTest(PASS, "b".repeat(40)); },
+    },
+  });
+  await ws.verify("a".repeat(40), "vtest-0009");
+  await ws.destroy();
+  assert.deepEqual(calls, ["verify:true"], "no create, no destroy: the pool owns the slot");
+  e.close();
+});
+
+test("a borrowed slot that is not the one the options describe is refused: another project, another slot id, other port names", async () => {
+  const e = await makeEnv({ steps: 1 });
+  const base = { cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotEnv: {}, allowlist: [] };
+  const mk = (over: object) => ({ projectId: "proj", slotId: "pool-1", ports: {}, runner: { name: "r" }, key: "proj.pool-1", ...over }) as unknown as Slot;
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: {}, slot: mk({ projectId: "other" }) }), /belongs to project other/);
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "s1", ports: {}, slot: mk({}) }), /borrowed slot is pool-1/);
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({}) }), /has ports \[\]/);
+  assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: {}, slot: mk({ ports: { app: 3010 } }) }), /has ports \[app\]/);
+  assert.doesNotThrow(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({ ports: { app: 3010 } }) }));
+  e.close();
 });
