@@ -140,7 +140,7 @@ describe("Finalize opens the draft PR after the accept", () => {
     assert.equal(gh.prs.length, 1);
   });
 
-  test("GitHub being down is counted, backed off and bounded in one pass: paused with the event, the task stays PR_OPEN, the next pass tries again and opens the PR", async () => {
+  test("GitHub being down is counted once per pass and the pass ends: no sleep inside the loop, the task stays PR_OPEN, the next pass opens the PR", async () => {
     const gh = new FakeGithub();
     const e = await env(gh);
     const ok = e.deps.finalize!.client;
@@ -151,9 +151,9 @@ describe("Finalize opens the draft PR after the accept", () => {
     assert.equal(e.store.getTask(TASK_ID)!.status, "PR_OPEN");
     assert.equal(events(e, "task.transition").filter((x) => (x.payload as { reason?: string }).reason === "head-diverged").length, 0);
     assert.equal(gh.prs.length, 0);
-    assert.equal(events(e, "run.infra").length, e.deps.cfg.limits.max_infra_retries);
-    assert.ok(e.calls.sleeps.length >= 1, "backed off between the tries");
-    assert.equal(events(e, "finalize.needs_person").length, 1);
+    assert.equal(events(e, "run.infra").length, 1);
+    assert.deepEqual(e.calls.sleeps, [], "the loop does not sleep: it holds a slot and a lease and would look stalled");
+    assert.equal(events(e, "finalize.needs_person").length, 0);
     down = false;
     const again = await runTask(e.deps);
     assert.equal(again.status, "done", again.detail);

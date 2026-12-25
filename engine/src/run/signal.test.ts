@@ -17,7 +17,7 @@ async function env(): Promise<{ e: Env; ctl: AbortController; beats: { n: number
   e.script = ((i) => resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) })) as Script;
   return { e, ctl, beats };
 }
-const snap = (e: Env): string => JSON.stringify([e.store.listEvents(TASK_ID).length, e.store.getTask(TASK_ID)!.status, e.store.getTask(TASK_ID)!.infra]);
+const snap = (e: Env): string => JSON.stringify([e.store.listEvents(TASK_ID), e.store.getTask(TASK_ID), e.store.listRuns(TASK_ID)]);
 const aborted = (err: unknown): boolean => err instanceof RunAborted;
 
 test("every event of the agent and every event the loop writes itself calls the scheduler's event(), so a living step is not a stall", async () => {
@@ -48,8 +48,12 @@ test("a stop during an evaluation returns at once with RunAborted and writes not
 test("a stop during an agent run (the agent reports `aborted`) is RunAborted, not an infrastructure retry", async () => {
   const { e, ctl } = await env();
   e.script = (() => { ctl.abort(new Error("lease lost")); return resultOf({ exitReason: "aborted" } as never); }) as Script;
+  const before: string[] = [];
+  e.script = ((i) => { ctl.abort(new Error("lease lost")); before.push(snap(e)); return resultOf({ exitReason: "aborted" } as never); }) as Script;
   await assert.rejects(runTask(e.deps), aborted);
   assert.equal(e.store.getTask(TASK_ID)!.infra, 0);
+  assert.equal(snap(e), before[0], "the run row and the events are as they were when the abort came");
+  assert.equal(e.store.listRuns(TASK_ID).at(-1)!.endedAt, null);
 });
 
 test("a signal that is already aborted stops before any step", async () => {

@@ -29,8 +29,9 @@ async function iterate(d: RunDeps): Promise<TaskEnd | undefined> {
   const sw = d.activeSwitch();
   if (sw !== undefined) return { status: "paused", reason: "kill_switch", detail: say`${cleanPlain(sw.name, 100)} set by ${cleanPlain(sw.source, 100)} at ${cleanPlain(sw.at, 100)}` };
   const lim = limitEnd(d.store, d.cfg, id);
-  if (lim !== undefined) return recordEnd(d, lim);
   const t = d.store.getTask(id)!;
+  // PR_OPEN has no table row to BLOCKED for a ceiling: the accepted work waits (paused, nothing written) until a person raises the limit.
+  if (lim !== undefined) return t.status === "PR_OPEN" ? { ...lim, status: "paused" } : recordEnd(d, lim);
   switch (t.status) {
     case "INTAKE":
       return noteBlocked(d, move(d, "readiness-ok"));

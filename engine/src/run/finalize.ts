@@ -7,19 +7,20 @@ import { buildPrFromDossier, ensureDraftPr } from "../pr/index.ts";
 import type { PrClient } from "../pr/index.ts";
 import { say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
-import { backoffMs } from "./classify.ts";
 import { refTip, verifiedBySha } from "./facts.ts";
 import { label } from "./perform.ts";
 import { classifyFor, recordEnd, writeEvent } from "./state.ts";
 import { noteBlocked } from "./steps.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
 import { move } from "./transition.ts";
-import type { RunDeps, TaskEnd } from "./types.ts";
+import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
 
 export const PR_OPENED_EVENT = "pr.opened";
 export const PR_LINKED_EVENT = "pr.linked";
 export const NEEDS_PERSON_EVENT = "finalize.needs_person";
-const STUCK_EVENT = "finalize.stuck";
+export const STUCK_EVENT = "finalize.stuck";
+export const INFRA_EVENT = "run.infra";
+export const FINALIZE_SCOPE = "finalize";
 
 /**
  * What Finalize needs (spec 4.1). Absent: the loop ends at the accept, as it did before (`kiln run` without a GitHub repository).
@@ -38,10 +39,13 @@ export type FinalizePort = {
 const rec = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : {});
 const str = (r: Record<string, unknown>, k: string): string | undefined => (typeof r[k] === "string" ? r[k] : undefined);
 
+/** What Finalize reads: the task, its fenced store and its dossier, git for the branch tip, and the port. No slot, no agent, no workspace. */
+export type FinalizeDeps = TaskDeps & Pick<RunDeps, "git" | "home" | "dossier" | "finalize">;
+
 type Accepted = { head: string; verify: VerifyResult; verdict: Verdict };
 
 /** The accepted head, from the store: the newest `accept` of the evaluator, its verify result, and its verdict file from the dossier. */
-function acceptedHead(d: RunDeps): Accepted | undefined {
+function acceptedHead(d: FinalizeDeps): Accepted | undefined {
   const id = d.cfg.task.task_id;
   const events = d.store.listEvents(id);
   const accepted = events.filter((e) => e.type === FINDINGS_EVENT && str(rec(e.payload), "decision") === "accept").at(-1);
@@ -60,31 +64,33 @@ function acceptedHead(d: RunDeps): Accepted | undefined {
  * the task STAYS in PR_OPEN and nothing is marked `head-diverged` when the head did not diverge. A person sees the event
  * `finalize.needs_person` (written again only when the reason changes) and the run ends `paused`; the next pass tries again.
  */
-function needsPerson(d: RunDeps, reason: string, detail: CleanText): TaskEnd {
+function needsPerson(d: FinalizeDeps, reason: string, detail: CleanText): TaskEnd {
   const last = rec(d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === NEEDS_PERSON_EVENT).at(-1)?.payload);
   if (str(last, "reason") !== reason || str(last, "detail") !== detail) writeEvent(d, { type: NEEDS_PERSON_EVENT, payload: { reason, detail } });
   return { status: "paused", reason, detail };
 }
 
 /**
- * An infrastructure failure of Finalize (GitHub, the network): counted in `run.infra` events of the scope `finalize`, backed off
- * (spec 4.3), at most `max_infra_retries` times in one pass. After that the pass ends `paused` with `finalize.needs_person`, and the
- * next pass counts again from the marker `finalize.stuck`.
+ * An infrastructure failure of Finalize (GitHub, the network): counted in a `run.infra` event of the scope `finalize`, and the pass ENDS
+ * (`paused`); it does not sleep. The next pass tries again, after the backoff of spec 4.3 that `finalize-pass.ts` reads from the
+ * events (so it survives a restart). Why not sleep here: a sleep inside the loop holds the slot and the lease without a beat, it could be
+ * longer than the stall time, and a shutdown or a lost lease would have to cut it short. Ending the pass has none of those, and the
+ * pass has to exist anyway for a task that no worker looks at. After `max_infra_retries` tries the marker `finalize.stuck` and the
+ * event `finalize.needs_person` are written, and the count starts again.
  */
-async function retryLater(d: RunDeps, why: CleanText): Promise<TaskEnd | undefined> {
+async function retryLater(d: FinalizeDeps, why: CleanText): Promise<TaskEnd> {
   const events = d.store.listEvents(d.cfg.task.task_id);
   const since = events.filter((e) => e.type === STUCK_EVENT).at(-1)?.seq ?? 0;
-  const n = events.filter((e) => e.seq > since && e.type === "run.infra" && str(rec(e.payload), "scope") === "finalize").length + 1;
-  writeEvent(d, { type: "run.infra", payload: { scope: "finalize", why: why.slice(0, 500), infra: n } });
+  const n = events.filter((e) => e.seq > since && e.type === INFRA_EVENT && str(rec(e.payload), "scope") === FINALIZE_SCOPE).length + 1;
+  writeEvent(d, { type: INFRA_EVENT, payload: { scope: FINALIZE_SCOPE, why: why.slice(0, 500), infra: n } });
   if (n >= d.cfg.limits.max_infra_retries) {
     writeEvent(d, { type: STUCK_EVENT, payload: { retries: n } });
     return needsPerson(d, "finalize_infra", say`${n} tries to open the pull request did not work; the last: ${why}`);
   }
-  await d.sleep(backoffMs(n));
-  return undefined;
+  return { status: "paused", reason: "finalize_infra", detail: say`the pull request could not be opened (try ${n}): ${why}` };
 }
 
-const has = (d: RunDeps, type: string, n: number): boolean => d.store.listEvents(d.cfg.task.task_id).some((e) => e.type === type && rec(e.payload).number === n);
+const has = (d: FinalizeDeps, type: string, n: number): boolean => d.store.listEvents(d.cfg.task.task_id).some((e) => e.type === type && rec(e.payload).number === n);
 
 /**
  * The task is PR_OPEN and no `task.completed` is recorded: open the draft PR, record it once, tell the tracker once. Every step
@@ -92,7 +98,7 @@ const has = (d: RunDeps, type: string, n: number): boolean => d.store.listEvents
  * (`ensureDraftPr`), `pr.opened` is written once per PR number, `pr.linked` once per number after the idempotent tracker call.
  * The pause, the budget and a cancel are checked by the loop before every step, so none of them gets a PR.
  */
-export async function finalizeStep(d: RunDeps): Promise<TaskEnd | undefined> {
+export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined> {
   const port = d.finalize;
   if (port === undefined) return recordEnd(d, { status: "done", reason: "complete", detail: say`the evaluator accepted the head` });
   const accepted = acceptedHead(d);

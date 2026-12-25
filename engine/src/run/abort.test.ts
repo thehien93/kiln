@@ -103,7 +103,7 @@ describe("a step left behind by an abort writes nothing", () => {
     }
   });
 
-  test("a late evaluation (verdict, cost, findings file) writes nothing; the run is closed `aborted` and its reservation stays counted", async () => {
+  test("a late evaluation (verdict, cost, findings file) writes nothing; the run row stays open and its reservation stays counted", async () => {
     for (const late of ["resolve", "reject"] as const) {
       process.on("unhandledRejection", onUnhandled);
       const { e, ctl } = await env();
@@ -120,7 +120,7 @@ describe("a step left behind by an abort writes nothing", () => {
       await assert.rejects(runTask(e.deps), (err: unknown) => err instanceof RunAborted);
       assert.ok(during > 0, "a reservation is counted while the evaluation runs");
       const runs = e.store.listRuns(TASK_ID);
-      assert.equal(runs.at(-1)!.outcome, "aborted");
+      assert.equal(runs.at(-1)!.endedAt, null, "the run row stays open: the recovery at the next start closes it");
       const before = snap(e);
       release();
       await settle();

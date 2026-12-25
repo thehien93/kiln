@@ -146,8 +146,9 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
     closeRun(d.store, run.id, r.verdict.decision);
     recorded = { decision: r.verdict.decision, headSha: head, text };
   } catch (e) {
-    // A stopped run keeps its reservation (no `run.cost` is written for it), so the whole reserved amount stays counted as spent.
-    closeRun(d.store, run.id, e instanceof RunAborted ? "aborted" : "error");
+    // A stopped run writes nothing: its row stays open as after a kill of the engine, and the recovery at the next start closes it with the whole reservation as its cost.
+    if (e instanceof RunAborted) throw e;
+    closeRun(d.store, run.id, "error");
     return await failed(d, e, run.id);
   }
   // Outside the try: a failure to write the transition is not an evaluator failure. The verdict is recorded, so a restart applies it.
