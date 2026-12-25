@@ -88,14 +88,14 @@ async function begin(role = "implement"): Promise<Scn> {
 }
 
 const ctx = (extra: object = {}) => ({
-  project, store, runner: slot.runner, clock: () => NOW, tmpDir: join(t.dir, "private"), ...extra,
+  project, store, runner: slot.runner, clock: () => NOW, tmpDir: join(t.dir, "private"), outputPaths: [], ...extra,
 });
 const req = (s: Scn) => ({
   project: "proj", taskId: TASK, runId: s.label, storeRunId: s.runDbId, role: s.a.role, assignedSha: base, ref: s.ref, handoff: null,
   push: { remoteUrl: remote, base, scanner: CLEAN },
 });
 const recoverCtx = (destroyed: string[], real = false): RecoverContext => ({
-  project, store, clock: () => NOW, tmpDir: join(t.dir, "private"), home, slotLabels: t.labels, redact: (s) => s,
+  project, store, clock: () => NOW, tmpDir: join(t.dir, "private"), outputPaths: [], home, slotLabels: t.labels, redact: (s) => s,
   pushFor: () => ({ remoteUrl: remote, base, scanner: CLEAN }),
   ...(real ? {} : { slots: { list: listSlots, destroy: async (p: string, s: string) => { destroyed.push(`${p}.${s}`); } } }),
 });

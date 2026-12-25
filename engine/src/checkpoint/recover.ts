@@ -185,8 +185,9 @@ async function pushExisting(ctx: RecoverContext, req: CheckpointRequest, a: Assi
   const t = parseTrailers(c.message);
   if (c.parents.length !== 1 || c.parents[0] !== a.assignedSha || t === undefined || t.run !== a.runLabel) return undefined;
   const push = await pushHead(ctx, req, head);
-  const restores = (readCheckpointRecord(ctx.store, req.taskId, head)?.restores ?? []) as RestoreAction[];
-  return { head, assignedSha: a.assignedSha, reused: true, steps: t.steps, restores, changed: [], push };
+  const record = readCheckpointRecord(ctx.store, req.taskId, head);
+  const restores = (record?.restores ?? []) as RestoreAction[];
+  return { head, assignedSha: a.assignedSha, reused: true, steps: t.steps, restores, changed: [], omitted: record?.omitted ?? { count: 0, paths: [] }, push };
 }
 
 async function handoff(ctx: RecoverContext, task: Task, run: Run, a: Assignment, result: CheckpointResult | undefined): Promise<void> {

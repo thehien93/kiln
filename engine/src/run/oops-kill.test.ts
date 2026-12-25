@@ -70,7 +70,7 @@ describe("a kill around the refusal of the oops run, then the REAL recovery: the
       void runTask(e.deps).catch(() => undefined);
       await Promise.race([reached, new Promise((_, rej) => setTimeout(() => rej(new Error("the kill point was not reached")), 20_000).unref())]);
       const ctx = {
-        project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, home: e.home, redact: (t: string) => t,
+        project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, outputPaths: [], home: e.home, redact: (t: string) => t,
         pushFor: () => { throw new Error("the recovery must not push anything of an oops run"); },
         slots: { list: async () => [], destroy: async () => undefined },
       };

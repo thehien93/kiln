@@ -159,7 +159,7 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
       return r.stdout.toString("utf8").split("\0").filter((e) => e !== "").map((e) => e.slice(3));
     },
     async checkpoint(req: CheckpointRequest): Promise<CheckpointResult> {
-      return await checkpointRun({ project: git, store: o.store, runner: (await ensure()).runner, clock: o.clock, tmpDir: o.tmpDir }, req);
+      return await checkpointRun({ project: git, store: o.store, runner: (await ensure()).runner, clock: o.clock, tmpDir: o.tmpDir, outputPaths: cfg.project.workspace?.writable_paths ?? [] }, req);
     },
     async push(req: CheckpointRequest, head: string): Promise<PushResult> {
       return await pushHead({ project: git, store: o.store }, req, head);

@@ -236,7 +236,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
         await sweepQuarantine(git, { tmpDir });
         await sweepStaleGraderRefs({ store, git, projectId: cfg.project.id, ownTask: cfg.task.task_id, baseBranch: cfg.project.repo.base_branch, notify: (line) => (o.notify ?? ((l) => void process.stderr.write(l)))(cleanPlain(line, 600)) });
         return await recoverCrashed({
-          self: { taskId: cfg.task.task_id }, project: git, store, clock, tmpDir, home: o.home, redact: redactorOf(agentEnv),
+          self: { taskId: cfg.task.task_id }, project: git, store, clock, tmpDir, outputPaths: cfg.project.workspace?.writable_paths ?? [], home: o.home, redact: redactorOf(agentEnv),
           pushFor: () => ({ remoteUrl: cfg.remoteUrl, base: baseSha, scanner, ...(tokenProvider === undefined ? {} : { tokenProvider }) }),
           ...(o.labels === undefined ? {} : { slotLabels: o.labels }),
           ...(o.recoverSlots === undefined ? {} : { slots: o.recoverSlots }),

@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { cleanup } from "../git/test-helpers.ts";
+import { readCheckpointRecord } from "./assignment.ts";
+import { CheckpointError, checkpointRun } from "./index.ts";
+import { MAX_OMITTED_LISTED } from "./output-paths.ts";
+import { listTree, makeFx, put, show } from "./test-fixtures.ts";
+import type { Fx } from "./test-fixtures.ts";
+
+// #199: test output that the agent leaves in its clone never gets into a checkpoint commit (spec 4.4 writable_paths, 5.5).
+const dirs: string[] = [];
+const stores: Fx["store"][] = [];
+after(async () => {
+  for (const s of stores) s.close();
+  await cleanup(...dirs);
+});
+async function fx(files?: Parameters<typeof makeFx>[0], outputPaths: readonly string[] = ["coverage/", "test-results/"]): Promise<Fx> {
+  const f = await makeFx(files);
+  dirs.push(f.dir);
+  stores.push(f.store);
+  f.ctx.outputPaths = outputPaths;
+  return f;
+}
+const tree = async (f: Fx, head: string): Promise<string[]> => (await listTree(f.project.engineGit, head)).sort();
+
+describe("new files under an output path are not committed", () => {
+  test("ignored and not ignored output, also when the repo's .gitignore says !coverage/ (it outranks info/exclude); other files stay", async () => {
+    const f = await fx();
+    await put(f.work, ".gitignore", "ignored/\n*.log\n!coverage/\n!test-results/\n");
+    await put(f.work, "coverage/lcov.info", "x");
+    await put(f.work, "coverage/deep/er/a.html", "x");
+    await put(f.work, "test-results/r.xml", "x");
+    await put(f.work, "src/new.ts", "new\n");
+    const res = await checkpointRun(f.ctx, f.req());
+    assert.deepEqual(await tree(f, res.head), [".gitignore", "AGENTS.md", "README.md", "src/a.ts", "src/new.ts"]);
+    assert.equal(res.omitted.count, 3);
+    assert.deepEqual(res.omitted.paths, ["coverage/deep/er/a.html", "coverage/lcov.info", "test-results/r.xml"]);
+  });
+
+  test("the paths are literal: * [ ! # backslash and spaces name only themselves, and a path with a glob does not take its neighbours", async () => {
+    const odd = ["a*b", "x[1]", "!bang", "#hash", " lead", "trail ", "back\\slash", "sp ace"];
+    const f = await fx(undefined, odd.map((p) => `${p}/`));
+    for (const p of odd) await put(f.work, `${p}/out.txt`, "x");
+    for (const decoy of ["aXb", "x1", "bang", "hash", "lead", "trail", "backslash", "space", "a*bc"]) await put(f.work, `${decoy}/keep.txt`, "k");
+    const res = await checkpointRun(f.ctx, f.req());
+    const names = await tree(f, res.head);
+    assert.deepEqual(names.filter((n) => n.endsWith("out.txt")), [], "every literal path is left out");
+    assert.equal(names.filter((n) => n.endsWith("keep.txt")).length, 9, "no neighbour is left out with it");
+    assert.equal(res.omitted.count, odd.length);
+  });
+
+  test("a file the parent tracks under the path stays under version control: a change and a deletion are committed; a new file next to it is not", async () => {
+    const f = await fx({ "README.md": "r\n", coverage: { "keep.txt": "old\n", "gone.txt": "bye\n" } });
+    await put(f.work, "coverage/keep.txt", "changed\n");
+    await put(f.work, "coverage/new.txt", "new\n");
+    await (await import("node:fs/promises")).rm(join(f.work, "coverage/gone.txt"));
+    const res = await checkpointRun(f.ctx, f.req());
+    assert.equal(await show(f.project.engineGit, res.head, "coverage/keep.txt"), "changed\n");
+    assert.equal(await show(f.project.engineGit, res.head, "coverage/gone.txt"), null, "the deletion is committed");
+    assert.equal(await show(f.project.engineGit, res.head, "coverage/new.txt"), null);
+    assert.deepEqual(res.omitted, { count: 1, paths: ["coverage/new.txt"] });
+  });
+
+  test("a link in place of the directory is left out, and so is a link inside it", async () => {
+    const f = await fx();
+    await mkdir(join(f.work, "elsewhere"), { recursive: true });
+    await writeFile(join(f.work, "elsewhere/secret.txt"), "s");
+    await symlink("elsewhere", join(f.work, "coverage"));
+    await mkdir(join(f.work, "test-results"), { recursive: true });
+    await symlink("../elsewhere/secret.txt", join(f.work, "test-results/l"));
+    await put(f.work, "src/b.ts", "b\n");
+    const res = await checkpointRun(f.ctx, f.req());
+    assert.deepEqual((await tree(f, res.head)).filter((n) => n.startsWith("coverage") || n.startsWith("test-results")), []);
+    assert.equal(await show(f.project.engineGit, res.head, "elsewhere/secret.txt"), "s", "what the link points to is an ordinary file of the repository");
+    assert.equal(res.omitted.count, 2);
+    assert.equal(await show(f.project.engineGit, res.head, "src/b.ts"), "b\n");
+  });
+
+  test("a big file under an output path is no reason to stop the run (the size limit is for what is committed)", async () => {
+    const f = await fx();
+    await put(f.work, "coverage/big.bin", Buffer.alloc(5000, 1));
+    const res = await checkpointRun({ ...f.ctx, buildLimits: { maxFileBytes: 1000 } }, f.req());
+    assert.equal(res.omitted.count, 1);
+    const g = await fx();
+    await put(g.work, "src/big.bin", Buffer.alloc(5000, 1));
+    await assert.rejects(checkpointRun({ ...g.ctx, buildLimits: { maxFileBytes: 1000 } }, g.req()), (e) => e instanceof CheckpointError && e.code === "WORKSPACE_TOO_LARGE");
+  });
+
+  test("nothing is dropped in silence: the event holds the count and a bounded, cleaned list; a repeat after a crash carries it too", async () => {
+    const f = await fx();
+    for (let i = 0; i < MAX_OMITTED_LISTED + 10; i++) await put(f.work, `coverage/f${String(i).padStart(3, "0")}.txt`, "x");
+    await put(f.work, "coverage/esc\u001b[31mred.txt", "x");
+    const res = await checkpointRun(f.ctx, f.req());
+    const total = MAX_OMITTED_LISTED + 11;
+    assert.equal(res.omitted.count, total);
+    assert.equal(res.omitted.paths.length, MAX_OMITTED_LISTED);
+    assert.ok(res.omitted.paths.every((p) => !p.includes("\u001b")), "terminal escapes are removed from the listed paths");
+    const rec = readCheckpointRecord(f.store, "proj#1", res.head);
+    assert.deepEqual(rec?.omitted, res.omitted);
+    const again = await checkpointRun(f.ctx, f.req());
+    assert.equal(again.reused, true);
+    assert.deepEqual(again.omitted, res.omitted);
+  });
+
+  test("the paths must be plain relative paths: none that names the whole tree or leaves it; nothing is built then", async () => {
+    for (const bad of [".", "", "/", "../x", "a/../b", "/abs", "a//b"]) {
+      const f = await fx(undefined, [bad]);
+      await put(f.work, "src/b.ts", "b\n");
+      await assert.rejects(checkpointRun(f.ctx, f.req()), (e) => e instanceof CheckpointError && e.code === "BAD_REQUEST", JSON.stringify(bad));
+    }
+  });
+});

@@ -11,6 +11,7 @@ import { readCheckpointRecord, recordCheckpoint } from "./assignment.ts";
 import { buildCheckpoint, removeStaleLocks, resolvePaths } from "./build.ts";
 import type { BuildLimits, BuildPaths, Identity } from "./build.ts";
 import { CheckpointError } from "./errors.ts";
+import type { Omitted } from "./output-paths.ts";
 import { WIP_CRASH_STEP, buildMessage, checkSteps, parseTrailers } from "./message.ts";
 import type { RestoreAction } from "./restore.ts";
 
@@ -29,6 +30,8 @@ export interface CheckpointContext {
   /** Kills every process in the runner. Default: killContainerProcesses (needs a container handle). */
   kill?: () => Promise<void>;
   identity?: Identity;
+  /** `workspace.writable_paths` of the project file at the base of the task: new files under them are never committed (#199). */
+  outputPaths: readonly string[];
   paths?: Partial<BuildPaths>;
   buildLimits?: Partial<BuildLimits>;
   transferLimits?: Partial<TransferLimits>;
@@ -70,6 +73,8 @@ export interface CheckpointResult {
   /** H8a: instruction files put back (or removed). Empty for a reused commit whose record was lost. */
   restores: RestoreAction[];
   changed: string[];
+  /** New files under the output paths that were left out (count and a bounded, cleaned list); also in the `run.checkpoint` event. */
+  omitted: Omitted;
   /** Not swallowed: `foreign`, `missing` and `lease_failed` need a person. */
   push: PushResult;
 }
@@ -132,6 +137,7 @@ export async function checkpointRun(ctx: CheckpointContext, req: CheckpointReque
   let head: string;
   let reused = false;
   let restores: RestoreAction[] = [];
+  let omitted: Omitted = { count: 0, paths: [] };
   if (tip !== null && tip !== req.assignedSha) {
     const c = await readCommit(gitDir, tip);
     const t = parseTrailers(c.message);
@@ -140,11 +146,13 @@ export async function checkpointRun(ctx: CheckpointContext, req: CheckpointReque
     }
     head = tip;
     reused = true;
-    restores = (readCheckpointRecord(ctx.store, req.taskId, tip)?.restores ?? []) as RestoreAction[];
+    const record = readCheckpointRecord(ctx.store, req.taskId, tip);
+    restores = (record?.restores ?? []) as RestoreAction[];
+    omitted = record?.omitted ?? omitted;
   } else {
     const built = await buildCheckpoint(ctx.runner, {
       assignedSha: req.assignedSha, ref: req.ref, message, identity: ctx.identity ?? DEFAULT_IDENTITY,
-      when: Math.floor(ctx.clock().getTime() / 1000), paths: ctx.paths, limits: ctx.buildLimits,
+      when: Math.floor(ctx.clock().getTime() / 1000), outputPaths: ctx.outputPaths, paths: ctx.paths, limits: ctx.buildLimits,
     });
     await ctx.onStage?.("built");
     const got = await transferCommits(ctx.project, ctx.runner, {
@@ -157,14 +165,15 @@ export async function checkpointRun(ctx: CheckpointContext, req: CheckpointReque
     }
     head = got.newSha;
     restores = built.restores;
-    recordCheckpoint(ctx.store, req.taskId, req.storeRunId, { commit: head, restores });
+    omitted = built.omitted;
+    recordCheckpoint(ctx.store, req.taskId, req.storeRunId, { commit: head, restores, omitted });
     await ctx.onStage?.("received");
   }
 
   const changed = await changedPaths(gitDir, req.assignedSha, head);
   await req.beforePush?.(head);
   const push = await pushHead(ctx, req, head);
-  return { head, assignedSha: req.assignedSha, reused, steps, restores, changed, push };
+  return { head, assignedSha: req.assignedSha, reused, steps, restores, changed, omitted, push };
 }
 
 /** Push `head` of `req.ref` with the shared routine, under the task lock (taken here unless the caller holds it). */

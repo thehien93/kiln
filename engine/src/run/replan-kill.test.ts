@@ -71,7 +71,7 @@ function killAt(e: Env, point: Point): { disarm: () => void } {
 /** The real recovery of the engine start, on the state that the code left behind. */
 async function recover(e: Env): Promise<void> {
   const ctx = {
-    project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, home: e.home, redact: (t: string) => t,
+    project: e.git, store: e.deps.store, clock: e.deps.clock, tmpDir: e.deps.tmpDir, outputPaths: [], home: e.home, redact: (t: string) => t,
     pushFor: () => { throw new Error("nothing is pushed by the recovery of a re-plan"); },
     slots: { list: async () => [], destroy: async () => undefined },
   };

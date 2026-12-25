@@ -1,6 +1,7 @@
 import { assertRefName, assertSha } from "../git/index.ts";
 import type { Store } from "../store/index.ts";
 import { CheckpointError } from "./errors.ts";
+import type { Omitted } from "./output-paths.ts";
 
 export const ASSIGNED_EVENT = "run.assigned";
 export const CHECKPOINT_EVENT = "run.checkpoint";
@@ -28,6 +29,8 @@ export interface Assignment {
 export interface CheckpointRecord {
   commit: string;
   restores: { path: string; action: string; reason: string }[];
+  /** New files under the output paths that the commit does not hold (absent in events of before #199). */
+  omitted?: Omitted;
 }
 
 type EventStore = Pick<Store, "appendEvent" | "listEvents">;
@@ -59,7 +62,7 @@ export const MAX_RECORDED_RESTORES = 50;
 
 /** The event is kept forever: at most the first 50 restores, plus how many there were. */
 export function recordCheckpoint(store: EventStore, taskId: string, runId: number | undefined, r: CheckpointRecord): void {
-  const payload = { commit: r.commit, restores: r.restores.slice(0, MAX_RECORDED_RESTORES), restoresTotal: r.restores.length };
+  const payload = { commit: r.commit, restores: r.restores.slice(0, MAX_RECORDED_RESTORES), restoresTotal: r.restores.length, ...(r.omitted === undefined ? {} : { omitted: r.omitted }) };
   store.appendEvent({ taskId, ...(runId === undefined ? {} : { runId }), type: CHECKPOINT_EVENT, payload });
 }
 
