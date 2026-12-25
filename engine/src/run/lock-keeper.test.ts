@@ -24,8 +24,8 @@ function clockAt() {
   return { now: () => new Date(t), advance: (ms: number) => { t += ms; } };
 }
 
-async function setup() {
-  const fixture = await buildFixture({ ".kiln/project.yaml": PROJECT });
+async function setup(files: Record<string, string> = {}) {
+  const fixture = await buildFixture({ ".kiln/project.yaml": PROJECT, ...files });
   const dir = mkdtempSync(join(tmpdir(), "kiln-keep-"));
   const taskFile = join(dir, "task.yaml");
   writeFileSync(taskFile, `task_id: "krun#1"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A\nverification:\n  required: [V1]\nreadiness: ready\n`);
@@ -34,7 +34,7 @@ async function setup() {
   const clock = clockAt();
   const other = Store.open(join(home, "kiln.sqlite"), { clock: clock.now });
   other.createTask({ id: "krun#1", project: "krun", maxRuns: 5 });
-  const open = () => openRuntime({ taskFile, repo: fixture.project.engineGit, baseBranch: "main", home, env: { ANTHROPIC_API_KEY: "k-0123456789" }, clock: clock.now, lockRenewMs: 15 });
+  const open = (extra: Partial<Parameters<typeof openRuntime>[0]> = {}) => openRuntime({ taskFile, repo: fixture.project.engineGit, baseBranch: "main", home, env: { ANTHROPIC_API_KEY: "k-0123456789" }, clock: clock.now, lockRenewMs: 15, ...extra });
   return { clock, other, open, cleanup: async () => { other.close(); await fixture.cleanup(); } };
 }
 const held = (s: { other: Store }): boolean => { try { s.other.releaseTaskLock(lockProjectSlots(s.other, "krun").lock); return false; } catch (e) { return e instanceof StoreError && e.code === "LOCK_HELD"; } };
@@ -89,4 +89,31 @@ test("keepLocks: a lost lock is reported once, the timer is stopped, and stop() 
   stop();
   assert.throws(() => keepLocks({ store: a, locks: [mine], everyMs: a.lockTtlMs, onLost: () => undefined }), RangeError);
   a.close(); b.close();
+});
+
+test("after close the renewal is stopped: no tick, no output, with the clock moved", async () => {
+  const s = await setup();
+  const rt = await s.open();
+  const written: string[] = [];
+  const real = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try {
+    rt.close();
+    s.clock.advance(11 * MIN);
+    await sleep(100);
+  } finally {
+    process.stderr.write = real;
+  }
+  assert.deepEqual(written, [], "a stopped timer prints nothing");
+  assert.ok(!held(s), "and the project is free after close");
+  await s.cleanup();
+});
+
+test("an error after the locks were taken stops the renewal and frees both locks: the project can be taken again at once", async () => {
+  const s = await setup({ ".kiln/secret-allow.json": "{ not json" }); // read after the locks are taken
+  await assert.rejects(s.open(), SyntaxError);
+  const again = lockProjectSlots(s.other, "krun");
+  s.other.releaseTaskLock(again.lock);
+  assert.doesNotThrow(() => s.other.releaseTaskLock(s.other.acquireTaskLock("run:krun#1")), "the task lock is free too");
+  await s.cleanup();
 });
