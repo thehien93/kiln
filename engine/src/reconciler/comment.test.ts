@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { listNotices, readCommentIntent } from "../store/index.ts";
+import { listNotices, readCommentIntent, recordCommentIntent } from "../store/index.ts";
 import { markerOf } from "./ids.ts";
 import { humanNotifier } from "./notify.ts";
 import { ENGINE_LOGIN, FakeIssues } from "./ports-testkit.ts";
@@ -22,7 +22,7 @@ async function world(skewMs = 0) {
   // GitHub's clock is the engine's plus the skew: the engine's clock is never the right one to search by.
   gh.time = () => r.clock.now().getTime() + skewMs;
   const n = humanNotifier({ store: r.store, project: PROJECT, redact: (t) => t });
-  const port = githubTicketsPort({ adapter: gh.adapter(), redact: (t) => t, store: r.store, project: PROJECT, notice: n.notice });
+  const port = githubTicketsPort({ adapter: gh.adapter(), redact: (t) => t, store: r.store, clock: r.clock.now, project: PROJECT, notice: n.notice });
   return { gh, r, port, n, done: async () => { r.cleanup(); await gh.stop(); } };
 }
 const marker = (k = "k") => markerOf("note", "proj#1", k);
@@ -66,7 +66,7 @@ function dying(w: Awaited<ReturnType<typeof world>>, when: "before-post" | "afte
     if (armed && when === "after-post") { armed = false; throw new Error("killed after the POST"); }
     return r;
   } });
-  return { port: githubTicketsPort({ adapter, redact: (t) => t, store: w.r.store, project: PROJECT, notice: w.n.notice }), arm: () => { armed = true; } };
+  return { port: githubTicketsPort({ adapter, redact: (t) => t, store: w.r.store, clock: w.r.clock.now, project: PROJECT, notice: w.n.notice }), arm: () => { armed = true; } };
 }
 
 test("a kill between the intent and the POST, between the POST and the record, and between the record and the next tick: always exactly one comment", async () => {
@@ -129,4 +129,28 @@ test("two real processes call commentOnce for the same key at once: the lock `co
   assert.ok(outs.every((o) => o.posted !== undefined || o.error === "LOCK_HELD"), JSON.stringify(outs));
   r.cleanup();
   await gh.stop();
+});
+
+test("a well-formed Date header years away (2035, 1999) is no usable header: exactly zero posts, one notice, nothing stored; 1 day away still works", async () => {
+  const w = await world();
+  for (const far of ["Mon, 01 Jan 2035 00:00:00 GMT", "Fri, 01 Jan 1999 00:00:00 GMT"]) {
+    w.gh.dateHeader = far;
+    for (let i = 0; i < 3; i++) await assert.rejects(w.port.commentOnce("1", marker(), "hello"));
+  }
+  assert.equal(w.gh.posts().length, 0);
+  assert.equal(readCommentIntent(w.r.store, PROJECT, marker()), undefined);
+  assert.deepEqual(listNotices(w.r.store, PROJECT).notices.filter((x) => x.kind === "comment-no-server-time").map((x) => x.count), [6], "one notice, counted");
+  w.gh.dateHeader = new Date(w.r.clock.now().getTime() + DAY).toUTCString();
+  assert.deepEqual(await w.port.commentOnce("1", marker(), "hello"), { posted: true });
+  assert.equal(mine(w.gh).length, 1);
+  await w.done();
+});
+
+test("a stored intent far from the engine's clock (a damaged row) is refused when read: no post, a notice", async () => {
+  const w = await world();
+  recordCommentIntent(w.r.store, PROJECT, marker("bad"), "2035-01-01T00:00:00.000Z");
+  await assert.rejects(w.port.commentOnce("1", marker("bad"), "hello"));
+  assert.equal(w.gh.posts().length, 0);
+  assert.equal(listNotices(w.r.store, PROJECT).notices.filter((x) => x.kind === "comment-no-server-time").length, 1);
+  await w.done();
 });

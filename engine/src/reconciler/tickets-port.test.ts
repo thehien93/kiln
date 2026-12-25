@@ -14,7 +14,7 @@ async function world(redact: (t: string) => string = (t) => t) {
   const r = rig();
   gh.time = () => r.clock.now().getTime();
   const n = humanNotifier({ store: r.store, project: PROJECT, redact });
-  const tickets = githubTicketsPort({ adapter: gh.adapter(), redact, store: r.store, project: PROJECT, notice: n.notice });
+  const tickets = githubTicketsPort({ adapter: gh.adapter(), redact, store: r.store, clock: r.clock.now, project: PROJECT, notice: n.notice });
   r.deps.tickets = tickets;
   r.deps.signal = n.signal;
   r.task("proj#1", "RUNNING", { claimed: true });

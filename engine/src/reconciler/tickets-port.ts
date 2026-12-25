@@ -25,6 +25,8 @@ export interface GithubTicketsPortOptions {
   redact: (text: string) => string;
   store: Store;
   project: string;
+  /** The engine's clock, used only to refuse a GitHub time that is not plausible. */
+  clock: () => Date;
   /** Tells a person (once per key). */
   notice: (n: NoticeInput) => void;
 }
@@ -70,17 +72,31 @@ export function githubTicketsPort(opts: GithubTicketsPortOptions): TicketsPort {
  * The time to search from, stored before anything is posted. Without a stored one it is read from GitHub's `Date` header; when
  * GitHub gives none that can be used, a person is told, nothing is posted and the call throws, so the duty tries again later.
  */
+/** GitHub's time is believed only when it is this close to the engine's clock: a broken proxy can send any well-formed date. */
+export const MAX_CLOCK_SKEW_MS = 2 * 24 * 60 * 60_000;
+
+function plausible(opts: GithubTicketsPortOptions, at: string): boolean {
+  return Math.abs(Date.parse(at) - opts.clock().getTime()) <= MAX_CLOCK_SKEW_MS;
+}
+
+function noServerTime(opts: GithubTicketsPortOptions, ref: string, marker: string, why: string): TrackerError {
+  opts.notice({ kind: "comment-no-server-time", key: `comment-no-server-time:${marker}`, text: `${why} for ticket ${ref}, so Kiln cannot tell its own comments from older ones. It posted nothing and will try again.` });
+  return new TrackerError("BAD_ANSWER", "no plausible GitHub time");
+}
+
 async function intentOf(opts: GithubTicketsPortOptions, ref: string, marker: string): Promise<string> {
   const have = readCommentIntent(opts.store, opts.project, marker);
-  if (have !== undefined) return have;
+  if (have !== undefined) {
+    if (!plausible(opts, have)) throw noServerTime(opts, ref, marker, "The stored time of the intent is not plausible");
+    return have;
+  }
   let now: string;
   try {
     now = await opts.adapter.serverTime(ref);
   } catch (e) {
-    if (e instanceof TrackerError && e.code === "BAD_ANSWER") {
-      opts.notice({ kind: "comment-no-server-time", key: `comment-no-server-time:${marker}`, text: `GitHub gave no usable Date header for ticket ${ref}, so Kiln cannot tell its own comments from older ones. It posted nothing and will try again.` });
-    }
+    if (e instanceof TrackerError && e.code === "BAD_ANSWER") throw noServerTime(opts, ref, marker, "GitHub gave no usable Date header");
     throw e;
   }
+  if (!plausible(opts, now)) throw noServerTime(opts, ref, marker, "The Date header of GitHub is far from the engine's clock");
   return recordCommentIntent(opts.store, opts.project, marker, now);
 }
