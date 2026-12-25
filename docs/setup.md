@@ -4,7 +4,7 @@ Hướng dẫn này dành cho người vận hành. Nó gồm những việc ch�
 
 **Repo Kiln là repo công khai (public).** Ai cũng đọc được mọi file, issue, PR, comment và lịch sử commit của nó, kể cả bản đã xoá. Vì vậy: **key và file `.pem` không bao giờ vào một file của repo, một issue, một PR, một comment hay một cuộc chat.** Key chỉ nằm ở hai nơi: file `.pem` trong `~/.config/kiln/` (ngoài mọi repo) và biến môi trường của cửa sổ terminal đang mở. Nếu lỡ dán một key ở đâu đó, coi nó đã lộ: huỷ nó ở trang của nhà cung cấp và tạo key mới, đừng chỉ xoá bài viết.
 
-**Trạng thái:** `kiln install` và `kiln doctor` đã có (PR #131). Kiln chưa chạy ticket thật nào, và chưa tự mở PR (issue #33).
+**Trạng thái:** `kiln install` và `kiln doctor` đã có (PR #131). `kiln start` (issue #155) ghép các phần của engine vào một tiến trình, xem `docs/start.md`; nó chỉ chạy được khi intake (#167), các cổng của reconciler (#168) và bước mở PR (#169) đã vào main. Kiln chưa chạy ticket thật nào.
 
 ## Danh sách việc, theo thứ tự
 
@@ -73,7 +73,7 @@ GitHub App là tài khoản riêng của Kiln trên GitHub. Kiln không dùng t�
    **Không cấp quyền Workflows.** Kiln không được sửa CI, và code của Kiln từ chối yêu cầu token có quyền này. Tên quyền trong GitHub là **Commit statuses**, không phải "Statuses".
 
    Ba điều cần biết về quyền Issues:
-   - Tracker GitHub Issues (#30) đang được viết. Code hiện tại xin token chỉ với bốn quyền đầu (`DEFAULT_PERMISSIONS` trong `engine/src/publish/token.ts`). Thêm Issues vào App bây giờ không làm token hay `kiln doctor` bị từ chối: token vẫn chỉ có bốn quyền cho tới khi #30 xin thêm `issues`. Đăng ký sớm thì sau này không phải duyệt lại quyền (xem cuối mục này).
+   - `kiln start` xin hai token riêng cho mỗi lần cần, mỗi token chỉ có quyền nhỏ nhất (`engine/src/start/tokens.ts`). Token của tracker chỉ có **Issues (Read & write)**: đọc ticket, đổi label, comment, đóng ticket; việc hỏi quyền của một người dùng chỉ cần Metadata (Read-only), GitHub tự thêm vào mọi token. Token để push nhánh và mở PR có bốn quyền đầu (Contents, Pull requests, Checks, Commit statuses) và không có Issues. Không token nào giữ cả năm quyền. Vì App phải được cấp đủ năm quyền, đăng ký Issues ngay từ đầu để sau này không phải duyệt lại.
    - Nếu bạn chưa dùng tracker GitHub Issues thì bỏ dòng Issues; mọi thứ khác chạy như cũ.
    - Thiếu một quyền mà Kiln xin thì GitHub từ chối cấp token (`TOKEN_MALFORMED ... unexpected status 422`, xem bảng ở mục 4).
 5. **Where can this GitHub App be installed?**: chọn **Only on this account**.
