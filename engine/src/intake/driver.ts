@@ -124,10 +124,6 @@ function guardedLlm(d: IntakePassDeps, task: Task, hash: string, events: ReturnT
       d.store.transaction(() => { d.store.appendEvent({ taskId: task.id, runId: run.id, type: "run.cost", payload: { usd: 0 } }); d.store.finishRun(run.id, "not-called"); });
       return fail("budget: the reservation was smaller than the call needs");
     }
-    if (signal.aborted) {
-      d.store.transaction(() => { d.store.appendEvent({ taskId: task.id, runId: run.id, type: "run.cost", payload: { usd: 0 } }); d.store.finishRun(run.id, "not-called"); });
-      throw new LockLost();
-    }
     calls.left -= 1;
     box.paid = true;
     let answer;

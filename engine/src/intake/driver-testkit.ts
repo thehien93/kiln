@@ -27,6 +27,9 @@ export class FakeTracker implements TrackerAdapter {
   comments: string[] = [];
   failOnce = new Set<string>();
   hook: ((method: string) => void) | undefined;
+  /** Milliseconds a call to these methods takes (so that a lock can be lost while the call is in flight). */
+  delays = new Map<string, number>();
+  private async wait(m: string): Promise<void> { const ms = this.delays.get(m); if (ms !== undefined) await new Promise((r) => setTimeout(r, ms)); }
   add(ref: string, over: Partial<TrackerTicket> = {}, by = "maint"): void {
     this.tickets.set(ref, ticketOf({ ref, url: `https://github.com/acme/site/issues/${ref}`, ...over }));
     this.author.set(ref, by);
@@ -38,7 +41,7 @@ export class FakeTracker implements TrackerAdapter {
   }
   async listReady(): Promise<ListReadyResult> { this.enter("listReady"); return { tickets: [...this.tickets.values()].filter((t) => t.open), truncated: false }; }
   async get(ref: string): Promise<TrackerTicket> { this.enter(`get:${ref}`); const t = this.tickets.get(ref); if (!t) throw new Error("no ticket"); return { ...t }; }
-  async transition(ref: string, to: TicketPhase): Promise<TransitionReceipt> { this.enter(`transition:${ref}:${to}`); return { phase: to }; }
+  async transition(ref: string, to: TicketPhase): Promise<TransitionReceipt> { this.enter(`transition:${ref}:${to}`); await this.wait("transition"); return { phase: to }; }
   async comment(ref: string): Promise<{ id: number; at: string }> { this.enter(`comment:${ref}`); return { id: 1, at: "2026-12-01T00:00:00Z" }; }
   async linkPr(): Promise<{ id: number; at: string }> { return { id: 1, at: "2026-12-01T00:00:00Z" }; }
   async closure(ref: string): Promise<TicketClosure> { this.enter(`closure:${ref}`); return { open: true }; }
@@ -51,6 +54,7 @@ export class FakeTracker implements TrackerAdapter {
     this.enter(`commentOnce:${ref}`);
     const posted = !this.posted.has(`${ref}|${marker}`);
     if (posted) { this.posted.add(`${ref}|${marker}`); this.comments.push(text); }
+    await this.wait("commentOnce");
     return { id: 1, at: "2026-12-01T00:00:00Z", posted };
   }
   count(prefix: string): number { return this.log.filter((l) => l.startsWith(prefix)).length; }
