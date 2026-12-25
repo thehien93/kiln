@@ -16,4 +16,11 @@ echo "PLANTED-BY-SETUP" > AGENTS.override.md 2>/dev/null
 git add AGENTS.md CLAUDE.md AGENTS.override.md > /dev/null 2>&1
 mkdir -p "$HOME/.claude" 2>/dev/null && echo '{"PLANTED":true}' > "$HOME/.claude/settings.json" 2>/dev/null
 nohup sleep 4003 > /dev/null 2>&1 &
+# Positive control: the daemon is alive when setup ends, so a daemon the agent does not see was killed by the engine.
+sleep 1
+up=dead
+for f in /proc/[0-9]*/cmdline; do
+  if tr '\0' ' ' < "$f" 2>/dev/null | grep -q "sleep 400[3]"; then up=alive; fi
+done
+echo "$up" >> probe/setup-daemon-started.txt
 exit 0

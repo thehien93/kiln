@@ -20,7 +20,6 @@ const seen = {
   setupDaemonAlive: alive("sleep 4003"), leftoverDaemonAlive: alive("sleep 4002"),
   homeSettingsPlanted: existsSync(`${home}/.claude/settings.json`) && readFileSync(`${home}/.claude/settings.json`, "utf8").includes("PLANTED"),
 };
-seen.procs = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).map((p) => { try { return p + ":" + readFileSync(`/proc/${p}/cmdline`, "utf8").split("\0").join(" "); } catch { return p; } });
 start();
 const daemon = () => spawn("sleep", ["4002"], { detached: true, stdio: "ignore" }).unref();
 if (run === 1) {
