@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createProjectRepos } from "../git/index.ts";
 import { Store, releaseLease } from "../store/index.ts";
 import { readNet } from "./fake-net.ts";
-import { T, lines, open, reader, rig, start, status, stopAndExpect, taskIds, wait } from "./process-kit.ts";
+import { PROJECT, T, lines, open, reader, rig, start, status, stopAndExpect, taskIds, wait } from "./process-kit.ts";
 
 test("three tickets from GitHub reach PR_OPEN through the real intake, one is rejected once; SIGTERM ends with 0 and no second agent", async () => {
   const r = await rig([1, 2, 3], { rejectOnce: ["site#2"] });
@@ -106,3 +106,15 @@ test("the project lock is taken over while an agent runs: the agent is told to s
     assert.ok(lines(r, "agent.log").includes("stopped site#1"), `the agent was not told to stop: ${lines(r, "agent.log").join(" | ")}`);
   } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
 });
+
+for (const [name, text, want] of [["a project with a database service", PROJECT.replace("workspace: { ports: { app: 3000 } }", "workspace: { ports: { app: 3000 }, services: [postgres] }"), "true"], ["a project without one", PROJECT, "false"]] as const) {
+  test(`${name}: every slot of the engine's pool is made with database=${want}`, async () => {
+    const r = await rig([1], { hold: true }, text);
+    const c = start(r);
+    try {
+      await wait("the slot was made", () => lines(r, "slots.log").length >= 1, c);
+      assert.deepEqual(lines(r, "slots.log").map((l) => l.replace(/ s\d+ /, " s? ")), [`create s? database=${want}`]);
+      await stopAndExpect(c);
+    } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+  });
+}

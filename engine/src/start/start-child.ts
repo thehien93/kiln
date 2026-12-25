@@ -109,6 +109,6 @@ const env = { ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_G
 const code = await runCli(
   ["start", "--project", project, "--home", home],
   { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) },
-  { env, cwd: project, clock: () => new Date(Date.now() + skew()), fetch: net, start: { host: process, tickMs: 40, stopMs: 3000, ...(sc.lockRenewMs === undefined ? {} : { lockRenewMs: sc.lockRenewMs }), run, dockerBin: docker, slotRunner: { create: fakeSlot, destroy: async () => undefined } } },
+  { env, cwd: project, clock: () => new Date(Date.now() + skew()), fetch: net, start: { host: process, tickMs: 40, stopMs: 3000, ...(sc.lockRenewMs === undefined ? {} : { lockRenewMs: sc.lockRenewMs }), run, dockerBin: docker, slotRunner: { create: (o) => { log("slots.log", `create ${o.slotId} database=${o.database === true}`); return fakeSlot(o); }, destroy: async () => undefined } } },
 );
 process.exit(code);

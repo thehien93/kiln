@@ -35,7 +35,7 @@ import { assertNotQuarantined } from "./slot-quarantine.ts";
 import { verifyHeadSetupRunner } from "../recovery/index.ts";
 import type { SetupRunner } from "../recovery/index.ts";
 import { appSetupRunner } from "../evaluate/app-setup-runner.ts";
-import { gradingBase, portsOf } from "./docker-workspace.ts";
+import { gradingBase, portsOf, wantsDatabase } from "./docker-workspace.ts";
 import type { DockerWorkspaceOptions } from "./docker-workspace.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
@@ -152,7 +152,7 @@ function ownPool(i: { store: Store; project: ProjectSlotsLock | undefined; cfg: 
   const ports = portsOf(cfg.project);
   const pool = createManagedPool({
     ...(i.o.slotRunner ?? {}), store, projectId: cfg.project.id, size: 1, report,
-    slot: { mirrorPath: i.git.mirrorGit, env: {}, allowlist: i.allowlist, ...(i.o.labels === undefined ? {} : { labels: i.o.labels }), ...(i.o.image === undefined ? {} : { image: i.o.image }), ...(Object.keys(ports).length === 0 ? {} : { ports }) },
+    slot: { mirrorPath: i.git.mirrorGit, env: {}, allowlist: i.allowlist, ...(i.o.labels === undefined ? {} : { labels: i.o.labels }), ...(i.o.image === undefined ? {} : { image: i.o.image }), ...(Object.keys(ports).length === 0 ? {} : { ports }), ...(wantsDatabase(cfg.project) ? { database: true } : {}) },
   });
   const lock = i.project;
   return { pool, beforePool: async () => { if (lock !== undefined) await startupSlots({ store, projectId: cfg.project.id, lock, report: (q) => report(q), live: new Set() }); } };

@@ -17,8 +17,8 @@ agents: { implement: { runtime: codex, model: gpt-5.1-codex }, evaluate: { runti
 `;
 const ENV = { ANTHROPIC_API_KEY: "k-0123456789", OPENAI_API_KEY: "k-9876543210" };
 
-async function setup() {
-  const fixture = await buildFixture({ ".kiln/project.yaml": PROJECT });
+async function setup(text: string = PROJECT) {
+  const fixture = await buildFixture({ ".kiln/project.yaml": text });
   const dir = mkdtempSync(join(tmpdir(), "kiln-borrow-"));
   const taskFile = join(dir, "task.yaml");
   writeFileSync(taskFile, `task_id: "krun#1"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A\nverification:\n  required: [V1]\nreadiness: ready\n`);
@@ -76,11 +76,28 @@ test("`kiln run` has its slot from a pool of one (named s0, made on first use, g
   const s = await setup();
   const calls: string[] = [];
   const slot = (id: string) => ({ projectId: "krun", slotId: id, runner: { name: "r" }, key: `krun.${id}` }) as unknown as Awaited<ReturnType<NonNullable<NonNullable<Parameters<typeof openRuntime>[0]["slotRunner"]>["create"]>>>;
-  const rt = await openRuntime({ ...s.base, slotRunner: { create: async (o) => { calls.push(`create ${o.slotId}`); return slot(o.slotId); }, destroy: async (_p, id) => { calls.push(`destroy ${id}`); } } });
+  const rt = await openRuntime({ ...s.base, slotRunner: { create: async (o) => { calls.push(`create ${o.slotId}${o.database === true ? " db" : ""}`); return slot(o.slotId); }, destroy: async (_p, id) => { calls.push(`destroy ${id}`); } } });
   try {
     assert.equal(calls.length, 0, "nothing before the workspace needs a slot");
     await rt.deps.workspace.changedFiles().catch(() => undefined); // makes the slot, then fails to run git in a fake container
     assert.deepEqual(calls.filter((c) => c.startsWith("create")), ["create s0"]);
+    await rt.deps.workspace.destroy();
+    assert.ok(calls.includes("destroy s0"), calls.join(","));
+  } finally {
+    rt.close();
+    await s.fixture.cleanup();
+  }
+});
+
+test("`kiln run` with a database service: the slot of its pool is made with its database", async () => {
+  const s = await setup(PROJECT.replace("workspace: { ports: { app: 3000 } }", "workspace: { ports: { app: 3000 }, services: [postgres] }"));
+  const calls: string[] = [];
+  const slot = (id: string) => ({ projectId: "krun", slotId: id, runner: { name: "r" }, key: `krun.${id}` }) as unknown as Awaited<ReturnType<NonNullable<NonNullable<Parameters<typeof openRuntime>[0]["slotRunner"]>["create"]>>>;
+  const rt = await openRuntime({ ...s.base, slotRunner: { create: async (o) => { calls.push(`create ${o.slotId}${o.database === true ? " db" : ""}`); return slot(o.slotId); }, destroy: async (_p, id) => { calls.push(`destroy ${id}`); } } });
+  try {
+    assert.equal(calls.length, 0, "nothing before the workspace needs a slot");
+    await rt.deps.workspace.changedFiles().catch(() => undefined); // makes the slot, then fails to run git in a fake container
+    assert.deepEqual(calls.filter((c) => c.startsWith("create")), ["create s0 db"]);
     await rt.deps.workspace.destroy();
     assert.ok(calls.includes("destroy s0"), calls.join(","));
   } finally {

@@ -12,6 +12,7 @@ import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/i
 import type { PoolOptions } from "../workspace/index.ts";
 import type { FinalizePort } from "../run/finalize.ts";
 import type { Runtime } from "../run/runtime.ts";
+import { wantsDatabase } from "../run/docker-workspace.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
 import { ownedPool } from "../start/owned-pool.ts";
@@ -97,6 +98,7 @@ function poolFor(store: Store, project: Project, home: string, size: number, rep
       mirrorPath: join(home, "projects", project.id, "repos", "mirror.git"), env: { [KEY_NAME[runtime]]: env[KEY_NAME[runtime]] ?? "" },
       allowlist: [runtime === "claude" ? "api.anthropic.com:443" : "api.openai.com:443", "registry.npmjs.org:443"],
       ...(project.workspace?.ports === undefined ? {} : { ports: project.workspace.ports }),
+      ...(wantsDatabase(project) ? { database: true } : {}), // a project with a database service: every slot of the pool has its DB container and volume (removed with the slot, by label)
     },
     report: (q) => rep.event("slot.quarantined", c(`slot ${q.slotId} could not be removed (${q.error}): \`kiln slots\` lists it, \`kiln slots clear ${q.slotId}\` clears it`), q.taskId),
   });
