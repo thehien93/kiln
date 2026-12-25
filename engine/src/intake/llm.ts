@@ -54,14 +54,8 @@ export type ReadinessAnswer = { ready: true } | { ready: false; questions: strin
 
 const fail = (why: string): IntakeError => new IntakeError("READINESS_LLM_FAILED", `the readiness check gave no usable answer: ${why}`);
 
-/** Asks once. Any failure, in any form, is an infra error: it is never read as "ready" and never as "needs clarification". */
-export async function askReadiness(llm: ReadinessLlm, parsed: ParsedTicket): Promise<ReadinessAnswer> {
-  let raw: unknown;
-  try {
-    raw = await llm({ system: READINESS_SYSTEM, prompt: buildReadinessPrompt(parsed) });
-  } catch {
-    throw fail("the call failed");
-  }
+/** Checks a model answer (raw text) and returns it as data. Throws IntakeError READINESS_LLM_FAILED for anything unusable. */
+export function parseReadinessAnswer(raw: unknown): ReadinessAnswer {
   if (typeof raw !== "string") throw fail("the answer is not text");
   if (bytes(raw) > MAX_ANSWER_BYTES) throw fail("the answer is too long");
   let data: unknown;
@@ -78,4 +72,15 @@ export async function askReadiness(llm: ReadinessLlm, parsed: ParsedTicket): Pro
   }
   if (answer.questions.length === 0) throw fail("needs-clarification without a question");
   return { ready: false, questions: answer.questions };
+}
+
+/** Asks once. Any failure, in any form, is an infra error: it is never read as "ready" and never as "needs clarification". */
+export async function askReadiness(llm: ReadinessLlm, parsed: ParsedTicket): Promise<ReadinessAnswer> {
+  let raw: unknown;
+  try {
+    raw = await llm({ system: READINESS_SYSTEM, prompt: buildReadinessPrompt(parsed) });
+  } catch {
+    throw fail("the call failed");
+  }
+  return parseReadinessAnswer(raw);
 }

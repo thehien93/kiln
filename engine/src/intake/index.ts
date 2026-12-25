@@ -20,3 +20,8 @@ export { DEFAULT_RISK_POLICY, TASK_STATES, TASK_TYPES, TERMINAL_STATES } from ".
 export type { Reason, ReasonCode, RiskPolicy, TaskContract, TaskStateName, TaskType } from "./types.ts";
 export { MAX_SNAPSHOT_ATTEMPTS, readTicketSnapshot } from "./snapshot.ts";
 export type { TicketSnapshot } from "./snapshot.ts";
+export { intakePass, DEFAULT_MAX_PAID_CALLS, DEFAULT_MAX_TICKETS } from "./driver.ts";
+export type { IntakePassDeps, IntakePassReport, IntakeSignal, TaskOutcome } from "./driver.ts";
+export { createAnthropicReadiness, readinessFromConfig, upperBoundUsd, ModelCallError } from "./anthropic.ts";
+export type { Grant, ReadinessModel } from "./anthropic.ts";
+export { parseReadinessAnswer } from "./llm.ts";
