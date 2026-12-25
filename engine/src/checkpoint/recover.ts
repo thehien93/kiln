@@ -1,6 +1,7 @@
 import type { VerifyResult } from "../contract/index.ts";
 import { openDossier } from "../dossier/index.ts";
-import type { Run, Store, Task } from "../store/index.ts";
+import { StoreError } from "../store/index.ts";
+import type { Run, Store, Task, TaskLock } from "../store/index.ts";
 import { destroySlot, listSlots, openSlot } from "../workspace/index.ts";
 import type { SlotInfo } from "../workspace/index.ts";
 import { readAssignment, readCheckpointRecord } from "./assignment.ts";
@@ -28,15 +29,22 @@ export interface RecoverContext extends Omit<CheckpointContext, "runner" | "stor
   /** Test seams; default to the real docker-backed functions. */
   runnerFor?: (a: Assignment) => CheckpointContext["runner"];
   slots?: { list: typeof listSlots; destroy: typeof destroySlot };
+  /**
+   * The one task the caller works on itself (it holds `run:<task>`, or the lease of the task, and says so by name). Its runs are recovered
+   * without the checks below. Every other task is touched only when nobody works on it: see `whenIdle`. Absent: no task is the caller's own.
+   */
+  self?: { taskId: string };
 }
 
-export type RecoveryAction = "checkpointed" | "discarded" | "already-checkpointed" | "lost" | "unassigned" | "failed";
+export type RecoveryAction = "checkpointed" | "discarded" | "already-checkpointed" | "lost" | "unassigned" | "skipped" | "failed";
 
 export interface RecoveryOutcome {
   taskId: string;
   runId: number;
   action: RecoveryAction;
   result?: CheckpointResult;
+  /** Set for "skipped": somebody works on the task (`run-locked`, `leased`). The run is left as it is for a later pass. */
+  why?: "run-locked" | "leased";
   /** Set for "failed": the error, kept for the caller (policy or infrastructure, see isPolicyError). */
   error?: unknown;
 }
@@ -68,13 +76,13 @@ export async function recoverCrashedRuns(ctx: RecoverContext): Promise<RecoveryR
     const task = ctx.store.getTask(run.taskId);
     const a = task === undefined ? undefined : readAssignment(ctx.store, run.taskId, run.id);
     if (task === undefined || a === undefined) {
-      outcomes.push({ taskId: run.taskId, runId: run.id, action: "unassigned" });
+      outcomes.push(await closeUnassigned(ctx, run));
       continue;
     }
     const slot = slotOf(slots, a);
     if (slot) claimed.add(slot);
     try {
-      outcomes.push(await ctx.store.withTaskLock(run.taskId, (_l, signal) => recoverOne(ctx, api, task, run, a, slot, signal)));
+      outcomes.push(await ctx.store.withTaskLock(run.taskId, (_l, signal) => idleOr(ctx, run, () => recoverOne(ctx, api, task, run, a, slot, signal))));
     } catch (error) {
       outcomes.push({ taskId: run.taskId, runId: run.id, action: "failed", error });
     }
@@ -82,13 +90,71 @@ export async function recoverCrashedRuns(ctx: RecoverContext): Promise<RecoveryR
   return { outcomes, orphanSlots: slots.filter((s) => !claimed.has(s)) };
 }
 
+/**
+ * A run with no assignment record never had a workspace of its own to save: a plan run, an evaluation and a contract review have none by
+ * design, and an implement run that died between its reservation and its assignment had not started. Nothing can reach engine.git from
+ * it, so the row is closed (once, under the task lock) and its reservation counts in full as its cost, as for any run that reported none.
+ * Left open it would count for ever and the reconciler would take the task as running. Existing rows are repaired by the same pass.
+ */
+async function closeUnassigned(ctx: RecoverContext, run: Run): Promise<RecoveryOutcome> {
+  const base: RecoveryOutcome = { taskId: run.taskId, runId: run.id, action: "unassigned" };
+  try {
+    return await ctx.store.withTaskLock(run.taskId, () => idleOr(ctx, run, () => (closeIfIdle(ctx, run, "crashed-unassigned") ? base : leasedOutcome(run))));
+  } catch (error) {
+    return { ...base, action: "failed", error };
+  }
+}
+
+const own = (ctx: RecoverContext, taskId: string): boolean => ctx.self?.taskId === taskId;
+
+/** A live lease of a worker: nobody else may close its runs. The store's own clock reads it, as the dispatcher does. */
+function leasedNow(ctx: RecoverContext, taskId: string): boolean {
+  const t = ctx.store.getTask(taskId);
+  return t !== undefined && t.leaseOwner !== null && t.leaseUntil !== null && t.leaseUntil >= ctx.clock().toISOString();
+}
+
+/**
+ * THE rule of this module: a run is touched only when nobody works on its task. The task is somebody's when `kiln run` holds `run:<task>`
+ * (a lock a dead holder loses: its pid is gone or its lease ran out) or a worker holds a live lease. The check and the work happen under
+ * the lock `run:<task>`, taken here and kept until the work is done, so a `kiln run` cannot start in between; the end of the work
+ * (`closeIfIdle`) looks at the lease once more inside its own transaction, because a claim does not take that lock. The caller's own
+ * task (`ctx.self`) is exempt: the caller holds its right to write, and says so by name. A skipped run is left as it is, and
+ * a later pass recovers it. Assigned runs are guarded by the same rule: before this, only the lock `<task>` stood between the recovery and a live run.
+ */
+async function idleOr(ctx: RecoverContext, run: Run, work: () => Promise<RecoveryOutcome> | RecoveryOutcome): Promise<RecoveryOutcome> {
+  const skipped = (why: "run-locked" | "leased"): RecoveryOutcome => ({ taskId: run.taskId, runId: run.id, action: "skipped", why });
+  if (own(ctx, run.taskId)) return await work();
+  let lock: TaskLock;
+  try {
+    lock = ctx.store.acquireTaskLock(`run:${run.taskId}`);
+  } catch (e) {
+    if (e instanceof StoreError && e.code === "LOCK_HELD") return skipped("run-locked");
+    throw e;
+  }
+  try {
+    return leasedNow(ctx, run.taskId) ? skipped("leased") : await work();
+  } finally {
+    ctx.store.releaseTaskLock(lock);
+  }
+}
+
+const leasedOutcome = (run: Run): RecoveryOutcome => ({ taskId: run.taskId, runId: run.id, action: "skipped", why: "leased" });
+
+/** Close the run (once) unless a worker took the task since the look: the lease is read in the transaction of the write. False: left open. */
+function closeIfIdle(ctx: RecoverContext, run: Run, outcome: string): boolean {
+  return ctx.store.transaction(() => {
+    if (!own(ctx, run.taskId) && leasedNow(ctx, run.taskId)) return false;
+    if (ctx.store.getRun(run.id)?.endedAt === null) ctx.store.finishRun(run.id, outcome);
+    return true;
+  });
+}
+
 async function recoverOne(
   ctx: RecoverContext, api: NonNullable<RecoverContext["slots"]>, task: Task, run: Run, a: Assignment, slot: SlotInfo | undefined, signal: AbortSignal,
 ): Promise<RecoveryOutcome> {
   const base = { taskId: task.id, runId: run.id };
   if (!RECOVERED_ROLES.includes(a.role)) {
-    await finish(api, ctx, a, run, slot, "discarded");
-    return { ...base, action: "discarded" };
+    return (await finish(api, ctx, a, run, slot, "discarded")) ? { ...base, action: "discarded" } : leasedOutcome(run);
   }
   const req: CheckpointRequest = {
     project: task.project, taskId: task.id, runId: a.runLabel, storeRunId: run.id, role: a.role, assignedSha: a.assignedSha, ref: a.ref,
@@ -104,8 +170,8 @@ async function recoverOne(
     action = result === undefined ? "lost" : "already-checkpointed";
   }
   await handoff(ctx, task, run, a, result);
-  await finish(api, ctx, a, run, slot, result === undefined ? "crashed-lost" : "crashed");
-  return { ...base, action, ...(result ? { result } : {}) };
+  const closed = await finish(api, ctx, a, run, slot, result === undefined ? "crashed-lost" : "crashed");
+  return closed ? { ...base, action, ...(result ? { result } : {}) } : leasedOutcome(run);
 }
 
 /** The slot is gone: if engine.git already holds this run's checkpoint on the branch, push it again (the push reconciles). */
@@ -137,7 +203,10 @@ async function handoff(ctx: RecoverContext, task: Task, run: Run, a: Assignment,
 
 async function finish(
   api: NonNullable<RecoverContext["slots"]>, ctx: RecoverContext, a: Assignment, run: Run, slot: SlotInfo | undefined, outcome: string,
-): Promise<void> {
+): Promise<boolean> {
+  // Look BEFORE the slot is destroyed: a worker that took the task since the first look may already use this slot id. What stays is
+  // the span of the docker call itself, which no lock can cover (a claim takes no lock); the engine start recovers before workers run.
+  if (slot && !own(ctx, run.taskId) && leasedNow(ctx, run.taskId)) return false;
   if (slot) await api.destroy(a.projectId, a.slotId, { ...(ctx.slotBin ? { bin: ctx.slotBin } : {}) });
-  ctx.store.finishRun(run.id, outcome);
+  return closeIfIdle(ctx, run, outcome);
 }
