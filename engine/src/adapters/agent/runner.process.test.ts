@@ -62,6 +62,7 @@ async function go(
   fake: Record<string, string> = {},
   over: Partial<RunInput> = {},
   started?: (record: string) => void,
+  deadlineMs = GO_DEADLINE_MS,
 ): Promise<RunResult> {
   const s = scratch();
   const record = join(s.dir, "pid-record.json");
@@ -72,7 +73,7 @@ async function go(
     // Own deadline: if a run never settles (for example SIGKILL is never sent) the test fails cleanly and the
     // child it left behind is killed, instead of the whole suite hanging.
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`run did not settle within ${GO_DEADLINE_MS} ms`)), GO_DEADLINE_MS);
+      timer = setTimeout(() => reject(new Error(`run did not settle within ${deadlineMs} ms`)), deadlineMs);
     });
     return await Promise.race([runner.run(makeInput(s.dir, env, over)), deadline]);
   } catch (err) {
@@ -228,8 +229,12 @@ test("a stream over the size cap stops the process with output_invalid", async (
   }
 });
 
+// A stall of 300 ms, SIGTERM, and at most two graces of 1500 ms: a run that is still open after this is stuck, and fails with a message.
+const STALL_DEADLINE_MS = 10_000;
+
 test("no event within stall_timeout stops the run as stalled", async () => {
-  const r = await go(claude(), C("success"), { FAKE_MODE: "silent" }, { stallTimeoutMs: 300 });
+  // ESCALATION, not FAST: exitConfirmed needs the exit within one grace after SIGKILL, which a loaded machine can miss with 60 ms.
+  const r = await go(createClaudeRunner({ exec: fakeExec(), ...ESCALATION }), C("success"), { FAKE_MODE: "silent" }, { stallTimeoutMs: 300 }, undefined, STALL_DEADLINE_MS);
   assert.equal(r.exitReason, "stalled");
   assert.equal(r.killed, true);
   assert.equal(r.exitConfirmed, true);

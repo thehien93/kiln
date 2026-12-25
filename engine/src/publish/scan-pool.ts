@@ -72,6 +72,14 @@ export function assertScannerRef(ref: ScannerRef): void {
 }
 
 /**
+ * TIMERS. `totalTimeoutMs` is one clock for the whole push and it starts in the constructor, so it counts the worker's
+ * start-up (loading the scanner module), every scan call and the waits between them. That is deliberate: it is the
+ * longest a push can be held by the scanner, whatever the scanner does. The consequence is that a caller must pick a
+ * value well above the start-up time of a worker on a loaded machine (seconds); a short value fires inside `open()`.
+ * `open()` also waits for the first reply for at most `totalTimeoutMs`. `fileTimeoutMs` is a second clock that starts
+ * when one call is posted, so it does not count start-up. A test that needs a short push limit fakes `setTimeout`
+ * and ticks it (see scan-pool.test.ts), it does not use a short real value.
+ *
  * One worker thread for one push. Every failure of the scanner (too slow, too
  * big, out of memory, exits, throws, answers with garbage) is an error that
  * blocks the push: content that was not scanned is not assumed clean.
