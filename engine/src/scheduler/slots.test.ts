@@ -319,3 +319,13 @@ test("a stored row whose name is not s<N> is refused too: the name check is its 
   await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "x1", destroy: async () => { called = true; } }), SlotNotQuarantined);
   assert.equal(called, false);
 });
+
+test("the managed pool makes every slot with the options it was given, so `slot.database` (workspace.services) reaches createSlot; its production caller is `kiln start` (#176)", async () => {
+  const given: unknown[] = [];
+  const p = createManagedPool({
+    store, projectId: "p", size: 2, slot: { image: "x", database: true } as never, now: clock.now,
+    create: async (o) => { given.push(o); return fakeSlot(o.slotId); }, destroy: async () => undefined, report: () => undefined,
+  });
+  await p.acquire("t1");
+  assert.equal((given[0] as { database?: boolean }).database, true);
+});

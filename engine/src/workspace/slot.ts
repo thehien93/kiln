@@ -44,6 +44,8 @@ export interface SlotOptions {
    * `runner` for the runner. Its DATABASE_URL goes into the runner env and "db" into NO_PROXY.
    */
   database?: boolean;
+  /** Image of the DB service; default the pinned postgres. Tests give a missing one to see a service that does not start. */
+  dbImage?: string;
   /** `workspace.ports`: base port per name. With `slotIndex` the runner env gets PORT (the "app" entry) and "app" goes into NO_PROXY. */
   ports?: Readonly<Record<string, number>>;
   /** Number of the slot (0, 1, ...). Ports are `base + slotIndex*10`. Required with `ports`. */
@@ -256,7 +258,7 @@ async function createLocked(opts: SlotOptions): Promise<Slot> {
     made.volumes.push(slot.workVolume);
     await startProxy(slot, image, allow, lab("proxy"), made, dk);
     if (opts.database) {
-      await startDb(slot, lab("db"), made, opts.bin);
+      await startDb(slot, lab("db"), made, opts.bin, opts.dbImage);
       runnerDatabaseUrl = (await createRunDatabase(slot, { name: RUNNER_DB })).url;
     }
     const extra: Record<string, string> = { ...(runnerDatabaseUrl ? { DATABASE_URL: runnerDatabaseUrl } : {}) };
