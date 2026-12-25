@@ -13,7 +13,6 @@ import { label } from "./perform.ts";
 import { classifyFor, recordEnd, writeEvent } from "./state.ts";
 import { noteBlocked } from "./steps.ts";
 import { FINDINGS_EVENT } from "./summary.ts";
-import type { FindingsPayload } from "./summary.ts";
 import { move } from "./transition.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
@@ -35,15 +34,19 @@ export type FinalizePort = {
   knownSecrets: readonly string[];
 };
 
+/** A payload read without a cast: the record, or an empty one. */
+const rec = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : {});
+const str = (r: Record<string, unknown>, k: string): string | undefined => (typeof r[k] === "string" ? r[k] : undefined);
+
 type Accepted = { head: string; verify: VerifyResult; verdict: Verdict };
 
 /** The accepted head, from the store: the newest `accept` of the evaluator, its verify result, and its verdict file from the dossier. */
 function acceptedHead(d: RunDeps): Accepted | undefined {
   const id = d.cfg.task.task_id;
   const events = d.store.listEvents(id);
-  const accepted = events.filter((e) => e.type === FINDINGS_EVENT && (e.payload as FindingsPayload).decision === "accept").at(-1);
-  if (accepted === undefined) return undefined;
-  const head = (accepted.payload as FindingsPayload).headSha;
+  const accepted = events.filter((e) => e.type === FINDINGS_EVENT && str(rec(e.payload), "decision") === "accept").at(-1);
+  const head = str(rec(accepted?.payload), "headSha");
+  if (accepted === undefined || head === undefined) return undefined;
   const v = verifiedBySha(d.store, id).get(head);
   if (v === undefined || !v.passed || v.result === null) return undefined;
   const run = d.store.getRun(accepted.runId ?? -1);
@@ -58,8 +61,8 @@ function acceptedHead(d: RunDeps): Accepted | undefined {
  * `finalize.needs_person` (written again only when the reason changes) and the run ends `paused`; the next pass tries again.
  */
 function needsPerson(d: RunDeps, reason: string, detail: CleanText): TaskEnd {
-  const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === NEEDS_PERSON_EVENT).at(-1)?.payload as { reason?: string; detail?: string } | undefined;
-  if (last?.reason !== reason || last.detail !== detail) writeEvent(d, { type: NEEDS_PERSON_EVENT, payload: { reason, detail } });
+  const last = rec(d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === NEEDS_PERSON_EVENT).at(-1)?.payload);
+  if (str(last, "reason") !== reason || str(last, "detail") !== detail) writeEvent(d, { type: NEEDS_PERSON_EVENT, payload: { reason, detail } });
   return { status: "paused", reason, detail };
 }
 
@@ -71,7 +74,7 @@ function needsPerson(d: RunDeps, reason: string, detail: CleanText): TaskEnd {
 async function retryLater(d: RunDeps, why: CleanText): Promise<TaskEnd | undefined> {
   const events = d.store.listEvents(d.cfg.task.task_id);
   const since = events.filter((e) => e.type === STUCK_EVENT).at(-1)?.seq ?? 0;
-  const n = events.filter((e) => e.seq > since && e.type === "run.infra" && (e.payload as { scope?: string }).scope === "finalize").length + 1;
+  const n = events.filter((e) => e.seq > since && e.type === "run.infra" && str(rec(e.payload), "scope") === "finalize").length + 1;
   writeEvent(d, { type: "run.infra", payload: { scope: "finalize", why: why.slice(0, 500), infra: n } });
   if (n >= d.cfg.limits.max_infra_retries) {
     writeEvent(d, { type: STUCK_EVENT, payload: { retries: n } });
@@ -81,7 +84,7 @@ async function retryLater(d: RunDeps, why: CleanText): Promise<TaskEnd | undefin
   return undefined;
 }
 
-const has = (d: RunDeps, type: string, n: number): boolean => d.store.listEvents(d.cfg.task.task_id).some((e) => e.type === type && (e.payload as { number?: number }).number === n);
+const has = (d: RunDeps, type: string, n: number): boolean => d.store.listEvents(d.cfg.task.task_id).some((e) => e.type === type && rec(e.payload).number === n);
 
 /**
  * The task is PR_OPEN and no `task.completed` is recorded: open the draft PR, record it once, tell the tracker once. Every step
