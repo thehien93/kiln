@@ -12,7 +12,7 @@ import { NON_PRODUCTION, isProduction, openProject, unusedExports } from "./unus
 // below (so an addition changes two reviewed places besides the file), and the same file on origin/main when it exists there.
 // A guard that nobody calls protects nothing, so its PR adds a test through the real entry that is red when the call is removed.
 // To shrink: wire the function (or delete it), delete its line from the json, and lower PINNED_COUNT and update PINNED_SHA
-// (`node -e` over the sorted keys joined by a newline, sha256; the failure message prints the value).
+// New values (prints count and hash; paste them by hand): node -e 'const k=Object.keys(JSON.parse(require("fs").readFileSync("engine/test/ratchet/unused-exports.pinned.json"))).sort();console.log(k.length,require("crypto").createHash("sha256").update(k.join("\n")).digest("hex"))'
 const ROOT = new URL("../../../", import.meta.url).pathname.replace(/\/$/, "");
 const PINNED_COUNT = 42;
 const PINNED_SHA = "305b298d26d9ea196f353eca3e113c31334a92bc2cc699ff6a77d6139ef1e5c6";
