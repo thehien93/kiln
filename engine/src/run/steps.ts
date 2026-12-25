@@ -1,4 +1,6 @@
 import type { CleanText } from "./clean.ts";
+import { abortable } from "./abort.ts";
+import { VERIFY_STEP_LIMIT_MS } from "./step-limits.ts";
 import { cleanFor, say, word } from "./clean.ts";
 import { createHash } from "node:crypto";
 import type { CheckpointRequest } from "../checkpoint/index.ts";
@@ -14,7 +16,7 @@ import { blockSummary } from "./summary.ts";
 import { TASK_BLOCKED, writeEvent } from "./state.ts";
 import { move } from "./transition.ts";
 import type { Transition } from "../state/index.ts";
-import type { RunDeps, TaskEnd } from "./types.ts";
+import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
 
 /** The progress of the task at `head`, recomputed from the branch and written to the dossier. */
 export async function progressAt(d: RunDeps, head: string): Promise<Progress> {
@@ -35,7 +37,7 @@ export function pushOptions(d: RunDeps): CheckpointRequest["push"] {
 const CEILING_NAME: Record<string, string> = { "max-attempts": "max_attempts", "max-runs": "max_runs", "max-infra": "max_infra_retries", budget: "budget" };
 
 /** After a transition that ended in BLOCKED (a ceiling of the table): the reason, the failure class and a summary for a person go into `task.blocked`. */
-export function noteBlocked(d: RunDeps, t: Transition, as?: string): TaskEnd | undefined {
+export function noteBlocked(d: TaskDeps, t: Transition, as?: string): TaskEnd | undefined {
   if (t.to !== "BLOCKED") return undefined;
   const reason = as ?? CEILING_NAME[t.reason ?? ""] ?? "policy";
   const end: TaskEnd = { status: "blocked", reason, detail: blockSummary(d, reason) };
@@ -75,7 +77,7 @@ function verifyIdFor(d: RunDeps, sha: string): string {
  * that failure is the head's (a verify fail). A timeout is a timeout of the stage, whichever step it hit.
  */
 export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): Promise<TaskEnd | undefined> {
-  const r = assertGraded(await d.workspace.verify(sha, verifyIdFor(d, sha)));
+  const r = assertGraded(await abortable(d, d.workspace.verify(sha, verifyIdFor(d, sha)), VERIFY_STEP_LIMIT_MS));
   const result = r.passed ? (r.evidence.state === "valid" ? r.evidence.result : null) : r.briefResult;
   const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: cleanFor(d, r.reason, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}), grading: gradingPayload(d, r) };
   writeEvent(d, { taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });

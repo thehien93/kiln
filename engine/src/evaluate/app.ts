@@ -77,6 +77,8 @@ export type AppHandle = {
 export type AppResult = { ok: true; app: AppHandle } | { ok: false; failure: AppFailure };
 
 const MIN = 60_000;
+/** The time limits of the app sequence when the caller gives none. */
+export const APP_DEFAULT_MS = { generate: 10 * MIN, health: 2 * MIN } as const;
 const HEALTH_TRY_MS = 15_000;
 /** The healthcheck is bounded inside the container too: a `docker exec` that timed out on the host would leave its process in the app container. */
 const HEALTH_IN_CONTAINER_S = 10;
@@ -139,7 +141,7 @@ export function appConfig(o: Pick<AppStartOptions, "slot" | "commands">): { port
 
 async function startRaw(o: AppStartOptions, time: AppTiming): Promise<AppResult> {
   // Before anything exists: no volume, network or container is made for a limit that docker would refuse in the middle.
-  const generateMs = checkTimeoutMs(o.generateTimeoutMs ?? 10 * MIN, "generateTimeoutMs");
+  const generateMs = checkTimeoutMs(o.generateTimeoutMs ?? APP_DEFAULT_MS.generate, "generateTimeoutMs");
   const { port, argv } = appConfig(o);
   const prepared = await prepareHead({
     slot: o.slot, project: o.project, sha: o.sha, commands: { setupInstall: o.commands.setupInstall }, writablePaths: o.writablePaths,
@@ -184,12 +186,12 @@ async function finishStart(o: AppStartOptions, prepared: { ctx: RunCtx; cleanup:
       return !r.timedOut && r.exitCode === 0;
     },
   };
-  const res = await waitHealthy(probe, o.healthTimeoutMs ?? 2 * MIN);
+  const res = await waitHealthy(probe, o.healthTimeoutMs ?? APP_DEFAULT_MS.health);
   if (res.state === "healthy") return { ok: true, app: { origin: `http://${EVAL_APP_ALIAS}:${port}`, verifyId: ctx.id, healthchecks: res.checks, stop: prepared.cleanup } };
   const tail = await logTail(ctx, app);
   await removeContainer(ctx, app).catch(() => undefined);
   const cleanupFailed = !(await prepared.cleanup());
   const ended = res.state === "ended";
   return { ok: false, failure: { stage: ended ? "start" : "healthcheck", outcome: ended ? "failed" : "timed_out", logTail: tail, verifyId: ctx.id, cleanupFailed,
-    reason: ended ? `start ended before healthcheck passed (${res.checks} checks)` : `healthcheck did not pass within ${o.healthTimeoutMs ?? 2 * MIN} ms (${res.checks} checks)` } };
+    reason: ended ? `start ended before healthcheck passed (${res.checks} checks)` : `healthcheck did not pass within ${o.healthTimeoutMs ?? APP_DEFAULT_MS.health} ms (${res.checks} checks)` } };
 }
