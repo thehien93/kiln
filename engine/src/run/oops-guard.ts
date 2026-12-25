@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { assertSha, changedPaths, readFileAt, runGit } from "../git/index.ts";
+import { GitError, assertSha, changedPaths, readFileAt, runGit } from "../git/index.ts";
 import { compileGlobSet, loadGuardrailPaths, matchGuardrail } from "../guardrails/index.ts";
 import type { GlobSet } from "../guardrails/index.ts";
 import { hasDuplicateKeys } from "../grader/manifest.ts";
@@ -51,19 +51,20 @@ export async function oopsGuardrails(gitDir: string, baseSha: string, kitDir?: s
     const text = (await readFileAt(gitDir, baseSha, ".kiln/guardrail-paths", { maxBytes: 1024 * 1024 })).toString("utf8");
     project = text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
   } catch (e) {
-    if ((e as { code?: string }).code !== "GIT_FAILED") throw e; // the file is absent at base: only the kit's list
+    if (!(e instanceof GitError) || e.code !== "GIT_FAILED") throw e; // the file is absent at base: only the kit's list
   }
   return compileGlobSet([...kit, ...project]);
 }
 
 const baseName = (p: string): string => p.slice(p.lastIndexOf("/") + 1);
+const parseJson: (text: string) => unknown = JSON.parse;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function parse(buf: Buffer): Record<string, unknown> | undefined {
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
     if (hasDuplicateKeys(text)) return undefined;
-    const v: unknown = JSON.parse(text);
+    const v = parseJson(text);
     return isObj(v) ? v : undefined;
   } catch {
     return undefined;
@@ -96,7 +97,7 @@ async function blob(gitDir: string, sha: string, path: string): Promise<Buffer |
   try {
     return await readFileAt(gitDir, sha, path, { maxBytes: MAX_BLOB_BYTES });
   } catch (e) {
-    return `${JSON.stringify(path.slice(0, 80))} cannot be read (${(e as { code?: string }).code ?? "error"})`;
+    return `${JSON.stringify(path.slice(0, 80))} cannot be read (${e instanceof GitError ? e.code : "error"})`;
   }
 }
 

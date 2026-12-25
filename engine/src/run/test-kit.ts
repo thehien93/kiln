@@ -209,7 +209,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
   const git = await createProjectRepos(join(dir, "repos"));
-  const files0 = { "a.txt": "one\n", ...o.baseFiles };
+  const files0: Record<string, string> = { "a.txt": "one\n", ...o.baseFiles };
   const base = await commitFiles(git.engineGit, files0, { branch: "main" });
   const store = Store.open(join(dir, "kiln.sqlite"), { clock: () => NOW });
   const lease = { lost: false };
@@ -218,7 +218,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   if (o.frozen !== false) freezeContract(dossier, planWith(o.steps ?? 5), "# contract\n");
   const prj = project(o);
   const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
-  const env = { sw: undefined as SwitchInfo | undefined, files: { ...files0 } as Record<string, string> };
+  const env = { sw: undefined as SwitchInfo | undefined, files: { ...files0 } };
   const e = {
     dir, home, git, store, base, calls: { prepare: [], prepareRoles: [], prepareSetups: [], changedCalls: 0, agent: [], checkpoints: [], pushes: [], verify: [], destroyed: 0, sleeps: [], startup: 0 },
     prepareResult: undefined, setupFails: undefined, changed: [], changedError: undefined, onPrepare: undefined, pushStatus: "pushed", pushError: undefined, pushErrorCount: Infinity, restores: [], close: () => store.close(), loseLease: () => { lease.lost = true; }, regainLease: () => { lease.lost = false; },
