@@ -428,3 +428,60 @@ test("a here-document body is data, not commands; a Makefile variable that holds
   assert.deepEqual(lines(make, "guardrail_unresolved"), []);
   assert.deepEqual(msgs(make, "guardrail_unguarded"), ["tools/**"]);
 });
+
+const lint = (body: string): Record<string, string> => ({ ...shellBase, "scripts/lint.sh": `#!/bin/sh\n${body}\n` });
+const extra = { "tools/p.awk": "x", "tools/p.sed": "x", "tools/p.xyz": "x", "tools/p.bin": "x", "tools/Makefile": "all:\n\tpython3 x.py\n", "tools/package.json": JSON.stringify({ scripts: { lint: "node n.js", pre: "echo" } }) };
+
+test("net: a word that names an existing file counts for every file type (awk, sed, unknown types), in a folder or in the root", async () => {
+  for (const f of ["p.awk", "p.sed", "p.xyz", "p.bin"]) {
+    for (const body of [`awk -f tools/${f} data`, `sed -f tools/${f} data`, `echo tools/${f}`]) {
+      const r = await run({ ...lint(body), ...extra });
+      assert.deepEqual(msgs(r, "guardrail_unguarded"), ["tools/**"], `${body}`);
+    }
+  }
+  const root = await run({ ...lint("awk -f p.awk data"), "p.awk": "x" });
+  assert.deepEqual(msgs(root, "guardrail_unguarded"), ["p.awk"]);
+  const doc = await run({ ...lint("cat README.md notes.txt .gitignore"), "README.md": "x", "notes.txt": "x", ".gitignore": "x" });
+  assert.deepEqual(guardrail(doc), []);
+});
+
+test("cd and pushd: a literal folder is a base for the whole script; the usual first line gives no alarm; a cd that is not understood is an error", async () => {
+  for (const body of ["cd tools && python3 ./x.py", "(cd tools; python3 x.py)", "pushd tools\npython3 x.py", "python3 x.py\ncd tools", 'cd "tools"; python3 x.py']) {
+    const r = await run({ ...lint(body), ...extra });
+    assert.deepEqual(msgs(r, "guardrail_unguarded"), ["tools/**"], body);
+    assert.deepEqual(lines(r, "guardrail_unresolved"), [], body);
+  }
+  const usual = await run(lint('cd "$(dirname "$0")/.."\npython3 tools/x.py\nnode tools/n.js'));
+  assert.deepEqual(lines(usual, "guardrail_unresolved"), [], "the usual first line");
+  assert.deepEqual(msgs(usual, "guardrail_unguarded"), ["tools/**"]);
+  for (const body of ["cd $X", "cd", "cd -", "pushd ~/x", 'cd "$(mktemp -d)"']) {
+    const r = await run({ ...lint(body), ...extra });
+    assert.match(unresolved(r), /goes to a folder that is not a literal path/, body);
+  }
+});
+
+test("folder options: make -C and -f, npm --prefix, --dir, --cwd, --manifest-path, --project; one that is not understood is an error", async () => {
+  const mk = await run({ ...lint("make -C tools"), ...extra });
+  assert.deepEqual(msgs(mk, "guardrail_unguarded").sort(), ["tools/Makefile", "tools/**"].sort(), "tools/Makefile is unguarded, and its recipe runs tools/x.py, found with tools as base");
+  const mkf = await run({ ...lint("make -C tools -f p.xyz"), ...extra });
+  assert.deepEqual(msgs(mkf, "guardrail_unguarded"), ["tools/**"]);
+  for (const flag of ["npm --prefix tools run lint", "pnpm --dir tools lint", "yarn --cwd=tools run lint", "npm -C tools run lint"]) {
+    const r = await run({ ...lint(flag), ...extra, "tools/n.js": "x" });
+    assert.ok(msgs(r, "guardrail_unguarded").some((m) => m === "tools/n.js"), flag);
+  }
+  for (const body of ["make -C $D", "make -f $F", "npm --prefix $D run x", "cargo --manifest-path tools/Cargo.toml build", "dotnet run --project tools/p.csproj", "git -C tools status", "pnpm --filter app run x", "pnpm -r run x"]) {
+    const r = await run({ ...lint(body), ...extra });
+    assert.equal(r.ok, false, body);
+    assert.ok(lines(r, "guardrail_unresolved").length > 0, body);
+  }
+  const checks = await run({ ".kiln/checks.json": JSON.stringify({ tiers: { V1: { commands: [["npm", "--prefix", "tools", "run", "lint"]] } } }), ...extra, "tools/n.js": "x" });
+  assert.ok(msgs(checks, "guardrail_unguarded").includes("tools/n.js"), "the same rule for checks.json");
+});
+
+test("a folder named in a command that is not understood is an error for the folder, not a warning", async () => {
+  for (const body of ["eval tools", "xargs tools", 'python3 -c "x" tools/', "$TOOL tools"]) {
+    const r = await run({ ...lint(body), ...extra });
+    assert.deepEqual(msgs(r, "guardrail_unguarded"), ["tools/**"], body);
+    assert.match(lines(r, "guardrail_unguarded")[0] ?? "", /a command that uses it is not understood/);
+  }
+});

@@ -11,17 +11,23 @@ const SUBCOMMANDS = new Set(["run", "test", "exec", "x"]);
 const LOAD_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader"]);
 const CODE_FLAGS = new Set(["-c", "-e", "-E", "-p", "--eval", "--print", "-m", "-i", "-x"]);
 const MANAGERS = new Set(["pnpm", "npm", "yarn", "bun"]);
-const OTHER_PACKAGES = new Set(["-r", "--recursive", "--filter", "-F", "--workspace", "--workspaces", "-w", "-C", "--dir", "--prefix", "--cwd"]);
+const OTHER_PACKAGES = new Set(["-r", "--recursive", "--filter", "-F", "--workspace", "--workspaces", "-w"]);
+const PM_DIR_FLAGS = new Set(["-C", "--dir", "--prefix", "--cwd"]);
+/** Flags of other tools that make a command run in or read from another folder. Not understood: an error. */
+const FOLDER_FLAGS = new Set(["-C", "--directory", "--prefix", "--dir", "--cwd", "--chdir", "--manifest-path", "--project", "--workdir"]);
 const RUNNERS = new Set(["eval", "xargs"]);
 const MAX_ARGV = 200;
 const MAX_NEST = 5;
 const MAX_COMMANDS = 20_000;
 
 export type FileRef = { path: string; required: boolean };
-/** `unknown`: a place where the text does not say what runs (stdin, here-document, `-c`, `-m`, `eval`, a variable as command): always an error. `opaque`: a known construct that is not followed (`cd`, `make -C`). */
-export type CommandRefs = { files: FileRef[]; scripts: string[]; opaque: string[]; unknown: string[] };
+/**
+ * `unknown`: a place where the text does not say what runs (stdin, here-document, `-c`, `-m`, `eval`, a variable as command, a folder option
+ * that is not understood): always an error. `chdirs`: literal folders of `cd` and `pushd`. `folder`: `make -C dir` or `npm --prefix dir`.
+ */
+export type CommandRefs = { files: FileRef[]; scripts: string[]; unknown: string[]; chdirs: string[]; folder?: { tool: "make" | "pm"; dir: string } };
 
-const empty = (): CommandRefs => ({ files: [], scripts: [], opaque: [], unknown: [] });
+const empty = (): CommandRefs => ({ files: [], scripts: [], unknown: [], chdirs: [] });
 const isRedirect = (t: string): boolean => /^[0-9]*(?:<|>|&>)/.test(t);
 
 function skipQuoted(text: string, from: number, q: string): number {
@@ -157,20 +163,42 @@ export function refsOfArgv(argv: readonly string[], nest = 0): CommandRefs {
   if (hasExpansion(cmd)) r.unknown.push(`the command "${cmd}" is a variable or a substitution`);
   else if (RUNNERS.has(name)) r.unknown.push(`${name} runs text that is built at run time`);
   else if (name === "find" && argv.some((t) => t === "-exec" || t === "-execdir" || t === "-ok" || t === "-okdir")) r.unknown.push("find -exec runs commands that are built at run time");
-  else if (name === "cd") r.opaque.push("cd changes the directory: the paths after it are not followed");
+  else if (name === "cd" || name === "pushd") cdRefs(name, argv.slice(i + 1), r);
+  else if (name === "popd" || name === "dirs") return r;
   else if (MANAGERS.has(name) || name === "npx") managerRefs(name, argv.slice(i + 1), nest, r);
   else if (name === "make" || name === "gmake") makeRefs(argv.slice(i + 1), r);
   else if (INTERPRETERS.has(name)) interpreterRefs(name, argv.slice(i + 1), r);
-  else if (looksLikePath(cmd)) r.files.push({ path: clean(cmd), required: true });
+  else {
+    if (looksLikePath(cmd)) r.files.push({ path: clean(cmd), required: true });
+    folderFlags(name, argv.slice(i + 1), r);
+  }
   return r;
+}
+
+function cdRefs(name: string, rest: readonly string[], r: CommandRefs): void {
+  const target = rest.find((t) => !(t.startsWith("-") && t.length > 1 && t !== "-") && t !== "--") ?? rest[rest.length - 1];
+  if (target === undefined || target === "-" || hasExpansion(target) || target.startsWith("~")) r.unknown.push(`${name} goes to a folder that is not a literal path`);
+  else r.chdirs.push(clean(target));
+}
+
+function folderFlags(name: string, rest: readonly string[], r: CommandRefs): void {
+  for (const t of rest) if (FOLDER_FLAGS.has(t.split("=")[0] as string)) r.unknown.push(`${name} ${t.split("=")[0]} runs in or reads from another folder, which is not understood`);
 }
 
 function managerRefs(name: string, rest: readonly string[], nest: number, r: CommandRefs): void {
   let k = 0;
+  let dir: string | undefined;
   while (k < rest.length && (rest[k] as string).startsWith("-")) {
-    if (OTHER_PACKAGES.has((rest[k] as string).split("=")[0] as string)) r.opaque.push(`${name} ${rest[k]} runs scripts of other packages: not followed`);
+    const eq = (rest[k] as string).indexOf("=");
+    const flag = eq === -1 ? (rest[k] as string) : (rest[k] as string).slice(0, eq);
+    if (PM_DIR_FLAGS.has(flag)) {
+      const v = eq === -1 ? rest[++k] : (rest[k] as string).slice(eq + 1);
+      if (v === undefined || hasExpansion(v)) r.unknown.push(`${name} ${flag} names a folder that is not a literal path`);
+      else dir = clean(v).replace(/\/+$/, "");
+    } else if (OTHER_PACKAGES.has(flag)) r.unknown.push(`${name} ${flag} runs scripts of other packages, which are not understood`);
     k++;
   }
+  if (dir !== undefined) r.folder = { tool: "pm", dir };
   const word = rest[k];
   if (word === undefined) return;
   if (name === "npx" || word === "exec" || word === "dlx" || word === "x") {
@@ -184,14 +212,25 @@ function managerRefs(name: string, rest: readonly string[], nest: number, r: Com
 }
 
 function makeRefs(rest: readonly string[], r: CommandRefs): void {
+  let dir: string | undefined;
+  const files: string[] = [];
   for (let k = 0; k < rest.length; k++) {
     const t = rest[k] as string;
-    if (t === "-f" || t === "--file" || t === "--makefile") {
-      const v = rest[++k];
-      if (v !== undefined) r.files.push({ path: clean(v), required: true });
-    } else if (t.startsWith("--file=") || t.startsWith("--makefile=")) r.files.push({ path: clean(t.slice(t.indexOf("=") + 1)), required: true });
-    else if (t === "-C" || t === "--directory") r.opaque.push("make -C runs in another directory: not followed");
+    const eq = t.indexOf("=");
+    const flag = t.startsWith("--") && eq !== -1 ? t.slice(0, eq) : t;
+    const value = (): string | undefined => (t.startsWith("--") && eq !== -1 ? t.slice(eq + 1) : rest[++k]);
+    if (flag === "-C" || flag === "--directory") {
+      const v = value();
+      if (v === undefined || hasExpansion(v)) r.unknown.push("make -C names a folder that is not a literal path");
+      else dir = clean(v).replace(/\/+$/, "");
+    } else if (flag === "-f" || flag === "--file" || flag === "--makefile") {
+      const v = value();
+      if (v === undefined || hasExpansion(v)) r.unknown.push("make -f names a file that is not a literal path");
+      else files.push(clean(v));
+    }
   }
+  for (const f of files) r.files.push({ path: dir === undefined ? f : `${dir}/${f}`, required: true });
+  if (dir !== undefined) r.folder = { tool: "make", dir };
 }
 
 const WHY = (name: string, what: string): string => `${name} ${what}`;
@@ -228,7 +267,8 @@ function interpreterRefs(name: string, rest: readonly string[], r: CommandRefs):
 function merge(into: CommandRefs, from: CommandRefs): void {
   into.files.push(...from.files);
   into.scripts.push(...from.scripts);
-  into.opaque.push(...from.opaque);
+  into.chdirs.push(...from.chdirs);
+  if (from.folder !== undefined) into.folder = from.folder;
   into.unknown.push(...from.unknown);
 }
 

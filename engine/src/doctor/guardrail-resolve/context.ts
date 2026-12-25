@@ -23,6 +23,7 @@ export type Ctx = {
   set: GlobSet;
   pkgs: Map<string, string>;
   scripts: Map<string, string>;
+  pkgScripts: Map<string, Map<string, string>>;
   findings: Finding[];
   fixable: Set<Finding>;
   lines: Set<string>;

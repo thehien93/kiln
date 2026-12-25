@@ -87,7 +87,7 @@ function summarize(ctx: Ctx): void {
  * requires, plugin and preset names, and the files that commands run, up to MAX_FILES_READ files.
  */
 export async function resolveGuardrailImports(source: TreeSource, kitGlobs: readonly string[], opts: { commands?: readonly string[] } = {}): Promise<Resolution> {
-  const ctx = { source, files: new Map(), sorted: [], pkgs: new Map(), scripts: new Map(), findings: [], fixable: new Set(), lines: new Set(), keys: new Set(), reported: new Set(), foreignGuarded: new Set(), covered: new Set(), visited: new Set(), queue: [], unread: new Set(), kitFiles: await kitFiles(), reads: 0, bytes: 0, hidden: 0, limitHit: false } as unknown as Ctx;
+  const ctx = { source, files: new Map(), sorted: [], pkgs: new Map(), scripts: new Map(), pkgScripts: new Map(), findings: [], fixable: new Set(), lines: new Set(), keys: new Set(), reported: new Set(), foreignGuarded: new Set(), covered: new Set(), visited: new Set(), queue: [], unread: new Set(), kitFiles: await kitFiles(), reads: 0, bytes: 0, hidden: 0, limitHit: false } as unknown as Ctx;
   const done = (listed: boolean): Resolution => ({ findings: ctx.findings, fixable: ctx.fixable, lines: fewer(ctx.lines), listed });
   let entries: TreeEntry[];
   try {
@@ -106,7 +106,7 @@ export async function resolveGuardrailImports(source: TreeSource, kitGlobs: read
   await loadPackages(ctx);
   const start = { path: ".kiln/project.yaml", chain: [] as string[] };
   for (const p of roots(ctx)) enqueue(ctx, p, { path: p, chain: [] });
-  for (const c of opts.commands ?? []) for (const argv of commandsOf(c)) followCommand(ctx, argv, { ...start, path: "commands.verify of .kiln/project.yaml" }, true);
+  for (const c of opts.commands ?? []) for (const argv of commandsOf(c)) await followCommand(ctx, argv, { ...start, path: "commands.verify of .kiln/project.yaml" }, true);
   for (let item = ctx.queue.shift(); item !== undefined; item = ctx.queue.shift()) await scanItem(ctx, item);
   summarize(ctx);
   return done(true);
