@@ -16,6 +16,8 @@ import { NON_PRODUCTION, isProduction, openProject, unusedExports } from "./unus
 const ROOT = new URL("../../../", import.meta.url).pathname.replace(/\/$/, "");
 const PINNED_COUNT = 42;
 const PINNED_SHA = "305b298d26d9ea196f353eca3e113c31334a92bc2cc699ff6a77d6139ef1e5c6";
+const NON_PRODUCTION_COUNT = 46;
+const NON_PRODUCTION_SHA = "427b0bcdd75f7b532e4149e27b6118646026d1be1dfbf9943e2f0e28b1a53e9a";
 const FILE = "engine/test/ratchet/unused-exports.pinned.json";
 const PINNED = JSON.parse(readFileSync(join(ROOT, FILE), "utf8")) as Record<string, string>;
 
@@ -24,17 +26,17 @@ function scan(base: string): string[] {
   try { return unusedExports(project, base); } finally { close(); }
 }
 
-/** The pinned keys on origin/main, or undefined when that file is not on main yet (the first PR) or git has no origin/main (a shallow checkout). */
-function keysOnMain(): string[] | undefined {
-  try {
-    const out = execFileSync("git", ["-C", ROOT, "show", `origin/main:${FILE}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 20 });
-    return Object.keys(JSON.parse(out) as Record<string, string>);
-  } catch {
-    return undefined;
-  }
+const git = (...args: string[]): string => execFileSync("git", ["-C", ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 20 });
+const ok = (...args: string[]): boolean => { try { git(...args); return true; } catch { return false; } };
+
+/** What origin/main says: its pinned keys, "not-yet" when the file is not on main (the first PR), or "unreadable" when main cannot be read at all (a shallow checkout). Any other git error throws. */
+function keysOnMain(): string[] | "not-yet" | "unreadable" {
+  if (!ok("cat-file", "-e", "origin/main")) return "unreadable";
+  if (!ok("cat-file", "-e", `origin/main:${FILE}`)) return "not-yet";
+  return Object.keys(JSON.parse(git("show", `origin/main:${FILE}`)) as Record<string, string>);
 }
 
-test("every exported declaration of production code has a production user, or is pinned with a reason and a number; the list only shrinks (L171)", () => {
+test("every exported declaration of production code has a production user, or is pinned with a reason and a number; the list only shrinks (L171)", (t) => {
   const found = scan(ROOT);
   assert.ok(found.length > 20, "the scan reads the production files");
   assert.deepEqual(found.filter((k) => !Object.hasOwn(PINNED, k)), [], "no production code names this: wire it in the same PR, with a test through the real entry. Never add it to the pinned list.");
@@ -44,7 +46,11 @@ test("every exported declaration of production code has a production user, or is
   assert.equal(keys.length, PINNED_COUNT, "the count of pinned entries changed: an addition is not allowed, a removal lowers PINNED_COUNT");
   assert.equal(createHash("sha256").update(keys.join("\n")).digest("hex"), PINNED_SHA, "the pinned set changed: update PINNED_SHA only for a removal");
   const main = keysOnMain();
-  if (main !== undefined) assert.deepEqual(keys.filter((k) => !main.includes(k)), [], "an entry that origin/main does not have is an addition");
+  if (main === "unreadable") {
+    assert.equal(process.env["CI"], undefined, "CI is set and origin/main cannot be read: the checkout of the job test needs fetch-depth: 0 (#191)");
+    t.diagnostic("origin/main cannot be read here, so the comparison with main is not made (CI makes it)");
+  } else if (main === "not-yet") t.diagnostic("the pinned file is not on origin/main yet: PINNED_COUNT and PINNED_SHA are the base");
+  else assert.deepEqual(keys.filter((k) => !main.includes(k)), [], "an entry that origin/main does not have is an addition");
 });
 
 const IMPORT = /(?:from|import\()\s*["'](\.[^"']+)["']/g;
@@ -54,6 +60,13 @@ test("the non-production set is exact: every path exists, and no production file
   assert.deepEqual(stale, [], "a path of NON_PRODUCTION does not exist: delete it");
   const tracked = execFileSync("git", ["-C", ROOT, "ls-files", "engine/src"], { encoding: "utf8" }).split("\n").filter((f) => f.endsWith(".ts") && isProduction(f));
   assert.ok(tracked.length > 100, "the check reads the production files");
+  const sorted = [...NON_PRODUCTION].sort();
+  assert.equal(sorted.length, NON_PRODUCTION_COUNT, "the count of NON_PRODUCTION changed: a path added there hides its functions from the scan; say why in the PR and update the pins");
+  assert.equal(createHash("sha256").update(sorted.join("\n")).digest("hex"), NON_PRODUCTION_SHA, "NON_PRODUCTION changed: update NON_PRODUCTION_SHA together with the count");
+  const everything = execFileSync("git", ["-C", ROOT, "ls-files", "engine/src", "engine/test"], { encoding: "utf8" }).split("\n").filter((f) => /\.(ts|mjs)$/.test(f) && !f.startsWith("engine/test/ratchet/unused-exports"));
+  const texts = new Map(everything.map((f) => [f, readFileSync(join(ROOT, f), "utf8")]));
+  const unnamed = sorted.filter((p) => ![...texts].some(([f, text]) => f !== p && text.includes(p.slice(p.lastIndexOf("/") + 1))));
+  assert.deepEqual(unnamed, [], "nothing imports or starts this file: it is dead, delete it and its line in NON_PRODUCTION");
   const bad = tracked.flatMap((f) => [...readFileSync(join(ROOT, f), "utf8").matchAll(IMPORT)]
     .map((m) => normalize(join(dirname(f), m[1] as string))).filter((t) => NON_PRODUCTION.has(t)).map((t) => `${f} imports ${t}`));
   assert.deepEqual(bad, [], "production code imports a file that the scan treats as test code: it is production, take it out of NON_PRODUCTION");

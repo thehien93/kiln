@@ -8,7 +8,9 @@ import { SyntaxKind } from "typescript/unstable/ast";
 // (`index.ts`) and anything in a test file do not count; every other reference does.
 // NOT seen (a reachability walk from the entry points was tried and gives 180 entries, most of them one dead chain, and takes 8 s):
 // a declaration that only another unused declaration, or two that only each other, name; `export default`; an unexported function
-// that nothing names; a class method nobody calls; a call by string or by a name built at run time.
+// that nothing names; a class method nobody calls; a call by string or by a name built at run time. Two forms still pass for a use:
+// `typeof f` in a type (a name in a type position is a reference) and a const that holds the result of a call (`export const h = make()`
+// is a function value that is never tracked).
 
 export type N = { kind: number; pos: number; end: number; text?: string; parent: N; name?: N; propertyName?: N; initializer?: N; expression?: N; modifiers?: readonly N[]; declarationList?: { declarations: readonly N[] }; properties?: readonly N[]; elements?: readonly N[]; arguments?: readonly N[]; forEachChild: (cb: (c: N) => undefined) => void };
 type Sym = { id: number; flags: number; getExportSymbol(): Sym };
