@@ -74,6 +74,11 @@ export type IntakePassReport = {
   replayed: number;
 };
 
+/** The lock of the task was lost (another process holds it now): nothing more is paid for, posted or written by this pass. */
+class LockLost extends Error {
+  constructor() { super("the task lock was lost"); this.name = "LockLost"; }
+}
+
 const errName = (e: unknown): string => (e instanceof Error ? e.name : "error");
 
 type Wait = { reason: string };
@@ -89,11 +94,12 @@ function stateLimits(l: ResolvedLimits): { maxAttempts: number; maxInfra: number
  * the gate refused nothing (the ticket the readiness gate refused never reaches this code). The amount must cover the
  * upper limit of THIS request: a partial grant cannot be honoured by an HTTP call, so it waits instead.
  */
-function guardedLlm(d: IntakePassDeps, task: Task, hash: string, events: ReturnType<Store["listEvents"]>, box: Box, calls: { left: number }): ReadinessLlm {
+function guardedLlm(d: IntakePassDeps, task: Task, hash: string, events: ReturnType<Store["listEvents"]>, box: Box, calls: { left: number }, signal: AbortSignal): ReadinessLlm {
   return async (req) => {
     const stored = storedAnswer(events, hash, d.modelName);
     if (stored !== undefined) { box.replayed = true; return stored; }
     const fail = (w: string): never => { box.wait = { reason: w }; throw new IntakeError("READINESS_LLM_FAILED", "waiting"); };
+    if (signal.aborted) throw new LockLost();
     if (calls.left <= 0) return fail("call-limit");
     const pf = paidFailures(events, hash);
     if (pf.count >= MAX_PAID_FAILURES && pf.lastAt !== undefined && d.clock().getTime() < Date.parse(pf.lastAt) + PARK_MS) {
@@ -118,11 +124,15 @@ function guardedLlm(d: IntakePassDeps, task: Task, hash: string, events: ReturnT
       d.store.transaction(() => { d.store.appendEvent({ taskId: task.id, runId: run.id, type: "run.cost", payload: { usd: 0 } }); d.store.finishRun(run.id, "not-called"); });
       return fail("budget: the reservation was smaller than the call needs");
     }
+    if (signal.aborted) {
+      d.store.transaction(() => { d.store.appendEvent({ taskId: task.id, runId: run.id, type: "run.cost", payload: { usd: 0 } }); d.store.finishRun(run.id, "not-called"); });
+      throw new LockLost();
+    }
     calls.left -= 1;
     box.paid = true;
     let answer;
     try {
-      answer = await d.model.call(req, { runId: run.id, reservedUsd: res.decision.reservedUsd });
+      answer = await d.model.call(req, { runId: run.id, reservedUsd: res.decision.reservedUsd }, signal);
     } catch (e) {
       // No usage is known: no run.cost, so the whole reservation counts (spec 4.2, budget).
       d.store.finishRun(run.id, e instanceof ModelCallError ? `error-${e.kind}` : "error");
@@ -171,18 +181,22 @@ function commitDecision(d: IntakePassDeps, task: Task, event: "readiness-ok" | "
   });
 }
 
-async function apply(d: IntakePassDeps, task: Task, ref: string, result: IntakeResult, events: ReturnType<Store["listEvents"]>): Promise<"queued" | "needs-clarification"> {
+async function apply(d: IntakePassDeps, task: Task, ref: string, result: IntakeResult, events: ReturnType<Store["listEvents"]>, signal: AbortSignal): Promise<"queued" | "needs-clarification"> {
+  const alive = (): void => { if (signal.aborted) throw new LockLost(); };
+  alive();
   if (result.readiness === "ready") {
     if (everClaimed(events)) throw new Error("a claimed task is not in intake");
     const yaml = stringify(result.task);
     // The file and the transition share one transaction: a crash after the file leaves the row in INTAKE, and the next pass writes the same text.
-    commitDecision(d, task, "readiness-ok", () => { writeTaskYamlBeforeClaim(d.home, d.project, yaml, { taskId: task.id, state: "INTAKE", everClaimed: false }); });
+    commitDecision(d, task, "readiness-ok", () => { alive(); writeTaskYamlBeforeClaim(d.home, d.project, yaml, { taskId: task.id, state: "INTAKE", everClaimed: false }); });
     return "queued";
   }
   const marker = result.comment.split("\n", 1)[0]!;
   await d.tracker.commentOnce(ref, marker, result.comment);
+  alive();
   await d.tracker.transition(ref, "needs-clarification");
-  commitDecision(d, task, "readiness-fail", () => undefined);
+  alive();
+  commitDecision(d, task, "readiness-fail", alive);
   return "needs-clarification";
 }
 
@@ -205,7 +219,7 @@ function recordFailure(d: IntakePassDeps, task: Task, kind: FailureKind, hash: s
   return { taskId: task.id, outcome: "failed", kind, count, ...(cause === undefined ? {} : { cause }) };
 }
 
-async function processLocked(d: IntakePassDeps, task: Task, calls: { left: number }, report: IntakePassReport): Promise<TaskOutcome> {
+async function processLocked(d: IntakePassDeps, task: Task, calls: { left: number }, report: IntakePassReport, signal: AbortSignal): Promise<TaskOutcome> {
   const skip = (reason: string): TaskOutcome => ({ taskId: task.id, outcome: "skipped", reason });
   const fresh = d.store.getTask(task.id);
   if (fresh === undefined || fresh.status !== "INTAKE") return skip("not-in-intake");
@@ -236,17 +250,19 @@ async function processLocked(d: IntakePassDeps, task: Task, calls: { left: numbe
     result = await intakeTicket({
       ticket: snap.ticket, projectId: d.project, version: fresh.version, policy: d.policy,
       trust: snap.editTrusted ? { trusted: true, basis: "written-by-writer" } : { trusted: false, reason: "not-written-by-writer" },
-      verifiedText: snap.textFingerprint, llm: guardedLlm(d, fresh, hash, events, box, calls), now: d.clock, secrets: d.secrets,
+      verifiedText: snap.textFingerprint, llm: guardedLlm(d, fresh, hash, events, box, calls, signal), now: d.clock, secrets: d.secrets,
     });
   } catch (e) {
+    if (signal.aborted || e instanceof LockLost) return skip("lock-lost");
     if (box.wait !== undefined) return { taskId: task.id, outcome: "waiting", reason: box.wait.reason };
     if (e instanceof IntakeError && e.code === "READINESS_LLM_FAILED") return recordFailure(d, task, box.error?.kind === "bad-answer" ? "bad-answer" : "model", hash, events, box);
     return recordFailure(d, task, "unexpected", hash, events);
   }
   if (box.replayed) report.replayed += 1;
   try {
-    return { taskId: task.id, outcome: await apply(d, task, ref, result, events), paid: box.paid };
+    return { taskId: task.id, outcome: await apply(d, task, ref, result, events, signal), paid: box.paid };
   } catch (e) {
+    if (signal.aborted || e instanceof LockLost) return skip("lock-lost");
     if (e instanceof StoreError && e.code === "STALE_TRANSITION") return skip("stale");
     return recordFailure(d, task, e instanceof StoreError ? "store" : "tracker", hash, events);
   }
@@ -254,9 +270,10 @@ async function processLocked(d: IntakePassDeps, task: Task, calls: { left: numbe
 
 async function processTask(d: IntakePassDeps, task: Task, calls: { left: number }, report: IntakePassReport): Promise<TaskOutcome> {
   try {
-    return await d.store.withTaskLock(task.id, () => processLocked(d, task, calls, report));
+    return await d.store.withTaskLock(task.id, (_lock, signal) => processLocked(d, task, calls, report, signal));
   } catch (e) {
     if (e instanceof StoreError && e.code === "LOCK_HELD") return { taskId: task.id, outcome: "skipped", reason: "busy" };
+    if (e instanceof StoreError && e.code === "LOCK_LOST") return { taskId: task.id, outcome: "skipped", reason: "lock-lost" };
     return { taskId: task.id, outcome: "failed", kind: "unexpected", count: 0 };
   }
 }

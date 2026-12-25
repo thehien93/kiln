@@ -52,11 +52,13 @@ const model = (fetchImpl: typeof fetch, extra: object = {}) => createAnthropicRe
 test("one request: fixed https URL, the headers, a body with no tools and one user turn, no redirect followed", async () => {
   let redirect: string | undefined;
   await withServer((_q, res) => json(res, 200, OK), async (f, seen, urls) => {
-    const spy = ((u: string, init?: RequestInit) => { redirect = init?.redirect; return f(u, init); }) as typeof fetch;
+    let signal: unknown;
+    const spy = ((u: string, init?: RequestInit) => { redirect = init?.redirect; signal = init?.signal; return f(u, init); }) as typeof fetch;
     const a = await model(spy).call(REQ, grantFor());
     assert.deepEqual(a, { text: '{"verdict":"ready","questions":[]}', usage: { inputTokens: 10, outputTokens: 5 } });
     assert.deepEqual(urls, [ANTHROPIC_ENDPOINT]);
     assert.equal(redirect, "error");
+    assert.ok(signal instanceof AbortSignal, "the time limit is passed to fetch");
     assert.equal(seen.length, 1);
     assert.equal(seen[0]!.method, "POST");
     assert.equal(seen[0]!.url, "/v1/messages");
@@ -157,6 +159,33 @@ for (const [name, body, kind] of [
     });
   });
 }
+
+for (const reason of ["pause_turn", "tool_use", "max_tokens", "weird_new_reason", "stop_sequence_x"]) {
+  test(`stop_reason ${reason} with one valid text block is refused`, async () => {
+    await withServer((_q, res) => json(res, 200, { ...OK, stop_reason: reason }), async (f) => {
+      const e = await model(f).call(REQ, grantFor()).then(() => undefined, (x: unknown) => x);
+      assert.ok(e instanceof ModelCallError, `${reason} gave an answer`);
+    });
+  });
+}
+
+test("the two stop reasons of a finished answer are accepted", async () => {
+  for (const reason of ["end_turn", "stop_sequence"]) {
+    await withServer((_q, res) => json(res, 200, { ...OK, stop_reason: reason }), async (f) => {
+      assert.equal((await model(f).call(REQ, grantFor())).text, OK.content[0]!.text);
+    });
+  }
+});
+
+test("an abort from outside (the lock was lost) stops the request", async () => {
+  await withServer(() => undefined, async (f) => {
+    const ctl = new AbortController();
+    const p = model(f).call(REQ, grantFor(), ctl.signal).then(() => undefined, (x: unknown) => x);
+    setTimeout(() => ctl.abort(), 50);
+    const e = await p;
+    assert.ok(e instanceof ModelCallError && e.kind === "network", String(e));
+  });
+});
 
 test("a model that does not support the effort setting is a config error at construction", () => {
   for (const m of ["claude-haiku-4-5-20251001", "claude-sonnet-4-5", "claude-opus-4-1", "claude-3-5-sonnet-20241022", "claude-sonnet-4-0"]) {

@@ -57,13 +57,14 @@ export class FakeTracker implements TrackerAdapter {
 }
 
 /** A model that logs every request and answers from a script (the last answer repeats). */
-export function scriptedModel(answers: (string | Error | ModelAnswer)[], upper = 0.5): ReadinessModel & { log: { system: string; prompt: string; grant: unknown }[]; delayMs: number } {
+export function scriptedModel(answers: (string | Error | ModelAnswer)[], upper = 0.5): ReadinessModel & { log: { system: string; prompt: string; grant: unknown }[]; delayMs: number; onCall?: () => Promise<void> } {
   const log: { system: string; prompt: string; grant: unknown }[] = [];
-  const m = {
+  const m: ReadinessModel & { log: typeof log; delayMs: number; onCall?: () => Promise<void> } = {
     log, delayMs: 0,
     upperBoundUsd: () => upper,
     async call(req: { system: string; prompt: string }, grant: unknown): Promise<ModelAnswer> {
       log.push({ ...req, grant });
+      if (m.onCall !== undefined) await m.onCall();
       if (m.delayMs > 0) await new Promise((r) => setTimeout(r, m.delayMs));
       const a = answers[Math.min(log.length - 1, answers.length - 1)]!;
       if (a instanceof Error) throw a;
@@ -75,11 +76,11 @@ export function scriptedModel(answers: (string | Error | ModelAnswer)[], upper =
 export const usage = (text: string, inputTokens = 1000, outputTokens = 100): ModelAnswer => ({ text, usage: { inputTokens, outputTokens } });
 export const httpError = (status: number): ModelCallError => new ModelCallError("http", status);
 
-export function rig(over: Partial<IntakePassDeps> = {}, limits: Partial<ResolvedLimits> = {}, dbPath?: string, homeDir?: string) {
+export function rig(over: Partial<IntakePassDeps> = {}, limits: Partial<ResolvedLimits> = {}, dbPath?: string, homeDir?: string, lockTtlMs?: number) {
   const db = dbPath === undefined ? tempDb("intake-driver") : { path: dbPath, dir: "", cleanup: () => undefined };
   const home = homeDir ?? mkdtempSync(join(tmpdir(), "kiln-intake-home-"));
   const clock = manualClock();
-  const store = Store.open(db.path, { clock: clock.now, busyTimeoutMs: 20_000 });
+  const store = Store.open(db.path, { clock: clock.now, busyTimeoutMs: 20_000, ...(lockTtlMs === undefined ? {} : { lockTtlMs }) });
   const tracker = new FakeTracker();
   const model = scriptedModel([READY]);
   const signals: IntakeSignal[] = [];

@@ -75,7 +75,8 @@ export type ModelAnswer = { text: string; usage?: Usage };
 /** A model that can judge a ticket: what it may cost at most, and how to ask it once, given the reservation. */
 export type ReadinessModel = {
   upperBoundUsd: (req: { system: string; prompt: string }) => number;
-  call: (req: { system: string; prompt: string }, grant: Grant) => Promise<ModelAnswer>;
+  /** `signal` aborts the request (the task lock was lost). */
+  call: (req: { system: string; prompt: string }, grant: Grant, signal?: AbortSignal) => Promise<ModelAnswer>;
 };
 
 export type AnthropicOptions = {
@@ -186,10 +187,11 @@ export function createAnthropicReadiness(o: AnthropicOptions): ReadinessModel {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || !Number.isInteger(cap) || cap < 1) throw unavailable("the time limit or the size limit is not valid");
   return {
     upperBoundUsd,
-    async call(req, grant) {
+    async call(req, grant, outer) {
       // The grant is the reservation of the budget gate. Without a usable one nothing is sent.
       if (grant === undefined || !Number.isInteger(grant.runId) || !(grant.reservedUsd >= upperBoundUsd(req))) throw new ModelCallError("no-grant");
-      const signal = AbortSignal.timeout(timeoutMs);
+      const timer = AbortSignal.timeout(timeoutMs);
+      const signal = outer === undefined ? timer : AbortSignal.any([timer, outer]);
       let res: Response;
       try {
         res = await doFetch(ANTHROPIC_ENDPOINT, {
@@ -200,7 +202,7 @@ export function createAnthropicReadiness(o: AnthropicOptions): ReadinessModel {
           body: requestBody(model, req),
         });
       } catch {
-        throw new ModelCallError(signal.aborted ? "timeout" : "network");
+        throw new ModelCallError(timer.aborted ? "timeout" : "network");
       }
       try {
         if (!res.ok) {
@@ -217,7 +219,7 @@ export function createAnthropicReadiness(o: AnthropicOptions): ReadinessModel {
         return readAnswer(got.bytes);
       } catch (e) {
         if (e instanceof ModelCallError) throw e;
-        throw new ModelCallError(signal.aborted ? "timeout" : "network");
+        throw new ModelCallError(timer.aborted ? "timeout" : "network");
       }
     },
   };

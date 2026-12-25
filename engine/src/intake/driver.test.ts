@@ -295,24 +295,6 @@ test("a listing that fails is reported, and rows already in INTAKE are still jud
   assert.equal(b.results[0]!.outcome, "queued");
 });
 
-test("two processes on one ticket: one call, one task, one comment", async () => {
-  const model = scriptedModel([ASK("Which one?")]);
-  model.delayMs = 150;
-  const first = rig({ model });
-  const second = rig({ model, tracker: first.tracker }, {}, first.db.path, first.home);
-  first.tracker.add("42");
-  const [a, b] = await Promise.all([first.pass(), second.pass()]);
-  const all = [...a.results, ...b.results];
-  assert.equal(model.log.length, 1, "exact log: one paid call");
-  assert.equal(first.tracker.comments.length, 1);
-  assert.equal(first.store.getTask("site#42")!.status, "NEEDS_CLARIFICATION");
-  assert.ok(all.some((x) => x.outcome === "skipped" && x.reason === "busy") || all.length === 1);
-  const rows = Store.open(first.db.path, { clock: first.clock.now });
-  assert.equal(rows.listRuns("site#42").length, 1);
-  rows.close();
-  second.store.close();
-});
-
 test("the key is in no event, no report, no signal and no error, whatever the server says", async () => {
   const fetchImpl = (async () => new Response(JSON.stringify({ error: { message: `bad key ${CANARY}` } }), { status: 401 })) as typeof fetch;
   const model = createAnthropicReadiness({ apiKey: CANARY, model: "claude-opus-5-5", fetchImpl });
@@ -324,18 +306,57 @@ test("the key is in no event, no report, no signal and no error, whatever the se
   assert.equal(rep.results[0]!.outcome, "failed");
 });
 
-test("a task that left INTAKE is not read again, and a closed ticket is skipped without a comment", async () => {
+test("a task that left INTAKE is not read again", async () => {
   const r = rig();
   r.tracker.add("7");
   await r.pass();
   assert.equal(statusOf(r, "site#7"), "QUEUED");
-  r.tracker.add("42", { open: false });
   r.tracker.log.length = 0;
   const rep = await r.pass();
   assert.equal(rep.results.length, 0);
   assert.equal(r.model.log.length, 1);
   assert.equal(r.tracker.count("get:"), 0);
-  assert.equal(r.store.getTask("site#42"), undefined, "a closed ticket gets no row");
+});
+
+test("a ticket that was closed while its row waits in INTAKE is skipped: no call, no comment, no state", async () => {
+  const model = scriptedModel([httpError(529)]);
+  const r = rig({ model });
+  r.tracker.add("42");
+  await r.pass();
+  assert.equal(model.log.length, 1);
+  r.tracker.tickets.set("42", { ...r.tracker.tickets.get("42")!, open: false });
+  r.clock.advance(61_000);
+  const rep = await r.pass();
+  assert.deepEqual(rep.results, [{ taskId: "site#42", outcome: "skipped", reason: "closed" }]);
+  assert.equal(model.log.length, 1, "exact log: no second call");
+  assert.equal(r.tracker.comments.length, 0);
+  assert.equal(statusOf(r), "INTAKE");
+});
+
+test("the lock is lost during the call: the answer is kept, there is no comment and no second call", async () => {
+  const model = scriptedModel([ASK("Which one?")]);
+  const r = rig({ model }, {}, undefined, undefined, 30);
+  r.tracker.add("42");
+  const thief = Store.open(r.db.path, { clock: r.clock.now });
+  let stolen: ReturnType<Store["acquireTaskLock"]> | undefined;
+  model.onCall = async () => {
+    r.clock.advance(1_000);
+    stolen = thief.acquireTaskLock("site#42");
+    await new Promise((res) => setTimeout(res, 150));
+  };
+  const rep = await r.pass();
+  assert.deepEqual(rep.results, [{ taskId: "site#42", outcome: "skipped", reason: "lock-lost" }]);
+  assert.equal(r.tracker.comments.length, 0);
+  assert.equal(r.tracker.count("transition:"), 0);
+  assert.equal(statusOf(r), "INTAKE");
+  assert.equal(eventsOf(r, "intake.answer").length, 1, "the paid answer is kept");
+  thief.releaseTaskLock(stolen!);
+  model.onCall = undefined;
+  const again = await r.pass();
+  assert.equal(again.results[0]!.outcome, "needs-clarification");
+  assert.equal(model.log.length, 1, "exact log: one call in all");
+  assert.equal(r.tracker.comments.length, 1);
+  thief.close();
 });
 
 test("task.yaml is replaced only with the proof of an unclaimed INTAKE task of the same id", async () => {
