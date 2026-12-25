@@ -56,7 +56,7 @@ describe("the agent is killed by the stage timeout in the middle of a run", () =
   test("the code it wrote is committed and pushed (WIP crash checkpoint), and the next run finishes the task from there", async () => {
     assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
     const runs = rt.deps.store.listRuns("acc#1");
-    assert.deepEqual(runs.map((r) => r.outcome), ["timed_out", "finished"]);
+    assert.deepEqual(runs.map((r) => r.outcome), ["timed_out", "finished", "accept"]);
     assert.equal(rt.deps.store.getTask("acc#1")!.infra, 1, "a timeout is infrastructure, counted once");
     const log = (await runGit(["log", "--reverse", "--format=%H %s%n%b", REF], { gitDir: a.remote })).stdout.toString();
     assert.match(log, /kiln: checkpoint r-0001[\s\S]*Kiln-Step: wip-crash[\s\S]*kiln: checkpoint r-0002/);

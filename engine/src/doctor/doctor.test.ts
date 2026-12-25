@@ -216,7 +216,7 @@ test("secrets: a secret at the top of the workflow (outside jobs) is an error", 
 // Contract.
 test("contract: an invalid project.yaml, a REPLACE placeholder and a bad remote are refused", async () => {
   assert.deepEqual(errs(await doctor({ projectYaml: "kiln: 2\n" })), ["contract_invalid"]);
-  assert.deepEqual(errs(await doctor({ projectYaml: projectYaml().replace("codex-model-a", "REPLACE-WITH-X") })), ["placeholder_left"]);
+  assert.deepEqual(errs(await doctor({ projectYaml: projectYaml().replace("gpt-5.1-codex", "REPLACE-WITH-X") })), ["placeholder_left"]);
   for (const remote of ["gitlab.com/a/b", "github.com/a", "github.com/a/b/c", "github.com/a/b?x=1"]) {
     assert.deepEqual(errs(await doctor({ projectYaml: projectYaml({ remote }) })), ["remote_invalid"], remote);
   }

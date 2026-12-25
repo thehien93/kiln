@@ -30,13 +30,16 @@ repo: { path: /work/app, remote: ${o.remote ?? `github.com/${REPO}`}, base_branc
 commands:
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   required_checks: [${checks}]
   writable_paths: [coverage]
 agents:
-  implement: { runtime: codex, model: codex-model-a }
-  evaluate: { runtime: claude, model: claude-model-b }
+  implement: { runtime: codex, model: gpt-5.1-codex }
+  evaluate: { runtime: claude, model: claude-sonnet-4-5 }
 `;
 }
 
@@ -81,7 +84,7 @@ export async function doctor(over: Partial<DoctorInput> & { routes?: Routes } = 
     token: TOKEN,
     client: fakeClient(routes ?? cleanRoutes()),
     localWorkflows: undefined,
-    requireToken: true,
+    requireToken: true, env: { ANTHROPIC_API_KEY: "k-0123456789" },
     ...rest,
   });
 }

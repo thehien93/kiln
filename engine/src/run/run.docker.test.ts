@@ -16,6 +16,8 @@ import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts"
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { docker } from "../workspace/docker-cli.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
+import { acceptingEvaluator } from "./test-kit.ts";
 import { openRuntime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
 import { pause, resume } from "./switches.ts";
@@ -45,12 +47,17 @@ commands:
   setup: sh tools/plant.sh
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   writable_paths: [.cache, coverage, test-results]
   dependency_paths: [node_modules]
 agents:
-  implement: { runtime: claude, model: fake-model }
+  implement: { runtime: claude, model: claude-sonnet-4-5 }
+  evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -100,6 +107,7 @@ async function start(): Promise<Runtime> {
     env: { ANTHROPIC_API_KEY: KEY }, labels: t.labels, image: t.image, verifyImage, slotId,
   });
   runtimes.push(rt);
+  rt.deps.evaluator = acceptingEvaluator();
   rt.deps.makeAgent = (exec) => {
     const agent = createClaudeRunner({ exec, binary: AGENT_PATH });
     return { runtime: "claude", run: async (input) => {
@@ -117,6 +125,7 @@ describe("kiln run end to end with a fake agent in the real runner image", () =>
     writeFileSync(join(t.dir, "task.yaml"), TASK);
     writeFileSync(join(t.dir, "plan.json"), JSON.stringify(PLAN));
     const rt = await start();
+    await recoverEngine(rt.deps);
     const end = await runTask(rt.deps);
     assert.deepEqual([end.status, end.reason], ["paused", "kill_switch"], end.detail);
     const log = (await runGit(["log", "--format=%s", "refs/heads/kiln/krun-1"], { gitDir: remote })).stdout.toString();
@@ -135,11 +144,12 @@ describe("kiln run end to end with a fake agent in the real runner image", () =>
   test("resume removes the pause; a new run continues from the checkpoint and finishes the task", async () => {
     assert.deepEqual(resume(home), ["pause"]);
     const rt = await start();
+    await recoverEngine(rt.deps);
     const end = await runTask(rt.deps);
     assert.deepEqual([end.status, end.reason], ["done", "complete"]);
     const task = rt.deps.store.getTask("krun#1")!;
-    assert.equal(task.runs, 2);
-    assert.equal(task.status, "AWAIT_HUMAN");
+    assert.equal(task.runs, 3);
+    assert.equal(task.status, "PR_OPEN");
     const ref = "refs/heads/kiln/krun-1";
     const commits = (await runGit(["log", "--reverse", "--format=%s", ref], { gitDir: remote })).stdout.toString().trim().split("\n");
     assert.deepEqual(commits.slice(-2), ["kiln: checkpoint r-0001", "kiln: checkpoint r-0002"]);

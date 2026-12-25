@@ -6,7 +6,8 @@ import { runGit } from "../git/index.ts";
 import { PublishError } from "../publish/index.ts";
 import { COST_EVENT } from "./limits.ts";
 import { runTask } from "./loop.ts";
-import { FAIL, REF, TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
+import { recoverEngine } from "./recovery.ts";
+import { FAIL, REF, TASK_ID, handoffOf, makeEnv, resultOf, seedRunning } from "./test-kit.ts";
 import type { Env, Options, Script } from "./test-kit.ts";
 
 const open: Env[] = [];
@@ -30,8 +31,8 @@ describe("a task over several runs", () => {
     e.script = doing(["plan#1", "plan#2", "plan#3"], ["plan#4", "plan#5"]);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["done", "complete"]);
-    assert.equal(task(e).status, "AWAIT_HUMAN");
-    assert.equal(task(e).runs, 2);
+    assert.equal(task(e).status, "PR_OPEN"); // spec 4.2: the evaluator accepts, then PR_OPEN (week 1 stopped at AWAIT_HUMAN)
+    assert.equal(task(e).runs, 3); // two implement runs and one evaluate run
     assert.equal(e.calls.agent.length, 2);
     const h1 = e.calls.checkpoints[0]!;
     assert.equal(h1.assignedSha, e.base);
@@ -197,15 +198,12 @@ describe("what the exit reason decides", () => {
     assert.equal(e.calls.checkpoints[0]!.handoff, null, "a wip-crash checkpoint");
   });
 
-  test("blocked and replan handoffs stop the task with the agent's reason", async () => {
-    for (const status of ["blocked", "replan"] as const) {
-      const e = await env();
-      e.script = (input) => resultOf({ handoff: handoffOf(input, { status, blocker: "need a person", summary: "s" }) });
-      const end = await runTask(e.deps);
-      assert.equal(end.status, "blocked");
-      assert.equal(end.reason, status === "blocked" ? "handoff_blocked" : "replan");
-      assert.match(end.detail, /need a person/);
-    }
+  test("a blocked handoff stops the task with the agent's reason (a replan handoff is a new contract version: replan.test.ts)", async () => {
+    const e = await env();
+    e.script = (input) => resultOf({ handoff: handoffOf(input, { status: "blocked", blocker: "need a person", summary: "s" }) });
+    const end = await runTask(e.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "handoff_blocked"]);
+    assert.match(end.detail, /need a person/);
   });
 
   test("an invalid handoff is a crash handoff, and the next brief says so", async () => {
@@ -304,6 +302,8 @@ describe("a push the publish guard blocked (#80)", () => {
   test("a recovery that failed on a policy error blocks with the policy reason", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("SECRET_FOUND", "push blocked: 1 possible secret") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "policy"]);
     assert.equal(e.calls.prepare.length, 0);
@@ -339,6 +339,8 @@ describe("a push the engine configured wrongly (#82)", () => {
   test("a recovery that failed on a config error blocks with reason config", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("TOKEN_CONFIG", "no key") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "config"]);
     assert.equal(e.calls.prepare.length, 0);
@@ -347,6 +349,8 @@ describe("a push the engine configured wrongly (#82)", () => {
   test("a recovery that failed on a transient error stays recovery_failed", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new PublishError("RATE_LIMITED", "slow") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "recovery_failed"]);
   });
@@ -442,15 +446,18 @@ describe("pause and restart", () => {
     const h1 = await tip(e);
     assert.equal(e.calls.prepare[1], h1);
     e.script = (input) => resultOf({ handoff: handoffOf(input, { completed_steps: ["plan#3", "plan#4", "plan#5"], status: "done" }) });
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.equal(end.status, "done");
     assert.equal(e.calls.prepare[2], h1, "the next run starts at the checkpoint, not at the base");
-    assert.equal(e.calls.startup, 2, "recovery runs at every start");
+    assert.equal(e.calls.startup, 1, "recovery runs at engine start, never inside runTask");
   });
 
   test("a failed recovery stops the loop with a visible reason", async () => {
     const e = await env();
     e.startupReport = () => ({ outcomes: [{ taskId: TASK_ID, runId: 1, action: "failed", error: new Error("docker down") }], orphanSlots: [] });
+    seedRunning(e, 20);
+    await recoverEngine(e.deps);
     const end = await runTask(e.deps);
     assert.deepEqual([end.status, end.reason], ["blocked", "recovery_failed"]);
     assert.match(end.detail, /docker down/);
