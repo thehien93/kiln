@@ -187,3 +187,22 @@ test("a stored row in the future with no usable header: no post, one notice, the
   assert.equal(listNotices(w.r.store, PROJECT).notices.filter((x) => x.kind === "comment-no-server-time").length, 1);
   await w.done();
 });
+
+for (const when of ["before-post", "after-post"] as const) {
+  test(`a row in 2035 and a kill ${when === "before-post" ? "between the search and the POST" : "between the POST and the record"}: the next call finds the engine's comment (no second one) and only then does the row get GitHub's time`, async () => {
+    const w = await world();
+    const bad = "2035-01-01T00:00:00.000Z";
+    recordCommentIntent(w.r.store, PROJECT, marker(), bad);
+    // An earlier comment of the engine, older than any search that starts from the new header.
+    if (when === "before-post") w.gh.comments.push({ user: ENGINE_LOGIN, body: `${marker()}\nhello`, at: new Date(w.gh.time() - 5 * 60_000).toISOString() });
+    const d = dying(w, when);
+    d.arm();
+    await assert.rejects(d.port.commentOnce("1", marker(), "hello"), /killed/);
+    assert.equal(readCommentIntent(w.r.store, PROJECT, marker()), bad, "a killed call leaves the row as it was");
+    w.r.clock.advance(MIN);
+    assert.deepEqual(await d.port.commentOnce("1", marker(), "hello"), { posted: false });
+    assert.equal(mine(w.gh).length, 1);
+    assert.equal(readCommentIntent(w.r.store, PROJECT, marker()), new Date(w.gh.time()).toISOString());
+    await w.done();
+  });
+}
