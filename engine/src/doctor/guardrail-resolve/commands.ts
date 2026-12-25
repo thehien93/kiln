@@ -13,7 +13,8 @@ const MAX_ARGV = 200;
 const MAX_NEST = 3;
 
 export type FileRef = { path: string; required: boolean };
-export type CommandRefs = { files: FileRef[]; scripts: string[]; opaque: string[] };
+/** `expansions`: a path position that holds a variable the text cannot resolve. */
+export type CommandRefs = { files: FileRef[]; scripts: string[]; opaque: string[]; expansions: string[] };
 
 /** Splits script text into simple commands (argv arrays) at `;`, newline, `|`, `&`, parentheses and backticks outside quotes. `#` starts a comment at the start of a word. */
 export function commandsOf(text: string): string[][] {
@@ -66,12 +67,12 @@ const looksLikePath = (s: string): boolean => s.includes("/") || s.startsWith(".
 
 /** The repo files, root scripts and undecidable parts of one command. `nest` limits `sh -c "sh -c ..."`. */
 export function refsOfArgv(argv: readonly string[], nest = 0): CommandRefs {
-  const r: CommandRefs = { files: [], scripts: [], opaque: [] };
+  const r: CommandRefs = { files: [], scripts: [], opaque: [], expansions: [] };
   let i = 0;
   while (i < argv.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i] as string) || KEYWORDS.has(argv[i] as string))) i++;
   const cmd = argv[i];
   if (cmd === undefined) return r;
-  if (hasExpansion(cmd)) return { ...r, opaque: [`the command name "${cmd}" is built by the shell`] };
+  if (hasExpansion(cmd)) return cmd.includes("/") ? { ...r, expansions: [`the path "${cmd}" is built by the shell`] } : { ...r, opaque: [`the command name "${cmd}" is built by the shell`] };
   const name = cmd.slice(cmd.lastIndexOf("/") + 1);
   if (name === "cd") return { ...r, opaque: ["cd changes the directory: the paths after it are not followed"] };
   if (MANAGERS.has(name) || name === "npx") return managerRefs(name, argv.slice(i + 1), nest, r);
@@ -91,7 +92,7 @@ function managerRefs(name: string, rest: readonly string[], nest: number, r: Com
   if (word === undefined) return r;
   if (name === "npx" || word === "exec" || word === "dlx" || word === "x") {
     const inner = name === "npx" ? rest.slice(k) : rest.slice(k + 1);
-    return merge(r, nest < MAX_NEST ? refsOfArgv(inner, nest + 1) : { files: [], scripts: [], opaque: ["commands nested too deep"] });
+    return merge(r, nest < MAX_NEST ? refsOfArgv(inner, nest + 1) : { files: [], scripts: [], opaque: ["commands nested too deep"], expansions: [] });
   }
   if (word === "run" || word === "run-script") {
     const script = rest.slice(k + 1).find((t) => !t.startsWith("-"));
@@ -135,7 +136,7 @@ function interpreterRefs(name: string, rest: readonly string[], nest: number, r:
       if (looksLikePath(v)) r.files.push({ path: clean(v), required: true });
     } else if (t.startsWith("-") || SUBCOMMANDS.has(t)) continue;
     else {
-      if (hasExpansion(t)) r.opaque.push(`the script name "${t}" is built by the shell`);
+      if (hasExpansion(t)) r.expansions.push(`the script path "${t}" is built by the shell`);
       else r.files.push({ path: clean(t), required: true });
       return r;
     }
@@ -147,5 +148,20 @@ function merge(into: CommandRefs, from: CommandRefs): CommandRefs {
   into.files.push(...from.files);
   into.scripts.push(...from.scripts);
   into.opaque.push(...from.opaque);
+  into.expansions.push(...from.expansions);
   return into;
+}
+
+const SCRIPT_DIR_FORMS = [
+  '$(dirname "$0")', "$(dirname $0)", '$(dirname "${BASH_SOURCE[0]}")', "$(dirname ${BASH_SOURCE[0]})", '$(dirname "$BASH_SOURCE")', "$(dirname $BASH_SOURCE)",
+  "${0%/*}", "${BASH_SOURCE[0]%/*}", "${BASH_SOURCE%/*}",
+];
+const ROOT_FORMS = ["$(pwd)", "${PWD}", "$PWD"];
+
+/** In a script that sits in `dir`, the forms that name its own folder and the working folder (the repo root) become plain paths. Any other variable stays and is a finding where it names a file. */
+export function expandScriptDir(text: string, dir: string): string {
+  let out = text;
+  for (const f of SCRIPT_DIR_FORMS) out = out.split(f).join(dir === "" ? "." : dir);
+  for (const f of ROOT_FORMS) out = out.split(f).join(".");
+  return out;
 }

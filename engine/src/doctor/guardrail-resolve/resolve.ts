@@ -69,9 +69,14 @@ function roots(ctx: Ctx): string[] {
 }
 
 function summarize(ctx: Ctx): void {
+  for (const p of ctx.foreignGuarded) ctx.unread.delete(p);
   if (ctx.unread.size > 0) {
     const names = [...ctx.unread].sort().slice(0, 5).map(label).join(", ");
     push(ctx, issue("warn", "guardrail_format_unread", `${ctx.unread.size} file(s) that the grader config may read are in a format or a shell form that is not followed (${names}${ctx.unread.size > 5 ? ", ..." : ""}): paths they name are not checked; JSON, YAML, JS/TS, argument lists and plain shell lines are`));
+  }
+  if (ctx.foreignGuarded.size > 0) {
+    const names = [...ctx.foreignGuarded].sort().slice(0, 5).map(label).join(", ");
+    push(ctx, issue("warn", "guardrail_format_unread", `${ctx.foreignGuarded.size} program file(s) that the grader config runs are in a language that is not followed, in a folder that is guarded as a whole (${names}${ctx.foreignGuarded.size > 5 ? ", ..." : ""}): what they import from outside that folder is not seen`));
   }
   if (ctx.hidden > 0) ctx.findings.push(issue("warn", "guardrail_limit", `${ctx.hidden} more finding(s) were not shown (limit ${MAX_FINDINGS})`));
 }
@@ -82,7 +87,7 @@ function summarize(ctx: Ctx): void {
  * requires, plugin and preset names, and the files that commands run, up to MAX_FILES_READ files.
  */
 export async function resolveGuardrailImports(source: TreeSource, kitGlobs: readonly string[], opts: { commands?: readonly string[] } = {}): Promise<Resolution> {
-  const ctx = { source, files: new Map(), sorted: [], pkgs: new Map(), scripts: new Map(), findings: [], fixable: new Set(), lines: new Set(), keys: new Set(), reported: new Set(), covered: new Set(), visited: new Set(), queue: [], unread: new Set(), kitFiles: await kitFiles(), reads: 0, bytes: 0, hidden: 0, limitHit: false } as unknown as Ctx;
+  const ctx = { source, files: new Map(), sorted: [], pkgs: new Map(), scripts: new Map(), findings: [], fixable: new Set(), lines: new Set(), keys: new Set(), reported: new Set(), foreignGuarded: new Set(), covered: new Set(), visited: new Set(), queue: [], unread: new Set(), kitFiles: await kitFiles(), reads: 0, bytes: 0, hidden: 0, limitHit: false } as unknown as Ctx;
   const done = (listed: boolean): Resolution => ({ findings: ctx.findings, fixable: ctx.fixable, lines: fewer(ctx.lines), listed });
   let entries: TreeEntry[];
   try {

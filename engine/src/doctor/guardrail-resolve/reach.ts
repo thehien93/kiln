@@ -79,7 +79,7 @@ export function reachDir(ctx: Ctx, dir: string, from: Item): void {
   }
   const brokenWhy = brokenAncestor(ctx, dir);
   if (brokenWhy !== undefined || ctx.files.get(dir) !== undefined) {
-    push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)} reads ${label(dir)}, which cannot be followed: ${label(brokenWhy ?? "it is not a folder")}`));
+    push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)} reads ${label(dir)}, which cannot be followed: ${label(brokenWhy ?? `it is a ${ctx.files.get(dir)}, not a folder`)}`));
     return;
   }
   const inside = filesUnder(ctx, dir);

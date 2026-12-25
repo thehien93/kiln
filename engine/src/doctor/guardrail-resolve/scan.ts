@@ -1,23 +1,42 @@
 import { analyzeSource, decodeJsString } from "../../../../kit/templates/.kiln/lib/arch-imports.mjs";
 import { tokenize } from "../../../../kit/templates/.kiln/lib/arch-tokens.mjs";
-import { commandsOf, refsOfArgv } from "./commands.ts";
+import { commandsOf, expandScriptDir, refsOfArgv } from "./commands.ts";
 import { configNames, parseConfig } from "./config-refs.ts";
 import type { Ctx, Item } from "./context.ts";
-import { MAX_FILE_BYTES, issue, push, readText } from "./context.ts";
+import { MAX_FILE_BYTES, dirGuarded, issue, push, readText, unguarded } from "./context.ts";
 import { label } from "./line.ts";
 import { classify, reachFile, resolveSpecifier, resolveString } from "./reach.ts";
 
 export const CHECKS_FILE = ".kiln/checks.json";
 const MAX_SCRIPT_DEPTH = 4;
 
-/** What runs from one command: repo files are reached, root scripts are followed, what the text cannot decide is a finding (strict) or one aggregated note. */
-export function followCommand(ctx: Ctx, argv: readonly string[], from: Item, strict: boolean, depth = 0, seen: ReadonlySet<string> = new Set()): void {
+const PROGRAM_RE = /\.(?:py|rb|php|pl|pm|lua|rs|go|java|kt|swift|r|jl|ps1|bat|cmd|exe|bin|so)$/i;
+
+/** A file that a command runs and that the doctor cannot read (another language, a binary, an unknown type). Its folder is what gets guarded. */
+function runsUnreadable(path: string): boolean {
+  const kind = classify(path);
+  return kind === undefined ? !/\.(?:md|txt|map|css|html?)$/i.test(path) : PROGRAM_RE.test(path);
+}
+
+function reachRun(ctx: Ctx, path: string, from: Item): void {
+  if (ctx.files.get(path) !== "file" || !runsUnreadable(path)) return reachFile(ctx, path, from);
+  const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+  if (dir === "") {
+    push(ctx, issue("error", "guardrail_unresolved", `${label(path)} is run by ${label(from.path)} and is program code that the doctor cannot follow, in the repository root: move it into a folder of its own so that the folder can be guarded`));
+  } else if (dirGuarded(ctx, dir)) ctx.foreignGuarded.add(path);
+  else unguarded(ctx, dir, true, from.path, `: it holds ${label(path)}, program code that the doctor cannot follow, so the whole folder must be guarded`);
+}
+
+/** What runs from one command: repo files are reached, root scripts are followed, what the text cannot decide is a finding (strict) or one aggregated note. `scriptDir`: the folder of the shell script that holds the command, tried after the repo root. */
+export function followCommand(ctx: Ctx, argv: readonly string[], from: Item, strict: boolean, depth = 0, seen: ReadonlySet<string> = new Set(), scriptDir?: string): void {
   const refs = refsOfArgv(argv);
   for (const f of refs.files) {
-    if (f.path.startsWith("../") || f.path.startsWith("/")) continue;
-    if (ctx.files.has(f.path)) reachFile(ctx, f.path, from);
-    else if (strict && f.required) push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)} runs ${label(f.path)}, which is not in the base commit`));
+    if (f.path.startsWith("../") || f.path.startsWith("/") || f.path.startsWith("node_modules/")) continue;
+    const found = [f.path, ...(scriptDir !== undefined && scriptDir !== "" ? [`${scriptDir}/${f.path}`] : [])].filter((c) => ctx.files.has(c));
+    for (const c of found) reachRun(ctx, c, from);
+    if (found.length === 0 && strict && f.required) push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)} runs ${label(f.path)}, which is not in the base commit`));
   }
+  for (const e of refs.expansions) push(ctx, issue("error", "guardrail_unresolved", `${label(from.path)}: ${label(e)}, so what it runs cannot be known: guard the folder by hand`));
   for (const name of refs.scripts) {
     for (const s of [`pre${name}`, name, `post${name}`]) {
       const text = ctx.scripts.get(s);
@@ -93,5 +112,8 @@ export async function scanItem(ctx: Ctx, item: Item): Promise<void> {
   if (ctx.kitFiles.get(item.path) === text) return; // a file of the kit, unchanged
   if (kind === "js") await scanJs(ctx, item, text);
   else if (kind === "config") await scanConfig(ctx, item, text);
-  else for (const argv of commandsOf(text)) followCommand(ctx, argv, item, false);
+  else {
+    const dir = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "";
+    for (const argv of commandsOf(expandScriptDir(text, dir))) followCommand(ctx, argv, item, false, 0, new Set(), dir);
+  }
 }

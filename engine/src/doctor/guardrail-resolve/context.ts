@@ -28,6 +28,7 @@ export type Ctx = {
   lines: Set<string>;
   keys: Set<string>;
   reported: Set<string>;
+  foreignGuarded: Set<string>;
   covered: Set<string>;
   visited: Set<string>;
   queue: Item[];
@@ -79,12 +80,12 @@ export function dirGuarded(ctx: Ctx, dir: string): boolean {
   return isCovered(ctx, dir) || (isGuarded(ctx, `${dir}/kiln-probe`) && isGuarded(ctx, `${dir}/kiln-probe-dir/kiln-probe`));
 }
 
-export function unguarded(ctx: Ctx, path: string, dir: boolean, from: string): void {
+export function unguarded(ctx: Ctx, path: string, dir: boolean, from: string, why = ""): void {
   if (dir ? dirGuarded(ctx, path) : isGuarded(ctx, path)) return;
   if (ctx.reported.has(path)) return;
   ctx.reported.add(path);
   const line = guardLine(path, dir);
-  const head = `${label(path)} is read by ${label(from)}, which the grader uses, and is not a guardrail path`;
+  const head = `${label(path)} is read by ${label(from)}, which the grader uses, and is not a guardrail path${why}`;
   if (line === undefined) {
     push(ctx, issue("error", "guardrail_unguarded", `${head}; its name cannot be written exactly as a line of .kiln/guardrail-paths: guard it by hand with a pattern`));
     return;
