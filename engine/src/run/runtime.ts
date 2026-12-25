@@ -145,17 +145,17 @@ export async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<
  * `kiln run` has no scheduler, but its slot comes from the same kind of pool (a pool of one under the project lock it holds): same
  * names, same quarantine, same clean-up of leftovers before the first slot, same removal at the end. Never made before the workspace needs it.
  */
-function ownPool(i: { store: Store; project: ProjectSlotsLock | undefined; cfg: RunConfig; git: ProjectGit; allowlist: readonly string[]; o: RuntimeOptions }): { pool: SlotPool; beforePool: () => Promise<unknown> } {
+function ownPool(i: { slotId: string; store: Store; project: ProjectSlotsLock | undefined; cfg: RunConfig; git: ProjectGit; allowlist: readonly string[]; o: RuntimeOptions }): { pool: SlotPool; beforePool: () => Promise<unknown> } {
   const { cfg, store } = i;
   const say = i.o.notify ?? ((line: CleanText) => void process.stderr.write(line));
   const report = (q: { slotId: string; error: string }): void => say(cleanPlain(`slot ${q.slotId} could not be removed (${q.error}): \`kiln slots\` lists it, \`kiln slots clear ${q.slotId}\` clears it\n`, 400));
   const ports = portsOf(cfg.project);
   const pool = createManagedPool({
-    ...(i.o.slotRunner ?? {}), store, projectId: cfg.project.id, size: 1, report,
+    ...(i.o.slotRunner ?? { ...(i.o.runApi?.workspace?.createSlot === undefined ? {} : { create: i.o.runApi.workspace.createSlot }), ...(i.o.runApi?.workspace?.destroySlot === undefined ? {} : { destroy: i.o.runApi.workspace.destroySlot }) }), store, projectId: cfg.project.id, size: 1, report, slotName: () => i.slotId,
     slot: { mirrorPath: i.git.mirrorGit, env: {}, allowlist: i.allowlist, ...(i.o.labels === undefined ? {} : { labels: i.o.labels }), ...(i.o.image === undefined ? {} : { image: i.o.image }), ...(Object.keys(ports).length === 0 ? {} : { ports }), ...(wantsDatabase(cfg.project) ? { database: true } : {}) },
   });
   const lock = i.project;
-  return { pool, beforePool: async () => { if (lock !== undefined) await startupSlots({ store, projectId: cfg.project.id, lock, report: (q) => report(q), live: new Set() }); } };
+  return { pool, beforePool: async () => { if (lock !== undefined) await startupSlots({ store, projectId: cfg.project.id, lock, report: (q) => report(q), live: new Set(), ...(i.o.labels === undefined ? {} : { labels: i.o.labels }) }); } };
 }
 
 /** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
@@ -229,11 +229,11 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   try {
     const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
     const scanner = await scannerFor(kitDir, baseReader);
-    const own = o.slot === undefined && o.write === undefined ? ownPool({ store: rawStore, project: projectLock, cfg, git, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])], o }) : undefined;
+    const own = o.slot === undefined && o.write === undefined ? ownPool({ slotId: o.slotId ?? "s1", store: rawStore, project: projectLock, cfg, git, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])], o }) : undefined;
     const workspace = dockerWorkspace({
       ...(own === undefined ? {} : own),
-      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slot?.slotId ?? o.slotId ?? (own === undefined ? "s1" : "s0"), slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
-      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slot?.slotId ?? o.slotId ?? (own === undefined ? "s1" : "s0")),
+      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slot?.slotId ?? o.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slot?.slotId ?? o.slotId ?? "s1"),
       ...(o.slot === undefined ? {} : { slot: o.slot }), ...(o.runApi?.workspace === undefined ? {} : { api: o.runApi.workspace }),
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
     });

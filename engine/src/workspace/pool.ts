@@ -27,6 +27,8 @@ export interface PoolOptions {
   create?: (opts: SlotOptions) => Promise<Slot>;
   destroy?: (projectId: string, slotId: string, opts: { bin?: string }) => Promise<void>;
   now?: () => Date;
+  /** The name of slot number `index` (default `s<index>`). `kiln run`, a pool of one, keeps the name it was given. */
+  slotName?: (index: number) => string;
   /** Slots quarantined before this pool existed (read from storage after a restart): their numbers stay out of use. */
   initialQuarantine?: readonly Quarantine[];
 }
@@ -87,7 +89,7 @@ export function createSlotPool(opts: PoolOptions): SlotPool {
   for (const q of opts.initialQuarantine ?? []) {
     if (q.slotIndex >= 0 && q.slotIndex < opts.size) { bad.set(q.slotIndex, q); taken.add(q.slotIndex); }
   }
-  const slotId = (index: number): string => `s${index}`;
+  const slotId = opts.slotName ?? ((index: number): string => `s${index}`);
   const bin = opts.slot.bin;
 
   async function quarantine(index: number, taskId: string, e: unknown): Promise<unknown> {

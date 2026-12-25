@@ -72,7 +72,7 @@ test("`kiln run` and `kiln start` share the project lock: the second says who ho
   await s.fixture.cleanup();
 });
 
-test("`kiln run` has its slot from a pool of one (named s0, made on first use, given back at the end), not from a name of its own", async () => {
+test("`kiln run` has its slot from a pool of one (named as given, made on first use, given back at the end), not from a name of its own", async () => {
   const s = await setup();
   const calls: string[] = [];
   const slot = (id: string) => ({ projectId: "krun", slotId: id, runner: { name: "r" }, key: `krun.${id}` }) as unknown as Awaited<ReturnType<NonNullable<NonNullable<Parameters<typeof openRuntime>[0]["slotRunner"]>["create"]>>>;
@@ -80,9 +80,9 @@ test("`kiln run` has its slot from a pool of one (named s0, made on first use, g
   try {
     assert.equal(calls.length, 0, "nothing before the workspace needs a slot");
     await rt.deps.workspace.changedFiles().catch(() => undefined); // makes the slot, then fails to run git in a fake container
-    assert.deepEqual(calls.filter((c) => c.startsWith("create")), ["create s0"]);
+    assert.deepEqual(calls.filter((c) => c.startsWith("create")), ["create s1"]);
     await rt.deps.workspace.destroy();
-    assert.ok(calls.includes("destroy s0"), calls.join(","));
+    assert.ok(calls.includes("destroy s1"), calls.join(","));
   } finally {
     rt.close();
     await s.fixture.cleanup();
@@ -97,9 +97,9 @@ test("`kiln run` with a database service: the slot of its pool is made with its 
   try {
     assert.equal(calls.length, 0, "nothing before the workspace needs a slot");
     await rt.deps.workspace.changedFiles().catch(() => undefined); // makes the slot, then fails to run git in a fake container
-    assert.deepEqual(calls.filter((c) => c.startsWith("create")), ["create s0 db"]);
+    assert.deepEqual(calls.filter((c) => c.startsWith("create")), ["create s1 db"]);
     await rt.deps.workspace.destroy();
-    assert.ok(calls.includes("destroy s0"), calls.join(","));
+    assert.ok(calls.includes("destroy s1"), calls.join(","));
   } finally {
     rt.close();
     await s.fixture.cleanup();
