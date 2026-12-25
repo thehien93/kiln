@@ -1,4 +1,5 @@
 import { resolveLimits } from "../contract/index.ts";
+import { makeRedactor } from "../adapters/agent/index.ts";
 import { DossierError, healJournal, openDossier } from "../dossier/index.ts";
 import { listTasks } from "../store/index.ts";
 import { DEFAULT_RISK_POLICY, intakePass } from "../intake/index.ts";
@@ -49,13 +50,18 @@ function healJournals(i: PartsInput, lock: ProjectSlotsLock, say: (kind: string,
   }
 }
 
+/** The same masking the agents' output gets: each secret raw, as base64 (all alignments) and in parts. Not only the exact value. */
+export function redactorOf(secrets: readonly string[]): (text: string) => string {
+  return makeRedactor(Object.fromEntries(secrets.map((s, n) => [`SECRET_${n}`, s])));
+}
+
 /**
  * The tick and the recovery of `kiln start`, made from the real parts: the intake pass (#170) and the reconciler (#172) over
  * the injected externals. Nothing here decides state; every part is the module that owns it.
  */
 export function composeParts(i: PartsInput, x: Externals): StartParts {
   const limits = resolveLimits(i.project);
-  const redact = (t: string): string => x.secrets.reduce((acc, s) => (s === "" ? acc : acc.split(s).join("***")), t);
+  const redact = redactorOf(x.secrets);
   const notifier = humanNotifier({ store: i.store, project: i.project.id, redact });
   const say = (kind: string, text: string, taskId?: string): void => i.rep.event(kind, cleanText(text, redact, 300), taskId);
   const memory = newSlotMemory();

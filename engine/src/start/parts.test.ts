@@ -12,7 +12,7 @@ import { Repo } from "../reconciler/ports-testkit.ts";
 import { runRegistry } from "./task-runner.ts";
 import { StoreError, listEngineEvents, readBaseCursor } from "../store/index.ts";
 import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
-import { composeParts } from "./parts.ts";
+import { composeParts, redactorOf } from "./parts.ts";
 import type { Externals } from "./parts.ts";
 import { makeKit } from "./testkit.ts";
 import { makeReporter } from "./report.ts";
@@ -83,4 +83,13 @@ test("AN: recover heals nothing and runs no startup when the project lock was lo
   assert.ok(!readJournal(dossier).entries.some((e) => e.handoff === 2), "a journal of a project that is not ours was not written");
   assert.equal(s.startups(), 0);
   await s.done();
+});
+
+test("the redaction of the engine masks a secret in its base64 forms and cut, not only its exact value", () => {
+  const secret = "canary-key-0123456789abcdef";
+  const mask = redactorOf([secret]);
+  for (const form of [secret, Buffer.from(secret).toString("base64"), Buffer.from(`x${secret}`).toString("base64"), secret.slice(0, 18)]) {
+    assert.ok(!mask(`failed: ${form} end`).includes(form), form);
+  }
+  assert.equal(mask("nothing secret"), "nothing secret");
 });
