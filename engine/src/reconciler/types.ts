@@ -1,5 +1,7 @@
 import type { Store, Task } from "../store/index.ts";
 import type { PrClient } from "../pr/index.ts";
+import type { PrErrorCode } from "../pr/errors.ts";
+import type { RefusalCode } from "../state/types.ts";
 import type { Limits } from "../state/index.ts";
 import type { RiskPolicy } from "../intake/index.ts";
 import type { TicketClosure, TrackerTicket } from "../tracker/types.ts";
@@ -59,11 +61,19 @@ export type Signal =
   | { kind: "revert-cap"; command: string }
   | { kind: "ac-mismatch"; taskId: string; sha: string };
 
+/**
+ * Every code a finding can carry: the errors of the PR client, the refusals of the table, and the words the duties say themselves. A closed list:
+ * `findingKind` (finding-kind.ts) maps each one to the kind of its engine event, so a new code that is not mapped does not compile.
+ */
+export type FindingCode =
+  | PrErrorCode | RefusalCode
+  | "stale" | "error" | "pending-full" | "retry-failed" | "revert-target-not-in-history" | "truncated" | "unknown-evidence" | "unmatched-revert" | "waiting";
+
 export type Finding = {
   taskId: string | null;
   phase: string;
   /** `unknown-evidence`: a read failed, so nothing destructive was done. */
-  code: string;
+  code: FindingCode;
   detail: string;
 };
 
