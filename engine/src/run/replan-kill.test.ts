@@ -25,8 +25,10 @@ let readerCalls = 0;
 
 function replanning(): Script {
   let implement = 0;
+  let planned = 0;
   return (i) => {
-    if (isPlan(i)) return resultOf({ plan: planWith(2) });
+    // A planner never answers the same twice: the plan made again after a kill differs from the half one on disk.
+    if (isPlan(i)) return resultOf({ plan: { ...planWith(2), definition_of_done: `Done, plan ${(planned += 1)}.` } });
     implement += 1;
     return resultOf({ handoff: handoffOf(i, implement === 1 ? { status: "replan", blocker: "the API changed", completed_steps: ["plan#1"] } : { status: "done", completed_steps: ["plan#1", "plan#2"] }) });
   };
