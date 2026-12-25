@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { loadProject } from "../contract/index.ts";
+import { ContractError, loadProject } from "../contract/index.ts";
 import { gitBaseReader } from "../context/index.ts";
 import { verifyGradedWith } from "../grader/verify.ts";
 import { runGit } from "../git/index.ts";
@@ -10,7 +10,7 @@ import { cleanup, commitFiles, initBare, tmp } from "../git/test-helpers.ts";
 import { openRuntime } from "./runtime.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import type { Slot } from "../workspace/index.ts";
-import { dockerWorkspace, portsOf } from "./docker-workspace.ts";
+import { dockerWorkspace, gradingBase, portsOf } from "./docker-workspace.ts";
 import { makeEnv, PASS } from "./test-kit.ts";
 
 /** The slot is gone at engine start (recoverCrashedRuns destroyed it): whatever method runs first must make it. */
@@ -121,4 +121,46 @@ test("workspace.ports and a slot index reach createSlot, so the evaluator's app 
   } finally {
     e.close();
   }
+});
+
+// workspace.services (#178): the project at base decides, through `openRuntime`, whether the slot has a database and whether each grading
+// container asks for one. The slot is made with it, and the grading options (both runs, the setup classification, the app of the evaluator
+// all take `gradingBase`) carry it.
+const withServices = (list: string): string => TEMPLATE.replace(/^ {2}rebuild:.*$/m, `  rebuild: { manager: pnpm, packages: [esbuild] }\n  services: ${list}`);
+async function runtimeOf(yaml: string) {
+  const root = await tmp();
+  dirs.push(root);
+  const source = await initBare(join(root, "source.git"));
+  await commitFiles(source, { ".kiln": { "project.yaml": yaml } }, { branch: "main" });
+  writeFileSync(join(root, "task.yaml"), TASK);
+  return await openRuntime({
+    taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" },
+    codexPricing: { inputPerMTok: 1, cachedInputPerMTok: 0.1, outputPerMTok: 2 },
+  });
+}
+
+test("services: [postgres] at base gives the slot a database and every grading container its own; no services gives neither", async () => {
+  for (const [yaml, want] of [[withServices("[postgres]"), true], [withServices("[]"), false], [TEMPLATE, false]] as const) {
+    const rt = await runtimeOf(yaml);
+    try {
+      const d = rt.deps;
+      let made: Parameters<typeof import("../workspace/index.ts").createSlot>[0] | undefined;
+      let graded: VerifyOptions | undefined;
+      const slot = { projectId: "demo", slotId: "s1", runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;
+      const ws = dockerWorkspace({
+        cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
+        api: { destroySlot: async () => undefined, createSlot: async (o) => { made = o; return slot; }, grade: async (o) => await verifyGradedWith(o, async (r) => { graded = r; return PASS; }) },
+      });
+      await ws.verify(d.cfg.baseSha, "vtest-0010");
+      assert.equal(made?.database, want ? true : undefined, "the slot");
+      assert.equal(graded?.database, want ? true : undefined, "the grading run");
+      assert.equal(gradingBase(d.cfg, {}).database, want ? true : undefined, "the base of the setup runners and of the evaluator's app");
+    } finally {
+      rt.close();
+    }
+  }
+});
+
+test("an unknown service is a config error when the project is loaded, before anything is made or paid", async () => {
+  await assert.rejects(runtimeOf(withServices("[postgres, mysql]")), (e: unknown) => e instanceof ContractError && e.code === "unknown_service" && /mysql/.test(e.message));
 });

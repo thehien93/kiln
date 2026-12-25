@@ -21,7 +21,8 @@ export type ContractErrorCode =
   | "verify_inconsistent"
   | "verdict_inconsistent"
   | "secret_ref_invalid"
-  | "limits_invalid";
+  | "limits_invalid"
+  | "unknown_service";
 
 /** The only error this module throws for bad input. Never carries an ajv, YAML or JSON error. */
 export class ContractError extends Error {
