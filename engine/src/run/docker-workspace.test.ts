@@ -11,6 +11,7 @@ import { openRuntime } from "./runtime.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { gradedForTest } from "../grader/test-support.ts";
+import { createManagedPool } from "../scheduler/index.ts";
 import { dockerWorkspace, portsOf } from "./docker-workspace.ts";
 import { makeEnv, PASS } from "./test-kit.ts";
 
@@ -150,5 +151,59 @@ test("a borrowed slot that is not the one the options describe is refused: anoth
   assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({}) }), /has ports \[\]/);
   assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: {}, slot: mk({ ports: { app: 3010 } }) }), /has ports \[app\]/);
   assert.doesNotThrow(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({ ports: { app: 3010 } }) }));
+  e.close();
+});
+
+// `kiln run`: the slot comes from a pool of one, with the same quarantine and the same clean-up as under the scheduler.
+async function pooled(o: { failDestroy?: boolean } = {}) {
+  const e = await makeEnv({ steps: 1 });
+  const calls: string[] = [];
+  const reports: string[] = [];
+  const slot = { projectId: "proj", slotId: "s0", runner: { name: "r" }, key: "proj.s0" } as unknown as Slot;
+  const pool = createManagedPool({
+    store: e.store, projectId: "proj", size: 1, slot: { mirrorPath: e.git.mirrorGit, env: {}, allowlist: [] }, report: (q) => { reports.push(q.slotId); },
+    create: async () => { calls.push("create"); return slot; },
+    destroy: async () => { calls.push("destroy"); if (o.failDestroy) throw new Error("docker rm failed"); },
+  });
+  const ws = dockerWorkspace({
+    cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s0", slotEnv: {}, ports: {}, allowlist: [],
+    pool, beforePool: async () => { calls.push("leftovers"); },
+    api: { grade: async (g) => await verifyGradedWith(g, async () => PASS) },
+  });
+  return { e, calls, reports, ws, pool };
+}
+
+test("kiln run takes its slot from the pool on first use, after the leftovers are cleaned, once; destroy gives it back", async () => {
+  const { e, calls, ws, pool } = await pooled();
+  assert.deepEqual(calls, [], "nothing is made before the workspace needs it");
+  await ws.verify(e.base, "vtest-0010");
+  await ws.verify(e.base, "vtest-0011");
+  assert.deepEqual(calls, ["leftovers", "create"]);
+  assert.deepEqual(pool.holders(), ["proj#1"]);
+  await ws.destroy();
+  assert.deepEqual(calls, ["leftovers", "create", "destroy"]);
+  assert.deepEqual(pool.holders(), []);
+  e.close();
+});
+
+test("kiln run: a slot that cannot be removed is quarantined and reported like under the scheduler, and the next run refuses to reuse it", async () => {
+  const { e, reports, ws, pool } = await pooled({ failDestroy: true });
+  await ws.verify(e.base, "vtest-0012");
+  await ws.destroy();
+  assert.deepEqual(reports, ["s0"]);
+  assert.deepEqual(pool.quarantined().map((q) => q.slotId), ["s0"]);
+  const again = await pool.acquire("proj#2");
+  assert.equal(again.kind, "full", "the quarantined slot is not handed out again");
+  e.close();
+});
+
+test("kiln run with every slot in quarantine says so and names the commands, it does not hang or make a slot", async () => {
+  const { e, calls, ws, pool } = await pooled({ failDestroy: true });
+  await ws.verify(e.base, "vtest-0013");
+  await ws.destroy();
+  calls.length = 0;
+  void pool;
+  await assert.rejects(ws.verify(e.base, "vtest-0014"), /in quarantine.*kiln slots/);
+  assert.ok(!calls.includes("create"));
   e.close();
 });

@@ -12,7 +12,7 @@ import { verifyGraded } from "../grader/index.ts";
 import type { GradedVerify, VerifyGradedOptions } from "../grader/index.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import { createSlot, destroySlot, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
-import type { Slot } from "../workspace/index.ts";
+import type { Slot, SlotPool } from "../workspace/index.ts";
 import { containerExec } from "./agent-exec.ts";
 import { homeFilesFor, PLAN_SCHEMA_FILE, SCHEMA_FILE } from "./home.ts";
 import { prespawn } from "./prespawn.ts";
@@ -49,6 +49,13 @@ export type DockerWorkspaceOptions = {
   slotIndex?: number;
   /** The slot the scheduler's pool handed out (`RunContext.slot`). Borrowed: this workspace makes no slot of its own and never destroys it; the pool releases it. */
   slot?: Slot;
+  /**
+   * `kiln run`: the slot comes from a pool of one, the same pool and the same clean-up as under the scheduler. Made on first use
+   * (`acquire` after `beforePool`) and given back by `destroy` (`release`, which quarantines a slot that cannot be removed). Not with `slot`.
+   */
+  pool?: SlotPool;
+  /** Once, before the first `acquire` of `pool`: the leftovers of an earlier process (under the project lock). */
+  beforePool?: () => Promise<unknown>;
   /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
   beforeCreate?: () => void;
   /** Test seam: the docker-backed functions. Default: the real ones. `grade` replaces `verifyGraded`; a result it accepts can only be made by the grader module, or by test-only support that a ratchet keeps out of production files. */
@@ -116,6 +123,13 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
   const ensure = async (): Promise<Slot> => {
     if (slot !== undefined) return slot;
     o.beforeCreate?.();
+    if (o.pool !== undefined) {
+      await o.beforePool?.();
+      const got = await o.pool.acquire(cfg.task.task_id);
+      if (got.kind === "full") throw new Error(`no slot for this task: ${got.quarantined} of ${got.size} slot(s) of project ${projectId} are in quarantine: \`kiln slots\` lists them, \`kiln slots clear <id>\` clears one`);
+      slot = got.slot;
+      return slot;
+    }
     await api.destroySlot(projectId, o.slotId);
     slot = await api.createSlot({
       projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,
@@ -169,6 +183,11 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
     },
     async destroy() {
       if (o.slot !== undefined) return; // borrowed from the pool
+      if (o.pool !== undefined) {
+        if (slot !== undefined) await o.pool.release(cfg.task.task_id);
+        slot = undefined;
+        return;
+      }
       if (slot !== undefined) await api.destroySlot(projectId, o.slotId);
       slot = undefined;
     },

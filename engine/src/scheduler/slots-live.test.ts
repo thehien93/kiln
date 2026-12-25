@@ -79,3 +79,28 @@ test("a task that comes back to a worker while it still holds its slot gets that
   await bounded(run, "workers stop");
   assert.deepEqual(seen, ["s0", "s0"], "the second run of the task had its slot");
 });
+
+// One mechanism for a slot that cannot be had: a full pool is a wait (worker-hardening and slots tests: nothing charged), a create that FAILS is one infra charge, made by the worker.
+test("a slot that fails to be made charges exactly one infra to the task, runTask is not called, the lease goes back", async () => {
+  queued(store, { id: "T1", project: "p", maxRuns: 5 });
+  const pool = createManagedPool({
+    store, projectId: "p", size: 1, slot: { image: "x" } as never, now: clock.now,
+    create: async () => { throw new Error("docker create failed"); },
+    destroy: async () => undefined,
+    report: () => {},
+  });
+  const ctl = new AbortController();
+  let calls = 0;
+  const errors: string[] = [];
+  const run = runWorkers({
+    deps: makeDeps(store), workerPrefix: "w", concurrency: 1, signal: ctl.signal, nowMs: clock.ms, every: () => () => {}, pollMs: 1,
+    sleep: () => { ctl.abort(); return tick(); }, slots: { pool, alert: () => {} }, onError: (e) => { errors.push(String(e)); },
+    runTask: async () => { calls++; },
+  });
+  await bounded(run, "workers stop");
+  const t = store.getTask("T1")!;
+  assert.equal(calls, 0);
+  assert.equal(t.infra, 1, `one charge, not two (errors: ${errors.join(" | ")})`);
+  assert.equal(t.leaseOwner, null);
+  assert.deepEqual(pool.holders(), [], "the failed slot is not held");
+});

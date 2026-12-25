@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acquireOrWait, newSlotMemory } from "./slots-duty.ts";
+import { newSlotMemory } from "./slots-duty.ts";
 import { rig } from "./testkit.ts";
 import type { Rig } from "./testkit.ts";
 import { reconcileTick } from "./tick.ts";
@@ -112,22 +112,6 @@ test("when the pool cannot be read nothing is destroyed", async () => {
   const rep = await reconcileTick(r.deps);
   assert.deepEqual(slotLog(r), []);
   assert.ok(rep.findings.some((f) => f.phase === "slots" && f.code === "unknown-evidence"));
-  r.cleanup();
-});
-
-test("a full pool is a wait: no event, no counter, no transition; a failed create is infra + 1", async () => {
-  const r = rig();
-  const t = r.task("proj#1", "PREPARING");
-  const before = r.snapshot();
-  const out = await acquireOrWait(r.store, t, r.deps.limits, (x) => x, async () => ({ kind: "full" as const, size: 2, quarantined: 1 }));
-  assert.deepEqual(out, { kind: "waiting", size: 2, quarantined: 1 });
-  assert.equal(r.snapshot(), before);
-  assert.equal(r.store.getTask("proj#1")?.infra, t.infra);
-  await assert.rejects(acquireOrWait(r.store, t, r.deps.limits, (x) => x, async () => { throw new Error("docker create failed"); }), /docker create failed/);
-  assert.equal(r.store.getTask("proj#1")?.infra, t.infra + 1);
-  assert.equal(r.store.getTask("proj#1")?.status, "PREPARING");
-  const ok = await acquireOrWait(r.store, r.store.getTask("proj#1")!, r.deps.limits, (x) => x, async () => ({ kind: "acquired" as const, slot: "S" }));
-  assert.deepEqual(ok, { kind: "acquired", slot: "S" });
   r.cleanup();
 });
 
