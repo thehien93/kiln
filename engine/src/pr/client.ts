@@ -4,6 +4,8 @@ import type { GithubMethod, GithubResponse, GithubWriteClient } from "../doctor/
 import { PrError } from "./errors.ts";
 import { MAX_LIST, assertRepo, isSha, parsePull, parsePullList } from "./shapes.ts";
 import type { PullRequest } from "./shapes.ts";
+import { MAX_REVIEW_PAGES, REVIEWS_PER_PAGE, parseReviewComments, parseReviews } from "./reviews.ts";
+import type { GhReview, GhReviewComment } from "./reviews.ts";
 
 export type { PullRequest } from "./shapes.ts";
 
@@ -56,6 +58,12 @@ export interface PrClient {
   read(number: number): Promise<PullRequest>;
   /** The head SHA of `branch` on GitHub, or undefined when the branch does not exist. */
   branchHead(branch: string): Promise<string | undefined>;
+  /** Every review of the PR over REST (all pages, never `reviewDecision`). More pages than the bound: BAD_ANSWER, no review is guessed. */
+  reviews(pr: OwnedPr): Promise<GhReview[]>;
+  /** The line comments that belong to one review, all pages. A reply of somebody else lives in that person's own review, not here. */
+  reviewComments(pr: OwnedPr, reviewId: number): Promise<GhReviewComment[]>;
+  /** Write, maintain or admin access NOW. A login that is not a collaborator is false; any other failure throws: "not known". */
+  canWrite(login: string): Promise<boolean>;
 }
 
 /** What each status means. 401 and 403 stay infrastructure: the answer carries no header here to tell a rate limit from a refusal, so they get the bounded retry. */
@@ -187,6 +195,41 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string; 
       const res = await read(`/repos/${repo}/pulls/${number}`);
       if (res.status !== 200) throw failure(res, false);
       return parsePull(res.body);
+    },
+    async reviews(pr) {
+      requireOwned(pr);
+      const out: GhReview[] = [];
+      for (let page = 1; page <= MAX_REVIEW_PAGES; page++) {
+        const res = await read(`/repos/${repo}/pulls/${pr.number}/reviews?per_page=${REVIEWS_PER_PAGE}&page=${page}`);
+        if (res.status !== 200) throw failure(res, false);
+        const list = parseReviews(res.body);
+        out.push(...list);
+        if (list.length < REVIEWS_PER_PAGE) return out;
+      }
+      throw new PrError("BAD_ANSWER", "more reviews than the page bound: the newest cannot be known");
+    },
+    async reviewComments(pr, reviewId) {
+      requireOwned(pr);
+      if (!Number.isSafeInteger(reviewId) || reviewId <= 0) throw new PrError("BAD_ARGUMENT", "bad review id");
+      const out: GhReviewComment[] = [];
+      for (let page = 1; page <= MAX_REVIEW_PAGES; page++) {
+        const res = await read(`/repos/${repo}/pulls/${pr.number}/reviews/${reviewId}/comments?per_page=${REVIEWS_PER_PAGE}&page=${page}`);
+        if (res.status !== 200) throw failure(res, false);
+        const list = parseReviewComments(res.body);
+        out.push(...list);
+        if (list.length < REVIEWS_PER_PAGE) return out;
+      }
+      throw new PrError("BAD_ANSWER", "more review comments than the page bound");
+    },
+    async canWrite(login) {
+      if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]){0,38}$/.test(login)) return false;
+      const res = await read(`/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`);
+      if (res.status === 404) return false;
+      if (res.status !== 200) throw failure(res, false);
+      const b = res.body as { permission?: unknown; role_name?: unknown } | null;
+      if (typeof b?.permission !== "string") throw new PrError("BAD_ANSWER", "GitHub answer: no permission");
+      // `permission` is the legacy field (maintain reads as write, triage as read); `role_name` is the exact role.
+      return ["admin", "write"].includes(b.permission) || (typeof b.role_name === "string" && ["admin", "maintain", "write"].includes(b.role_name));
     },
     async branchHead(branch) {
       assertTaskBranch(branch);

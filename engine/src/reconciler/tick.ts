@@ -1,10 +1,11 @@
 import { StoreError, listEventsOfTypes, listTasks } from "../store/index.ts";
-import type { Task } from "../store/index.ts";
+import type { Task, TaskLock } from "../store/index.ts";
 import { closePrDuty, versionDuty } from "./cancel-duty.ts";
 import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
 import { factsOf } from "./facts.ts";
 import { prPhase } from "./pr-duty.ts";
+import { reviewPhase } from "./review-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
 import { SLOT_STATES, newSlotMemory, slotDuty } from "./slots-duty.ts";
@@ -25,7 +26,7 @@ function load(d: ReconcilerDeps): TickShared {
 }
 
 /** One task, under its lock. At most one state change per tick: the rest is derived again next tick from the store. */
-async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, running: ReadonlySet<string>, report: TickReport): Promise<void> {
+async function reconcileTask(d: ReconcilerDeps, id: string, lock: TaskLock, shared: TickShared, running: ReadonlySet<string>, report: TickReport): Promise<void> {
   const task = d.store.getTask(id) as Task | undefined;
   if (task === undefined) return;
   let facts;
@@ -46,6 +47,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, 
     await d.control.stop(task.id);
     return;
   }
+  if (pr.kind === "ok" && (await reviewPhase(d, task, facts, lock, report))) return;
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
   await closePrDuty(d, task, facts, after, report);
@@ -75,7 +77,7 @@ export async function reconcileTick(d: ReconcilerDeps, memory: SlotMemory = newS
       continue;
     }
     try {
-      await reconcileTask(d, t.id, shared, running, report);
+      await reconcileTask(d, t.id, lock, shared, running, report);
     } catch (e) {
       // One task's failure must not stop the others, and it is never silent.
       emit(d, report, { taskId: t.id, phase: "task", code: "error", detail: e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 200) : "error" });

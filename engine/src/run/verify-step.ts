@@ -1,3 +1,4 @@
+import { reviewOwed } from "../pr/review-events.ts";
 import { refTip, verifiedBySha } from "./facts.ts";
 import { cleanPlain, say } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
@@ -11,8 +12,10 @@ export const FIX_OWED_EVENT = "task.fix_owed";
 
 /** True when the head has a verify or evaluate failure that no later commit answered: the loop must spawn a fix run, not move on. */
 export function fixOwed(d: RunDeps, head: string): boolean {
-  const last = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === FIX_OWED_EVENT).at(-1);
-  return last !== undefined && (last.payload as { sha: string }).sha === head;
+  const events = d.store.listEvents(d.cfg.task.task_id);
+  const last = events.filter((e) => e.type === FIX_OWED_EVENT).at(-1);
+  // Also a review that people with write access wrote on this head and that no accepted head answered yet (spec 4.2).
+  return (last !== undefined && (last.payload as { sha: string }).sha === head) || reviewOwed(events, head);
 }
 
 export const noteFixOwed = (d: RunDeps, head: string, why: CleanText): void =>

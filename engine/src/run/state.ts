@@ -1,3 +1,4 @@
+import { lastAccept } from "../pr/review-events.ts";
 import { AgentInputError } from "../adapters/agent/index.ts";
 import { RunAborted } from "./abort.ts";
 import type { FencedStore } from "./fenced-store.ts";
@@ -67,7 +68,9 @@ export function storedEnd(store: Pick<Store, "getTask" | "listEvents">, taskId: 
   const done = status === "PR_OPEN" || status === "AWAIT_HUMAN";
   if (status !== "BLOCKED" && !done) return undefined;
   const events = store.listEvents(taskId);
-  const e = events.filter((x) => x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
+  // A `task.completed` of an earlier cycle is not the end of this one: after a request for changes (spec 4.2) the task comes to PR_OPEN again with a new head.
+  const since = done ? lastAccept(events) : 0;
+  const e = events.filter((x) => x.seq > since && x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
   // PR_OPEN without `task.completed`: the evaluator accepted, Finalize has not finished (a crash, or the next turn): not an end yet.
   if (e === undefined && status === "PR_OPEN") return undefined;
   if (e === undefined && !done) {

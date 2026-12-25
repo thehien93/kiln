@@ -9,6 +9,7 @@ import { contractFiles, contractVersion, readAllHandoffs, storeBrief } from "../
 import type { Dossier, Progress } from "../dossier/index.ts";
 import { lastFailedVerify } from "./facts.ts";
 import { gradingSection } from "./grading-brief.ts";
+import { reviewSection } from "./review-brief.ts";
 import type { RunDeps } from "./types.ts";
 
 /**
@@ -49,7 +50,7 @@ export async function briefFor(d: RunDeps, req: BriefRequest, progress: Progress
   });
   if (!r.ok) throw new Error(`brief does not fit: ${r.error.message}`);
   // The brief builder has no slot for engine feedback on an earlier plan, so it is appended after the budget fit (a few lines).
-  const extra = [req.feedback, plan ? undefined : gradingSection(d), plan ? undefined : findingsSection(d)].filter((x): x is CleanText => x !== undefined);
+  const extra = [req.feedback, plan ? undefined : gradingSection(d), plan ? undefined : findingsSection(d), plan ? undefined : reviewSection(d)].filter((x): x is CleanText => x !== undefined);
   const text = extra.length === 0 ? r.text : `${r.text}\n\n${extra.join("\n\n")}\n`;
   storeBrief(d.dossier, req.label, text);
   return text;
