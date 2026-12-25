@@ -3,7 +3,7 @@ import type { CleanText } from "./clean.ts";
 import { limitEnd } from "./limits.ts";
 import { VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
-import type { RunDeps } from "./types.ts";
+import type { TaskDeps } from "./types.ts";
 
 export const FINDINGS_EVENT = "eval.findings";
 export type FindingsPayload = { decision: "accept" | "reject"; headSha: string; text: CleanText };
@@ -15,7 +15,7 @@ const MAX_LINES = 8;
  * failed verify and each reject, newest last. All of it is untrusted text (verify output, evaluator findings): one line
  * each, redacted, cut. The engine's own words come first and are never cut (L106).
  */
-export function blockSummary(d: RunDeps, reason: string): CleanText {
+export function blockSummary(d: TaskDeps, reason: string): CleanText {
   const t = d.store.getTask(d.cfg.task.task_id)!;
   const events = d.store.listEvents(t.id);
   const lines: string[] = [];
