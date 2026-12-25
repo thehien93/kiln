@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { openProjectRepos, runGit } from "../git/index.ts";
+import { GitError, openProjectRepos, runGit } from "../git/index.ts";
 import { commitFiles, entry } from "../git/test-helpers.ts";
 import { ATTRIBUTES, exportTree } from "./export.ts";
 import { ExportRejectedError, VerifyInputError } from "./errors.ts";
@@ -62,16 +62,40 @@ test("a tampered info/attributes is rewritten before the export", async () => {
   assert.equal(await readFile(join(fx.project.engineGit, "info", "attributes"), "utf8"), ATTRIBUTES);
 });
 
+// A failure of this test was seen once in a loaded full run and its message was not kept (issue #98), so the cause is
+// not known. Each step is named and timed, and a failure shows the git error code, exit code and stderr (not only
+// "could not start git"), so the next failure carries its cause.
+async function step<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  const t0 = Date.now();
+  try {
+    return await fn();
+  } catch (e) {
+    const g = e instanceof GitError ? ` [git code ${e.code}, exit ${String(e.exitCode)}, stderr ${JSON.stringify(e.stderr)}]` : "";
+    throw new Error(`step "${label}" failed after ${Date.now() - t0} ms: ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}${g}`);
+  }
+}
+
+test("a failing step names itself, its elapsed time, the git error code, exit code and stderr", async () => {
+  await assert.rejects(
+    step("commit older", async () => { throw new GitError("SPAWN_FAILED", "could not start git (EAGAIN)", { exitCode: 128, stderr: "fatal: boom" }); }),
+    /step "commit older" failed after \d+ ms: GitError: could not start git \(EAGAIN\) \[git code SPAWN_FAILED, exit 128, stderr "fatal: boom"\]/,
+  );
+});
+
 // Two one-file commits on one branch, so the older one is not the branch head. A full kit tree (fx.commit) would
 // cost about 40 git processes per commit for nothing this test looks at; on a machine with a full process table
 // every extra spawn is another chance for one to fail or stall.
 test("exactly the commit asked for is exported, not the branch head", async () => {
   const gitDir = fx.project.engineGit;
-  const older = await commitFiles(gitDir, { "marker.txt": "older\n" }, { branch: "pick", date: "2026-04-01T00:00:00Z" });
-  const newer = await commitFiles(gitDir, { "marker.txt": "newer\n" }, { branch: "pick", parent: older, date: "2026-04-01T00:00:01Z" });
-  assert.equal((await runGit(["rev-parse", "refs/heads/pick"], { gitDir })).stdout.toString().trim(), newer, "the branch head is the newer commit");
-  assert.equal((await tarText((await exportTree(fx.project, older)).tar, "marker.txt")).trim(), "older");
-  assert.equal((await tarText((await exportTree(fx.project, newer)).tar, "marker.txt")).trim(), "newer");
+  const older = await step("commit older", () => commitFiles(gitDir, { "marker.txt": "older\n" }, { branch: "pick", date: "2026-04-01T00:00:00Z" }));
+  const newer = await step("commit newer", () => commitFiles(gitDir, { "marker.txt": "newer\n" }, { branch: "pick", parent: older, date: "2026-04-01T00:00:01Z" }));
+  const head = (await step("rev-parse the branch", () => runGit(["rev-parse", "refs/heads/pick"], { gitDir }))).stdout.toString().trim();
+  assert.equal(head, newer, "the branch head is the newer commit");
+  const exportedOlder = await step("export the older commit", () => exportTree(fx.project, older));
+  assert.equal(exportedOlder.sha, older, "the export reports the commit that was asked for");
+  assert.equal((await step("read marker.txt of the older export", () => tarText(exportedOlder.tar, "marker.txt"))).trim(), "older");
+  const exportedNewer = await step("export the newer commit", () => exportTree(fx.project, newer));
+  assert.equal((await step("read marker.txt of the newer export", () => tarText(exportedNewer.tar, "marker.txt"))).trim(), "newer");
 });
 
 test("a commit that is not in engine.git is a VerifyInputError; a bad sha is refused", async () => {

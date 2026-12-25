@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,8 @@ import { findPlaceholders } from "../../../kit/templates/.kiln/lib/project-check
 import { RULES, redactPath, scanText } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
 import { writeVerified } from "../../../kit/templates/.kiln/lib/write-result.mjs";
 import type { Project } from "./helpers.ts";
+import { MIB, MIN_SAMPLE_MS, batchedCpuMs, growthRatios, repeatTo } from "./cpu-growth.ts";
+import { runSuite } from "./cpu-growth-run.ts";
 import { TEMPLATES, cleanEnv, configure, fakeSecrets, installKit, passingChecks, runVerify } from "./helpers.ts";
 
 function withProject(fn: (p: Project) => void | Promise<void>): () => Promise<void> {
@@ -28,80 +30,67 @@ function withV2(p: Project, commands: string[][]): void {
   configure(p, checks);
 }
 
-// Catastrophic backtracking: the engine scans hostile diffs in-process.
-const MIB = 1024 * 1024;
-const repeatTo = (unit: string, bytes = MIB): string => unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);
-
-/** Every input is built to `bytes`; the counted variants (x40) grow with it, so each input has a small and a large form. */
-function adversarialInputs(bytes: number): [string, string][] {
-  const inputs: [string, string][] = [];
-  const count = Math.max(1, Math.round((40 * bytes) / MIB));
-  for (const [rule, secret] of Object.entries(fakeSecrets())) {
-    inputs.push([`${rule}: repeated`, repeatTo(`${secret}\n`, bytes)]);
-    inputs.push([`${rule}: near miss`, repeatTo(`${secret.slice(0, -1)}!\n`, bytes)]);
-    for (const filler of ["A", "-", "_", "a", "0", ".", "/"]) inputs.push([`${rule}: prefix + ${filler}`, secret.slice(0, 12) + repeatTo(filler, bytes)]);
-    inputs.push([`${rule}: halves`, repeatTo(`${secret.slice(0, secret.length >> 1)}${secret.slice(0, secret.length >> 1)}`, bytes)]);
-  }
-  const head = "-----BEGIN RSA PRIVATE KEY-----";
-  for (const unit of ["a: ", "Proc-Type: ", "a:\t", "\\n", "# ", "// ", " ", "\n", "A: b\n"]) {
-    inputs.push([`pem: header + ${JSON.stringify(unit)} + !`, `${head}${repeatTo(unit, bytes)}!`]);
-    inputs.push([`pem: header + ${JSON.stringify(unit)} counted + !`, `${head}${unit.repeat(count)}!`]);
-  }
-  inputs.push(["pem: headers", repeatTo(`${head} `, bytes)], ["pem: BEGIN", repeatTo("-----BEGIN ", bytes)], ["pem: BEGIN words", `-----BEGIN ${repeatTo("A ", bytes)}`]);
-  inputs.push(["url: scheme", repeatTo("a://x:", bytes)], ["url: long parts", repeatTo(`a://${"x".repeat(64)}:${"y".repeat(128)} `, bytes)]);
-  inputs.push(["jwt: parts", repeatTo(`eyJ${"a".repeat(10)}.`, bytes)], ["jwt: long", `eyJ${repeatTo("a", bytes)}`]);
-  return inputs;
-}
-
-/**
- * CPU time of `fn` (user + system of this process), in ms. The scan is synchronous, so while it runs the process
- * does nothing else; a loaded machine stretches the wall clock but not the CPU time the scan itself needs.
- */
-function cpuMs(fn: () => void): number {
-  const t0 = process.cpuUsage();
-  fn();
-  const d = process.cpuUsage(t0);
-  return (d.user + d.system) / 1000;
-}
-
-const best = (fn: () => void, runs = 3): number => Math.min(...Array.from({ length: runs }, () => cpuMs(fn)));
-
-const SMALL = 64 * 1024;
-const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, quadratic work 256x
-// Linear work grows 16x; n^1.5 work grows 64x and quadratic work 256x. The bound is 2x the linear growth (32x), so
-// even n^1.5 is caught, whatever the machine's speed. It is a security bound: do not raise it to quiet a flake.
-const MAX_GROWTH = GROWTH * 2;
-// A fixed cost that does not grow with the input (regex setup, JIT) must not make a small input look "too fast".
-const NOISE_FLOOR_MS = 1;
-
-function growthRatios(scan: (text: string) => void, inputs: (bytes: number) => [string, string][]): string[] {
-  const small = new Map(inputs(SMALL));
-  const bad: string[] = [];
-  for (const [name, large] of inputs(MIB)) {
-    const small1 = small.get(name)!;
-    const cpuSmall = Math.max(best(() => scan(small1), 5), NOISE_FLOOR_MS);
-    const cpuLarge = best(() => scan(large), 3);
-    if (cpuLarge > cpuSmall * MAX_GROWTH) bad.push(`${name}: ${cpuSmall.toFixed(1)} ms at ${SMALL} bytes, ${cpuLarge.toFixed(1)} ms at ${MIB} bytes`);
-  }
-  return bad;
-}
-
-test("no rule can be made to backtrack: the CPU time of every adversarial input grows no faster than linearly from 64 KiB to 1 MiB", { timeout: 600000 }, () => {
-  assert.deepEqual(growthRatios((text) => scanText(text, { path: "adversarial.txt" }), adversarialInputs), []);
+test("a CPU clock that stands still fails the batch within a second or two, with a message; it is never 'fast enough'", () => {
+  const t0 = Date.now();
+  assert.throws(() => batchedCpuMs(() => {}, () => 0), /the CPU clock does not measure this scan: 5000 repetitions/);
+  let wall = 0;
+  assert.throws(() => batchedCpuMs(() => {}, () => 0, () => (wall += 4000)), /the CPU clock does not measure this scan: 3 repetitions/);
+  assert.ok(Date.now() - t0 < 2000, "the test itself must not wait");
+  assert.equal(batchedCpuMs(() => {}, () => MIN_SAMPLE_MS), MIN_SAMPLE_MS, "a clock that moves ends the batch at once");
 });
 
-test("the scanner's private key rule is linear on the input that hung the regex", () => {
-  const pem = (n: number): [string, string][] => [["pem", `-----BEGIN PRIVATE KEY-----${"a: ".repeat(n)}!`]];
-  const inputs = (bytes: number): [string, string][] => pem(Math.round(bytes / 3));
-  assert.deepEqual(growthRatios((text) => scanText(text), inputs), []);
+test("no rule can be made to backtrack: the CPU time of every adversarial input grows no faster than linearly from 64 KiB to 1 MiB", { timeout: 600000 }, async () => {
+  assert.deepEqual(await runSuite("rules"), []);
 });
 
-test("redactPath is linear on adversarial paths too", () => {
-  const inputs = (bytes: number): [string, string][] => [
-    ["pem path", `-----BEGIN PRIVATE KEY-----${"a: ".repeat(Math.round(bytes / 3))}!`],
-    ["token prefix", repeatTo("ghp_", bytes)],
-  ];
-  assert.deepEqual(growthRatios((text) => redactPath(text), inputs), []);
+// The measurement runs in a child process that the parent kills when one scan does not come back in STEP_LIMIT_MS. A rule
+// that is really quadratic therefore ends the test as a failure within seconds, naming the input and the size (a run in
+// this process could not be interrupted: the first version of PR 164 hung for 800 s on such a rule).
+test("a rule that grows quadratically fails at the 16 KiB / 64 KiB probe and names the input; the run stops there", async () => {
+  const bad = await runSuite("selftest-quadratic");
+  assert.equal(bad.length, 1);
+  assert.match(bad[0]!, /^selftest-quadratic: .* ms at 16384 bytes, .* ms at 65536 bytes \(.*x for 4x the size, over 12x: it grows too fast, stopped before the 1 MiB run\)$/);
+});
+
+test("a scan that does not return is killed after the step limit and counts as growing too fast, with its input and size", async () => {
+  const bad = await runSuite("selftest-stuck", 1500);
+  assert.deepEqual(bad, ["selftest-stuck: one scan at 65536 bytes: no result within 1500 ms, the child was killed: it grows too fast"]);
+});
+
+// The measure itself: a scan whose work grows as n^power is red, one that grows linearly is not. `steps` is chosen
+// so that 1 MiB costs about 5e7 additions whatever the power; a power that is mutated into the scan makes it red.
+let sink = 0;
+function syntheticScan(power: number, addsAtMiB = 5e7): (text: string) => void {
+  const perUnit = addsAtMiB / Math.pow(MIB, power);
+  return (text) => {
+    const steps = Math.pow(text.length, power) * perUnit;
+    let x = 0;
+    for (let i = 0; i < steps; i++) x += i;
+    sink += x;
+  };
+}
+const syntheticInput = (bytes: number): [string, string][] => [["synthetic", "x".repeat(bytes)]];
+
+test("the growth measure: linear work passes, n^1.5 work and n^2 work are red", () => {
+  assert.deepEqual(growthRatios(syntheticScan(1), syntheticInput), []);
+  for (const power of [1.5, 2]) {
+    const bad = growthRatios(syntheticScan(power), syntheticInput);
+    assert.equal(bad.length, 1, `a rule with n^${power} work must be red`);
+    assert.match(bad[0]!, /best of 15 each/, "a fail that reaches the 1 MiB run uses every sample");
+  }
+  // Heavy enough that the 256 KiB step already shows 16x over the 64 KiB step: it stops there, without the 1 MiB run.
+  const heavy = growthRatios(syntheticScan(2, 1e9), syntheticInput);
+  assert.equal(heavy.length, 1);
+  assert.match(heavy[0]!, /stopped before the 1 MiB run/);
+  assert.ok(Number.isFinite(sink));
+});
+
+test("the scanner's private key rule is linear on the input that hung the regex", async () => {
+  assert.deepEqual(await runSuite("pem"), []);
+});
+
+test("redactPath is linear on adversarial paths too", async () => {
+  assert.deepEqual(await runSuite("redact-path"), []);
 });
 
 test("every rule still finds a key that follows its own near-miss text", () => {
@@ -141,18 +130,53 @@ test("verify.json that does not read back as written is an error (overwritten, t
   }
 });
 
-test("a background process that holds stdout does not hang the tier and is killed", withProject((p) => {
+// The condition is that the group of the command was killed once the command exited: the background process (which
+// would live 10 minutes) is gone a few seconds after its parent exited. A verify that does not kill it fails here, within
+// KILL_SEEN_MS, with an assertion that says what was still alive (L144), not after a long hang guard.
+const BG_LIFETIME_MS = 600_000;
+const PIDFILE_WAIT_MS = 60_000; // start-up of verify and node on a loaded machine: waited for by condition
+const KILL_SEEN_MS = 10_000; // after the pid file exists, the parent exits and verify kills the group at once
+const VERIFY_EXIT_MS = 30_000;
+
+const waitFor = async (what: () => boolean, ms: number): Promise<boolean> => {
+  const deadline = Date.now() + ms;
+  while (!what() && Date.now() < deadline) await new Promise((res) => setTimeout(res, 25));
+  return what();
+};
+
+test("a background process that holds stdout does not hang the tier and is killed", withProject(async (p) => {
   const pidFile = join(p.root, ".cache", "bg.pid");
   mkdirSync(join(p.root, ".cache"));
-  const spawnBg = `const { spawn } = require("child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ["ignore", "inherit", "inherit"] }); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(); process.exit(0)`;
+  const spawnBg = `const { spawn } = require("child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, ${BG_LIFETIME_MS})"], { stdio: ["ignore", "inherit", "inherit"] }); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(); process.exit(0)`;
   withV2(p, [node(spawnBg)]);
-  const started = Date.now();
-  const r = spawnSync(join(p.root, "scripts", "verify"), [], { cwd: p.root, env: cleanEnv(p), encoding: "utf8", timeout: 40000 });
-  assert.equal(r.status, 0, `verify did not finish (status ${r.status}, signal ${r.signal})`);
-  assert.ok(Date.now() - started < 20000, "the tier waited for the background process");
-  const pid = Number(readFileSync(pidFile, "utf8"));
-  assert.throws(() => process.kill(pid, 0), "the background process is still running");
+  const verify = spawn(join(p.root, "scripts", "verify"), [], { cwd: p.root, env: cleanEnv(p), stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  verify.stderr.on("data", (c: Buffer) => { stderr += c.toString("utf8"); });
+  verify.stdout.resume();
+  let exit: { status: number | null; signal: string | null } | undefined;
+  verify.on("close", (status, signal) => { exit = { status, signal }; });
+  let pid = 0;
+  try {
+    assert.ok(await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8") !== "", PIDFILE_WAIT_MS), `the background process never started within ${PIDFILE_WAIT_MS} ms (verify exit: ${JSON.stringify(exit)})\nstderr: ${stderr}`);
+    pid = Number(readFileSync(pidFile, "utf8"));
+    const gone = await waitFor(() => !processAlive(pid), KILL_SEEN_MS);
+    assert.ok(gone, `the background process ${pid} was still alive ${KILL_SEEN_MS} ms after its parent exited, so the group was not killed; verify still running: ${exit === undefined}\nstderr: ${stderr}`);
+    assert.ok(await waitFor(() => exit !== undefined, VERIFY_EXIT_MS), `the background process is gone but verify did not finish within ${VERIFY_EXIT_MS} ms\nstderr: ${stderr}`);
+    assert.deepEqual(exit, { status: 0, signal: null }, `verify did not finish cleanly\nstderr: ${stderr}`);
+  } finally {
+    if (exit === undefined) verify.kill("SIGKILL");
+    if (pid > 0 && processAlive(pid)) process.kill(pid, "SIGKILL");
+  }
 }));
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 test("each log is capped near 64 KiB and all logs share a 1 MiB budget", withProject((p) => {
   const noisy = node(`process.stdout.write("x".repeat(200 * 1024), () => process.exit(0))`);
