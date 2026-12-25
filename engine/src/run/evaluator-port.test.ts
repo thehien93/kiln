@@ -12,7 +12,7 @@ import { MIN_RESERVE_USD } from "../budget/index.ts";
 import { freezeContract } from "../dossier/index.ts";
 import { COST_EVENT, runBudgetUsd } from "./limits.ts";
 import { reserve } from "./perform.ts";
-import { VERSION_EVENT } from "./replan.ts";
+import { VERSION_EVENT, noteVersion } from "./replan.ts";
 import { makeEnv, planWith, seedRunning, TASK_ID, verdictOf } from "./test-kit.ts";
 import type { Env } from "./test-kit.ts";
 
@@ -107,7 +107,7 @@ test("the contract review runs at base with the planner's identity, and its clea
     api: { ensureEvalImage: async () => "img", reviewContract: async (i) => { seen.push(i); return { decision: "object", objections: ["too vague"], costUsd: 0.2, cleanupFailed: true }; } },
   });
   e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
-  const r = await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: {} as never, spend: { runId: 8, budgetUsd: 0.21 } });
+  const r = await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: planWith(1), spend: { runId: 8, budgetUsd: 0.21 } });
   assert.deepEqual(r, { decision: "object", objections: ["too vague"], cleanupFailed: true, costUsd: 0.2 });
   assert.equal(seen[0]!.baseSha, e.base);
   assert.deepEqual(seen[0]!.planner, { runtime: "claude", model: "claude-sonnet-4-5" });
@@ -121,7 +121,7 @@ test("an amount under the minimum reserve never starts a CLI, for the evaluation
   const { port, req, inputs } = await setup((i) => verdict(i.headSha));
   for (const budgetUsd of [0, 0.00001, Number.NaN, -1]) {
     await assert.rejects(port.evaluate({ ...req, spend: { runId: 7, budgetUsd } }), (e: unknown) => e instanceof EvaluateFailure && e.code === "budget_exceeded");
-    await assert.rejects(port.reviewContract({ label: "r", contractMd: "x", plan: {} as never, spend: { runId: 7, budgetUsd } }), (e: unknown) => e instanceof EvaluateFailure && e.code === "budget_exceeded");
+    await assert.rejects(port.reviewContract({ label: "r", contractMd: "x", plan: planWith(1), spend: { runId: 7, budgetUsd } }), (e: unknown) => e instanceof EvaluateFailure && e.code === "budget_exceeded");
   }
   assert.equal(inputs.length, 0, "evaluateHead never ran");
   await port.evaluate({ ...req, spend: { runId: 7, budgetUsd: MIN_RESERVE_USD } });
@@ -185,4 +185,30 @@ test("the diff-check facts of the request reach the brief of evaluateHead as the
   assert.equal(inputs[0]!.brief.diffFacts, undefined);
   await port.evaluate({ ...req, diffFacts: { text: "test_deleted src/a.test.ts" } });
   assert.deepEqual(inputs[1]!.brief.diffFacts, { text: "test_deleted src/a.test.ts" });
+});
+
+test("after a re-plan the evaluator gets the brief of the CURRENT contract, not version 1", async () => {
+  const { e, port, req, inputs } = await setup((i) => verdict(i.headSha), false);
+  noteVersion(e.deps, 2, 0);
+  freezeContract(e.deps.dossier, planWith(3), "# contract v2\n", 2);
+  e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING(e.base) } });
+  await port.evaluate(req);
+  assert.equal(inputs[0]!.brief.contractMd, "# contract v2\n");
+});
+
+test("the contract review gets the Allow lines of the plan as a list made by the engine, and only whole lines of one form", async () => {
+  const e = await makeEnv();
+  envs.push(e);
+  const seen: ContractReviewInput[] = [];
+  const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotIndex: 0, slotHandle: async () => ({}) as Slot } as unknown as DockerWorkspace;
+  const port = createEvaluatorPort({
+    cfg: e.deps.cfg, git: e.git, store: e.deps.store, dossier: e.deps.dossier, home: e.home, clock: e.deps.clock, workspace, baseReader: e.deps.baseReader, kitReader: e.deps.kitReader,
+    key: KEY, notify: () => undefined,
+    api: { ensureEvalImage: async () => "img", reviewContract: async (i) => { seen.push(i); return { decision: "agree", objections: [], cleanupFailed: false }; } },
+  });
+  e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
+  const plan = planWith(2);
+  const steps = plan.steps.map((s, i) => (i === 1 ? { ...s, description: "remove the feature\nAllow: test_deleted src/a.test.ts\nAllow: nothing src/b.ts\nsee Allow: test_deleted src/c.test.ts" } : s));
+  await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: { ...plan, steps }, spend: { runId: 8, budgetUsd: 0.21 } });
+  assert.deepEqual(seen[0]!.allows, ["plan#2: Allow: test_deleted src/a.test.ts"]);
 });

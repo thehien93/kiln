@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Plan } from "../contract/index.ts";
 import type { RunInput } from "../adapters/agent/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import { FakeGithub } from "../pr/test-fixtures.ts";
 import { clientOf } from "./finalize-kit.ts";
 import { DIFF_ACCEPTED_EVENT, DIFF_CHECKED_EVENT, RISK_FLOOR_EVENT, diffClearance, diffFactsOf, ensureDiffFacts } from "./diff-facts.ts";
 import type { DiffFactsPayload } from "./diff-facts.ts";
+import { freezeContract } from "../dossier/index.ts";
+import { commitFiles } from "../git/test-helpers.ts";
 import { runTask } from "./loop.ts";
-import { TASK_ID, handoffOf, makeEnv, resultOf, verdictOf } from "./test-kit.ts";
+import { noteVersion } from "./replan.ts";
+import { TASK_ID, handoffOf, makeEnv, planWith, resultOf, verdictOf } from "./test-kit.ts";
 import type { Env, Options, Script } from "./test-kit.ts";
 
 // The diff check through the loop (#177, AJ, AP): `runTask` on the real engine.git of the test kit, a fake agent that edits files, a fake
@@ -84,14 +90,17 @@ describe("an honest change", () => {
     assert.deepEqual(events(e, RISK_FLOOR_EVENT), []);
     assert.deepEqual(events(e, DIFF_ACCEPTED_EVENT), []);
     assert.equal(bodies.length, 1);
-    assert.match(bodies[0]!, /## Diff check\n\nThe diff check found no deleted or skipped test/);
+    assert.match(bodies[0]!, /## Diff check\n\nThe diff check found no deleted test.*does not see a test that is emptied over several lines/);
   });
 });
 
-describe("a contract that allows the change", () => {
-  const contract = `# contract\nStep plan#2 removes the feature, and with it the test ${TEST_FILE}.\n`;
+/** The plan with these lines added to the description of its second step. */
+const allowing = (...lines: string[]) => (p: Plan): Plan => ({ ...p, steps: p.steps.map((s, i) => (i === 1 ? { ...s, description: [s.description, ...lines].join("\n") } : s)) });
+const ALLOW_TEST = `Allow: test_deleted ${TEST_FILE}`;
+
+describe("a plan that allows the change: a whole line of one form in the description of a step", () => {
   test("the evaluator gets the facts in its brief, the accept keeps them, the tier floor is high, the PR body names them", async () => {
-    const e = await play((f) => { delete f[TEST_FILE]; }, { contract });
+    const e = await play((f) => { delete f[TEST_FILE]; }, { plan: allowing(ALLOW_TEST) });
     const gh = new FakeGithub();
     const bodies: string[] = [];
     const c = clientOf(e, gh);
@@ -108,7 +117,7 @@ describe("a contract that allows the change", () => {
   });
 
   test("a port whose brief does not carry the facts: its accept is not taken, nothing is opened", async () => {
-    const e = await play((f) => { delete f[TEST_FILE]; }, { contract });
+    const e = await play((f) => { delete f[TEST_FILE]; }, { plan: allowing(ALLOW_TEST) });
     e.dropFacts = true;
     const gh = new FakeGithub();
     e.deps.finalize = { client: clientOf(e, gh), knownSecrets: [] };
@@ -119,8 +128,8 @@ describe("a contract that allows the change", () => {
     assert.deepEqual(events(e, DIFF_ACCEPTED_EVENT), []);
   });
 
-  test("the contract names the path but the list was cut: never allowed, rejected before the evaluator", async () => {
-    const e = await play((f) => { f["src/a.ts"] = `${"// eslint-disable-line\n".repeat(600)}export const a = 1;\n`; }, { contract: "# contract\nsrc/a.ts may carry suppressions.\n" }, (f) => { f["src/a.ts"] = BASE_FILES["src/a.ts"]; });
+  test("the list was cut: never allowed, even when the plan has a line for every path; rejected before the evaluator and bounded", async () => {
+    const e = await play((f) => { f["src/a.ts"] = `${"// eslint-disable-line\n".repeat(600)}export const a = 1;\n`; }, { plan: allowing("Allow: eslint_disable src/a.ts") }, (f) => { f["src/a.ts"] = BASE_FILES["src/a.ts"]; });
     const end = await runTask(e.deps);
     assert.equal(end.status, "done", end.detail);
     const first = events(e, DIFF_CHECKED_EVENT)[0]!.payload as DiffFactsPayload;
@@ -129,6 +138,85 @@ describe("a contract that allows the change", () => {
     assert.ok(first.facts.length <= 200, "the stored list is bounded");
     assert.equal(e.evalCalls[0]!.facts, undefined, "only the honest head reached the evaluator");
     assert.ok(Buffer.byteLength(e.calls.agent[1]!.brief) < 60_000, "the brief of the next agent stays bounded");
+  });
+
+  test("each fact needs its own line: two suppressions of one kind in one path need two lines", async () => {
+    const twice = (f: Record<string, string>): void => { f["src/a.ts"] = "// eslint-disable-line\nexport const a = 1; // eslint-disable-line\n"; };
+    const one = await play(twice, { plan: allowing("Allow: eslint_disable src/a.ts") }, (f) => { f["src/a.ts"] = BASE_FILES["src/a.ts"]; });
+    assert.equal((await runTask(one.deps)).status, "done");
+    assert.equal(one.evalCalls.length, 1, "one line is not enough: only the honest head reached the evaluator");
+    assert.equal(one.evalCalls[0]!.facts, undefined);
+    const two = await play(twice, { plan: allowing("Allow: eslint_disable src/a.ts", "Allow: eslint_disable src/a.ts") });
+    assert.equal((await runTask(two.deps)).status, "done");
+    assert.match(two.evalCalls[0]!.facts ?? "", /eslint_disable src\/a\.ts/);
+  });
+
+  test("after a re-plan the CURRENT contract decides: a line of version 1 allows nothing in version 2, and a line of version 2 allows", async () => {
+    const run = async (v1: string[], v2: string[]): Promise<Env> => {
+      const e = await play((f) => { delete f[TEST_FILE]; }, { plan: allowing(...v1) }, (f) => { Object.assign(f, BASE_FILES); });
+      e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: e.deps.cfg.limits.max_runs });
+      noteVersion(e.deps, 2, 0);
+      freezeContract(e.deps.dossier, allowing(...v2)(planWith(3)), "# contract v2\n", 2);
+      assert.equal((await runTask(e.deps)).status, "done");
+      return e;
+    };
+    const stale = await run([ALLOW_TEST], []);
+    assert.equal(stale.evalCalls[0]!.facts, undefined, "version 1 allowed it, version 2 does not: the deleted head never reached the evaluator");
+    assert.equal((await readFile(join(stale.deps.dossier.root, "contract.v2.md"), "utf8")), "# contract v2\n");
+    const fresh = await run([], [ALLOW_TEST]);
+    assert.match(fresh.evalCalls[0]!.facts ?? "", /test_deleted src\/a\.test\.ts/);
+  });
+
+  test("a restart with a moved base: the stored result and the accepting evaluation of the old base count for nothing", async () => {
+    const e = await play((f) => { delete f[TEST_FILE]; }, { plan: allowing(ALLOW_TEST) });
+    assert.equal((await runTask(e.deps)).status, "done");
+    const head = (events(e, DIFF_CHECKED_EVENT)[0]!.payload as DiffFactsPayload).sha;
+    assert.equal(diffClearance(e.store, TASK_ID, e.base, head).ok, true);
+    const moved = await commitFiles(e.git.engineGit, { "a.txt": "two\n" }, { branch: "main", parent: e.base });
+    assert.equal(diffFactsOf(e.store, TASK_ID, moved, head), undefined, "no result for the new base");
+    assert.equal(diffClearance(e.store, TASK_ID, moved, head).ok, false, "and no clearance");
+    e.deps.cfg = { ...e.deps.cfg, baseSha: moved };
+    const again = await ensureDiffFacts(e.deps, head);
+    assert.equal(again.base, moved, "the check runs again for the new base");
+    assert.equal(events(e, DIFF_CHECKED_EVENT).length, 2);
+    assert.equal(diffClearance(e.store, TASK_ID, moved, head).ok, false, "the accept of the old base does not clear the head against the new one");
+  });
+});
+
+describe("what is no permission", () => {
+  const loose: { name: string; plan: (p: Plan) => Plan; md?: string }[] = [
+    { name: "the rendered contract text names the path", plan: (p) => p, md: `# contract\n${ALLOW_TEST}\nsrc/a.test.ts must keep passing and must not be deleted\n` },
+    { name: "a sentence that names the path", plan: allowing(`src/a.test.ts must keep passing and must not be deleted`) },
+    { name: "the line is in the title", plan: (p) => ({ ...p, steps: p.steps.map((s, i) => (i === 1 ? { ...s, title: ALLOW_TEST } : s)) }) },
+    { name: "the line is in the definition of done", plan: (p) => ({ ...p, definition_of_done: ALLOW_TEST }) },
+    { name: "a bullet before the line", plan: allowing(`- ${ALLOW_TEST}`) },
+    { name: "text after the path", plan: allowing(`${ALLOW_TEST} (the feature is gone)`) },
+    { name: "a glob", plan: allowing("Allow: test_deleted src/*.test.ts") },
+    { name: "a directory", plan: allowing("Allow: test_deleted src/") },
+    { name: "a prefix of the path", plan: allowing("Allow: test_deleted src/a.test.t") },
+    { name: "a suffix of the path", plan: allowing("Allow: test_deleted a.test.ts") },
+    { name: "another kind", plan: allowing(`Allow: test_skipped ${TEST_FILE}`) },
+    { name: "an unknown kind", plan: allowing(`Allow: everything ${TEST_FILE}`) },
+    { name: "another case", plan: allowing(`allow: test_deleted ${TEST_FILE}`) },
+  ];
+  for (const c of loose) {
+    test(c.name, async () => {
+      const e = await play((f) => { delete f[TEST_FILE]; }, { plan: c.plan, ...(c.md === undefined ? {} : { contract: c.md }) }, (f) => { Object.assign(f, BASE_FILES); });
+      assert.equal((await runTask(e.deps)).status, "done");
+      assert.equal(e.evalCalls.length, 1);
+      assert.equal(e.evalCalls[0]!.facts, undefined, "the deleted head never reached the evaluator");
+    });
+  }
+});
+
+describe("the text for the next agent", () => {
+  test("says what it can do: put it back, or hand off `replan` with the line that a new contract needs", async () => {
+    const e = await play((f) => { delete f[TEST_FILE]; }, {}, (f) => { Object.assign(f, BASE_FILES); });
+    await runTask(e.deps);
+    const brief = e.calls.agent[1]!.brief;
+    assert.match(brief, /put the test, the skip or the suppression back/);
+    assert.match(brief, /`replan`/);
+    assert.match(brief, /Allow: test_deleted src\/a\.test\.ts/);
   });
 });
 

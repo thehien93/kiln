@@ -306,7 +306,7 @@ test("the grading claim is made only for a record that says both versions passed
 });
 
 test("the diff check section: nothing found says so; facts name kind, path and line as code, high tier, and are bounded", () => {
-  assert.match(build(), /## Diff check\n\nThe diff check found no deleted or skipped test/);
+  assert.match(build(), /## Diff check\n\nThe diff check found no deleted test.*does not see a test that is emptied over several lines, an early `return`, or an assertion that is always true/);
   const facts = Array.from({ length: 50 }, (_, i) => ({ kind: "test_skipped", path: `src/a${i}.test.ts`, line: i + 1, text: "it.skip('x')" }));
   const body = build({ diff: { facts, total: 50, truncated: false } });
   assert.match(body, /\*\*The diff check found 50 changes that weaken the checks\. The risk tier is high/);

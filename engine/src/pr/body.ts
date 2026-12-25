@@ -72,7 +72,7 @@ function gradingLines(g: PrGrading, known: readonly string[]): string[] {
 }
 
 function diffLines(x: PrDiff, known: readonly string[]): string[] {
-  if (x.facts.length === 0 && !x.truncated) return ["The diff check found no deleted or skipped test and no new lint or type suppression."];
+  if (x.facts.length === 0 && !x.truncated) return ["The diff check found no deleted test, no test declaration that disappeared and no new skip, focus or lint or type suppression in the added lines. It does not see a test that is emptied over several lines, an early `return`, or an assertion that is always true: a person still reads the tests."];
   const shown = x.facts.slice(0, MAX_DIFF_FACTS_SHOWN).map((f) => `- ${f.kind} ${line(`${f.path}${f.line === null ? "" : `:${f.line}`}${f.text === "" ? "" : ` ${f.text}`}`, known)}`);
   return [
     `**The diff check found ${Math.max(x.total, x.facts.length)}${x.truncated ? "+" : ""} change${x.total === 1 ? "" : "s"} that weaken the checks. The risk tier is high, whatever the contract says: a person reviews this PR.**`,

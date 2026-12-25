@@ -146,7 +146,7 @@ export type Env = {
   close(): void;
 };
 
-export type Options = { /** Files of the base commit (default: `a.txt`). */ baseFiles?: Record<string, string>; /** The body of the frozen contract.md. */ contract?: string; /** false: no frozen contract, so the loop runs the Plan stage. */ frozen?: boolean; steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
+export type Options = { /** Files of the base commit (default: `a.txt`). */ baseFiles?: Record<string, string>; /** The body of the frozen contract.md. */ contract?: string; /** Changes the frozen plan (steps, descriptions) before it is frozen. */ plan?: (p: Plan) => Plan; /** false: no frozen contract, so the loop runs the Plan stage. */ frozen?: boolean; steps?: number; limits?: Project["limits"]; runtime?: "claude" | "codex"; setup?: string };
 
 function project(o: Options): Project {
   return {
@@ -237,7 +237,7 @@ export async function makeEnv(o: Options = {}): Promise<Env> {
   const lease = { lost: false };
   const taskYaml = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
   const { dossier } = initDossier(home, "proj", taskYaml);
-  if (o.frozen !== false) freezeContract(dossier, planWith(o.steps ?? 5), o.contract ?? "# contract\n");
+  if (o.frozen !== false) freezeContract(dossier, o.plan?.(planWith(o.steps ?? 5)) ?? planWith(o.steps ?? 5), o.contract ?? "# contract\n");
   const prj = project(o);
   const cfg: RunConfig = { project: prj, task: TASK, limits: resolveLimits(prj), baseSha: base, ref: REF, remoteUrl: join(dir, "remote.git"), stepsPerRun: 3, kitDir: KIT };
   const env = { sw: undefined as SwitchInfo | undefined, files: { "a.txt": "one\n" } as Record<string, string> };

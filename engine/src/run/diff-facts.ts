@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import type { Plan } from "../contract/index.ts";
 import { diffCheck } from "../gates/index.ts";
-import type { DiffFact } from "../gates/index.ts";
+import type { DiffFact, DiffFactKind } from "../gates/index.ts";
 import { diffOrigin } from "../publish/index.ts";
 import { cleanFor } from "./clean.ts";
 import { writeEvent } from "./state.ts";
@@ -33,7 +32,12 @@ const MAX_STORED = 200;
 const MAX_BRIEF_FACTS = 60;
 const MAX_BRIEF_BYTES = 12 * 1024;
 /** Kinds that no contract can allow: the engine could not compare the tests, so nobody can say what was lost. */
-const NEVER_ALLOWED = new Set(["tests_unreadable"]);
+const NEVER_ALLOWED = new Set<string>(["tests_unreadable"]);
+/** The kinds of the check, from the engine's own type: a new kind is a compile error here until it is listed. */
+const KINDS: Record<DiffFactKind, true> = {
+  test_deleted: true, tests_removed: true, tests_commented_out: true, tests_unreadable: true, test_skipped: true, test_focused: true, test_obscured: true,
+  eslint_disable: true, ts_ignore: true, ts_expect_error: true, ts_nocheck: true, type_ignore: true, noqa: true, lint_suppressed: true,
+};
 
 export const hasFacts = (p: DiffFactsPayload): boolean => p.facts.length > 0 || p.truncated;
 
@@ -81,14 +85,44 @@ export const digestOf = (text: string): string => createHash("sha256").update(te
 /** The digest of the facts as the evaluator's brief carries them. */
 export const factsDigest = (p: DiffFactsPayload): string => digestOf(factsText(p));
 
-/** True when every fact can be allowed by the contract: it was not cut, and the path of every fact is named in contract.md. */
-export function contractAllows(contractMd: string, p: DiffFactsPayload): boolean {
-  if (p.truncated || p.total > p.facts.length) return false;
-  return p.facts.every((f) => !NEVER_ALLOWED.has(f.kind) && f.path !== "" && contractMd.includes(f.path));
+/** One permission of the plan: a whole line `Allow: <kind> <path>` in the description of a step. */
+export type AllowLine = { step: string; kind: string; path: string };
+const ALLOW = /^Allow: ([a-z_]+) (\S.*)$/;
+
+/**
+ * The permissions of a frozen plan (spec 7.2: a STEP of the contract allows it explicitly), read from the plan's JSON, never from the rendered
+ * text: only a line of a step's own `description` that is exactly `Allow: <kind> <path>`, with a kind of the engine's list. No glob, no prefix,
+ * no text around it, nothing from the title, the definition of done, the ticket or a check text.
+ */
+export function allowLines(plan: Plan): AllowLine[] {
+  const out: AllowLine[] = [];
+  for (const step of plan.steps) {
+    for (const text of step.description.split(/\r?\n/)) {
+      const m = ALLOW.exec(text);
+      if (m !== null && Object.hasOwn(KINDS, m[1]!)) out.push({ step: step.id, kind: m[1]!, path: m[2]! });
+    }
+  }
+  return out;
 }
 
-export function contractOf(d: Pick<RunDeps, "dossier">): string {
-  return readFileSync(join(d.dossier.root, "contract.md"), "utf8");
+/** The line a step must hold to allow this fact. */
+export const allowLineFor = (f: Pick<StoredFact, "kind" | "path">): string => `Allow: ${f.kind} ${f.path}`;
+
+/**
+ * True when the plan allows EVERY fact: the list was not cut, no fact is of a kind that nothing can allow, and each fact has its own line
+ * (kind and path equal byte for byte, after the cleaning that the stored path went through). A line allows one fact: two facts of the same kind
+ * in one path need two lines.
+ */
+export function contractAllows(d: Pick<RunDeps, "agentEnv">, plan: Plan, p: DiffFactsPayload): boolean {
+  if (p.truncated || p.total > p.facts.length) return false;
+  const left = allowLines(plan).filter((a) => cleanFor(d, a.path, 300, true) === a.path).map((a) => `${a.kind} ${a.path}`);
+  for (const f of p.facts) {
+    if (NEVER_ALLOWED.has(f.kind) || f.path === "") return false;
+    const at = left.indexOf(`${f.kind} ${f.path}`);
+    if (at < 0) return false;
+    left.splice(at, 1);
+  }
+  return true;
 }
 
 function stored(d: Pick<RunDeps, "agentEnv">, f: DiffFact): StoredFact {
