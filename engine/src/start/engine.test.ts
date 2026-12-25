@@ -130,7 +130,7 @@ test("each pass runs the unfinished finalizations after the tick, also before th
   k.store.close();
 });
 
-test("each pass gives back the slot of a task that left the slot states, and keeps the slot of one that still needs it", async () => {
+test("through the engine, the workers give back the slot (releaseLeft is called by runWorkers) of a task that left the slot states, and keeps the slot of one that still needs it", async () => {
   const k = makeKit();
   k.store.createTask({ id: "p#1", project: "p", maxRuns: 5 }); // INTAKE: no slot needed, and nobody claims it
   makeRunning(k.store, "p#2"); // RUNNING: keeps its slot

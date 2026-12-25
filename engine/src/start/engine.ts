@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { lockProjectSlots, releaseLeft, runWorkers, unlockProjectSlots } from "../scheduler/index.ts";
+import { lockProjectSlots, runWorkers, unlockProjectSlots } from "../scheduler/index.ts";
 import type { ProjectSlotsLock, SlotAlert, WorkerOptions } from "../scheduler/index.ts";
 import { cleanText } from "../state/clean.ts";
 import { StoreError } from "../store/index.ts";
@@ -102,8 +102,6 @@ async function tickLoop(o: EngineOptions, rep: Reporter, signal: AbortSignal): P
 async function pass(o: EngineOptions, rep: Reporter): Promise<void> {
   await guarded(rep, "tick.failed", o.tick);
   if (o.finalizePass !== undefined) await guarded(rep, "finalize.failed", o.finalizePass);
-  // A slot whose task left the slot states (done, blocked, merged) is given back; `releaseLeft` leaves a task that still needs it.
-  await guarded(rep, "slots.release-failed", () => releaseLeft({ store: o.store, pool: o.workers.slots.pool, alert: o.workers.slots.alert }));
 }
 
 async function releaseSlots(o: EngineOptions, rep: Reporter): Promise<void> {
