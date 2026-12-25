@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { resolveLimits } from "../contract/index.ts";
-import { loadTask } from "../contract/index.ts";
+import { loadTask, resolveLimits } from "../contract/index.ts";
+import { DossierError, healJournal, openDossier } from "../dossier/index.ts";
+import { listTasks } from "../store/index.ts";
 import { DEFAULT_RISK_POLICY, intakePass } from "../intake/index.ts";
 import type { ReadinessModel } from "../intake/index.ts";
 import type { PrClient } from "../pr/index.ts";
@@ -31,6 +32,19 @@ export type Externals = {
 
 const describe = (s: Signal): string => `${s.kind}${"taskId" in s ? ` ${s.taskId}` : ""}`;
 
+/** A crash between a handoff and its journal lines is repaired here, once, for every task of the project before anything runs. */
+function healJournals(i: PartsInput, say: (kind: string, text: string, taskId?: string) => void): void {
+  for (const t of listTasks(i.store).filter((x) => x.project === i.project.id)) {
+    try {
+      const healed = healJournal(openDossier(i.home, i.project.id, t.id));
+      if (healed > 0) say("journal.healed", `${healed} journal line(s) were missing after a crash and were written again`, t.id);
+    } catch (e) {
+      if (e instanceof DossierError && e.code === "missing") continue; // a task that never had a dossier
+      say("journal.heal-failed", e instanceof Error ? e.message : String(e), t.id);
+    }
+  }
+}
+
 /**
  * The tick and the recovery of `kiln start`, made from the real parts: the intake pass (#170) and the reconciler (#172) over
  * the injected externals. Nothing here decides state; every part is the module that owns it.
@@ -54,7 +68,10 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
     report: (f) => say(`finding.${f.code}`, `${f.phase}: ${f.detail}`, f.taskId ?? undefined),
   };
   return {
-    recover: async (lock) => { await x.startup(lock); },
+    recover: async (lock) => {
+      healJournals(i, say);
+      await x.startup(lock);
+    },
     tick: async () => {
       const pass = await intakePass({
         store: i.store, tracker: x.tracker, home: i.home, project: i.project.id, limits, policy: DEFAULT_RISK_POLICY, model: x.readiness, modelName: x.modelName,

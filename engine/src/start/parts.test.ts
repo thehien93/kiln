@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import { readJournal, storeHandoff } from "../dossier/index.ts";
+import { TASK_ID, handoff, makeDossier } from "../dossier/fixtures.ts";
 import { loadProject } from "../contract/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { rig as intakeRig } from "../intake/driver-testkit.ts";
@@ -13,8 +17,8 @@ import type { Externals } from "./parts.ts";
 import { makeKit } from "./testkit.ts";
 import { makeReporter } from "./report.ts";
 
-const YAML = `kiln: 1
-id: site
+const yamlOf = (id: string): string => `kiln: 1
+id: ${id}
 repo: { path: /x, base_branch: main }
 commands: { setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, start: make start, healthcheck: make health, verify: scripts/verify }
 workspace: { ports: { app: 3000 } }
@@ -22,13 +26,13 @@ agents: { implement: { runtime: claude, model: claude-opus-4-5 }, evaluate: { ru
 `;
 const noPr = new Proxy({}, { get: () => () => { throw new Error("no pull request is needed here"); } }) as PrClient;
 
-async function setup() {
-  const r = intakeRig();
+async function setup(id = "site", home?: string) {
+  const r = intakeRig({ project: id }, {}, undefined, home);
   const repo = await new Repo().init();
   await repo.commit("first", { "README.md": "x" });
-  const project = loadProject(YAML, { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
-  const kit = makeKit("site");
-  const rep = makeReporter({ store: r.store, project: "site", redact: (t) => t, line: () => undefined });
+  const project = loadProject(yamlOf(id), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
+  const kit = makeKit(id);
+  const rep = makeReporter({ store: r.store, project: id, redact: (t) => t, line: () => undefined });
   let startups = 0;
   const x: Externals = { tracker: r.tracker, prs: noPr, gitDir: repo.dir, fetchBase: async () => undefined, startup: async () => { startups++; }, readiness: r.model, modelName: "claude-test-1", secrets: ["canary-key-0123456789abcdef"] };
   const parts = composeParts({ project, home: r.home, store: r.store, pool: kit.pool, control: runRegistry().control, rep, clock: r.clock.now, env: {}, remoteUrl: "", repo: "" }, x);
@@ -50,5 +54,18 @@ test("recover runs the start-up of the loop once per call", async () => {
   await s.parts.recover(lockProjectSlots(s.r.store, "site"));
   assert.equal(s.startups(), 1);
   assert.deepEqual(listEngineEvents(s.r.store, "site", 5).events, []);
+  await s.done();
+});
+
+test("recover writes again the journal lines that a crash between a handoff and its journal lost, before the loop starts", async () => {
+  const { home, dossier } = makeDossier();
+  const s = await setup("wedding-invite", home);
+  s.r.store.createTask({ id: TASK_ID, project: "wedding-invite", maxRuns: 3 });
+  storeHandoff(dossier, JSON.stringify(handoff("r-1")), { runId: "r-1" });
+  writeFileSync(join(dossier.root, "handoffs", "002-implement.json"), JSON.stringify(handoff("r-2"))); // stored, journal write lost
+  assert.ok(!readJournal(dossier).entries.some((e) => e.handoff === 2));
+  await s.parts.recover(lockProjectSlots(s.r.store, "wedding-invite"));
+  assert.ok(readJournal(dossier).entries.some((e) => e.kind === "handoff" && e.handoff === 2), "the lost line is back");
+  assert.ok(listEngineEvents(s.r.store, "wedding-invite", 5).events.some((e) => e.kind === "journal.healed"));
   await s.done();
 });
