@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { queued } from "../scheduler/testkit.ts";
 import type { SignalHost } from "../start/signals.ts";
+import { Store, listEngineEvents } from "../store/index.ts";
 import { runCli } from "./commands.ts";
 import type { StartSeams } from "./start.ts";
 
@@ -77,4 +79,41 @@ test("a second start on the same home is refused and names the holder", async ()
   assert.match(second.err.join(""), /project krun is already run by another engine or `kiln run` \(pid \d+ on /);
   f.handlers["SIGTERM"]!();
   assert.equal(await first, 0);
+});
+
+// AJ: the guards have a caller in the real entry. Each test below is red when `kiln start` stops passing the gates to the scheduler.
+async function dispatchRun(open: boolean): Promise<{ status: string; kinds: string[] }> {
+  const f = fixture();
+  mkdirSync(f.home, { recursive: true });
+  const seed = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
+  queued(seed, { id: "krun#1", project: "krun", maxRuns: 5 });
+  if (open) {
+    for (const id of ["krun#a", "krun#b", "krun#c"]) {
+      seed.createTask({ id, project: "krun", maxRuns: 1 });
+      seed.appendEvent({ taskId: id, type: "task.blocked", payload: { reason: "env_error", failure_class: "env" } });
+    }
+  }
+  seed.close();
+  let ticks = 0;
+  const done = f.run({ tickMs: 10, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined }) });
+  await until(() => ticks >= 4);
+  f.handlers["SIGTERM"]!();
+  assert.equal(await done, 0, f.err.join(""));
+  const store = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
+  try {
+    return { status: store.getTask("krun#1")!.status, kinds: listEngineEvents(store, "krun", 50).events.map((e) => e.kind) };
+  } finally {
+    store.close();
+  }
+}
+
+test("through the real entry: a queued task is claimed when nothing stops the project (the control of the next test)", async () => {
+  const r = await dispatchRun(false);
+  assert.notEqual(r.status, "QUEUED", "the engine dispatched it");
+});
+
+test("through the real entry: an open breaker stops the dispatch of its project, and the stop is an engine event", async () => {
+  const r = await dispatchRun(true);
+  assert.equal(r.status, "QUEUED", "nothing was claimed");
+  assert.ok(r.kinds.includes("dispatch.stopped"), r.kinds.join(","));
 });
