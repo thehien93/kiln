@@ -49,8 +49,8 @@ describe("the oops run (spec 4.4 class env)", () => {
     assert.match(e.calls.agent[0]!.brief, /left@1\.0\.0 is not in the registry/, "the log of the base failure is in the brief");
     assert.match(e.calls.agent[0]!.brief, /KILN-UNTRUSTED/, "the log is fenced as data");
     assert.equal(e.calls.prepareSetups[1], undefined, "the repair workspace is prepared without `setup`: it is known to fail");
-    const adopted = events(e, OOPS_EVENT).map((x) => x.payload as { phase: string; paths: string[] });
-    assert.deepEqual(adopted.map((x) => [x.phase, x.paths]), [["adopted", ["package.json", "pnpm-lock.yaml"]]]);
+    const adopted = events(e, OOPS_EVENT).map((x) => x.payload as { phase: string; paths: string[]; packages: string[]; push: string });
+    assert.deepEqual(adopted.map((x) => [x.phase, x.paths, x.packages, x.push]), [["adopted", ["package.json", "pnpm-lock.yaml"], ["left@1.0.1"], "pushed"]], "the event lists the packages a person must look at");
     assert.equal(e.store.listRuns(TASK_ID).every((r) => r.endedAt !== null), true, "every run is closed");
   });
 
@@ -278,6 +278,46 @@ describe("a crash between two steps never starts a second oops run (exact run li
     assert.equal(oopsAgentCalls(e), 1);
   });
 
+  // Every result of the push after the check passed, and both results of `setup` after it: what happens to the commit, and what the event and the message say.
+  type PushCase = { name: string; status?: Env["pushStatus"]; error?: boolean; setupAfter: "pass" | "fail" | "not run"; end: [string, string?]; head: "kept"; pushed: boolean };
+  const pushCases: PushCase[] = [
+    { name: "pushed, setup passes", status: "pushed", setupAfter: "pass", end: ["done"], head: "kept", pushed: true },
+    { name: "pushed, setup fails again", status: "pushed", setupAfter: "fail", end: ["blocked", "setup_failed"], head: "kept", pushed: true },
+    { name: "unchanged, setup passes", status: "unchanged", setupAfter: "pass", end: ["done"], head: "kept", pushed: true },
+    { name: "unchanged, setup fails again", status: "unchanged", setupAfter: "fail", end: ["blocked", "setup_failed"], head: "kept", pushed: true },
+    { name: "network error, the loop pushes it, setup passes", error: true, setupAfter: "pass", end: ["done"], head: "kept", pushed: true },
+    { name: "network error, the loop pushes it, setup fails again", error: true, setupAfter: "fail", end: ["blocked", "setup_failed"], head: "kept", pushed: true },
+    ...(["foreign", "missing", "lease_failed"] as const).map((status) => ({ name: `${status}: stopped, setup is not run on it`, status, setupAfter: "not run" as const, end: ["blocked", "setup_failed"] as [string, string], head: "kept" as const, pushed: false })),
+  ];
+  for (const c of pushCases) {
+    test(`after the check passed, push ${c.name}: the commit, the event and the message agree`, async () => {
+      const e = await broken();
+      if (c.status !== undefined) e.pushStatus = c.status;
+      if (c.error) { e.pushError = infra("remote down"); e.pushErrorCount = 1; }
+      if (c.setupAfter === "fail") e.setupFails = () => true;
+      const end = await runTask(e.deps);
+      assert.deepEqual([end.status, ...(c.end[1] === undefined ? [] : [end.reason])], c.end, end.detail);
+      const evs = events(e, OOPS_EVENT).map((x) => x.payload as { phase: string; head?: string; push?: string });
+      assert.deepEqual(evs.map((x) => x.phase), ["adopted"], "one event, adopted: the commit passed the check and stays");
+      const head = evs[0]!.head!;
+      if (c.end[0] === "done") await runGit(["merge-base", "--is-ancestor", head, (await refTip(e.git.engineGit, REF))!], { gitDir: e.git.engineGit }); // the task went on from it
+      else assert.equal(await refTip(e.git.engineGit, REF), head, "the commit is the head of the branch in engine.git");
+      assert.equal(evs[0]!.push, c.error ? undefined : c.status, "the event says what the push did");
+      assert.equal(roles(e).filter((r) => r === OOPS_ROLE).length, 1);
+      if (c.end[0] === "done") return;
+      const detail = blockedEvent(e).detail;
+      assert.ok(detail.includes(head.slice(0, 12)), "the message names the commit");
+      assert.doesNotMatch(detail, /Nothing of the repair run is on the task branch/, "false: the commit is on the branch");
+      assert.match(detail, /left@1\.0\.1/, "the packages are listed");
+      if (c.pushed) assert.match(detail, /is on it, and the failure remains/);
+      else {
+        assert.match(detail, new RegExp(`NOT pushed \\(${c.status}`));
+        assert.doesNotMatch(detail, /failure remains/, "setup did not run on it: that is not known");
+        assert.equal(e.calls.prepareSetups.length, 2, "the workspace of the first try and of the repair run, none after it: setup did not run on the repair");
+      }
+    });
+  }
+
   /** The state of an engine that died between the checkpoint and the check: run reserved and assigned, a commit on the branch, no settle event. */
   async function dirty(e: Env, files: Record<string, string>): Promise<string> {
     seedRunning(e, 15);
@@ -303,7 +343,7 @@ describe("a crash between two steps never starts a second oops run (exact run li
 
   test("died after the commit, before the check: a good commit is kept, and the task goes on without a second run", async () => {
     const e = await broken();
-    const good = await dirty(e, { "package.json": pkg("^1.0.1") });
+    const good = await dirty(e, { "package.json": pkg("^1.0.1"), "pnpm-lock.yaml": pnpmLock("1.0.1") });
     const end = await runTask(e.deps);
     assert.equal(end.status, "done", `${end.reason}: ${end.detail}`);
     assert.equal(roles(e).filter((r) => r === OOPS_ROLE).length, 1);

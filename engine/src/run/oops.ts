@@ -20,7 +20,7 @@ import type { RunDeps, TaskEnd } from "./types.ts";
 export const OOPS_ROLE = "oops";
 /** Written when the outcome of an oops run is settled: `adopted` (its commit is on the branch) or `refused` (nothing of it is kept). */
 export const OOPS_EVENT = "run.oops";
-type Settled = { phase: "adopted" | "refused"; runId: number; head?: string; why?: CleanText; paths?: string[]; /** A checkpoint commit that was taken off the branch: its `run.checkpoint` record is void. */ dropped?: string };
+type Settled = { phase: "adopted" | "refused"; runId: number; head?: string; why?: CleanText; paths?: string[]; /** The added and changed lockfile packages, `name@version`, for the person who reads the event. */ packages?: string[]; /** The status of the push of the repair commit (only when the push was made at all). */ push?: string; /** A checkpoint commit that was taken off the branch: its `run.checkpoint` record is void. */ dropped?: string };
 
 export type OopsCase = {
   /** `setup` before a spawn (RUNNING[implement]), or `app` (the evaluator's app sequence, EVALUATING). */
@@ -40,17 +40,20 @@ export const oopsUsed = (d: Pick<RunDeps, "store" | "cfg">): boolean => d.store.
 
 const PERSON = say`A person can: fix the setup at the base branch (the command fails there too, so it is the environment and not this task), merge that fix, and start the task again`;
 
-/** The commit of the repair run that is on the task branch, if one was adopted. */
-const adoptedHead = (d: Pick<RunDeps, "store" | "cfg">): string | undefined => {
-  const adopted = d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === OOPS_EVENT).map((x) => settledOf(x.payload)).filter((s) => s?.phase === "adopted");
-  return adopted.at(-1)?.head;
-};
+/** The repair run that was adopted (its commit is on the task branch), if there is one. */
+const adopted = (d: Pick<RunDeps, "store" | "cfg">): ReturnType<typeof settledOf> =>
+  d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === OOPS_EVENT).map((x) => settledOf(x.payload)).filter((s) => s?.phase === "adopted").at(-1);
+
+/** Push results after which the checked commit stays on the local task branch and was NOT pushed: someone else moved the remote branch. */
+const NOT_PUSHED = new Set(["foreign", "missing", "lease_failed"]);
 
 /** What a person can do. Two texts, each true in its case: the repair was adopted (its commit IS on the branch) or it was thrown away. */
 function hintOf(d: Pick<RunDeps, "store" | "cfg">): CleanText {
-  const head = adoptedHead(d);
-  if (head === undefined) return say`${PERSON}. Nothing of the repair run is on the task branch.`;
-  return say`The repair run changed the task branch: its commit ${word(head.slice(0, 12))} is on it, and the failure remains. ${PERSON}; read that commit first, and reset the branch to the commit before it if it is not wanted.`;
+  const a = adopted(d);
+  if (a?.head === undefined) return say`${PERSON}. Nothing of the repair run is on the task branch.`;
+  const listed = a.packages === undefined || a.packages.length === 0 ? say`` : say` It adds or changes these packages, which only a person can check against the registry: ${cleanPlain(a.packages.join(", "), 600)}.`;
+  if (a.push !== undefined && NOT_PUSHED.has(a.push)) return say`The repair run made a commit ${word(a.head.slice(0, 12))} on the local task branch, checked, but it was NOT pushed (${word(a.push)}: someone else moved the remote branch) and setup did not run on it.${listed} ${PERSON}; decide first what the remote branch should be.`;
+  return say`The repair run changed the task branch: its commit ${word(a.head.slice(0, 12))} is on it, and the failure remains.${listed} ${PERSON}; read that commit first, and reset the branch to the commit before it if it is not wanted.`;
 }
 
 const withHint = (d: Pick<RunDeps, "store" | "cfg">, end: TaskEnd, why?: CleanText): TaskEnd => ({ ...end, detail: why === undefined ? say`${end.detail}\n${hintOf(d)}` : say`${end.detail}\n${why}\n${hintOf(d)}` });
@@ -103,7 +106,7 @@ async function isOurCommit(gitDir: string, sha: string, assignedSha: string, run
   return c.parents.length === 1 && c.parents[0] === assignedSha && t !== undefined && t.run === runLabel && t.task === taskId;
 }
 
-type Outcome = { ok: true; head: string; paths: string[] } | { ok: false; why: CleanText; dropped?: string };
+type Outcome = { ok: true; head: string; paths: string[]; packages: string[]; push: string; stop?: CleanText } | { ok: false; why: CleanText; dropped?: string };
 
 /** Checkpoint under the check: nothing is pushed unless the real diff passes `checkOopsDiff`; whatever fails leaves the branch where it was. */
 async function checkpointChecked(d: RunDeps, c: OopsCase, runId: number, runLabel: string): Promise<Outcome> {
@@ -111,6 +114,7 @@ async function checkpointChecked(d: RunDeps, c: OopsCase, runId: number, runLabe
   const before = await refTip(gitDir, d.cfg.ref);
   const guard = await oopsGuardrails(gitDir, d.cfg.baseSha, d.cfg.kitDir);
   let paths: string[] = [];
+  let packages: string[] = [];
   let seen: string | undefined;
   let checked = false;
   const req: CheckpointRequest = {
@@ -121,13 +125,15 @@ async function checkpointChecked(d: RunDeps, c: OopsCase, runId: number, runLabe
       const v = await checkOopsDiff({ gitDir, assignedSha: c.head, head, guard });
       if (!v.ok) throw new OopsRefused(v.why);
       paths = v.paths;
+      packages = v.packages;
       checked = true;
     },
   };
   try {
     const cp = await d.workspace.checkpoint(req);
     const stop = pushProblem(cp.push);
-    return stop === undefined ? { ok: true, head: cp.head, paths } : { ok: false, why: stop };
+    // The commit passed the check and is on the branch, whatever the push says: it is kept, and what happened to the push is said.
+    return { ok: true, head: cp.head, paths, packages, push: cp.push.status, ...(stop === undefined ? {} : { stop }) };
   } catch (e) {
     // A commit that passed the check stays (a later failure of the push is retried by the loop, as for any head); one that did not is taken off.
     if (!checked) await undo(d, c, runLabel, before, seen);
@@ -188,8 +194,9 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
     writeEvent(d, { taskId, runId: run.id, type: OOPS_EVENT, payload: { phase: "refused", runId: run.id, why: outcome.why, ...(outcome.dropped === undefined ? {} : { dropped: outcome.dropped }) } satisfies Settled });
     return blockedEnd(d, c, say`The repair run was used and its change was thrown away: ${outcome.why}`);
   }
-  writeEvent(d, { taskId, runId: run.id, type: OOPS_EVENT, payload: { phase: "adopted", runId: run.id, head: outcome.head, paths: outcome.paths } satisfies Settled });
+  writeEvent(d, { taskId, runId: run.id, type: OOPS_EVENT, payload: { phase: "adopted", runId: run.id, head: outcome.head, paths: outcome.paths, packages: outcome.packages, push: outcome.push } satisfies Settled });
   closeRun(d.store, run.id, "adopted");
+  if (outcome.stop !== undefined) return blockedEnd(d, c, say`The repair run was checked and kept, but ${outcome.stop}`);
   const bad = c.kind === "app" ? await verifyRepaired(d, outcome.head, runLabel) : undefined;
   return bad === undefined ? undefined : blockedEnd(d, { ...c, blocked: bad }, say`The repair run changed ${cleanFor(d, outcome.paths.join(", "), 300, true)} and the result did not pass.`);
 }
@@ -223,10 +230,13 @@ export async function tryOops(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefi
 }
 
 /** The parts of a stored `run.oops` payload that are read back, checked one by one. */
-const settledOf = (p: unknown): Pick<Settled, "phase" | "runId" | "head"> | undefined => {
+const settledOf = (p: unknown): Pick<Settled, "phase" | "runId" | "head" | "push" | "packages"> | undefined => {
   if (typeof p !== "object" || p === null || !("phase" in p) || !("runId" in p)) return undefined;
   if ((p.phase !== "adopted" && p.phase !== "refused") || typeof p.runId !== "number") return undefined;
-  return { phase: p.phase, runId: p.runId, ...("head" in p && typeof p.head === "string" ? { head: p.head } : {}) };
+  return {
+    phase: p.phase, runId: p.runId, ...("head" in p && typeof p.head === "string" ? { head: p.head } : {}), ...("push" in p && typeof p.push === "string" ? { push: p.push } : {}),
+    ...("packages" in p && Array.isArray(p.packages) && p.packages.every((x) => typeof x === "string") ? { packages: p.packages.map(String) } : {}),
+  };
 };
 const settledRunId = (p: unknown): number | undefined => settledOf(p)?.runId;
 
@@ -239,7 +249,7 @@ async function settleRun(d: RunDeps, runId: number): Promise<Settled> {
   if (a !== undefined && tip !== null && tip !== a.assignedSha && await isOurCommit(d.git.engineGit, tip, a.assignedSha, a.runLabel, taskId)) {
     const guard = await oopsGuardrails(d.git.engineGit, d.cfg.baseSha, d.cfg.kitDir);
     const v = await checkOopsDiff({ gitDir: d.git.engineGit, assignedSha: a.assignedSha, head: tip, guard });
-    if (v.ok) s = { phase: "adopted", runId, head: tip, paths: v.paths };
+    if (v.ok) s = { phase: "adopted", runId, head: tip, paths: v.paths, packages: v.packages };
     else {
       await rollback(d.git.engineGit, d.cfg.ref, a.assignedSha, tip);
       s = { phase: "refused", runId, why: cleanFor(d, v.why, 600), dropped: tip };

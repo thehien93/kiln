@@ -4,7 +4,7 @@ import { compileGlobSet, loadGuardrailPaths, matchGuardrail } from "../guardrail
 import type { GlobSet } from "../guardrails/index.ts";
 import { hasDuplicateKeys } from "../grader/manifest.ts";
 import { isCiPath } from "../publish/ci-paths.ts";
-import { lockfileProblem } from "./oops-lock.ts";
+import { lockfileReview } from "./oops-lock.ts";
 import { PINNED_DIFF_FLAGS, PINNED_GLOBAL } from "../publish/diff-pins.ts";
 
 /**
@@ -22,7 +22,7 @@ const REGULAR = "100644";
 /** A registry version or range: no `file:`, `link:`, git, URL or workspace specifier, no tag, no alias. */
 export const OOPS_VERSION = /^[\^~]?\d{1,9}(?:\.\d{1,9}){0,2}(?:-[0-9A-Za-z.-]{1,40})?$/;
 
-export type OopsVerdict = { ok: true; paths: string[] } | { ok: false; why: string };
+export type OopsVerdict = { ok: true; paths: string[]; /** The packages the lockfile adds or changes, `name@version`, bounded: for the person who reads the event. */ packages: string[] } | { ok: false; why: string };
 
 type Change = { path: string; status: string; oldMode: string; newMode: string; oldBlob: string; newBlob: string };
 
@@ -99,17 +99,35 @@ async function blob(gitDir: string, sha: string, path: string): Promise<Buffer |
   }
 }
 
-async function fileProblem(gitDir: string, from: string, to: string, c: Change): Promise<string | undefined> {
+type FileReview = { problem: string } | { packages: string[] };
+
+/** The `package.json` that belongs to the importer `importer` of the lockfile at `lockPath`, at `sha`; undefined when there is none or the importer key leaves the project. */
+async function manifestOfImporter(gitDir: string, sha: string, lockPath: string, importer: string, seen: Set<string>): Promise<Record<string, unknown> | undefined> {
+  if (importer.split("/").some((x) => x === "" || x === ".." || (x === "." && importer !== ".")) || importer.includes("\\") || importer.startsWith("/")) return undefined;
+  const dir = lockPath.includes("/") ? lockPath.slice(0, lockPath.lastIndexOf("/") + 1) : "";
+  const path = importer === "." ? `${dir}package.json` : `${dir}${importer}/package.json`;
+  const buf = await blob(gitDir, sha, path);
+  if (typeof buf === "string") return undefined;
+  const m = parse(buf);
+  if (m !== undefined) seen.add(path);
+  return m;
+}
+
+async function fileProblem(gitDir: string, from: string, to: string, c: Change, covered: Set<string>): Promise<FileReview> {
   const name = baseName(c.path);
   const manifest = OOPS_MANIFESTS.has(name);
-  if (!manifest && !OOPS_LOCKFILES.has(name)) return "it is not a lockfile or a manifest";
+  if (!manifest && !OOPS_LOCKFILES.has(name)) return { problem: "it is not a lockfile or a manifest" };
   const [before, after] = [await blob(gitDir, from, c.path), await blob(gitDir, to, c.path)];
-  if (typeof before === "string") return before;
-  if (typeof after === "string") return after;
-  if (!manifest) return lockfileProblem(before, after);
+  if (typeof before === "string") return { problem: before };
+  if (typeof after === "string") return { problem: after };
+  if (!manifest) {
+    const r = await lockfileReview(before, after, (imp) => manifestOfImporter(gitDir, to, c.path, imp, covered));
+    return r.problem === undefined ? { packages: r.packages } : { problem: r.problem };
+  }
   const [b, a] = [parse(before), parse(after)];
-  if (b === undefined || a === undefined) return "a manifest is not plain JSON that can be compared";
-  return manifestProblem(b, a);
+  if (b === undefined || a === undefined) return { problem: "a manifest is not plain JSON that can be compared" };
+  const why = manifestProblem(b, a);
+  return why === undefined ? { packages: [] } : { problem: why };
 }
 
 /**
@@ -126,13 +144,18 @@ export async function checkOopsDiff(i: { gitDir: string; assignedSha: string; he
   if (!isDeepStrictEqual(names, list.map((c) => c.path).sort())) return refuse("the two readers of the diff disagree on the changed paths");
   if (list.length === 0) return refuse("the run changed nothing");
   if (list.length > OOPS_MAX_PATHS) return refuse(`the run changed ${list.length} files, more than ${OOPS_MAX_PATHS}`);
+  const covered = new Set<string>();
+  const packages: string[] = [];
   for (const c of list) {
     const shown = JSON.stringify(c.path.slice(0, 120));
     if (c.status !== "M" || c.oldMode !== REGULAR || c.newMode !== REGULAR) return refuse(`${shown}: only an edit of a regular file is allowed (status ${c.status}, mode ${c.oldMode} to ${c.newMode})`);
     if (matchGuardrail(i.guard, c.path) !== undefined) return refuse(`${shown} is a guardrail file`);
     if (isCiPath(c.path)) return refuse(`${shown} is a CI file`);
-    const why = await fileProblem(i.gitDir, i.assignedSha, i.head, c);
-    if (why !== undefined) return refuse(`${shown}: ${why}`);
+    const r = await fileProblem(i.gitDir, i.assignedSha, i.head, c, covered);
+    if ("problem" in r) return refuse(`${shown}: ${r.problem}`);
+    packages.push(...r.packages);
   }
-  return { ok: true, paths: list.map((c) => c.path).sort() };
+  // A manifest that changed must belong to an importer of a lockfile that changed with it (and was compared with it above).
+  for (const c of list) if (OOPS_MANIFESTS.has(baseName(c.path)) && !covered.has(c.path)) return refuse(`${JSON.stringify(c.path.slice(0, 120))}: a manifest changed without a lockfile importer that goes with it`);
+  return { ok: true, paths: list.map((c) => c.path).sort(), packages: [...new Set(packages)].sort() };
 }

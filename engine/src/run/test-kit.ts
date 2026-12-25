@@ -131,7 +131,7 @@ export type Env = {
   onPrepare: (() => void) | undefined;
   /** Called at the start of every push (checkpoint push or head push), before it works or fails. */
   onPush: (() => void) | undefined;
-  pushStatus: "pushed" | "foreign";
+  pushStatus: "pushed" | "unchanged" | "foreign" | "missing" | "lease_failed";
   /** Thrown by the fake checkpoint after the commit is made and the ref moved, as the real push guard does (#80). */
   pushError: Error | undefined;
   /** How many pushes throw `pushError` before they work (default: all of them). */
@@ -181,11 +181,16 @@ function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<string, str
       await runGit(["update-ref", req.ref, head], { gitDir: git.engineGit });
       await req.beforePush?.(head);
       failPush(e);
-      if (e.pushStatus === "pushed") {
+      if (e.pushStatus === "pushed" || e.pushStatus === "unchanged") {
         e.store.beginPush("proj", req.ref, head);
         e.store.promotePush("proj", req.ref);
       }
-      const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const } : { status: "foreign" as const, remoteHead: null, state: { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null } };
+      const state = { project: "proj", ref: req.ref, pendingPushSha: null, lastPushedSha: null };
+      const push = e.pushStatus === "pushed" ? { status: "pushed" as const, head, previous: null, reconcile: "clean" as const }
+        : e.pushStatus === "unchanged" ? { status: "unchanged" as const, head, reconcile: "clean" as const }
+        : e.pushStatus === "missing" ? { status: "missing" as const, state }
+        : e.pushStatus === "lease_failed" ? { status: "lease_failed" as const, remoteHead: null, state }
+        : { status: "foreign" as const, remoteHead: null, state };
       return { head, assignedSha: req.assignedSha, reused: false, steps, restores: e.restores, changed: [`f-${req.runId}`], push };
     },
     async push(req, head) {

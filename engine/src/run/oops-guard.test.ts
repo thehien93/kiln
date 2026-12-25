@@ -12,8 +12,8 @@ let git = "";
 let guard: Awaited<ReturnType<typeof oopsGuardrails>>;
 const VARIANTS = ["Package.json", "PACKAGE.JSON", "package.json ", "packag\u0435.json", "\uff50ackage.json", "package.json\u202e", "Pnpm-Lock.yaml", "pnpm-lock.yaml.bak", "package-lock.json", "yarn.lock", "composer.json", "composer.lock", "npm-shrinkwrap.json", "bun.lockb"];
 const GUARDED = ["Makefile", ".npmrc", "pnpm-workspace.yaml", ".github/workflows/ci.yml", "eslint.config.js", "tsconfig.json", "AGENTS.md", ".claude/settings.json", "scripts/setup.sh"];
-const pkg = (o: Record<string, unknown> = {}): string => `${JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test" }, dependencies: { left: "^1.0.0" }, devDependencies: { right: "2.0.0" }, ...o }, null, 2)}\n`;
-const BASE: Files = { "package.json": pkg(), "pnpm-lock.yaml": pnpmLock("1.0.0"), "src/a.ts": "a\n", "scripts/verify": "#!/bin/sh\n", ".kiln/project.yaml": "x\n", "sub/package.json": pkg(),
+const pkg = (o: Record<string, unknown> = {}): string => `${JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test" }, dependencies: { left: "^1.0.0" }, ...o }, null, 2)}\n`;
+const BASE: Files = { "package.json": pkg(), "pnpm-lock.yaml": pnpmLock("1.0.0"), "src/a.ts": "a\n", "scripts/verify": "#!/bin/sh\n", ".kiln/project.yaml": "x\n", "sub/package.json": pkg(), "sub/pnpm-lock.yaml": pnpmLock("1.0.0"), "nopkg/pnpm-lock.yaml": pnpmLock("1.0.0"),
   ...Object.fromEntries([...GUARDED, ...VARIANTS].map((p) => [p, pkg()])), "ln/package.json": entry("120000", "../a"), "sm/pnpm-lock.yaml": entry("160000", "1111111111111111111111111111111111111111"), "packages/eslint-config/package.json": pkg() };
 let baseSha = "";
 /** `a/b` keys become nested trees (git mktree takes one level at a time). */
@@ -46,11 +46,21 @@ const refused = async (files: Files, why: RegExp, label: string): Promise<void> 
 
 test("a bump of a declared dependency and a change of the lockfile are allowed", async () => {
   const v = await verdict({ "package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": pnpmLock("1.0.1") });
-  assert.deepEqual(v, { ok: true, paths: ["package.json", "pnpm-lock.yaml"] });
+  assert.deepEqual(v, { ok: true, paths: ["package.json", "pnpm-lock.yaml"], packages: ["left@1.0.1"] });
 });
 
-test("a nested manifest is allowed with the same rule", async () => {
-  assert.equal((await verdict({ "sub/package.json": pkg({ devDependencies: { right: "~2.0.1" } }) })).ok, true);
+test("a nested manifest is allowed with the same rule, together with the lockfile of its directory", async () => {
+  const v = await verdict({ "sub/package.json": pkg({ dependencies: { left: "^1.0.1" } }), "sub/pnpm-lock.yaml": pnpmLock("1.0.1") });
+  assert.equal(v.ok, true);
+});
+
+test("the lockfile and the package.json after the change must agree, and a manifest needs the importer of a lockfile that changed with it", async () => {
+  await refused({ "package.json": pkg({ dependencies: { left: "^1.0.1" } }) }, /without a lockfile importer/, "manifest alone");
+  await refused({ "sub/package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": pnpmLock("1.0.1"), "package.json": pkg({ dependencies: { left: "^1.0.1" } }) }, /without a lockfile importer/, "manifest of another directory");
+  await refused({ "pnpm-lock.yaml": pnpmLock("1.0.1") }, /differ in dependencies/, "lockfile bumped, manifest not");
+  await refused({ "package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": pnpmLock("1.0.1").replace("version: 1.0.1", "version: evil@1.0.1") }, /not a registry version/, "alias version");
+  await refused({ "package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": pnpmLock("1.0.1").replace("version: 1.0.1", "version: 9.9.9") }, /does not satisfy/, "version outside the specifier");
+  await refused({ "nopkg/pnpm-lock.yaml": pnpmLock("1.0.1") }, /has no package.json/, "importer without a manifest");
 });
 
 test("a change of nothing is refused: nothing was repaired", async () => {
@@ -110,7 +120,7 @@ test("a manifest with a duplicate key, invalid JSON or a BOM-less non-UTF-8 byte
 });
 
 test("the lockfile is judged by its parsed content (the full rules are in oops-lock.test.ts)", async () => {
-  await refused({ "pnpm-lock.yaml": pnpmLock("1.0.1", { res: " {tarball: https://evil.example/x.tgz}" }) }, /lockfile|plain registry entry/, "tarball");
+  await refused({ "package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": pnpmLock("1.0.1", { res: " {tarball: https://evil.example/x.tgz}" }) }, /plain registry entry/, "tarball");
   await refused({ "pnpm-lock.yaml": `${pnpmLock("1.0.0")}x: {file:../evil}\n` }, /top-level field/, "extra field");
 });
 
@@ -137,7 +147,7 @@ test("the version pattern is one registry version or range and nothing else", ()
 
 test("the diff is the real one between the commits: a commit on top of an unrelated parent still compares assigned to head", async () => {
   const mid = await put({ ...BASE, "src/a.ts": "mid\n" }, { parent: baseSha });
-  const head = await put({ ...BASE, "src/a.ts": "mid\n", "package.json": pkg({ dependencies: { left: "^1.0.1" } }) }, { parent: mid });
+  const head = await put({ ...BASE, "src/a.ts": "mid\n", "package.json": pkg({ dependencies: { left: "^1.0.1" } }), "pnpm-lock.yaml": pnpmLock("1.0.1") }, { parent: mid });
   assert.equal((await checkOopsDiff({ gitDir: git, assignedSha: baseSha, head, guard })).ok, false, "base..head holds the source edit");
   assert.equal((await checkOopsDiff({ gitDir: git, assignedSha: mid, head, guard })).ok, true, "mid..head holds only the manifest");
   await runGit(["cat-file", "-e", head], { gitDir: git });
