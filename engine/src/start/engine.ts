@@ -180,7 +180,7 @@ export async function startEngine(o: EngineOptions): Promise<number> {
       return lost ? 1 : 0;
     }
     o.stage?.("dispatch");
-    const workers = runWorkers({ ...o.workers, signal, workerPrefix: `${o.project}-w`, onError: (err, info) => rep.error("worker.failed", err, info.taskId) })
+    const workers = runWorkers({ ...o.workers, signal, workerPrefix: `${o.project}-w`, onError: (err, info) => { if (!passes.closed) rep.error("worker.failed", err, info.taskId); } })
       .catch((e: unknown) => { stopCtl.abort(e); throw e; }); // a refused option must not leave the tick loop running
     const ticks = tickLoop(o, rep, signal, passes);
     const end = new AbortController();
