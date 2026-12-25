@@ -17,6 +17,7 @@ import { reportCommand } from "./report.ts";
 import { REVERTS_USAGE, revertsCommand } from "./reverts.ts";
 import { BREAKER_USAGE, breakerCommand } from "./breaker.ts";
 import { SLOTS_USAGE, slotsCommand } from "./slots.ts";
+import type { ClearSlot } from "./slots.ts";
 import { statusCommand } from "./status.ts";
 import type { EndStatus } from "../run/types.ts";
 
@@ -35,8 +36,8 @@ export type CliContext = {
   fetch?: typeof fetch;
   /** Test seam: the race window of `kiln install`. */
   installHooks?: InstallHooks;
-  /** Test seam: the docker removal of `kiln slots clear`. */
-  destroySlot?: (project: string, slot: string) => Promise<void>;
+  /** Test seam: what `kiln slots clear` calls to remove a slot. It asks for the project lock proof, like the real one. */
+  clearSlot?: ClearSlot;
 };
 
 export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked or paused
@@ -126,7 +127,7 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
     if (cmd === "pause" || cmd === "resume") return switchCommand(cmd, rest, io, ctx);
     if (cmd === "status") return statusCommand(rest, io, ctx, join(homedir(), ".kiln"));
     if (cmd === "report") return reportCommand(rest, io, ctx, join(homedir(), ".kiln"));
-    if (cmd === "slots") return await slotsCommand(rest, io, { ...ctx, ...(ctx.destroySlot === undefined ? {} : { destroy: ctx.destroySlot }) }, join(homedir(), ".kiln"));
+    if (cmd === "slots") return await slotsCommand(rest, io, { ...ctx, ...(ctx.clearSlot === undefined ? {} : { clear: ctx.clearSlot }) }, join(homedir(), ".kiln"));
     if (cmd === "breaker") return breakerCommand(rest, io, ctx, join(homedir(), ".kiln"));
     if (cmd === "reverts") return revertsCommand(rest, io, ctx, join(homedir(), ".kiln"));
   } catch (e) {

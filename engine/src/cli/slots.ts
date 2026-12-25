@@ -3,17 +3,18 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
 import { oneLine } from "../run/switches.ts";
-import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
-import { Store, StoreError, clearQuarantine, listQuarantine, removeQuarantineRow } from "../store/index.ts";
-import { SlotDestroyError, destroySlot } from "../workspace/index.ts";
+import { SlotNotQuarantined, clearQuarantinedSlot, lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
+import { Store, StoreError, listQuarantine } from "../store/index.ts";
+import { SlotDestroyError } from "../workspace/index.ts";
 import type { ReadContext } from "./status.ts";
 import { homeFor } from "./status.ts";
 
 export const SLOTS_USAGE = `  slots [--project <id>] [--home <dir>]   List the slots in quarantine, with the reason and the time
   slots clear <slot> --project <id> [--home <dir>]   Remove the slot (s<N>) by its exact name and label; it leaves the list only when docker confirms that nothing of it is left`;
 
-/** Test seam: the removal of a slot's docker resources. It throws SlotDestroyError when something is left, and any other error when docker did not answer clearly. */
-export type SlotsContext = ReadContext & { destroy?: (project: string, slot: string) => Promise<void> };
+/** What removes a slot: it needs the project lock proof. Default `clearQuarantinedSlot` (scheduler/slots.ts), the only place that removes slots. */
+export type ClearSlot = typeof clearQuarantinedSlot;
+export type SlotsContext = ReadContext & { clear?: ClearSlot };
 
 const SLOT_NAME = /^s\d+$/;
 const PROJECT_ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -57,10 +58,6 @@ async function clear(store: Store, names: string[], project: string | undefined,
     io.stderr(`kiln slots clear: ${JSON.stringify(oneLine(slot ?? ""))} is not a slot name: give exactly one name of the form s<N>, as \`kiln slots\` lists it\n`);
     return 2;
   }
-  if (!listQuarantine(store, project).some((q) => q.slotId === slot)) {
-    io.stderr(`kiln slots clear: slot ${slot} of ${oneLine(project)} is not in quarantine\n`);
-    return 1;
-  }
   let lock;
   try {
     lock = lockProjectSlots(store, project);
@@ -73,15 +70,16 @@ async function clear(store: Store, names: string[], project: string | undefined,
   }
   try {
     try {
-      await (ctx.destroy ?? ((p, s) => destroySlot(p, s)))(project, slot);
+      await (ctx.clear ?? clearQuarantinedSlot)({ store, projectId: project, lock, slotId: slot });
     } catch (e) {
-      const left = e instanceof SlotDestroyError ? ` still there: ${e.leftover.map(oneLine).join(", ")}` : `: docker did not answer clearly (${oneLine(e instanceof Error ? e.message : String(e))})`;
-      io.stderr(`kiln slots clear: slot ${slot} stays in quarantine${left}\n`);
+      if (e instanceof SlotNotQuarantined) {
+        io.stderr(`kiln slots clear: slot ${slot} of ${oneLine(project)} is not in quarantine\n`);
+        return 1;
+      }
+      const why = e instanceof SlotDestroyError ? `still there: ${e.leftover.map(oneLine).join(", ")}` : e instanceof StoreError && e.code === "LOCK_LOST" ? "the project lock was lost, nothing was removed from the list" : `docker did not answer clearly (${oneLine(e instanceof Error ? e.message : String(e))})`;
+      io.stderr(`kiln slots clear: slot ${slot} stays in quarantine: ${why}\n`);
       return 1;
     }
-    store.renewTaskLock(lock.lock);
-    removeQuarantineRow(store, project, slot);
-    clearQuarantine(store, project, slot);
     io.stdout(`kiln slots: slot ${slot} of ${oneLine(project)} was removed by label and is free again\n`);
     return 0;
   } finally {

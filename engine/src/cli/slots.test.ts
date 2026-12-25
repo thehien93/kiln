@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
+import { clearQuarantinedSlot, lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
 import { Store, listQuarantine, saveQuarantine } from "../store/index.ts";
 import { SlotDestroyError } from "../workspace/index.ts";
 import { runCli } from "./commands.ts";
@@ -19,7 +19,7 @@ function setup() {
   const run = async (destroy: ((p: string, s: string) => Promise<void>) | undefined, ...args: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(["slots", "--home", home, ...args], { stdout: (s) => void out.push(s), stderr: (s) => void err.push(s) }, { env: {}, cwd: home, clock: () => NOW, ...(destroy === undefined ? {} : { destroySlot: destroy }) });
+    const code = await runCli(["slots", "--home", home, ...args], { stdout: (s) => void out.push(s), stderr: (s) => void err.push(s) }, { env: {}, cwd: home, clock: () => NOW, ...(destroy === undefined ? {} : { clearSlot: (o: Parameters<typeof clearQuarantinedSlot>[0]) => clearQuarantinedSlot({ ...o, destroy }) }) });
     return { code, out: out.join(""), err: err.join("") };
   };
   return { home, store, calls, run };
@@ -32,9 +32,9 @@ test("kiln slots lists the quarantine with the reason, the time and the leftover
   assert.match(r.out, /3 slot\(s\) in quarantine/);
   assert.match(r.out, /app s1 {2}\s*2 h {2}task app#7 {2}docker rm failed {2}left: container abc/);
   assert.match(r.out, /kiln slots clear <slot> --project <id>/);
-  const only = await k.run(undefined, "--project", "other");
-  assert.match(only.out, /1 slot\(s\)/);
-  assert.ok(!only.out.includes("app s1"));
+  const narrowed = await k.run(undefined, "--project", "other");
+  assert.match(narrowed.out, /1 slot\(s\)/);
+  assert.ok(!narrowed.out.includes("app s1"));
 });
 
 test("clear removes the slot by its exact project and name, and only then takes it off the list", async () => {

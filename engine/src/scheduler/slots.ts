@@ -1,6 +1,6 @@
 import type { PoolOptions, Slot, SlotInfo, SlotPool } from "../workspace/index.ts";
 import { SlotDestroyError, createSlotPool, destroySlot, listSlots } from "../workspace/index.ts";
-import { clearQuarantine, listQuarantine, saveQuarantine, type Store, type StoredQuarantine, type TaskLock } from "../store/index.ts";
+import { clearQuarantine, listQuarantine, removeQuarantineRow, saveQuarantine, type Store, type StoredQuarantine, type TaskLock } from "../store/index.ts";
 
 // The scheduler's side of the slot pool (spec 4.1, 7.4 rule 1). The pool itself lives in engine/src/workspace/pool.ts.
 
@@ -117,6 +117,38 @@ export async function removeLeftoverSlots(o: {
   }
   if (reportErrors.length > 0) throw new AggregateError(reportErrors, "leftover slots were quarantined and stored, but reporting failed");
   return out;
+}
+
+/** `kiln slots clear` named a slot that is not in the stored quarantine list (or not a slot name). */
+export class SlotNotQuarantined extends Error {
+  constructor(projectId: string, slotId: string) {
+    super(`slot ${slotId} of project ${projectId} is not in quarantine`);
+    this.name = "SlotNotQuarantined";
+  }
+}
+
+/**
+ * A person says the cause of a quarantined slot is fixed: remove the slot by its labels, and only when that finished
+ * take it off the stored list. The lock is renewed right before the removal and again right before the row is deleted,
+ * so an engine that lost the project lock (LOCK_LOST) deletes nothing. A removal that does not answer in `destroyTimeoutMs`
+ * counts as failed and the row stays. `destroy` is a test seam; the default removes by label.
+ */
+export async function clearQuarantinedSlot(o: {
+  store: Store;
+  projectId: string;
+  lock: ProjectSlotsLock;
+  slotId: string;
+  destroyTimeoutMs?: number;
+  destroy?: (projectId: string, slotId: string) => Promise<void>;
+}): Promise<void> {
+  assertProof(o.lock, o.projectId);
+  const limit = o.destroyTimeoutMs ?? DESTROY_TIMEOUT_MS;
+  if (!(limit > 0 && limit < o.store.lockTtlMs)) throw new RangeError(`destroyTimeoutMs (${limit}) must be shorter than the lock's life (${o.store.lockTtlMs} ms)`);
+  if (!/^s\d+$/.test(o.slotId) || !listQuarantine(o.store, o.projectId).some((q) => q.slotId === o.slotId)) throw new SlotNotQuarantined(o.projectId, o.slotId);
+  o.store.renewTaskLock(o.lock.lock);
+  await withTimeout((o.destroy ?? ((p, sl) => destroySlot(p, sl)))(o.projectId, o.slotId), limit, `destroying slot ${o.slotId}`);
+  o.store.renewTaskLock(o.lock.lock);
+  removeQuarantineRow(o.store, o.projectId, o.slotId);
 }
 
 /** The slot lock was lost during the cleanup: it stopped at once. `left` slots were not looked at. */
