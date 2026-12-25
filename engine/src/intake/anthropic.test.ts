@@ -182,7 +182,9 @@ test("an abort from outside (the lock was lost) stops the request", async () => 
     const ctl = new AbortController();
     const p = model(f).call(REQ, grantFor(), ctl.signal).then(() => undefined, (x: unknown) => x);
     setTimeout(() => ctl.abort(), 50);
-    const e = await p;
+    const give = Symbol("still running");
+    const e = await Promise.race([p, new Promise((r) => setTimeout(() => r(give), 2000))]);
+    assert.notEqual(e, give, "the abort from outside did not stop the request within 2 s");
     assert.ok(e instanceof ModelCallError && e.kind === "network", String(e));
   });
 });
