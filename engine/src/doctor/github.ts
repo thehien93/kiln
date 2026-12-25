@@ -39,43 +39,79 @@ export class GithubError extends Error {
 }
 
 export const MAX_RATE_WAIT_MS = 15 * 60_000;
+export const MIN_RATE_WAIT_MS = 1_000;
 const DEFAULT_RATE_WAIT_MS = 60_000;
+/** A secondary limit is waited out this many times in a row (a minute, then longer each time); after that the 403 is a plain refusal for the owner to read. */
+export const MAX_SECONDARY_WAITS = 5;
+/** What GitHub's docs say a secondary limit answers (403, no `retry-after`, no `x-ratelimit-remaining: 0`). */
+const SECONDARY_RE = /secondary rate limit|abuse detection/i;
 
 /**
  * The one place that knows GitHub's rate limits (docs: 403 or 429 with `retry-after`, or with `x-ratelimit-remaining` 0 and
- * `x-ratelimit-reset`; otherwise wait at least a minute). All clients of an engine share one gate: while it is held no request
- * is sent (no busy loop, no second ban), each call fails at once with RATE_LIMITED and the engine's other parts go on.
- * The wait is cut to `maxWaitMs`.
+ * `x-ratelimit-reset`; a secondary limit has neither and says so in its message: wait at least a minute, then longer each time).
+ * All clients of an engine share one gate: while it is held no request is sent (no busy loop, no second ban), each call fails
+ * at once with RATE_LIMITED and the engine's other parts go on. The hold is measured on a MONOTONIC clock, so a jump of the
+ * wall clock neither opens the gate early nor keeps it closed; `retryAt` (wall time) is only what a person is told.
  */
 export interface RateGate {
-  /** The time GitHub may be asked again, or undefined when it may be asked now. */
-  blockedUntil(): number | undefined;
-  hold(retryAt: number): number;
+  /** The hold in force, or undefined when GitHub may be asked now. */
+  held(): { until: number; retryAt: number } | undefined;
+  /** Holds for `waitMs` (clamped to the lower and upper bound); returns the hold. A longer hold already in force stays. */
+  hold(waitMs: number): { until: number; retryAt: number };
+  /** Secondary limits in a row without an answer that was not limited; the count of the next wait. */
+  strike(): number;
+  /** An answer that was not rate-limited: the series of secondary limits is over. */
+  clear(): void;
 }
 
-export function createRateGate(o: { now?: () => number; maxWaitMs?: number } = {}): RateGate {
+export function createRateGate(o: { now?: () => number; mono?: () => number } = {}): RateGate {
   const now = o.now ?? Date.now;
-  const max = o.maxWaitMs ?? MAX_RATE_WAIT_MS;
-  let until = 0;
+  const mono = o.mono ?? (() => performance.now());
+  let cur: { until: number; retryAt: number } | undefined;
+  let strikes = 0;
   return {
-    blockedUntil: () => (until > now() ? until : undefined),
-    hold(retryAt) {
-      until = Math.max(until, Math.min(retryAt, now() + max));
-      return until;
+    held() {
+      if (cur !== undefined && cur.until <= mono()) cur = undefined;
+      return cur;
     },
+    hold(waitMs) {
+      const ms = Math.min(MAX_RATE_WAIT_MS, Math.max(MIN_RATE_WAIT_MS, Number.isFinite(waitMs) ? waitMs : DEFAULT_RATE_WAIT_MS));
+      const until = mono() + ms;
+      if (cur === undefined || until > cur.until || cur.until <= mono()) cur = { until, retryAt: now() + ms };
+      return cur;
+    },
+    strike: () => ++strikes,
+    clear() { strikes = 0; },
   };
 }
 
-/** When GitHub says to try again, from the headers of a 403 or 429; undefined when the answer is not a rate limit. */
-export function rateLimitRetryAt(status: number, h: Headers, nowMs: number): number | undefined {
+/**
+ * How long GitHub asks to wait, from the headers of a 403 or 429; undefined when the answer is not a rate limit. A DURATION: the
+ * reset header is GitHub's epoch, so it is read against the `Date` header of the same answer, never against this machine's clock; without a
+ * usable `Date` the wait is a fixed minute, never none.
+ */
+export function rateLimitWaitMs(status: number, h: Headers): number | undefined {
   if (status !== 403 && status !== 429) return undefined;
-  const after = Number(h.get("retry-after"));
-  if (h.get("retry-after") !== null && Number.isFinite(after) && after >= 0) return nowMs + after * 1000;
+  const raw = h.get("retry-after");
+  const after = Number(raw);
+  if (raw !== null && raw.trim() !== "" && Number.isFinite(after) && after >= 0) return after * 1000;
   if (h.get("x-ratelimit-remaining") === "0") {
     const reset = Number(h.get("x-ratelimit-reset"));
-    return Number.isFinite(reset) && reset > 0 ? reset * 1000 : nowMs + DEFAULT_RATE_WAIT_MS;
+    const server = Date.parse(h.get("date") ?? "");
+    return Number.isFinite(reset) && reset > 0 && Number.isFinite(server) ? reset * 1000 - server : DEFAULT_RATE_WAIT_MS;
   }
-  return status === 429 ? nowMs + DEFAULT_RATE_WAIT_MS : undefined;
+  return status === 429 ? DEFAULT_RATE_WAIT_MS : undefined;
+}
+
+/** A secondary limit by its documented message, cleaned and bounded; a 403 that is a missing permission does not match. */
+export function isSecondaryLimit(status: number, text: string): boolean {
+  if (status !== 403) return false;
+  try {
+    const m = (JSON.parse(text) as { message?: unknown } | null)?.message;
+    return typeof m === "string" && SECONDARY_RE.test(m.slice(0, 500));
+  } catch {
+    return false;
+  }
 }
 
 export const MAX_GITHUB_BODY_BYTES = 1024 * 1024;
@@ -128,13 +164,14 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
   const userAgent = opts.userAgent ?? "kiln-doctor";
   const nowMs = opts.now ?? Date.now;
   const gate = opts.gate ?? createRateGate({ now: nowMs });
+  const limited = (waitMs: number, why: string): GithubError => new GithubError("RATE_LIMITED", why, false, gate.hold(waitMs).retryAt);
 
   async function request(method: "GET" | GithubMethod, path: string, payload?: string): Promise<GithubResponse> {
     if (!PATH_RE.test(path) || path.includes("..") || path.includes("//")) throw new GithubError("BAD_REQUEST", "the request path is not valid");
     // Once a write is on its way, every failure below leaves its result unknown.
     const unknown = method !== "GET";
-    const blocked = gate.blockedUntil();
-    if (blocked !== undefined) throw new GithubError("RATE_LIMITED", "GitHub asked to wait: no request was sent", false, blocked);
+    const blocked = gate.held();
+    if (blocked !== undefined) throw new GithubError("RATE_LIMITED", "GitHub asked to wait: no request was sent", false, blocked.retryAt);
     let res: Response;
     try {
       res = await doFetch(`${base}${path}`, {
@@ -156,10 +193,10 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
       // A fetch error can carry the request, headers included: none of it is kept.
       throw new GithubError("NETWORK", "could not reach GitHub", unknown);
     }
-    const retryAt = rateLimitRetryAt(res.status, res.headers, nowMs());
-    if (retryAt !== undefined) {
+    const waitMs = rateLimitWaitMs(res.status, res.headers);
+    if (waitMs !== undefined) {
       await res.body?.cancel().catch(() => undefined);
-      throw new GithubError("RATE_LIMITED", "GitHub rate limit: the request was refused and nothing was applied", false, gate.hold(retryAt));
+      throw limited(waitMs, "GitHub rate limit: the request was refused and nothing was applied");
     }
     let text: string;
     try {
@@ -168,6 +205,11 @@ export function createGithubClient(opts: GithubClientOptions): GithubWriteClient
       if (e instanceof GithubError) throw new GithubError(e.code, e.message, unknown);
       throw new GithubError("NETWORK", "the answer from GitHub was cut off", unknown);
     }
+    if (isSecondaryLimit(res.status, text)) {
+      // Documented: wait at least a minute, longer each time. A bounded number of waits: after that the 403 is the answer the owner reads.
+      const n = gate.strike();
+      if (n <= MAX_SECONDARY_WAITS) throw limited(DEFAULT_RATE_WAIT_MS * 2 ** (n - 1), "GitHub secondary rate limit: the request was refused and nothing was applied");
+    } else gate.clear();
     const date = res.headers.get("date") ?? undefined;
     if (text.trim() === "") return { status: res.status, body: undefined, ...(date === undefined ? {} : { date }) };
     try {
