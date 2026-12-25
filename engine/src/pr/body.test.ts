@@ -257,13 +257,12 @@ test("the title is one line cut by characters, not bytes", () => {
   assert.doesNotMatch(t, /\n/);
 });
 
-test("from the dossier: the task and the frozen plan come from disk, and an unfrozen contract is refused", () => {
+test("from the dossier: the task comes from disk, the plan from the caller", () => {
   const home = makeHome();
   const { dossier } = initDossier(home, "wedding-invite", TASK_YAML);
   const args = { home, projectId: "wedding-invite", taskId: TASK_ID };
-  assert.throws(() => buildPrFromDossier(args, { verify, verdict, grading: GRADING, diff: NO_DIFF, knownSecrets: [] }), (e: unknown) => e instanceof PrError && e.code === "BAD_ARGUMENT");
   freezeContract(dossier, PLAN, "# contract\n");
-  const out = buildPrFromDossier(args, { verify, verdict, grading: GRADING, diff: NO_DIFF, knownSecrets: [] });
+  const out = buildPrFromDossier(args, { plan: PLAN, verify, verdict, grading: GRADING, diff: NO_DIFF, knownSecrets: [] });
   assert.equal(out.title, "[kiln] Fix RSVP encoding");
   assert.ok(out.body.includes("Emoji guest names are stored intact") && out.body.includes("Emoji names round-trip."));
 });

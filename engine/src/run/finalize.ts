@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { mustContract } from "./contract-current.ts";
 import { join } from "node:path";
 import { loadVerdict } from "../contract/index.ts";
 import type { Verdict, VerifyResult } from "../contract/index.ts";
@@ -131,7 +132,7 @@ export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined
   const tip = await refTip(d.git.engineGit, d.cfg.ref);
   if (tip !== accepted.head) return noteBlocked(d, move(d, "head-diverged", {}, say`the branch is at ${word(String(tip).slice(0, 8))}, the accepted head is ${word(accepted.head.slice(0, 8))}`));
   try {
-    const built = buildPrFromDossier({ home: d.home, projectId: d.cfg.project.id, taskId: d.cfg.task.task_id }, { verify: accepted.verify, grading: accepted.grading, diff: accepted.diff, verdict: accepted.verdict, knownSecrets: port.knownSecrets });
+    const built = buildPrFromDossier({ home: d.home, projectId: d.cfg.project.id, taskId: d.cfg.task.task_id }, { plan: mustContract(d.store, d.dossier, d.cfg.task.task_id).plan, verify: accepted.verify, grading: accepted.grading, diff: accepted.diff, verdict: accepted.verdict, knownSecrets: port.knownSecrets });
     const res = await ensureDraftPr({ client: port.client, branch: d.cfg.ref.replace(/^refs\/heads\//, ""), title: built.title, body: built.body, verifiedSha: accepted.head });
     switch (res.kind) {
       case "opened": {
