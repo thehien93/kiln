@@ -22,12 +22,22 @@ export type PrGrading = {
   branchRun?: { passed: boolean };
 };
 
+/** What the diff check found for the head (spec 7.2): the facts are untrusted text, shown as code. A head with facts is tier `high` whatever the contract says. */
+export type PrDiff = {
+  facts: readonly { kind: string; path: string; line: number | null; text: string }[];
+  total: number;
+  truncated: boolean;
+};
+export const MAX_DIFF_FACTS_SHOWN = 20;
+
 export type PrBodyInput = {
   task: Task;
   plan: Plan;
   verify: VerifyResult;
   /** Required, never defaulted: a caller must say how the head was graded. */
   grading: PrGrading;
+  /** Required, never defaulted: a caller must say what the diff check found. */
+  diff: PrDiff;
   verdict: Verdict;
   /** Values the engine holds that must never appear (env secrets). Required (L118): a caller with none passes `[]` on purpose. */
   knownSecrets: readonly string[];
@@ -58,6 +68,15 @@ function gradingLines(g: PrGrading, known: readonly string[]): string[] {
   return [
     `**This head touches the grader (${g.changedTotal} path${g.changedTotal === 1 ? "" : "s"}).** It was graded twice, with the checks of the base and with its own, and both passed.`,
     ...shown, ...more(g.changedTotal, shown.length),
+  ];
+}
+
+function diffLines(x: PrDiff, known: readonly string[]): string[] {
+  if (x.facts.length === 0 && !x.truncated) return ["The diff check found no deleted test, no test declaration that disappeared and no new skip, focus or lint or type suppression in the added lines. It does not see a test that is emptied over several lines, an early `return`, or an assertion that is always true: a person still reads the tests."];
+  const shown = x.facts.slice(0, MAX_DIFF_FACTS_SHOWN).map((f) => `- ${f.kind} ${line(`${f.path}${f.line === null ? "" : `:${f.line}`}${f.text === "" ? "" : ` ${f.text}`}`, known)}`);
+  return [
+    `**The diff check found ${Math.max(x.total, x.facts.length)}${x.truncated ? "+" : ""} change${x.total === 1 ? "" : "s"} that weaken the checks. The risk tier is high, whatever the contract says: a person reviews this PR.**`,
+    ...shown, ...more(Math.max(x.total, x.facts.length), shown.length),
   ];
 }
 
@@ -108,6 +127,7 @@ export function buildPrBody(input: PrBodyInput): string {
     ]),
     ...section("Evidence", [`Verify: ${verify.passed ? "passed" : "failed"}`, ...tiers, ...more(verify.tiers.length, tiers.length)]),
     ...section("Grading", gradingLines(input.grading, known)),
+    ...section("Diff check", diffLines(input.diff, known)),
     ...section("Verdict", [
       `Decision: ${verdict.decision}`,
       `Head: ${verdict.head_sha}`,
@@ -127,7 +147,7 @@ export function buildPrBody(input: PrBodyInput): string {
 /** Reads the task and the frozen plan from the dossier, so the body never takes them from the caller's memory. */
 export function buildPrFromDossier(
   d: { home: string; projectId: string; taskId: string },
-  rest: { verify: VerifyResult; grading: PrGrading; verdict: Verdict; knownSecrets: readonly string[] },
+  rest: { verify: VerifyResult; grading: PrGrading; diff: PrDiff; verdict: Verdict; knownSecrets: readonly string[] },
 ): { title: string; body: string } {
   const dossier = openDossier(d.home, d.projectId, d.taskId);
   const task = readTask(dossier);

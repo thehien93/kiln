@@ -150,7 +150,7 @@ test("an app that does not start is data, no evaluator is created and nothing is
 
 test("an evaluator that changes its checkout loses its verdict: BLOCKED (policy), whatever it printed; the app is removed all the same", async () => {
   const e = await failure(go({}, "edit"));
-  assert.equal(e.code, "checkout_changed");
+  assert.equal(e.code, "checkout_changed", e.message); // the message names the cause when this is red (issue #98: it was checkout_unverifiable once)
   assert.equal(e.class, "policy");
   assert.equal(e.costUsd, 0.01, "the run was paid: the failure carries the cost of its result event");
   assert.ok(!(await roles()).some((x) => x.startsWith("verify-")), "the app is stopped on the failure path too");

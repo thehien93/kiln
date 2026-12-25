@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { GitError, patchId } from "../git/index.ts";
 import { gitPatchIds, verifiedPatchId } from "./patch-ids.ts";
@@ -75,11 +79,10 @@ test("a merge that landed after the tick's fetch: fetched once, then answered; s
   await w.done();
 });
 
-test("a diff over the size limit and a read over the time limit are answers of 'unknown' (a throw), and a root commit gives null", async () => {
+test("a diff over the size limit is an answer of 'unknown' (a throw), and a root commit gives null", async () => {
   const w = await world({ maxDiffBytes: 10 });
   const m = await w.repo.commit("squash", { "a.txt": "one\ntwo\n" }, { parent: w.base });
   await assert.rejects(gitPatchIds({ store: w.r.store, gitDir: w.repo.dir, maxDiffBytes: 10 }).ofMerge(m), (e: unknown) => e instanceof GitError && e.code === "OUTPUT_LIMIT");
-  await assert.rejects(gitPatchIds({ store: w.r.store, gitDir: w.repo.dir, timeoutMs: 1 }).ofMerge(m), (e: unknown) => e instanceof GitError && e.code === "TIMEOUT");
   assert.equal(await gitPatchIds({ store: w.r.store, gitDir: w.repo.dir }).ofMerge(w.base), null, "a root commit has no parent");
   const same = await w.repo.commit("empty", { "a.txt": "one\ntwo\n" }, { parent: m });
   assert.equal(await gitPatchIds({ store: w.r.store, gitDir: w.repo.dir }).ofMerge(same), null, "an empty diff has no id");
@@ -99,4 +102,35 @@ test("the verified id is the newest accept verdict's own field; a malformed one,
   ev({ decision: "accept", headSha: sha(2), findings: 0, patchId: "not-a-sha" });
   assert.equal(verifiedPatchId(r.store, t), undefined, "the newest accept is malformed: nothing, not an older id");
   r.cleanup();
+});
+
+/**
+ * A `git` first on PATH that never ends when it is asked for a diff and is the real git for everything else. The read over the
+ * time limit is then certain (a limit of 1 ms hoped that git is slower than that, and was red twice in CI: issue #98).
+ */
+function withGitThatHangsOnDiff<T>(body: () => Promise<T>): Promise<T> {
+  const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "kiln-hang-git-"));
+  writeFileSync(join(dir, "git"), `#!/bin/sh\nfor a in "$@"; do if [ "$a" = diff ]; then exec sleep 60; fi; done\nexec '${real}' "$@"\n`);
+  chmodSync(join(dir, "git"), 0o755);
+  const saved = process.env["PATH"];
+  process.env["PATH"] = `${dir}:${saved ?? ""}`;
+  return body().finally(() => { process.env["PATH"] = saved; });
+}
+
+test("a read over the time limit is a TIMEOUT throw: the merge is 'not known' (unknown-evidence, mismatch, no id), never 'no patch id'", async () => {
+  const w = await world({ timeoutMs: 300 });
+  const m = await w.repo.commit("squash", { "a.txt": "one\ntwo\n" }, { parent: w.base });
+  await withGitThatHangsOnDiff(async () => {
+    const t0 = Date.now();
+    await assert.rejects(gitPatchIds({ store: w.r.store, gitDir: w.repo.dir, timeoutMs: 300 }).ofMerge(m), (e: unknown) => e instanceof GitError && e.code === "TIMEOUT");
+    assert.ok(Date.now() - t0 < 20_000, "the hanging git was killed at the limit, not waited for");
+    w.r.github.addPr({ headRef: BRANCH, state: "closed", mergedAt: "2026-12-01T00:00:00Z", mergeSha: m, mergedBy: ENGINE, headSha: sha(2) });
+    const rep = await reconcileTick(w.r.deps);
+    assert.ok(rep.findings.some((f) => f.code === "unknown-evidence" && f.detail.includes("patch-id") && f.detail.includes("GitError")), "reported as unreadable");
+    const payload = w.r.store.listEvents("proj#1").find((e) => e.type === "task.merged")?.payload as Record<string, unknown>;
+    assert.equal(payload["acMismatch"], true);
+    assert.equal(payload["acVerifiedPatchId"], undefined, "an unknown read never records an id");
+  });
+  await w.done();
 });
