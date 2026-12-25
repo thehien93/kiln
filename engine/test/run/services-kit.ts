@@ -120,3 +120,6 @@ export async function openCase(t: TestEnv, verifyImage: string, c: CaseOptions) 
   };
   return { id, rt, fixture, dir, home, slotId, evaluated: () => evaluated, finish };
 }
+
+/** An image that does not exist, for `dbImageForTests`: the database service of the slot cannot start. */
+export const MISSING_DB_IMAGE = "kiln-missing-db-image:none";

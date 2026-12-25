@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { createSlot, listSlots } from "../workspace/index.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { runTask } from "./loop.ts";
-import { openCase } from "../../test/run/services-kit.ts";
+import { MISSING_DB_IMAGE, openCase } from "../../test/run/services-kit.ts";
 
 // A slot with a database service, killed or aborted (#178, AL, AN): the engine's start removes the container, the volume and the network of
 // a leftover slot and never touches the slot of a live task; a database service that cannot start is infrastructure and costs no attempt.
@@ -38,17 +39,27 @@ const parts = async (slotId: string): Promise<string[]> => {
   return out.join("\n").split("\n").filter(Boolean).sort();
 };
 
-test("start: the container, volume and network of the database of a killed slot are removed; those of a live slot stay", { timeout: 10 * 60_000 }, async () => {
+test("start: what a slot killed in the middle of its create left (network and database container, no template yet) is removed, and a live slot beside it keeps everything", { timeout: 10 * 60_000 }, async () => {
   t.slotIds.push("s0", "s1");
-  await withDb("s0");
   await withDb("s1");
   const live = await parts("s1");
   assert.ok(live.some((p) => p.endsWith(".dbdata")) && live.some((p) => p.endsWith(".db")), `control: a slot with a database has its service and its volume: ${live.join(" ")}`);
+  // The real process is killed as soon as its database container exists: the runner is not made, the template is not finished.
+  const options = { projectId: project, slotId: "s0", mirrorPath: t.mirror, env: { PORT: "3000" }, allowlist: [], image: t.image, labels: t.labels, database: true };
+  const child = spawn(process.execPath, [new URL("../../test/run/create-slot-child.ts", import.meta.url).pathname, JSON.stringify(options)], { stdio: "ignore" });
+  const exited = new Promise<void>((r) => child.once("exit", () => r()));
+  for (let i = 0; i < 600 && !(await parts("s0")).some((p) => p.endsWith(".db")); i++) await new Promise((r) => setTimeout(r, 50));
+  child.kill("SIGKILL");
+  await exited;
+  await new Promise((r) => setTimeout(r, 3000)); // docker commands that the dead process had started finish by themselves
+  const left = await parts("s0");
+  assert.ok(left.some((p) => p.endsWith(".db")), `control: the killed create left its database container: ${left.join(" ")}`);
+  assert.ok(!left.some((p) => p.endsWith(".runner")), `control: the create was cut before the runner: ${left.join(" ")}`);
   const store = Store.open(join(dir, "db.sqlite"), { clock: () => new Date() });
   try {
     const res = await startupSlots({ store, projectId: project, lock: lockProjectSlots(store, project), labels: t.labels, live: new Set([`${project}/s1`]), report: () => undefined });
     assert.deepEqual([res.destroyed, res.quarantined], [["s0"], []]);
-    assert.deepEqual(await parts("s0"), [], "container, volume and network of the killed slot are gone");
+    assert.deepEqual(await parts("s0"), [], "container, volume and network of the killed create are gone");
     assert.deepEqual(await parts("s1"), live, "the live slot keeps every one of its resources, the database too");
     assert.deepEqual((await listSlots({ labels: t.labels })).map((s) => s.slotId), ["s1"]);
   } finally {
@@ -59,7 +70,7 @@ test("start: the container, volume and network of the database of a killed slot 
 test("a database service that does not start is infrastructure: no attempt is used, the slot is removed, and the task is not failed by it", { timeout: 15 * 60_000 }, async () => {
   const c = await openCase(t, verifyImage, {
     n: 20, services: "\n  services: [postgres]",
-    open: { runApi: { workspace: { createSlot: async (o) => await createSlot({ ...o, dbImage: "kiln-missing-db-image:none" }) } } },
+    open: { runApi: { workspace: { createSlot: async (o) => await createSlot({ ...o, dbImageForTests: MISSING_DB_IMAGE }) } } },
   });
   try {
     c.rt.deps.sleep = async () => undefined;
