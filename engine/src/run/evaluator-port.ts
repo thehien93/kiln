@@ -15,7 +15,7 @@ import type { ProjectGit } from "../git/index.ts";
 import type { Store } from "../store/index.ts";
 import type { DockerWorkspace } from "./docker-workspace.ts";
 import { gradingBase } from "./docker-workspace.ts";
-import { VERIFIED_EVENT } from "./facts.ts";
+import { VERIFIED_EVENT, isGradedAt } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import { markQuarantined } from "./slot-quarantine.ts";
 import { MIN_RESERVE_USD } from "../budget/index.ts";
@@ -60,9 +60,9 @@ async function systemPromptAt(base: BaseReader): Promise<string> {
  * contract that is current now (a head verified before the last re-plan was not graded against this contract): otherwise the
  * evaluator is never started.
  */
-function verifyOf(store: Store, dossier: Dossier, taskId: string, head: string): VerifyResult {
+function verifyOf(store: Store, dossier: Dossier, taskId: string, base: string, head: string): VerifyResult {
   const events = store.listEvents(taskId);
-  const v = events.filter((e) => e.type === VERIFIED_EVENT && (e.payload as VerifiedPayload).sha === head).at(-1);
+  const v = events.filter((e) => e.type === VERIFIED_EVENT && isGradedAt(e.payload, base) && (e.payload as VerifiedPayload).sha === head).at(-1);
   if (v === undefined) throw new EvaluateFailure("checkout_refused", `no verify result is recorded for ${head.slice(0, 8)}: the evaluator is not started on an unverified head`);
   const p = v.payload as VerifiedPayload;
   if (!p.passed) throw new EvaluateFailure("checkout_refused", `verify did not pass for ${head.slice(0, 8)} (${p.reason.slice(0, 200)}): the evaluator is not started on a failed head`);
@@ -123,7 +123,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
         },
         brief: {
           runId: req.label, attempt: req.attempt, contractMd: readFileSync(join(o.dossier.root, "contract.md"), "utf8"),
-          verify: verifyOf(o.store, o.dossier, cfg.task.task_id, req.headSha), skill: { path: skill.path, text: skill.text },
+          verify: verifyOf(o.store, o.dossier, cfg.task.task_id, cfg.baseSha, req.headSha), skill: { path: skill.path, text: skill.text },
           ...(cfg.project.knowledge?.index === undefined ? {} : { knowledgeIndex: cfg.project.knowledge.index }),
         },
         systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: req.spend.budgetUsd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
