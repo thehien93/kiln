@@ -161,7 +161,7 @@ async function spawnAndCheck(d: RunDeps, c: OopsCase, runId: number, runLabel: s
 async function verifyRepaired(d: RunDeps, head: string, runLabel: string): Promise<TaskEnd | undefined> {
   const end = await verifyCommit(d, head, runLabel);
   if (end !== undefined) return end;
-  const v = verifiedBySha(d.store, d.cfg.task.task_id).get(head);
+  const v = verifiedBySha(d.store, d.cfg.task.task_id, d.cfg.baseSha).get(head);
   return v?.passed === true ? undefined : { status: "blocked", reason: "app_failed", detail: say`the repaired head ${word(head.slice(0, 8))} does not pass verify` };
 }
 

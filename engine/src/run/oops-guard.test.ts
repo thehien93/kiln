@@ -13,7 +13,8 @@ let guard: Awaited<ReturnType<typeof oopsGuardrails>>;
 const VARIANTS = ["Package.json", "PACKAGE.JSON", "package.json ", "packag\u0435.json", "\uff50ackage.json", "package.json\u202e", "Pnpm-Lock.yaml", "pnpm-lock.yaml.bak", "package-lock.json", "yarn.lock", "composer.json", "composer.lock", "npm-shrinkwrap.json", "bun.lockb"];
 const GUARDED = ["Makefile", ".npmrc", "pnpm-workspace.yaml", ".github/workflows/ci.yml", "eslint.config.js", "tsconfig.json", "AGENTS.md", ".claude/settings.json", "scripts/setup.sh"];
 const pkg = (o: Record<string, unknown> = {}): string => `${JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test" }, dependencies: { left: "^1.0.0" }, ...o }, null, 2)}\n`;
-const BASE: Files = { "package.json": pkg(), "pnpm-lock.yaml": pnpmLock("1.0.0"), "src/a.ts": "a\n", "scripts/verify": "#!/bin/sh\n", ".kiln/project.yaml": "x\n", "sub/package.json": pkg(), "sub/pnpm-lock.yaml": pnpmLock("1.0.0"), "nopkg/pnpm-lock.yaml": pnpmLock("1.0.0"),
+const twoProjects = (v: string): string => pnpmLock(v).replace("importers:\n", "importers:\n  web:\n    dependencies:\n      right:\n        specifier: ^2.0.0\n        version: 2.0.0\n");
+const BASE: Files = { "package.json": pkg(), "pnpm-lock.yaml": pnpmLock("1.0.0"), "src/a.ts": "a\n", "scripts/verify": "#!/bin/sh\n", ".kiln/project.yaml": "x\n", "sub/package.json": pkg(), "sub/pnpm-lock.yaml": pnpmLock("1.0.0"), "nopkg/pnpm-lock.yaml": pnpmLock("1.0.0"), "ws/package.json": pkg(), "ws/web/package.json": pkg({ dependencies: { right: "^2.0.0" } }), "ws/pnpm-lock.yaml": twoProjects("1.0.0"),
   ...Object.fromEntries([...GUARDED, ...VARIANTS].map((p) => [p, pkg()])), "ln/package.json": entry("120000", "../a"), "sm/pnpm-lock.yaml": entry("160000", "1111111111111111111111111111111111111111"), "packages/eslint-config/package.json": pkg() };
 let baseSha = "";
 /** `a/b` keys become nested trees (git mktree takes one level at a time). */
@@ -52,6 +53,12 @@ test("a bump of a declared dependency and a change of the lockfile are allowed",
 test("a nested manifest is allowed with the same rule, together with the lockfile of its directory", async () => {
   const v = await verdict({ "sub/package.json": pkg({ dependencies: { left: "^1.0.1" } }), "sub/pnpm-lock.yaml": pnpmLock("1.0.1") });
   assert.equal(v.ok, true);
+});
+
+test("a lockfile in a directory is paired with the manifests of that directory, for the root project and the others", async () => {
+  const v = await verdict({ "ws/package.json": pkg({ dependencies: { left: "^1.0.1" } }), "ws/pnpm-lock.yaml": twoProjects("1.0.1") });
+  assert.equal(v.ok, true, JSON.stringify(v));
+  await refused({ "ws/package.json": pkg({ dependencies: { left: "^1.0.1" } }), "ws/pnpm-lock.yaml": twoProjects("1.0.1"), "ws/web/package.json": pkg({ dependencies: { right: "^2.1.0" } }) }, /differ in dependencies|without a lockfile importer/, "the manifest of the other project differs");
 });
 
 test("the lockfile and the package.json after the change must agree, and a manifest needs the importer of a lockfile that changed with it", async () => {

@@ -159,6 +159,13 @@ describe("pnpm-lock.yaml: only a swap of registry packages is allowed", () => {
     assert.equal(big.packages?.at(-1), "and 50 more");
   });
 
+  test("a change of an importer to a version that was already in packages is listed too", async () => {
+    const was = pnpmLock("1.0.0").replace("snapshots:", `  left@1.0.1:\n    resolution: {integrity: ${integrityOf("1.0.1")}}\nsnapshots:`);
+    const now = was.replace("specifier: ^1.0.0\n        version: 1.0.0", "specifier: ^1.0.1\n        version: 1.0.1");
+    assert.notEqual(now, was);
+    assert.deepEqual(await lockfileReview(Buffer.from(was), Buffer.from(now), async () => manifestFor("1.0.1")), { packages: ["left@1.0.1"] });
+  });
+
   test("a top-level field that is added, removed or changed is refused (settings, overrides, patches, checksums, version)", async () => {
     for (const [what, text] of [
       ["settings", pnpmLock("1.0.1").replace("autoInstallPeers: true", "autoInstallPeers: false")],

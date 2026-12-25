@@ -10,7 +10,7 @@ const table: Array<[string, string, boolean]> = [
   // pre-releases: only a range that names one on the same x.y.z takes one
   ["1.2.3-beta.2", "^1.2.3-beta.1", true], ["1.2.3-beta.1", "^1.2.3-beta.2", false], ["1.2.3-beta.1", "^1.2.3", false], ["1.3.0-beta.1", "^1.2.3-beta.1", false],
   ["1.2.3", "^1.2.3-beta.1", true], ["1.2.3-beta.1", "1.2.3-beta.1", true], ["1.2.3-beta.2", "1.2.3-beta.1", false], ["1.2.3-1", "^1.2.3-alpha", false], ["1.2.3-alpha", "^1.2.3-1", true],
-  ["1.2.3-rc", "^1.2.3-rc.1", false], ["1.2.3-rc.1", "^1.2.3-rc", true], ["1.0.0-x", "1-x", false],
+  ["1.2.3-rc", "^1.2.3-rc.1", false], ["1.2.3-rc.1", "^1.2.3-rc", true], ["1.0.0-x", "1-x", false], ["1.2.5-beta", "~1.2", false], ["1.5.0-beta", "^1.2.3", false], ["1.2.5-beta", "1.2", false],
   // forms that are not understood
   ["1.2.3", "*", false], ["1.2.3", "x", false], ["1.2.3", ">=1.0.0", false], ["1.2.3", "^1.0.0 || ^2.0.0", false], ["1.2.3", "latest", false], ["1.2.3", "workspace:*", false], ["1.2.3", "npm:evil@1.2.3", false],
   ["1.2.3", "^1.x", false], ["1.2.3", "", false], ["1.2.3", "^", false], ["1.2.3", "1.2.3 ", false], ["evil@1.2.3", "^1.0.0", false], ["1.2", "^1.0.0", false], ["1.2.3(react@18.0.0)", "^1.0.0", false],
