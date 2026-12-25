@@ -14,7 +14,8 @@ async function readKitText(kitDir: string, name: string): Promise<string> {
   return text;
 }
 
-function dataLines(text: string): string[] {
+/** The globs of a list file: one per line, trimmed, blank lines and `#` comments dropped. The one parser for `kit/guardrail-paths` and `.kiln/guardrail-paths`. */
+export function dataLines(text: string): string[] {
   return text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
 }
 
