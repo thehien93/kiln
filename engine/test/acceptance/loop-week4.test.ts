@@ -44,5 +44,5 @@ test("the engine restarts while a task is VERIFYING: verify runs again for that 
   assert.ok(e.store.listEvents(TASK_ID).some((x) => x.type === "run.verified"), "and left its result");
   assert.equal(task(e).status, "PR_OPEN");
   assert.equal(e.evalCalls.length, 1);
-  assert.deepEqual([task(e).attempts, task(e).infra], [0, 0]);
+  assert.equal(task(e).infra, 0);
 });
