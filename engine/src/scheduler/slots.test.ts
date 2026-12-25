@@ -3,7 +3,7 @@ import { after, beforeEach, test } from "node:test";
 import { DEFAULT_LOCK_TTL_MS, Store, StoreError, listQuarantine, saveQuarantine } from "../store/index.ts";
 import { SlotDestroyError, createSlotPool, type Slot, type SlotInfo } from "../workspace/index.ts";
 import { dispatchNext } from "./claim.ts";
-import { DESTROY_TIMEOUT_MS, SlotCleanupAborted, createManagedPool, lockProjectSlots, releaseLeft, removeLeftoverSlots, slotAvailability, startupSlots, unlockProjectSlots } from "./slots.ts";
+import { DESTROY_TIMEOUT_MS, SlotCleanupAborted, SlotNotQuarantined, clearQuarantinedSlot, createManagedPool, lockProjectSlots, releaseLeft, removeLeftoverSlots, slotAvailability, startupSlots, unlockProjectSlots } from "./slots.ts";
 import { bounded, makeDeps, makeRunning, manualClock, queued, step, tempDb } from "./testkit.ts";
 import { runWorkers } from "./worker.ts";
 
@@ -239,4 +239,83 @@ test("removeLeftoverSlots takes only a proof that lockProjectSlots made, for tha
   const base = { store, projectId: "p", live: new Set<string>(), report: noReport, list: async () => [], destroy: async () => {} };
   await assert.rejects(removeLeftoverSlots({ ...base, lock: { projectId: "p", lock: mine.lock } }), TypeError);
   await assert.rejects(removeLeftoverSlots({ ...base, projectId: "q", lock: mine }), TypeError);
+});
+
+// `kiln slots clear` (#155): one slot, removed under the project lock proof.
+const quarantine = (slotId = "s1"): void => saveQuarantine(store, { projectId: "p", slotId, slotIndex: 1, taskId: "p#1", leftover: [], error: "x", at: "2026-12-25T00:00:00.000Z" });
+const listed = (): string[] => listQuarantine(store, "p").map((q) => q.slotId);
+
+test("clearQuarantinedSlot removes the slot, then the row", async () => {
+  quarantine();
+  const proof = lockProjectSlots(store, "p");
+  const seen: string[] = [];
+  await clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "s1", destroy: async (p, s) => { seen.push(`${p}/${s}`); assert.deepEqual(listed(), ["s1"], "the row is still there while the removal runs"); } });
+  assert.deepEqual(seen, ["p/s1"]);
+  assert.deepEqual(listed(), []);
+});
+
+test("clearQuarantinedSlot needs the proof of the project's lock, not a look-alike", async () => {
+  quarantine();
+  const real = lockProjectSlots(store, "p");
+  const fake = { projectId: "p", lock: real.lock };
+  let called = false;
+  await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: fake, slotId: "s1", destroy: async () => { called = true; } }), TypeError);
+  await assert.rejects(clearQuarantinedSlot({ store, projectId: "other", lock: real, slotId: "s1", destroy: async () => { called = true; } }), TypeError);
+  assert.equal(called, false);
+  assert.deepEqual(listed(), ["s1"]);
+});
+
+test("clearQuarantinedSlot refuses a slot that is not listed, and a name that is not a slot name; nothing is removed", async () => {
+  quarantine();
+  const proof = lockProjectSlots(store, "p");
+  let called = 0;
+  for (const slotId of ["s2", "x1", "s1x", ""]) {
+    await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId, destroy: async () => { called++; } }), SlotNotQuarantined);
+  }
+  assert.equal(called, 0);
+});
+
+test("a lock that was lost before the removal: nothing is removed", async () => {
+  quarantine();
+  const proof = lockProjectSlots(store, "p");
+  store.releaseTaskLock(proof.lock);
+  store.acquireTaskLock("slots:p"); // another engine
+  let called = false;
+  await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "s1", destroy: async () => { called = true; } }), (e: unknown) => e instanceof StoreError && e.code === "LOCK_LOST");
+  assert.equal(called, false, "no docker call without the lock");
+  assert.deepEqual(listed(), ["s1"]);
+});
+
+test("a lock that was lost during the removal: the row is not deleted", async () => {
+  quarantine();
+  const proof = lockProjectSlots(store, "p");
+  await assert.rejects(
+    clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "s1", destroy: async () => { store.releaseTaskLock(proof.lock); store.acquireTaskLock("slots:p"); } }),
+    (e: unknown) => e instanceof StoreError && e.code === "LOCK_LOST",
+  );
+  assert.deepEqual(listed(), ["s1"], "the new owner of the lock still sees the slot as quarantined");
+});
+
+test("a removal that never answers ends at the time limit with the row kept (an assertion, not a hang)", async () => {
+  quarantine();
+  const proof = lockProjectSlots(store, "p");
+  const t0 = Date.now();
+  await assert.rejects(bounded(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "s1", destroyTimeoutMs: 40, destroy: () => new Promise<void>(() => undefined) }), "clear", 3000), /timed out after 40 ms/);
+  assert.ok(Date.now() - t0 < 2000);
+  assert.deepEqual(listed(), ["s1"]);
+});
+
+test("a removal that leaves something behind keeps the row", async () => {
+  quarantine();
+  const proof = lockProjectSlots(store, "p");
+  await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "s1", destroy: async () => { throw new SlotDestroyError(["container abc"]); } }), SlotDestroyError);
+  assert.deepEqual(listed(), ["s1"]);
+});
+
+test("a stored row whose name is not s<N> is refused too: the name check is its own guard", async () => {
+  saveQuarantine(store, { projectId: "p", slotId: "x1", slotIndex: 1, taskId: "p#1", leftover: [], error: "x", at: "2026-12-25T00:00:00.000Z" });
+  const proof = lockProjectSlots(store, "p");
+  let called = false;
+  await assert.rejects(clearQuarantinedSlot({ store, projectId: "p", lock: proof, slotId: "x1", destroy: async () => { called = true; } }), SlotNotQuarantined);
+  assert.equal(called, false);
 });
