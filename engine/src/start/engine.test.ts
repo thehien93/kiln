@@ -23,10 +23,13 @@ test("a second engine on the same project is refused with the holder named, and 
   const second = makeKit("p");
   const other = second.options();
   const clash = { ...other, store: k.store, checkConfig: async () => { second.log.push("config"); return []; } };
-  await assert.rejects(bounded(run(clash), "second"), (e: unknown) => e instanceof EngineStartError && e.code === "LOCKED" && /pid \d+ on /.test(e.message));
-  assert.deepEqual(second.log.filter((l) => l === "recover" || l === "slots"), [], "the second engine did not recover or touch slots");
-  k.ctl.abort();
-  await bounded(first, "first");
+  try {
+    await assert.rejects(bounded(run(clash), "second"), (e: unknown) => e instanceof EngineStartError && e.code === "LOCKED" && /pid \d+ on /.test(e.message));
+    assert.deepEqual(second.log.filter((l) => l === "recover" || l === "slots"), [], "the second engine did not recover or touch slots");
+  } finally {
+    k.ctl.abort(); // a failed assertion must not leave the first engine running
+    await bounded(first, "first");
+  }
   k.store.close();
 });
 
@@ -97,5 +100,16 @@ test("a runner that ignores the shutdown does not hold the process: after stopMs
   assert.equal(await bounded(done, "late shutdown"), 0);
   assert.deepEqual(k.pool.holders(), []);
   assert.ok(listEngineEvents(k.store, "p", 10).events.some((e) => e.kind === "shutdown.late"));
+  k.store.close();
+});
+
+test("a refused worker option ends the start with that error and stops the tick loop: the process is not left half running", async () => {
+  const k = makeKit();
+  let ticks = 0;
+  await assert.rejects(bounded(run(k.options({ tick: async () => { ticks++; }, workers: { concurrency: 99 } })), "engine"), RangeError);
+  const seen = ticks;
+  await new Promise((r) => setTimeout(r, 60)); // tickMs is 5: a loop that kept running would tick about 12 times
+  assert.equal(ticks, seen, "no tick after the engine ended");
+  assert.doesNotThrow(() => k.store.releaseTaskLock(k.store.acquireTaskLock("slots:p")), "the project lock is free");
   k.store.close();
 });
