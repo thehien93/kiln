@@ -52,10 +52,14 @@ export type EngineOptions = {
 
 const realSleep = (ms: number, signal: AbortSignal): Promise<void> => delay(ms, undefined, { signal }).catch(() => undefined);
 
-async function guarded(rep: Reporter, kind: string, fn: () => Promise<void>): Promise<void> {
+/** The passes still running: a tick that hangs on a network call must not hold the shutdown, and must not write after the store is closed. */
+type Passes = { running: Set<Promise<void>>; closed: boolean };
+
+async function guarded(rep: Reporter, kind: string, fn: () => Promise<void>, passes?: Passes): Promise<void> {
   try {
     await fn();
   } catch (e) {
+    if (passes?.closed === true) return; // the engine is gone: the store is closed, there is nowhere to write it
     rep.error(kind, e);
   }
 }
@@ -89,19 +93,40 @@ function keepLock(o: EngineOptions, lock: ProjectSlotsLock, rep: Reporter, stop:
   return () => clearInterval(h);
 }
 
-async function tickLoop(o: EngineOptions, rep: Reporter, signal: AbortSignal): Promise<void> {
+async function tickLoop(o: EngineOptions, rep: Reporter, signal: AbortSignal, passes: Passes): Promise<void> {
   const sleep = o.sleep ?? realSleep;
   while (!signal.aborted) {
     await sleep(o.tickMs ?? DEFAULT_TICK_MS, signal);
     if (signal.aborted) return;
-    await pass(o, rep);
+    await Promise.race([pass(o, rep, passes), whenAborted(signal)]);
   }
 }
 
-/** One pass: the tick, then the unfinished finalizations. Each failure is its own event; one does not skip the other. */
-async function pass(o: EngineOptions, rep: Reporter): Promise<void> {
-  await guarded(rep, "tick.failed", o.tick);
-  if (o.finalizePass !== undefined) await guarded(rep, "finalize.failed", o.finalizePass);
+const whenAborted = (signal: AbortSignal): Promise<void> => new Promise((r) => { if (signal.aborted) r(); else signal.addEventListener("abort", () => r(), { once: true }); });
+
+/**
+ * One pass: the tick, then the unfinished finalizations. Each failure is its own event; one does not skip the other.
+ * The pass is tracked: a stop does not wait for a call that hangs, but the shutdown knows it is still running.
+ */
+function pass(o: EngineOptions, rep: Reporter, passes: Passes): Promise<void> {
+  const p = (async () => {
+    await guarded(rep, "tick.failed", o.tick, passes);
+    if (o.finalizePass !== undefined) await guarded(rep, "finalize.failed", o.finalizePass, passes);
+  })();
+  passes.running.add(p);
+  void p.finally(() => passes.running.delete(p));
+  return p;
+}
+
+/** Waits for the running passes, at most `ms`. Returns whether they all ended. */
+async function settleWithin(passes: Passes, ms: number, sleep: NonNullable<EngineOptions["sleep"]>): Promise<boolean> {
+  if (passes.running.size === 0) return true;
+  const end = new AbortController();
+  try {
+    return await Promise.race([Promise.allSettled([...passes.running]).then(() => true), sleep(ms, end.signal).then(() => false)]);
+  } finally {
+    end.abort();
+  }
 }
 
 async function releaseSlots(o: EngineOptions, rep: Reporter): Promise<void> {
@@ -137,6 +162,7 @@ export async function startEngine(o: EngineOptions): Promise<number> {
   const stopCtl = new AbortController();
   const signal = AbortSignal.any([o.signal, stopCtl.signal]);
   let lost = false;
+  const passes: Passes = { running: new Set(), closed: false };
   const unkeep = keepLock(o, lock, rep, (r) => { lost = true; stopCtl.abort(r); });
   try {
     try {
@@ -147,17 +173,22 @@ export async function startEngine(o: EngineOptions): Promise<number> {
     } catch (e) {
       throw new EngineStartError("RECOVERY", `recovery failed, nothing was dispatched: ${cleanText(e instanceof Error ? e.message : String(e), o.redact, 300)}`, { cause: e });
     }
-    await pass(o, rep);
+    await Promise.race([pass(o, rep, passes), whenAborted(signal)]); // a stop during a call that hangs is not held back by it
     o.stage?.("first-tick");
-    if (signal.aborted) return 0;
+    if (signal.aborted) {
+      if (!(await settleWithin(passes, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep))) rep.event("shutdown.late", cleanText(`a tick did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: it is left, and what it still writes is dropped`, o.redact, 200));
+      return lost ? 1 : 0;
+    }
     o.stage?.("dispatch");
     const workers = runWorkers({ ...o.workers, signal, workerPrefix: `${o.project}-w`, onError: (err, info) => rep.error("worker.failed", err, info.taskId) })
       .catch((e: unknown) => { stopCtl.abort(e); throw e; }); // a refused option must not leave the tick loop running
-    const ticks = tickLoop(o, rep, signal);
+    const ticks = tickLoop(o, rep, signal, passes);
     const end = new AbortController();
     const done = Promise.all([workers, ticks]).then(() => "stopped" as const);
     const winner = await Promise.race([done, lateAfter(signal, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep, end.signal)]);
     end.abort();
+    const passesEnded = await settleWithin(passes, o.stopMs ?? DEFAULT_STOP_MS, o.sleep ?? realSleep);
+    if (!passesEnded) rep.event("shutdown.late", cleanText(`a tick did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: it is left, and what it still writes is dropped`, o.redact, 200));
     if (winner === "late") rep.event("shutdown.late", cleanText(`running work did not stop within ${o.stopMs ?? DEFAULT_STOP_MS} ms: its slots are removed`, o.redact, 200));
     // A lost lock means another engine may own the slots now: they are not ours to remove (lesson AN).
     if (lost) rep.event("slots.left", cleanText("the project lock was lost: the slots of this engine were left alone, the engine that owns the project now cleans them", o.redact, 200));
@@ -165,6 +196,7 @@ export async function startEngine(o: EngineOptions): Promise<number> {
     o.stage?.("stopped");
     return lost ? 1 : 0;
   } finally {
+    passes.closed = true;
     unkeep();
     unlockProjectSlots(o.store, lock);
   }

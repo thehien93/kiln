@@ -54,3 +54,27 @@ test("AN: a lost project lock stops the running task, leaves the slots alone, sa
     k.store.close();
   }
 });
+
+// A call to GitHub that never answers must not hold the shutdown, and what it does when it finally ends is dropped, never a crash.
+test("a first tick that hangs does not hold a stop: the engine ends within the bound and says the tick was left", async () => {
+  const k = makeKit();
+  let release!: () => void;
+  const hang = new Promise<void>((_, rej) => { release = () => rej(new Error("late failure of a hung call")); });
+  hang.catch(() => undefined);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown): void => { unhandled.push(e); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const engine = run(k.options({ tick: async () => { k.log.push("tick"); await hang; }, runTask: async () => undefined }));
+    for (let i = 0; i < 200 && !k.log.includes("tick"); i++) await new Promise((r) => setTimeout(r, 5));
+    k.ctl.abort(); // SIGTERM while the first tick hangs
+    assert.equal(await bounded(engine, "the engine ends although the tick hangs", 2000), 0);
+    assert.ok(listEngineEvents(k.store, "p", 20).events.some((e) => e.kind === "shutdown.late"), "the left tick is reported");
+    k.store.close();
+    release(); // the hung call fails after the engine is gone and the store is closed
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(unhandled, [], "a late failure was dropped, not thrown");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
