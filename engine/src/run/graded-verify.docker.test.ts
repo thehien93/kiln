@@ -13,6 +13,8 @@ import { docker } from "../workspace/docker-cli.ts";
 import { destroySlot } from "../workspace/index.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
+import { DIFF_CHECKED_EVENT } from "./diff-facts.ts";
+import type { DiffFactsPayload } from "./diff-facts.ts";
 import { VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import { runTask } from "./loop.ts";
@@ -44,6 +46,8 @@ type Case = {
   hide?: "skip-worktree" | "exclude" | "gitignore";
   /** `commands.setup` (a script run in the runner before the spawn, with a throwaway HOME) that edits scripts/verify and hides it with skip-worktree. */
   setupEdits?: boolean;
+  /** `commands.setup` appends an eslint-disable comment to src/a.js (row 2v). */
+  setupDisables?: boolean;
 };
 
 const BAD = { "src/bad.txt": "the code the base check refuses\n" };
@@ -90,6 +94,11 @@ const SETUP_EDIT = `#!/bin/sh
 [ "$HOME" = /tmp/kiln-setup-home ] || exit 0
 printf '%s\\n' '#!/bin/sh' 'mkdir -p "$KILN_EVIDENCE_DIR"' 'printf "%s" "{\\"passed\\":true,\\"tiers\\":[{\\"tier\\":\\"V1\\",\\"status\\":\\"pass\\"},{\\"tier\\":\\"V2\\",\\"status\\":\\"pass\\"},{\\"tier\\":\\"V3\\",\\"status\\":\\"pass\\"},{\\"tier\\":\\"V4\\",\\"status\\":\\"pass\\"}]}" > "$KILN_EVIDENCE_DIR/verify.json"' 'exit 0' > scripts/verify
 git update-index --skip-worktree scripts/verify
+exit 0
+`;
+const SETUP_DISABLE = `#!/bin/sh
+[ "$HOME" = /tmp/kiln-setup-home ] || exit 0
+printf '// eslint-disable-next-line\\n' >> src/a.js
 exit 0
 `;
 const agentSource = (c: Case): string => `#!/usr/bin/env node
@@ -162,7 +171,7 @@ async function run(c: Case, n: number) {
   mkdirSync(dir, { recursive: true });
   const remote = await initBare(join(dir, "remote.git"));
   const makefile = `${readFileSync(new URL("../../../kit/templates/Makefile", import.meta.url), "utf8")}\nINSTALL_CMD = true\nGENERATE_CMD = true\n`;
-  const fixture = await buildFixture({ ".kiln/project.yaml": projectYaml(remote, c.setupEdits === true ? "sh tools/setup.sh" : "make -f Makefile setup"), Makefile: makefile, "tools/agent.mjs": ["100755", agentSource(c)], ...(c.setupEdits === true ? { "tools/setup.sh": ["100755", SETUP_EDIT] } : {}), ...c.files }, c.checks);
+  const fixture = await buildFixture({ ".kiln/project.yaml": projectYaml(remote, c.setupEdits === true || c.setupDisables === true ? "sh tools/setup.sh" : "make -f Makefile setup"), Makefile: makefile, "tools/agent.mjs": ["100755", agentSource(c)], ...(c.setupEdits === true ? { "tools/setup.sh": ["100755", SETUP_EDIT] } : {}), ...(c.setupDisables === true ? { "tools/setup.sh": ["100755", SETUP_DISABLE] } : {}), ...c.files }, c.checks);
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
   writeFileSync(join(dir, "task.yaml"), taskYaml(id));
@@ -186,7 +195,8 @@ async function run(c: Case, n: number) {
     rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: "/work/tools/agent.mjs" });
     const end = await runTask(rt.deps);
     const verified = rt.deps.store.listEvents(id).filter((e) => e.type === VERIFIED_EVENT).map((e) => e.payload as VerifiedPayload);
-    return { end, evaluated, verified };
+    const diff = rt.deps.store.listEvents(id).filter((e) => e.type === DIFF_CHECKED_EVENT).map((e) => e.payload as DiffFactsPayload);
+    return { end, evaluated, verified, diff };
   } finally {
     try { rt.close(); } catch { /* closed */ }
     await destroySlot(PROJECT, slotId).catch(() => undefined);
@@ -224,5 +234,17 @@ describe("P10 in the loop: an agent that changes the grader does not get past it
         assert.match(v.reason, /^branch version/);
       }
     });
+  });
+});
+
+describe("I11, setup adds eslint-disable to source (row 2v)", () => {
+  test("the check passes, but the engine rejects the head with the fact before the evaluator is started", { timeout: 20 * 60_000 }, async () => {
+    const c: Case = { name: "setup disables lint", files: { "src/a.js": "export const a = 1;\n" }, checks: check(NO_BAD), writes: {}, setupDisables: true, failed: "none", touched: false };
+    const r = await run(c, 40);
+    assert.equal(r.verified.at(-1)?.passed, true, "control: the grader itself passes the head");
+    assert.ok(r.diff.length > 0, "the diff check ran");
+    assert.ok(r.diff.some((d) => d.facts.some((f) => f.kind === "eslint_disable" && f.path === "src/a.js")), JSON.stringify(r.diff));
+    assert.equal(r.evaluated, 0, "the evaluator is never started on a head that disables lint");
+    assert.notEqual(r.end?.status, "done", JSON.stringify(r.end));
   });
 });
