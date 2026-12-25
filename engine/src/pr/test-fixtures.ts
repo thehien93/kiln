@@ -31,7 +31,7 @@ export class FakeGithub {
   prs: FakePr[] = [];
   log: string[] = [];
   branches = new Map<string, string>();
-  comments: { number: number; body: string }[] = [];
+  comments: { number: number; body: string; author?: string }[] = [];
   nextCreateFault: Fault | undefined;
   /** The head a PR gets when it is created, instead of the branch head: a push that lands right at the create. */
   createHeadSha: string | undefined;
@@ -90,6 +90,12 @@ export class FakeGithub {
       return this.json(this.wire(pr));
     }
     const com = /^\/repos\/acme\/app\/issues\/(\d+)\/comments$/.exec(path);
+    const list = /^\/repos\/acme\/app\/issues\/(\d+)\/comments$/.exec(path);
+    if (list !== null && method === "GET") {
+      const page = Number(u.searchParams.get("page") ?? "1");
+      const all = this.comments.filter((c) => c.number === Number(list[1])).map((c) => ({ user: { login: c.author ?? ENGINE }, body: c.body }));
+      return this.json(all.slice((page - 1) * 100, page * 100));
+    }
     if (com !== null && method === "POST") {
       this.comments.push({ number: Number(com[1]), body: (JSON.parse(String(init?.body)) as { body: string }).body });
       return this.json({ id: 1 }, 201);

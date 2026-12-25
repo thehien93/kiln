@@ -94,7 +94,13 @@ export function renderMcpConfig(kit: EvaluatorKit, origin: string): string {
 
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,127}$/;
 
-export type ArgvInput = { kit: EvaluatorKit; model: string; budgetUsd: number; systemPrompt: string; binary?: string };
+export type ArgvInput = {
+  kit: EvaluatorKit; model: string; budgetUsd: number; systemPrompt: string; binary?: string;
+  /** The JSON schema of the answer. Default: the verdict schema. */
+  schema?: unknown;
+  /** No browser tool at all: the allow list is the built-in read tools only (the contract review has no app). */
+  noBrowser?: boolean;
+};
 
 /**
  * The evaluator CLI's argv (flags checked against `claude --help` of 2.1.335, the version of the runner and eval
@@ -105,14 +111,23 @@ export type ArgvInput = { kit: EvaluatorKit; model: string; budgetUsd: number; s
 export function buildEvaluatorArgv(i: ArgvInput): string[] {
   if (!MODEL.test(i.model)) throw new EvaluateFailure("evaluator_model_unknown", "model has an unexpected shape");
   if (!Number.isFinite(i.budgetUsd) || i.budgetUsd < 0.0001) throw new EvaluateFailure("model_config", "budgetUsd must be at least 0.0001");
-  const { allow, deny } = toolLists(i.kit);
+  const lists = toolLists(i.kit);
+  const allow = i.noBrowser === true ? [...i.kit.settings.permissions.allow] : lists.allow;
+  const deny = i.noBrowser === true ? [...i.kit.settings.permissions.deny, ...Object.keys(i.kit.tools.tools).map((t) => mcpName(i.kit.tools.server, t))] : lists.deny;
   const argv = [
     i.binary ?? "claude", "-p", "--bare", "--output-format", "stream-json", "--verbose",
     "--permission-mode", "dontAsk", "--setting-sources", "user", "--strict-mcp-config", "--mcp-config", EVAL_FILES.mcp,
     "--settings", EVAL_FILES.settings, "--tools", i.kit.tools.builtin.join(","), `--allowedTools=${allow.join(",")}`, `--disallowedTools=${deny.join(",")}`,
     "--disable-slash-commands", "--no-session-persistence", "--max-budget-usd", i.budgetUsd.toFixed(4), "--model", i.model,
-    `--json-schema=${JSON.stringify(readSchema("verdict"))}`, `--append-system-prompt=${i.systemPrompt}`,
+    `--json-schema=${JSON.stringify(i.schema ?? readSchema("verdict"))}`, `--append-system-prompt=${i.systemPrompt}`,
   ];
   assertSafeArgv(argv);
   return argv;
+}
+
+/** The files of a run without an app: no MCP server, so no browser exists; settings are the kit's static ones with the browser tools denied. */
+export function renderNoBrowserFiles(kit: EvaluatorKit): { settings: string; mcp: string; playwright: string } {
+  const deny = [...kit.settings.permissions.deny, ...Object.keys(kit.tools.tools).map((t) => mcpName(kit.tools.server, t))];
+  const settings = { ...kit.settings, permissions: { ...kit.settings.permissions, deny } };
+  return { settings: `${JSON.stringify(settings, null, 2)}\n`, mcp: `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`, playwright: "{}\n" };
 }

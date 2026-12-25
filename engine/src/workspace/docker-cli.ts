@@ -54,10 +54,14 @@ export function runDocker(args: readonly string[], opts: RunOptions = {}): Promi
     const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
     const collect = (kind: "out" | "err", chunks: Buffer[], cb?: (c: Buffer) => void) => (chunk: Buffer): void => {
       if (truncated || failure !== undefined) return;
-      size[kind] += chunk.length;
-      if (size[kind] > limit) { truncated = true; stop(); return; }
-      chunks.push(chunk);
-      try { cb?.(chunk); } catch (e) { failure = new ExecCallbackError(e, opts.secrets ?? []); stop(); }
+      // Keep the part of the chunk up to the limit: a chunk that crosses it must not drop the bytes before it (a reader of the first lines would see nothing).
+      const room = limit - size[kind];
+      const kept = chunk.length > room ? chunk.subarray(0, Math.max(room, 0)) : chunk;
+      size[kind] += kept.length;
+      if (kept.length > 0) chunks.push(kept);
+      if (kept.length < chunk.length) truncated = true;
+      try { if (kept.length > 0) cb?.(kept); } catch (e) { failure = new ExecCallbackError(e, opts.secrets ?? []); stop(); }
+      if (truncated) stop();
     };
     child.stdout?.on("data", collect("out", out, opts.onStdout));
     child.stderr?.on("data", collect("err", err, opts.onStderr));
