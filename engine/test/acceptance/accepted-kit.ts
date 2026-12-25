@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeGithub } from "../../src/pr/test-fixtures.ts";
 import { crashedAfterAccept } from "../../src/run/finalize-kit.ts";
@@ -41,7 +41,9 @@ export async function accepted(yaml: string = PROJECT): Promise<Rig> {
 export function asPerson(r: Rig, change: (s: NetState) => void): void {
   const s = readNet(r.net);
   change(s);
-  writeFileSync(join(r.net, "net.json"), JSON.stringify(s));
+  const tmp = join(r.net, "net.json.person");
+  writeFileSync(tmp, JSON.stringify(s)); // renamed over: the engine never reads half a file
+  renameSync(tmp, join(r.net, "net.json"));
 }
 export const issueOf = (s: NetState, n = 1): FakeIssue => s.issues.find((i) => i.number === n)!;
 export const pullOf = (s: NetState): FakePull => (s.pulls ?? [])[0]!;

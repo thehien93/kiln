@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SLOT_STATES } from "../../src/scheduler/slots.ts";
+import { asPerson } from "./accepted-kit.ts";
 import { readNet, seedNet, ticket } from "../../src/start/fake-net.ts";
 import type { Rig } from "../../src/start/process-kit.ts";
 import { lines, reader, rig, start, status, stopAndExpect, taskIds, wait } from "../../src/start/process-kit.ts";
@@ -56,6 +57,23 @@ test("a task that waits for a person gives its slot back: the slot of a task at 
     await wait("the task waits for a person", () => status(r, "site#1") === "PR_OPEN", c, 40_000);
     await wait("its slot is destroyed by the engine", () => lines(r, "slots.log").some((l) => l.startsWith("destroy ")), c, 20_000);
     assert.ok(lines(r, "slots.log").some((l) => l.startsWith("create ")), "it had one");
+    await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+});
+
+test("a ticket edited before its first claim keeps its version: the same task goes from NEEDS_CLARIFICATION to the agent, and there is no v2", async () => {
+  const r = await rig([]);
+  const bare = ticket(1, "A ticket with no criteria");
+  bare.body = "Please make the form better.";
+  seedNet(r.net, [bare]);
+  const c = start(r);
+  try {
+    await wait("it is sent back for clarification", () => status(r, "site#1") === "NEEDS_CLARIFICATION", c, 40_000);
+    const edited = ticket(1, "A ticket with no criteria");
+    asPerson(r, (s) => { Object.assign(s.issues[0]!, { body: edited.body, editedAt: new Date().toISOString(), editor: "maint" }); });
+    await wait("the same task is claimed and runs", () => lines(r, "agent.log").some((l) => l.includes("site#1")), c, 40_000);
+    const rd = reader(r);
+    try { assert.equal(rd.getTask("site#1@v2"), undefined, "no second version"); assert.ok(rd.listEvents("site#1").some((e) => e.type === "task.claimed")); } finally { rd.close(); }
     await stopAndExpect(c);
   } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
 });

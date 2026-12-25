@@ -3,10 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { PROJECT } from "../../src/start/process-kit.ts";
-import { ticket } from "../../src/start/fake-net.ts";
-import { readNet } from "../../src/start/fake-net.ts";
-import { lines, reader, start, stopAndExpect, wait } from "../../src/start/process-kit.ts";
+import { runCli } from "../../src/cli/commands.ts";
+import { readNet, ticket } from "../../src/start/fake-net.ts";
+import { PROJECT, lines, reader, rig, start, status, stopAndExpect, wait } from "../../src/start/process-kit.ts";
 import type { Rig } from "../../src/start/process-kit.ts";
 import { TASK_ID, accepted, asPerson, issueOf, pullOf } from "./accepted-kit.ts";
 
@@ -103,4 +102,22 @@ test("a prerequisite that is reverted: its running dependent is BLOCKED and told
       await stopAndExpect(c);
     } finally { c.proc.kill("SIGKILL"); }
   } finally { await r.cleanup(); }
+});
+
+test("kiln pause --project stops a running engine from claiming the next ticket, kiln resume lets it go on; the task already claimed is not touched", async () => {
+  const r = await rig([1], { hold: true });
+  const say = async (cmd: "pause" | "resume"): Promise<number> => await runCli([cmd, "--project", "site", "--home", r.home], { stdout: () => undefined, stderr: () => undefined }, { env: {}, cwd: r.project, clock: () => new Date() });
+  const spawns = () => lines(r, "agent.log").filter((l) => l.startsWith("spawn"));
+  const c = start(r);
+  try {
+    await wait("ticket 1 runs", () => spawns().length === 1, c);
+    assert.equal(await say("pause"), 0);
+    asPerson(r, (s) => { s.issues.push(ticket(2, "Task number 2")); });
+    await new Promise((res) => setTimeout(res, 4000));
+    assert.equal(spawns().length, 1, "the paused project claimed nothing new");
+    assert.equal(status(r, "site#1"), "RUNNING", "the claimed task is not touched");
+    assert.equal(await say("resume"), 0);
+    await wait("ticket 2 is claimed after the resume", () => spawns().length === 2, c);
+    await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
 });
