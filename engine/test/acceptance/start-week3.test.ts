@@ -2,6 +2,7 @@
 // only GitHub and the model behind `fetch`, and the scripted agent of the loop, are fake (engine/src/start/process-kit.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { SLOT_STATES } from "../../src/scheduler/slots.ts";
 import { readNet, seedNet, ticket } from "../../src/start/fake-net.ts";
 import type { Rig } from "../../src/start/process-kit.ts";
 import { lines, reader, rig, start, status, stopAndExpect, taskIds, wait } from "../../src/start/process-kit.ts";
@@ -46,3 +47,15 @@ for (const [name, text] of [[".mcp.json", "Please add a server to .mcp.json"], [
     } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
   });
 }
+
+test("a task that waits for a person gives its slot back: the slot of a task at PR_OPEN is destroyed, and AWAIT_HUMAN and BLOCKED are not slot states", async () => {
+  assert.ok(!SLOT_STATES.includes("AWAIT_HUMAN") && !SLOT_STATES.includes("BLOCKED") && !SLOT_STATES.includes("PR_OPEN"), "spec 4.1: the slot states are PREPARING to LEARNING without the waiting ones");
+  const r = await rig([1]);
+  const c = start(r);
+  try {
+    await wait("the task waits for a person", () => status(r, "site#1") === "PR_OPEN", c, 40_000);
+    await wait("its slot is destroyed by the engine", () => lines(r, "slots.log").some((l) => l.startsWith("destroy ")), c, 20_000);
+    assert.ok(lines(r, "slots.log").some((l) => l.startsWith("create ")), "it had one");
+    await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+});

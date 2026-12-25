@@ -124,7 +124,7 @@ let evalCalls = 0;
 /** The seams of a start: scripted agent and fake docker, or (an acceptance test) the real loop in the real pool with only the agent CLI inside the runner scripted. */
 function seams(): Record<string, unknown> {
   const d = sc.docker;
-  if (d === undefined) return { run, dockerBin: docker, slotRunner: { create: (o: SlotOptions) => { log("slots.log", `create ${o.slotId} database=${o.database === true}`); return fakeSlot(o); }, destroy: async () => undefined } };
+  if (d === undefined) return { run, dockerBin: docker, slotRunner: { create: (o: SlotOptions) => { log("slots.log", `create ${o.slotId} database=${o.database === true}`); return fakeSlot(o); }, destroy: async (_project: string, slotId: string) => { log("slots.log", `destroy ${slotId}`); } } };
   return {
     slot: { labels: d.labels, image: d.image },
     runtime: { labels: d.labels, image: d.image, verifyImage: d.verifyImage, pushUrl: d.remote },
