@@ -39,7 +39,7 @@ test("a failing record is shown on the line and does not throw", () => {
 // W: the list of what the composition may use is held here; a file that is added is checked too.
 const dir = fileURLToPath(new URL(".", import.meta.url));
 /** Files that only tests load: a child process for the process tests, the fake GitHub and the testkit. */
-const TEST_ONLY = new Set(["start-child.ts", "fake-net.ts", "hold-lock-child.ts", "testkit.ts"]);
+const TEST_ONLY = new Set(["start-child.ts", "process-kit.ts", "fake-net.ts", "hold-lock-child.ts", "testkit.ts"]);
 const production = [...readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !TEST_ONLY.has(f)).map((f) => join(dir, f)), join(dir, "..", "cli", "start.ts")];
 
 test("the composition never spreads or reads process.env, and never reserves a run by hand (only reserveWithBudget does)", () => {

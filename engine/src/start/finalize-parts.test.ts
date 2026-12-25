@@ -71,6 +71,7 @@ test("the ticket link is posted under a marker of the task and the PR, so a cras
     await port.linkTracker!({ number: 7, url: "https://github.com/acme/site/pull/7" });
     await port.linkTracker!({ number: 7, url: "https://github.com/acme/site/pull/7" });
     assert.equal(s.comments.length, 1);
+    assert.match(s.comments[0]!.marker, /^<!-- kiln:[a-z-]{1,20}(?: [A-Za-z0-9._-]{1,64})? -->$/, "the shape the real tracker accepts");
     assert.ok(s.comments[0]!.text.startsWith(s.comments[0]!.marker), "the marker is part of the comment, or the adapter could not find it again");
   } finally { s.done(); }
 });

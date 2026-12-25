@@ -1,83 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, test } from "node:test";
+import { test } from "node:test";
 import { createProjectRepos } from "../git/index.ts";
 import { Store, releaseLease } from "../store/index.ts";
-import { buildFixture } from "../verify/test-fixture.ts";
-import { readNet, seedNet, ticket } from "./fake-net.ts";
-import { until } from "./testkit.ts";
-
-// The child is the production entry (`kiln start`) with fakes at the outer edge only: GitHub and the model behind `fetch`, docker, the agent.
-const CHILD = fileURLToPath(new URL("./start-child.ts", import.meta.url));
-const alive: ChildProcess[] = [];
-afterEach(() => { for (const c of alive.splice(0)) if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL"); });
-
-const PROJECT = `kiln: 1
-id: site
-repo: { path: /x, remote: github.com/acme/site, base_branch: main }
-commands: { setup_install: make -f Makefile setup-install, setup_generate: make -f Makefile setup-generate, start: make start, healthcheck: make health, verify: scripts/verify }
-workspace: { ports: { app: 3000 } }
-agents: { implement: { runtime: claude, model: claude-opus-4-5 }, evaluate: { runtime: claude, model: claude-sonnet-4-6 } }
-tracker: { kind: github-issues, query: { labels: [kiln:ready] }, states: { claimed: kiln:running, review: kiln:review, blocked: kiln:blocked } }
-`;
-
-type Scenario = { lockRenewMs?: number; killOnce?: string; rejectOnce?: string[]; hold?: boolean; fence?: boolean };
-type Rig = { home: string; net: string; project: string; scenario: Scenario & { keyFile: string }; cleanup: () => Promise<void> };
-type Child = { proc: ChildProcess; out: string[]; err: string[]; exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }> };
-
-async function rig(issues: number[], sc: Scenario = {}): Promise<Rig> {
-  const dir = mkdtempSync(join(tmpdir(), "kiln-real-"));
-  const fixture = await buildFixture({ ".kiln/project.yaml": PROJECT });
-  const project = join(dir, "project");
-  execFileSync("git", ["clone", "-q", fixture.project.engineGit, project]);
-  const keyFile = join(dir, "app.pem");
-  writeFileSync(keyFile, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }), { mode: 0o600 });
-  const net = join(dir, "net");
-  execFileSync("mkdir", ["-p", net]);
-  seedNet(net, issues.map((n) => ticket(n, `Task number ${n}`)));
-  return { home: join(dir, "home"), net, project, scenario: { ...sc, keyFile }, cleanup: fixture.cleanup };
-}
-
-function start(r: Rig): Child {
-  const file = join(r.net, "scenario.json");
-  writeFileSync(file, JSON.stringify(r.scenario));
-  const proc = spawn(process.execPath, [CHILD, r.home, r.project, r.net, file], { env: { PATH: process.env["PATH"] ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
-  alive.push(proc);
-  const out: string[] = [];
-  const err: string[] = [];
-  proc.stdout!.on("data", (d: Buffer) => out.push(d.toString()));
-  proc.stderr!.on("data", (d: Buffer) => err.push(d.toString()));
-  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((res) => proc.on("exit", (code, signal) => res({ code, signal })));
-  return { proc, out, err, exit };
-}
-const lines = (r: Rig, name: string): string[] => (existsSync(join(r.net, name)) ? readFileSync(join(r.net, name), "utf8").split("\n").filter(Boolean) : []);
-const reader = (r: Rig): Store => Store.open(join(r.home, "kiln.sqlite"), { clock: () => new Date(), busyTimeoutMs: 5000 });
-function status(r: Rig, id: string): string | undefined {
-  if (!existsSync(join(r.home, "kiln.sqlite"))) return undefined;
-  const s = reader(r);
-  try { return s.getTask(id)?.status; } finally { s.close(); }
-}
-
-const T = 20_000;
-const taskIds = (n: number): string[] => Array.from({ length: n }, (_, k) => `site#${k + 1}`);
-const open = (r: Rig, id: string): string[] => {
-  const s = reader(r);
-  try { return s.listEvents(id).map((e) => e.type); } finally { s.close(); }
-};
-async function stopAndExpect(c: Child, signal: "SIGTERM" | "SIGINT" = "SIGTERM"): Promise<void> {
-  c.proc.kill(signal);
-  const end = await Promise.race([c.exit, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`no exit within 8 s of ${signal}; err: ${c.err.join("").slice(-500)}`)), 8000))]);
-  assert.deepEqual(end, { code: 0, signal: null }, c.err.join("").slice(-800));
-  assert.ok(c.out.join("").includes("stopped project site"), c.out.join(""));
-}
-const wait = (what: string, cond: () => boolean, c: Child, ms = T): Promise<void> =>
-  until(cond, what, ms).catch((e: unknown) => { throw new Error(`${String(e)}; err: ${c.err.join("").slice(-700)}`); });
+import { readNet } from "./fake-net.ts";
+import { T, lines, open, reader, rig, start, status, stopAndExpect, taskIds, wait } from "./process-kit.ts";
 
 test("three tickets from GitHub reach PR_OPEN through the real intake, one is rejected once; SIGTERM ends with 0 and no second agent", async () => {
   const r = await rig([1, 2, 3], { rejectOnce: ["site#2"] });

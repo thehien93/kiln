@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { loadTask, resolveLimits } from "../contract/index.ts";
@@ -94,7 +95,7 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
     knownSecrets: x.secrets,
     // Idempotent by the marker: a crash between this comment and the `pr.linked` event runs it again and posts nothing twice.
     linkTracker: async (pr) => {
-      const marker = `<!-- kiln:pr ${taskId} ${pr.number} -->`;
+      const marker = `<!-- kiln:pr ${createHash("sha256").update(`${taskId}\u0000${pr.number}`).digest("hex").slice(0, 24)} -->`; // the shape the tracker accepts (`id` has no `#` or `:`)
       await x.tracker.commentOnce(ticketRefOf({ id: taskId }), marker, `${marker}\nKiln opened a draft pull request for this ticket: ${cleanText(pr.url, redact, 300)}`);
     },
   });

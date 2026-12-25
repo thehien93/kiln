@@ -15,7 +15,9 @@ import { fakeSlot } from "./testkit.ts";
 
 type Scenario = {
   /** SIGKILL this process once, at this point (a marker file makes it once). */
-  killOnce?: "after-reserve" | "after-accept" | "in-intake";
+  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link";
+  /** The branches GitHub holds (name to sha). */
+  branches?: Record<string, string>;
   rejectOnce?: string[];
   /** Renew the project lock this often (ms). */
   lockRenewMs?: number;
@@ -91,7 +93,18 @@ const skew = (): number => (existsSync(file("skew")) ? Number(readFileSync(file(
 const docker = file("docker");
 writeFileSync(docker, `#!/bin/sh\necho "$@" >> ${JSON.stringify(file("docker.log"))}\nexit 0\n`);
 chmodSync(docker, 0o755);
-const net = fakeNet({ dir: netDir, repo: "acme/site", onRequest: (line) => { if (/^GET \/repos\/acme\/site\/collaborators\//.test(line)) maybeKill("in-intake"); } });
+const net = fakeNet({
+  dir: netDir, repo: "acme/site", ...(sc.branches === undefined ? {} : { branches: sc.branches }),
+  onRequest: (line) => {
+    if (/^GET \/repos\/acme\/site\/collaborators\//.test(line)) maybeKill("in-intake");
+    if (line === "POST /repos/acme/site/pulls") maybeKill("before-pr-post");
+    if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("before-link");
+  },
+  afterRoute: (line) => {
+    if (line === "POST /repos/acme/site/pulls") maybeKill("after-pr-post");
+    if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("after-link");
+  },
+});
 const env = { ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_GITHUB_INSTALLATION_ID: "9", KILN_GITHUB_APP_KEY_FILE: sc.keyFile, KILN_GITHUB_APP_LOGIN: "kiln-app[bot]", ...(sc.env ?? {}) };
 const code = await runCli(
   ["start", "--project", project, "--home", home],

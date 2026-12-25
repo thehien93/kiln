@@ -4,12 +4,17 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 
 export type FakeIssue = { number: number; title: string; body: string; labels: string[]; state: "open" | "closed"; author: string; comments: { id: number; user: string; body: string; at: string }[]; events: { event: string; label?: string; at: string }[] };
-export type NetState = { issues: FakeIssue[]; nextId: number };
+export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string };
+export type NetState = { issues: FakeIssue[]; nextId: number; pulls?: FakePull[] };
 export type NetOptions = {
   dir: string;
   repo: string;
   /** Called with `METHOD path` before a request is answered (a test kills the process here). */
   onRequest?: (line: string) => void;
+  /** Called after a request changed the state and before its answer is returned (a test kills the process between a write and its record). */
+  afterRoute?: (line: string) => void;
+  /** The branches GitHub holds, by name: the head the engine pushed. */
+  branches?: Readonly<Record<string, string>>;
   /** The model's answer to each readiness question. */
   verdict?: () => string;
 };
@@ -41,6 +46,7 @@ export function fakeNet(o: NetOptions): typeof fetch {
     const body = init?.body === undefined ? undefined : (JSON.parse(String(init.body)) as Record<string, unknown>);
     const out = route(o, st, method, url, body);
     save(o.dir, st);
+    o.afterRoute?.(`${method} ${path}`);
     return out;
   };
 }
@@ -65,7 +71,30 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
   const m = new RegExp(`^${base}/issues/(\\d+)(/[a-z/%:.A-Z0-9_-]*)?$`).exec(p);
   if (m !== null) return issueRoute(st, issueAt(m[1]!), method, m[2] ?? "", body);
   if (method === "GET" && /\/collaborators\/[^/]+\/permission$/.test(p)) return json(200, { permission: decodeURIComponent(p.split("/").at(-2) ?? "") === "maint" ? "write" : "read" });
-  if (method === "GET" && p === `${base}/pulls`) return json(200, []);
+  const pulls = (st.pulls ??= []);
+  const pullJson = (x: FakePull): Record<string, unknown> => ({
+    number: x.number, node_id: `PR_${x.number}`, html_url: `https://github.com/${o.repo}/pull/${x.number}`, state: "open", draft: x.draft, merged_at: null, merge_commit_sha: null,
+    user: { login: x.author }, head: { ref: x.branch, sha: x.sha, repo: { full_name: o.repo } }, base: { ref: "main", repo: { full_name: o.repo } },
+  });
+  if (method === "GET" && p === `${base}/pulls`) {
+    const head = (url.searchParams.get("head") ?? "").split(":")[1] ?? "";
+    return json(200, pulls.filter((x) => x.branch === head).map(pullJson));
+  }
+  if (method === "POST" && p === `${base}/pulls`) {
+    const branch = String(body?.["head"] ?? "");
+    const made: FakePull = { number: st.nextId++, branch, sha: o.branches?.[branch] ?? "0".repeat(40), title: String(body?.["title"] ?? ""), draft: body?.["draft"] === true, author: "kiln-app[bot]" };
+    pulls.push(made);
+    return json(201, pullJson(made));
+  }
+  const one = new RegExp(`^${base}/pulls/(\\d+)$`).exec(p);
+  if (method === "GET" && one !== null) {
+    const x = pulls.find((q) => String(q.number) === one[1]);
+    return x === undefined ? json(404, { message: "Not Found" }) : json(200, pullJson(x));
+  }
+  if (method === "GET" && p.startsWith(`${base}/git/ref/heads/`)) {
+    const sha = o.branches?.[decodeURIComponent(p.slice(`${base}/git/ref/heads/`.length))];
+    return sha === undefined ? json(404, { message: "Not Found" }) : json(200, { ref: "refs/heads/x", object: { sha, type: "commit" } });
+  }
   return json(404, { message: `fake GitHub: no route for ${method} ${p}` });
 }
 
