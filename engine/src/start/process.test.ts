@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { Store } from "../store/index.ts";
 import { until } from "./testkit.ts";
 
@@ -14,7 +15,7 @@ const CHILD = fileURLToPath(new URL("./fake-child.ts", import.meta.url));
 const alive: ChildProcess[] = [];
 afterEach(() => { for (const c of alive.splice(0)) if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL"); });
 
-type Scenario = { project: string; tickets: { id: string; dependsOn: string[] }[]; rejectOnce: string[]; killOnce?: string; hold?: boolean };
+type Scenario = { project: string; tickets: { id: string; dependsOn: string[] }[]; rejectOnce: string[]; killOnce?: string; hold?: boolean; fence?: boolean };
 type Child = { proc: ChildProcess; out: string[]; err: string[]; exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }> };
 
 function start(home: string, sc: Scenario): Child {
@@ -98,3 +99,22 @@ for (const point of ["after-reserve", "after-accept", "after-pr-create"] as cons
     assert.equal((await second.exit).code, 0, second.err.join(""));
   });
 }
+
+test("the loop runs under the fence of its lease: a process that lost it mid-run writes nothing after that", async () => {
+  const home = tmp();
+  const c = start(home, { project: "p", tickets: tickets(["p#1"]), rejectOnce: [], fence: true });
+  await until(() => lines(home, "fence.log").includes("waiting"), "the agent is mid-run", 15000);
+  const count = (): number => { const s = reader(home); try { return s.listEvents("p#1").length; } finally { s.close(); } };
+  const before = count();
+  // Another engine takes the task over: the token rises, the old holder keeps its old one.
+  const raw = new DatabaseSync(join(home, "kiln.sqlite"));
+  raw.exec("PRAGMA busy_timeout = 5000");
+  raw.prepare("UPDATE tasks SET lease_owner = 'other-engine', fence = fence + 1, lease_until = '2999-01-01T00:00:00.000Z' WHERE id = 'p#1'").run();
+  raw.close();
+  writeFileSync(join(home, "go"), "");
+  await until(() => lines(home, "fence.log").some((l) => l.startsWith("result")), "the late write was tried", 10000);
+  assert.deepEqual(lines(home, "fence.log").filter((l) => l.startsWith("result")), ["result LEASE_LOST"]);
+  assert.equal(count(), before, "the old holder wrote nothing: no event, no transition");
+  c.proc.kill("SIGTERM");
+  assert.equal((await c.exit).code, 0, c.err.join(""));
+});

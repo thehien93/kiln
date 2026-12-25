@@ -25,6 +25,8 @@ type Scenario = {
   killOnce?: "after-reserve" | "after-accept" | "after-pr-create";
   /** The agent waits for the shutdown instead of finishing. */
   hold?: boolean;
+  /** After the reservation, wait for the file `go` (the test takes the lease away meanwhile), then try one write through the fence. */
+  fence?: boolean;
   limits?: { daily_budget_usd?: number };
 };
 const [home, scenarioFile] = process.argv.slice(2) as [string, string];
@@ -62,6 +64,17 @@ async function agent(ctx: RunContext, t: Task): Promise<void> {
   if (!r.allowed) throw new Error(`the budget gate refused: ${r.reason}`);
   maybeKill("after-reserve");
   log("agent.log", `spawn ${t.id} run ${r.run.id}`);
+  if (sc.fence) {
+    log("fence.log", "waiting");
+    while (!existsSync(file("go")) && !ctx.signal.aborted) await new Promise((res) => setTimeout(res, 20));
+    try {
+      ctx.write(() => store.appendEvent({ taskId: t.id, type: "late.write" }));
+      log("fence.log", "result written");
+    } catch (e) {
+      log("fence.log", `result ${(e as { code?: string }).code ?? "error"}`);
+    }
+    return;
+  }
   if (sc.hold) await new Promise<void>((res) => ctx.signal.addEventListener("abort", () => res(), { once: true }));
   ctx.write(() => store.finishRun(r.run.id, "done"));
 }
