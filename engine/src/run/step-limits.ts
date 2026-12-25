@@ -10,13 +10,10 @@ import type { RunConfig } from "./types.ts";
  */
 export const STEP_MARGIN_MS = 15 * DOCKER_CALL_MS;
 
-/** Install and rebuild, two extractions (checkout, grader files) and two integrity checks: what `prepareHead` can take. */
+/** Install and rebuild, two extractions (checkout, grader files) and two integrity checks: what the preparation of one head can take. */
 const PREPARE_MS = VERIFY_DEFAULT_MS.install + VERIFY_DEFAULT_MS.rebuild + 2 * EXTRACT_MS + 2 * INTEGRITY_LIMITS.timeoutMs;
 
-/**
- * How many times the verify of one head grades it. One today; PR #179 (graded verify) grades the base version of the guarded files and
- * then the branch version, so two. The limit assumes the larger number, so that it is right after either merge order.
- */
+/** How many times the verify of one head grades it: the base version of the guarded files, then the branch version (`verifyGraded`). */
 export const GRADED_RUNS = 2;
 
 /** The longest a verify of one head can take by its own limits (the verify of a head with default stage limits, `GRADED_RUNS` times) plus the margin. */
