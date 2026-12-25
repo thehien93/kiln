@@ -1,4 +1,5 @@
 import { ASSIGNED_EVENT } from "../checkpoint/index.ts";
+import { patchId } from "../git/index.ts";
 import { abortable } from "./abort.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
@@ -72,6 +73,12 @@ function apply(d: RunDeps, p: FindingsPayload): TaskEnd | undefined {
   return noteBlocked(d, move(d, "reject", {}, say`evaluator rejected ${word(p.headSha.slice(0, 8))}`));
 }
 
+async function patchIdOf(d: RunDeps, head: string): Promise<string> {
+  const id = await patchId(d.git.engineGit, d.cfg.baseSha, head);
+  if (id === null) throw new Error(`the diff ${d.cfg.baseSha.slice(0, 8)}..${head.slice(0, 8)} is empty: it has no patch-id`);
+  return id;
+}
+
 /** An evaluator failure that is not a verdict: by class (L11), never by text. infra is counted and retried; it is never a reject. */
 export async function evaluatorFailure(d: RunDeps, e: unknown, runId?: number): Promise<TaskEnd | undefined> {
   return await failed(d, e, runId);
@@ -130,7 +137,10 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
       if ((e as { code?: string }).code !== "exists") throw e;
     }
     const text = r.verdict.decision === "reject" ? renderFindings(d, r.verdict) : cleanPlain("", 1);
-    writeEvent(d, { taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length } });
+    // Spec 4.6: the patch-id of the verified range, from git (never from the evaluator or the agent), for the check after the merge.
+    // A failure to compute it throws here and is infrastructure: an accept is never recorded without it.
+    const patch = r.verdict.decision === "accept" ? await patchIdOf(d, head) : undefined;
+    writeEvent(d, { taskId: id, runId: run.id, type: VERDICT_EVENT, payload: { decision: r.verdict.decision, headSha: head, findings: r.verdict.findings.length, ...(patch === undefined ? {} : { patchId: patch }) } });
     writeEvent(d, { taskId: id, runId: run.id, type: FINDINGS_EVENT, payload: { decision: r.verdict.decision, headSha: head, text } satisfies FindingsPayload });
     closeRun(d.store, run.id, r.verdict.decision);
     recorded = { decision: r.verdict.decision, headSha: head, text };
