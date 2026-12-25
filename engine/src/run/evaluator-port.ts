@@ -17,9 +17,8 @@ import { VERIFIED_EVENT, isGradedAt } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
 import { markQuarantined } from "./slot-quarantine.ts";
 import { MIN_RESERVE_USD } from "../budget/index.ts";
-import { contractVersion } from "../dossier/index.ts";
 import { VERSION_EVENT } from "./replan.ts";
-import { currentContract } from "./contract-current.ts";
+import { contractNumber, mustContract } from "./contract-current.ts";
 import { allowLines } from "./diff-facts.ts";
 import type { ContractReview, EvaluatorPort, RunConfig, SpendGrant } from "./types.ts";
 
@@ -66,9 +65,10 @@ function verifyOf(store: Store, dossier: Dossier, taskId: string, base: string, 
   if (v === undefined) throw new EvaluateFailure("checkout_refused", `no verify result is recorded for ${head.slice(0, 8)}: the evaluator is not started on an unverified head`);
   const p = v.payload as VerifiedPayload;
   if (!p.passed) throw new EvaluateFailure("checkout_refused", `verify did not pass for ${head.slice(0, 8)} (${p.reason.slice(0, 200)}): the evaluator is not started on a failed head`);
-  const version = events.filter((e) => e.type === VERSION_EVENT && (e.payload as { version: number }).version === contractVersion(dossier)).at(-1);
+  const now = contractNumber(store, dossier, taskId);
+  const version = events.filter((e) => e.type === VERSION_EVENT && (e.payload as { version: number }).version === now).at(-1);
   if (version !== undefined && version.seq > v.seq) {
-    throw new EvaluateFailure("checkout_refused", `verify of ${head.slice(0, 8)} was made before contract version ${contractVersion(dossier)} was agreed: the evaluator is not started`);
+    throw new EvaluateFailure("checkout_refused", `verify of ${head.slice(0, 8)} was made before contract version ${now} was agreed: the evaluator is not started`);
   }
   return p.result ?? { passed: true, tiers: [] };
 }
@@ -122,7 +122,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
           ...gradingBase(cfg, o),
         },
         brief: {
-          runId: req.label, attempt: req.attempt, contractMd: currentContract(o.store, o.dossier, cfg.task.task_id).md,
+          runId: req.label, attempt: req.attempt, contractMd: mustContract(o.store, o.dossier, cfg.task.task_id).md,
           verify: verifyOf(o.store, o.dossier, cfg.task.task_id, cfg.baseSha, req.headSha), skill: { path: skill.path, text: skill.text },
           ...(cfg.project.knowledge?.index === undefined ? {} : { knowledgeIndex: cfg.project.knowledge.index }),
           ...(req.diffFacts === undefined ? {} : { diffFacts: req.diffFacts }),

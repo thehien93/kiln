@@ -10,7 +10,7 @@ import { storeEvidence } from "../dossier/index.ts";
 import { EvaluateFailure } from "../evaluate/index.ts";
 import { GitError } from "../git/index.ts";
 import type { AgentIdentity } from "../evaluate/index.ts";
-import { currentContract } from "./contract-current.ts";
+import { mustContract } from "./contract-current.ts";
 import { DIFF_ACCEPTED_EVENT, allowLineFor, contractAllows, ensureDiffFacts, factsDigest, factsText, hasFacts } from "./diff-facts.ts";
 import type { DiffFactsPayload } from "./diff-facts.ts";
 import { refTip } from "./facts.ts";
@@ -155,7 +155,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const checked = await diffChecked(d, head);
   if ("end" in checked) return checked.end;
   const facts = hasFacts(checked.facts) ? checked.facts : undefined;
-  if (facts !== undefined && !contractAllows(d, currentContract(d.store, d.dossier, id).plan, facts)) return apply(d, rejectedByDiffCheck(d, head, facts));
+  if (facts !== undefined && !contractAllows(d, mustContract(d.store, d.dossier, id).plan, facts)) return apply(d, rejectedByDiffCheck(d, head, facts));
   const run = reserve(d, "evaluate");
   if ("status" in run) return run;
   const runLabel = label(run.seq);
