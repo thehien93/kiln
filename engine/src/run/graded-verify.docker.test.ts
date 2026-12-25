@@ -96,7 +96,7 @@ agents:
   implement: { runtime: claude, model: claude-sonnet-4-5 }
   evaluate: { runtime: claude, model: claude-opus-4-5 }
   plan: { runtime: claude, model: claude-sonnet-4-5 }
-limits: { max_attempts: 1, max_runs: 4, max_infra_retries: 1, stage_timeout_min: 10, run_budget_usd: 1, task_budget_usd: 20 }
+limits: { max_attempts: 1, max_runs: 8, max_infra_retries: 1, stage_timeout_min: 10, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
 const PLAN = (id: string): object => ({
