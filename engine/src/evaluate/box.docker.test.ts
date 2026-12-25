@@ -52,7 +52,7 @@ before(async () => {
 after(async () => {
   await removeAllBoxFiles();
   if (slot) await destroySlot(slot.projectId, slot.slotId).catch(() => undefined);
-  await docker(["image", "rm", evalImage]).catch(() => undefined);
+  await docker(["image", "rm", evalImage], { timeoutMs: 120_000 }).catch(() => undefined);
   await t.cleanup();
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 });
@@ -68,13 +68,13 @@ const failure = async (): Promise<EvaluateFailure> => {
   return assert.fail("expected the check to refuse");
 };
 async function fresh(): Promise<void> {
-  await docker(["start", box.container.name]);
+  await docker(["start", box.container.name], { timeoutMs: 120_000 });
   await cloneWorkspace(project, box.container, { sha, base: "main", onNonEmpty: "wipe" });
   await defangLinks(box);
 }
 
 test("the eval container has its own volume, the mirror read-only, tmpfs and nothing else: no runner volume, no host path, no socket, no token", async () => {
-  const [info] = JSON.parse(await docker(["inspect", box.container.name])) as Array<{ Mounts: Array<{ Type: string; Name?: string; Source: string; Destination: string; RW: boolean }>; Config: { Env: string[]; User: string }; HostConfig: { Privileged: boolean; Binds: string[] | null; ReadonlyRootfs: boolean; Tmpfs: Record<string, string>; NetworkMode: string } }>;
+  const [info] = JSON.parse(await docker(["inspect", box.container.name], { timeoutMs: 120_000 })) as Array<{ Mounts: Array<{ Type: string; Name?: string; Source: string; Destination: string; RW: boolean }>; Config: { Env: string[]; User: string }; HostConfig: { Privileged: boolean; Binds: string[] | null; ReadonlyRootfs: boolean; Tmpfs: Record<string, string>; NetworkMode: string } }>;
   assert.ok(info);
   const m = info.Mounts.map((x) => `${x.Type} ${x.Name ?? x.Source} -> ${x.Destination} ${x.RW ? "rw" : "ro"}`).map((x) => x.replace(/bind \S*kiln-filelist-\S* /, "bind <list> ")).sort();
   assert.deepEqual(m, [`bind ${project.mirrorGit} -> /mirror.git ro`, "bind <list> -> /kiln-files ro", `volume ${box.volume} -> /work rw`].sort());
@@ -139,8 +139,8 @@ test("a freshly started container sees nothing the last run left: HOME and /tmp 
   assert.equal((await sh(`cat ${EVAL_FILES.key}`)), "sk-fake");
   const mode = (await sh(`stat -c %a ${EVAL_FILES.key}`)).trim();
   assert.equal(mode, "600");
-  await docker(["stop", "--time", "1", box.container.name]);
-  await docker(["start", box.container.name]);
+  await docker(["stop", "--time", "1", box.container.name], { timeoutMs: 120_000 });
+  await docker(["start", box.container.name], { timeoutMs: 120_000 });
   assert.equal((await sh("ls -A /home/kiln | wc -l; ls -A /tmp | wc -l")).trim(), "0\n0");
 });
 
@@ -160,7 +160,7 @@ test("B4: no symlink of the PR is left in the checkout: each is a file with the 
 });
 
 test("the file list is outside the checkout, readable, and read-only for the evaluator", async () => {
-  await docker(["start", box.container.name]);
+  await docker(["start", box.container.name], { timeoutMs: 120_000 });
   const listed = await sh(`cat ${FILE_LIST_PATH}`);
   assert.match(listed, /^# Files of commit [0-9a-f]{40}[^\n]*\n/);
   assert.match(listed, /\nCLAUDE\.md\n/);
@@ -177,7 +177,7 @@ const rejection = async (p: Promise<unknown>): Promise<EvaluateFailure> => {
 
 // B-new-1 (review of #108): names are bytes. These names are legal in git and a head controls them.
 test("defang: names a head controls do not break it: a link next to a file with the old temp name, and names that are not valid UTF-8", async () => {
-  await docker(["start", box.container.name]);
+  await docker(["start", box.container.name], { timeoutMs: 120_000 });
   const dir = "/tmp/defang-names";
   await sh(`rm -rf ${dir}; mkdir -p ${dir}/sub && cd ${dir} && ln -s target a && echo x > a.kiln-defang && ln -s zz "$(printf 'b\\377a')" && printf data > "$(printf 'c\\377\\376name')" && ln -s up "sub/$(printf '\\377')" && ln -s ../elsewhere sub/CLAUDE.md`);
   const n = await defangLinks(box, { dir });
@@ -191,7 +191,7 @@ test("defang: names a head controls do not break it: a link next to a file with 
 });
 
 test("defang: a failure that comes from the content of the head is policy (BLOCKED) with its reason, never infra; a failure of the machine stays infra", async () => {
-  await docker(["start", box.container.name]);
+  await docker(["start", box.container.name], { timeoutMs: 120_000 });
   const dir = "/tmp/defang-many";
   await sh(`rm -rf ${dir}; mkdir -p ${dir} && cd ${dir} && touch f1 f2 f3 f4 f5 f6 f7 f8`);
   const e = await rejection(defangLinks(box, { limits: { maxEntries: 3 }, dir }));

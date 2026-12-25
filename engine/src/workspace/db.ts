@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createContainer, startContainer } from "./container.ts";
 import type { ContainerHandle } from "./container.ts";
-import { docker, runDocker } from "./docker-cli.ts";
+import { docker, quickLimit, runDocker } from "./docker-cli.ts";
 import { redact } from "./env.ts";
 import { withDbLock } from "./db-lock.ts";
 import { withKeyLock } from "./lock.ts";
@@ -69,7 +69,7 @@ async function waitReady(c: ContainerHandle): Promise<void> {
 export async function startDb(slot: Slot, labels: Record<string, string>, made: DbMade, bin?: string, image: string = DB_IMAGE): Promise<void> {
   const volume = dbNames(slot.key).volume;
   const labelArgs = Object.entries(labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
-  await docker(["volume", "create", ...labelArgs, volume], { bin });
+  await docker(["volume", "create", ...labelArgs, volume], { bin, timeoutMs: quickLimit(slot.db) });
   made.volumes.push(volume);
   const c = await createContainer({
     name: slot.db.name, image, labels, network: slot.network, networkAlias: DB_ALIAS, bin,

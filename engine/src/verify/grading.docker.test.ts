@@ -19,7 +19,7 @@ after(async () => {
 
 const PASS_ALL = JSON.stringify({ passed: true, tiers: [{ tier: "V1", status: "pass" }] });
 const OK_EXIT = `printf '%s' '${PASS_ALL}' > "$KILN_EVIDENCE_DIR/verify.json"\nexit 0\n`;
-const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`])) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`]));
+const labelled = async (id: string): Promise<string> => (await docker(["ps", "-aq", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 })) + (await docker(["volume", "ls", "-q", "--filter", `label=kiln.verify=${id}`], { timeoutMs: 120_000 }));
 const DEP = ["node_modules"];
 
 /** Commit an install script and a verify script, run them, and return the report. `files` are extra committed files. */
@@ -162,7 +162,7 @@ describe("errors are classified: infrastructure is thrown and never graded", () 
       assert.ok(got instanceof VerifyInfraError && got.step.startsWith("integrity"), String(got instanceof Error ? got.message : got));
       assert.equal(await labelled(id), "");
     } finally {
-      await docker(["image", "rm", tag]);
+      await docker(["image", "rm", tag], { timeoutMs: 120_000 });
     }
   });
 });

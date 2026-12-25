@@ -50,7 +50,7 @@ export async function setupVerifyEnv(extra: FixtureFiles = {}, opts: EnvOptions 
     cleanup: async () => {
       await destroySlot(project, slot.slotId).catch(() => {});
       await fixture.cleanup();
-      await docker(["image", "rm", image]).catch(() => {});
+      await docker(["image", "rm", image], { timeoutMs: 120_000 }).catch(() => {});
       await t.cleanup();
     },
   };
