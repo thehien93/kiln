@@ -100,12 +100,13 @@ describe("an agent run that changes the dossier ends as a policy failure (openRu
     const big = join(r.dossierRoot, "evidence", "trace.bin");
     mkdirSync(join(r.dossierRoot, "evidence"), { recursive: true });
     writeFileSync(big, Buffer.alloc(5 * 1024 * 1024, 1));
+    utimesSync(big, 1_000_000, 1_000_000); // whole seconds: the time can be put back exactly on every file system
     const t0 = statSync(big);
     r.agent.run = (input) => {
       const same = Buffer.alloc(5 * 1024 * 1024, 1);
       same[7] = 2; // same size, other bytes
       writeFileSync(big, same);
-      utimesSync(big, t0.atimeMs / 1000, t0.mtimeMs / 1000); // and the time put back: the one change this bound cannot see
+      utimesSync(big, 1_000_000, 1_000_000); // and the time put back: the one change this bound cannot see
       assert.deepEqual([statSync(big).size, statSync(big).mtimeMs, statSync(big).ino], [t0.size, t0.mtimeMs, t0.ino], "the input did its work: nothing but the bytes moved");
       return resultOf({ handoff: handoffOf(input) });
     };
