@@ -66,10 +66,16 @@ test("two slots of one project: a daemon of the runner is dead while the evaluat
   });
   let slotA!: Slot;
   let slotB!: Slot;
-  const check = async (me: Slot, other: Slot, label: string): Promise<void> => {
+  // A barrier: both apps answer in their own slot (each side publishes that fact), and only then does each side try the other's containers.
+  // A second one keeps each app up until the other side has finished trying.
+  const gate = (): { open: (v?: number) => void; wait: Promise<number> } => { let open!: (v?: number) => void; const wait = new Promise<number>((r) => { open = (v = 0) => r(v); }); return { open, wait }; };
+  const answered = { A: gate(), B: gate() };
+  const finished = { A: gate(), B: gate() };
+  const within = async <T>(p: Promise<T>, what: string): Promise<T> => await Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`barrier timed out: ${what}`)), 240_000))]);
+  const check = async (me: Slot, other: Slot, label: "A" | "B"): Promise<void> => {
+    const peer = label === "A" ? "B" : "A";
     const mine = await members(me);
     assert.equal(mine.some((m) => m.name === me.db.name), true, `${label}: the vantage point is on the network`);
-    const theirs = await members(other);
     assert.notEqual(me.network, other.network);
     assert.ok(mine.some((m) => m.name.includes("app")) || mine.length >= 4, `${label}: the app of the evaluation is on the slot network: ${JSON.stringify(mine)}`);
     const app = mine.find((m) => m.name !== me.runner.name && m.name !== me.proxy.name && m.name !== me.db.name);
@@ -78,14 +84,20 @@ test("two slots of one project: a daemon of the runner is dead while the evaluat
     const appPort = Number(env.find((l) => l.startsWith("PORT="))?.slice(5));
     assert.ok(appPort > 0, `${label}: the app has a PORT: ${env.filter((l) => !/KEY|TOKEN|PASS/i.test(l)).join(" ")}`);
     assert.equal(await reaches(me, app.ip, appPort), true, `${label}: control: the database container of the slot reaches its own app on ${appPort}: ${JSON.stringify(mine)}`);
+    answered[label].open(appPort);
+    const peerPort = await within(answered[peer].wait, `the app of slot ${peer} answers`);
+    const theirs = await members(other);
     const otherApp = theirs.find((m) => m.name !== other.runner.name && m.name !== other.proxy.name && m.name !== other.db.name);
-    for (const m of theirs) for (const port of [appPort, 3000, 5432, 3128]) assert.equal(await reaches(me, m.ip, port), false, `${label}: ${me.db.name} reached ${m.name}:${port} of the other slot`);
+    assert.ok(otherApp !== undefined, `${label}: the app of the other slot is up while this side tries it: ${JSON.stringify(theirs)}`);
+    for (const m of theirs) for (const port of [appPort, peerPort, 3000, 5432, 3128]) assert.equal(await reaches(me, m.ip, port), false, `${label}: ${me.db.name} reached ${m.name}:${port} of the other slot`);
     for (const m of mine) assert.equal(mine.filter((x) => x.ip === m.ip).length, 1);
     assert.equal(theirs.some((m) => mine.some((x) => x.ip === m.ip)), false, `${label}: the networks share an address`);
     // 2u: the runner (and the daemon of the agent in it) is not running while the evaluator grades. If it ran, no daemon may be in it.
     const state = (await docker(["inspect", "-f", "{{.State.Running}}", me.runner.name], { timeoutMs: 60_000 })).trim();
     if (state === "true") assert.equal(Number((await exec(me.runner.name, ["sh", "-c", ALIVE])).out), 0, `${label}: a daemon of the agent is alive in the runner during the evaluation`);
     else assert.equal(state, "false");
+    finished[label].open();
+    await within(finished[peer].wait, `slot ${peer} finished its tries`);
     seen.push(label);
   };
   const a = await open(31, async () => { await check(slotA, slotB, "A"); });
