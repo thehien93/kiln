@@ -17,6 +17,9 @@ import { reportCommand } from "./report.ts";
 import { REVERTS_USAGE, revertsCommand } from "./reverts.ts";
 import { START_USAGE, startCommand } from "./start.ts";
 import type { StartSeams } from "./start.ts";
+import { BREAKER_USAGE, breakerCommand } from "./breaker.ts";
+import { SLOTS_USAGE, slotsCommand } from "./slots.ts";
+import type { ClearSlot } from "./slots.ts";
 import { statusCommand } from "./status.ts";
 import type { EndStatus } from "../run/types.ts";
 
@@ -37,6 +40,8 @@ export type CliContext = {
   installHooks?: InstallHooks;
   /** Test seams of `kiln start`. */
   start?: StartSeams;
+  /** Test seam: what `kiln slots clear` calls to remove a slot. It asks for the project lock proof, like the real one. */
+  clearSlot?: ClearSlot;
 };
 
 export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked or paused
@@ -53,6 +58,8 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
   report --date YYYY-MM-DD [--tz <zone>] [--home <dir>]   Daily metrics report in markdown (zone default: UTC)
 ${REVERTS_USAGE}
 ${START_USAGE}
+${SLOTS_USAGE}
+${BREAKER_USAGE}
 ${DOCTOR_USAGE}`;
 
 function homeOf(flag: string | undefined, ctx: CliContext): string {
@@ -126,6 +133,8 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
     if (cmd === "pause" || cmd === "resume") return switchCommand(cmd, rest, io, ctx);
     if (cmd === "status") return statusCommand(rest, io, ctx, join(homedir(), ".kiln"));
     if (cmd === "report") return reportCommand(rest, io, ctx, join(homedir(), ".kiln"));
+    if (cmd === "slots") return await slotsCommand(rest, io, { ...ctx, ...(ctx.clearSlot === undefined ? {} : { clear: ctx.clearSlot }) }, join(homedir(), ".kiln"));
+    if (cmd === "breaker") return breakerCommand(rest, io, ctx, join(homedir(), ".kiln"));
     if (cmd === "reverts") return await revertsCommand(rest, io, ctx, join(homedir(), ".kiln"));
   } catch (e) {
     io.stderr(`kiln ${cmd}: ${e instanceof Error ? e.message : String(e)}\n`);
