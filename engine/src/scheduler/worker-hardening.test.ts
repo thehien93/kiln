@@ -41,7 +41,7 @@ function countedSleep(n: number, ctl: AbortController): { sleep: WorkerOptions["
 
 /** A pool that is always full; after `cap` acquire calls it stops the workers, so a worker that does not wait ends the test by itself. */
 const fullFakePool = (size: number, onCall: () => void = () => {}): SlotPool => ({
-  acquire: async () => { onCall(); return { kind: "full", size, quarantined: 0 }; }, release: async () => "none", holders: () => [], quarantined: () => [], retryQuarantined: async () => true, size,
+  acquire: async () => { onCall(); return { kind: "full", size, quarantined: 0 }; }, release: async () => "none", holders: () => [], held: () => new Map(), removeIfIdle: async () => "unknown", quarantined: () => [], retryQuarantined: async () => true, size,
 });
 
 test("a pool that is full after the claim: over 300 polls the task is claimed once and waits (stored), nothing is charged", async () => {

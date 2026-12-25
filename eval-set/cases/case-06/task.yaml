@@ -1,0 +1,10 @@
+task_id: taskboard#262
+type: feature
+title: "Allow longer titles"
+objective: "The title limit goes from 100 to 200 characters."
+acceptance_criteria:
+  - "A title of 200 characters is accepted, one of 201 is refused with 400"
+  - "The page's input accepts at most 200 characters"
+verification:
+  required: [V1, V2]
+readiness: ready

@@ -143,6 +143,35 @@ CREATE TABLE slot_quarantine (
 ) STRICT;
 `,
   },
+  {
+    version: 5,
+    // What the reconciler records about a quarantined slot: told, cleared by a person, retried (spec 7.4, #36).
+    sql: `
+CREATE TABLE slot_quarantine_state (
+  project_id  TEXT NOT NULL,
+  slot_id     TEXT NOT NULL,
+  reported_at TEXT,
+  cleared_at  TEXT,
+  retried_at  TEXT,
+  retry_error TEXT,
+  PRIMARY KEY (project_id, slot_id)
+) STRICT;
+`,
+  },
+  {
+    version: 6,
+    // A revert the reconciler read from the base branch that names a merge not recorded yet (a person merged and it was
+    // reverted inside one window). Kept until the merge is recorded, so the revert is not lost when the cursor moves on (#36).
+    sql: `
+CREATE TABLE revert_pending (
+  project     TEXT NOT NULL,
+  target      TEXT NOT NULL,
+  seen_at     TEXT NOT NULL,
+  reported_at TEXT,
+  PRIMARY KEY (project, target)
+) STRICT;
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

@@ -16,7 +16,8 @@
 //   out-of-memory kill of such a helper is a fail of the head (its tree is the cause), never infrastructure: that would
 //   give a hostile head free retries. A fault of docker or of the image (helper missing, start failed) stays infra.
 // - pnpm hardlinks a `file:` directory dependency into node_modules, so the source package.json gets a second link and the
-//   integrity check reports it (nlink). A `link:` or workspace dependency does not; a project that needs `file:` must change it.
+//   integrity check reports it (nlink, with its cause named). A `link:` or workspace dependency does not; a project that needs `file:` must change it.
+//   Probed (file-dependency.docker.test.ts): `package-import-method=copy` and a store on another filesystem do not remove the link.
 // - Every symlink of the graded tree outside writable_paths and dependency_paths keeps its exact target through the install and
 //   the verify (integrity.ts, linkTargets), and a guarded link that ends at a directory seals it. What binds the rest of what lies
 //   between a guarded name and its content: a real parent directory replaced by a link is a link the tree does not have; a

@@ -23,3 +23,9 @@ export {
   claimLease, clearQuarantine, listEventsOfTypes, listQuarantine, listTasks, releaseLease, reapLease, renewLease, saveQuarantine, storeNow, withFence,
 } from "./scheduler-store.ts";
 export type { StoredQuarantine } from "./scheduler-store.ts";
+export {
+  addQuarantineRow, listQuarantineRows, markQuarantineCleared, markQuarantineReported, noteQuarantineRetry, removeQuarantineRow,
+} from "./quarantine-state.ts";
+export type { QuarantineRow } from "./quarantine-state.ts";
+export { MAX_PENDING_REVERTS, addPendingRevert, clearPendingCap, clearPendingReverts, listAllPendingReverts, flagPendingCap, pendingCapReached, listPendingReverts, markPendingReported, prunePendingReverts, removePendingRevert } from "./revert-pending.ts";
+export type { ClearedReverts, PendingRevert } from "./revert-pending.ts";
