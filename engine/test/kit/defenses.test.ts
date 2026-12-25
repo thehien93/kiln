@@ -129,11 +129,29 @@ function growthOf(scan: (text: string) => void, small: string, large: string): {
   return { cpuSmall: Math.max(cpuSmall, NOISE_FLOOR_MS), cpuLarge, pairs };
 }
 
+// Fail fast on a rule that is far beyond the bound. A synchronous scan cannot be interrupted, and a quadratic rule at
+// 1 MiB runs for many minutes (a mutant of one real rule did not finish within 650 s: the test's own timeout cannot
+// stop it). So an input is first run at 256 KiB, 4x the small size: linear work grows 4x, n^1.5 8x, n^2 16x. Only a
+// growth of 12x or more (3x linear) ends the input there, as a failure; anything less goes on to the 1 MiB check
+// above, which keeps the bound of 32x. This can only turn a pass into a failure at 12x, never a failure into a pass.
+const MID = 256 * 1024;
+const MID_GROWTH = MID / SMALL;
+const MID_ABORT_GROWTH = MID_GROWTH * 3;
+
 function growthRatios(scan: (text: string) => void, inputs: (bytes: number) => [string, string][]): string[] {
   const small = new Map(inputs(SMALL));
+  const mid = new Map(inputs(MID));
   const bad: string[] = [];
   for (const [name, large] of inputs(MIB)) {
-    const { cpuSmall, cpuLarge, pairs } = growthOf(scan, small.get(name)!, large);
+    const smallText = small.get(name)!;
+    scan(smallText); // not measured: compiles the rule's code
+    const cpuSmall0 = Math.max(batchedCpuMs(() => scan(smallText)), NOISE_FLOOR_MS);
+    const cpuMid = Math.min(...Array.from({ length: 3 }, () => cpuMs(() => scan(mid.get(name)!))));
+    if (cpuMid > cpuSmall0 * MID_ABORT_GROWTH) {
+      bad.push(`${name}: ${cpuSmall0.toFixed(1)} ms at ${SMALL} bytes, ${cpuMid.toFixed(1)} ms at ${MID} bytes (${(cpuMid / cpuSmall0).toFixed(1)}x for 4x the size, over ${MID_ABORT_GROWTH}x: stopped before the 1 MiB run)`);
+      continue;
+    }
+    const { cpuSmall, cpuLarge, pairs } = growthOf(scan, smallText, large);
     if (cpuLarge > cpuSmall * MAX_GROWTH) bad.push(`${name}: ${cpuSmall.toFixed(1)} ms at ${SMALL} bytes, ${cpuLarge.toFixed(1)} ms at ${MIB} bytes (${(cpuLarge / cpuSmall).toFixed(1)}x, best of ${pairs} each)`);
   }
   return bad;
@@ -146,8 +164,8 @@ test("no rule can be made to backtrack: the CPU time of every adversarial input 
 // The measure itself: a scan whose work grows as n^power is red, one that grows linearly is not. `steps` is chosen
 // so that 1 MiB costs about 5e7 additions whatever the power; a power that is mutated into the scan makes it red.
 let sink = 0;
-function syntheticScan(power: number): (text: string) => void {
-  const perUnit = 5e7 / Math.pow(MIB, power);
+function syntheticScan(power: number, addsAtMiB = 5e7): (text: string) => void {
+  const perUnit = addsAtMiB / Math.pow(MIB, power);
   return (text) => {
     const steps = Math.pow(text.length, power) * perUnit;
     let x = 0;
@@ -162,8 +180,12 @@ test("the growth measure: linear work passes, n^1.5 work and n^2 work are red", 
   for (const power of [1.5, 2]) {
     const bad = growthRatios(syntheticScan(power), syntheticInput);
     assert.equal(bad.length, 1, `a rule with n^${power} work must be red`);
-    assert.match(bad[0]!, /best of 15 each/, "a fail uses every sample");
+    assert.match(bad[0]!, /best of 15 each/, "a fail that reaches the 1 MiB run uses every sample");
   }
+  // Heavy enough that the 256 KiB step already shows 16x over the 64 KiB step: it stops there, without the 1 MiB run.
+  const heavy = growthRatios(syntheticScan(2, 1e9), syntheticInput);
+  assert.equal(heavy.length, 1);
+  assert.match(heavy[0]!, /stopped before the 1 MiB run/);
   assert.ok(Number.isFinite(sink));
 });
 
