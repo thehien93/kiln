@@ -11,6 +11,7 @@ import { Store, listEngineEvents } from "../store/index.ts";
 import { runCli } from "./commands.ts";
 import { startProblems } from "./start.ts";
 import type { StartSeams } from "./start.ts";
+import { taskFileOf } from "../start/task-runner.ts";
 
 const YAML = (extra = "") => `kiln: 1
 id: krun
@@ -84,10 +85,18 @@ test("a second start on the same home is refused and names the holder", async ()
   assert.equal(await first, 0);
 });
 
+const taskYaml = (deps: string[] = []): string => `task_id: "krun#1"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A\nverification:\n  required: [V1]\nreadiness: ready\n${deps.length > 0 ? `depends_on: [${deps.map((d) => JSON.stringify(d)).join(", ")}]\n` : ""}`;
+function writeTaskFile(home: string, text: string): void {
+  const file = taskFileOf(home, "krun", "krun#1");
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, text);
+}
+
 // AJ: the guards have a caller in the real entry. Each test below is red when `kiln start` stops passing the gates to the scheduler.
-async function dispatchRun(open: boolean): Promise<{ status: string; kinds: string[] }> {
+async function dispatchRun(open: boolean, file: string | null = taskYaml()): Promise<{ status: string; kinds: string[] }> {
   const f = fixture();
   mkdirSync(f.home, { recursive: true });
+  if (file !== null) writeTaskFile(f.home, file);
   const seed = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
   queued(seed, { id: "krun#1", project: "krun", maxRuns: 5 });
   if (open) {
@@ -137,6 +146,7 @@ test("a login that is not <slug>[bot] is refused at the start, a right one is no
 test("through the real entry: once the project lock is lost, the engine makes no slot for a task it claims", async () => {
   const f = fixture();
   mkdirSync(f.home, { recursive: true });
+  writeTaskFile(f.home, taskYaml());
   const seed = Store.open(join(f.home, "kiln.sqlite"), { clock: () => new Date() });
   queued(seed, { id: "krun#1", project: "krun", maxRuns: 5 });
   seed.close();
@@ -161,4 +171,12 @@ test("through the real entry: once the project lock is lost, the engine makes no
   } finally {
     store.close();
   }
+});
+
+test("through the real entry: depends_on is read from the task file, so a task waits for what it needs; a task file that cannot be read is an error and the task waits", async () => {
+  const unmerged = await dispatchRun(false, taskYaml(["krun#0"]));
+  assert.equal(unmerged.status, "QUEUED", "the task ran beside the unmerged task it depends on");
+  const missing = await dispatchRun(false, null);
+  assert.equal(missing.status, "QUEUED");
+  assert.ok(missing.kinds.includes("task.file-unreadable"), missing.kinds.join(","));
 });

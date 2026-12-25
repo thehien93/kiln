@@ -15,6 +15,7 @@ import { ownedPool } from "../start/owned-pool.ts";
 import type { PoolOwner } from "../start/owned-pool.ts";
 import { appLoginProblem } from "../doctor/app-login.ts";
 import { APP_LOGIN_ENV, externalsFromEnv } from "../start/externals.ts";
+import { dependsOnFile } from "../start/depends.ts";
 import { dispatchGates } from "../start/gates.ts";
 import { composeParts } from "../start/parts.ts";
 import { EngineStartError, startEngine } from "../start/engine.ts";
@@ -27,7 +28,6 @@ import { cleanText } from "../state/clean.ts";
 import type { RunControl } from "../reconciler/index.ts";
 import { runRegistry, taskRunner } from "../start/task-runner.ts";
 import type { CliContext } from "./commands.ts";
-import type { Task } from "../store/index.ts";
 import type { SlotPool } from "../workspace/index.ts";
 import type { Reporter } from "../start/report.ts";
 
@@ -46,7 +46,7 @@ export type PartsInput = { project: Project; /** The project directory (where th
 export type BuildParts = (i: PartsInput) => Promise<StartParts>;
 
 /** Test seams of `kiln start`. */
-export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number; dependsOn?: (t: Task) => readonly string[] };
+export type StartSeams = { buildParts?: BuildParts; host?: SignalHost; tickMs?: number; stopMs?: number };
 
 const KEY_NAME = { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY" } as const;
 
@@ -123,7 +123,7 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
       tick: async () => await (await parts()).tick(), finalizePass: async () => await (await parts()).finalizePass?.(), ...(seams.tickMs === undefined ? {} : { tickMs: seams.tickMs }), ...(seams.stopMs === undefined ? {} : { stopMs: seams.stopMs }),
       workers: {
         deps: {
-          store, dependsOn: seams.dependsOn ?? (() => []), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },
+          store, dependsOn: dependsOnFile(home, rep), slotAvailable: () => true, limits: { global: MAX_CONCURRENCY, perProject: MAX_CONCURRENCY },
           decideLimits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps }, redact, leaseMs: 7 * 60_000,
           ...dispatchGates({ store, project: project.id, home, limits, clock: ctx.clock, redact, rep }),
         },

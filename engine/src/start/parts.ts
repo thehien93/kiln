@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { loadTask, resolveLimits } from "../contract/index.ts";
+import { resolveLimits } from "../contract/index.ts";
 import { DossierError, healJournal, openDossier } from "../dossier/index.ts";
 import { listTasks } from "../store/index.ts";
 import { DEFAULT_RISK_POLICY, intakePass } from "../intake/index.ts";
@@ -12,7 +11,7 @@ import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import type { TrackerAdapter } from "../tracker/types.ts";
 import type { PartsInput, StartParts } from "../cli/start.ts";
 import { cleanText } from "../state/clean.ts";
-import { taskFileOf } from "./task-runner.ts";
+import { dependsOnFile } from "./depends.ts";
 
 /** What `kiln start` takes from outside the process: the tracker, the pull requests, the engine repository and the model of the readiness check. Each is built from the environment by `externalsFromEnv`, or by a fake in a test. */
 export type Externals = {
@@ -64,7 +63,7 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
     store: i.store, clock: i.clock, project: i.project.id, limits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps },
     redact, maxRuns: limits.max_runs, prs: x.prs, risk: DEFAULT_RISK_POLICY,
     tickets: githubTicketsPort({ adapter: x.tracker, redact, store: i.store, project: i.project.id, clock: i.clock, notice: notifier.notice }),
-    dependsOn: (task) => loadTask(readFileSync(taskFileOf(i.home, i.project.id, task.id), "utf8")).depends_on ?? [],
+    dependsOn: dependsOnFile(i.home, i.rep),
     base: gitRevertSource({ store: i.store, project: i.project.id, gitDir: x.gitDir, baseBranch: i.project.repo.base_branch, notify: notifier.notice, refresh: x.fetchBase }),
     control: i.control,
     slots: { pool: i.pool, quarantine: sqliteQuarantine(i.store, i.project.id), notifyHuman: notifier.notifyHuman },
