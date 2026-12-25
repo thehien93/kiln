@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Store, StoreError, withFence } from "../store/index.ts";
+import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
+import { Store, StoreError } from "../store/index.ts";
 import { openRuntime } from "../run/runtime.ts";
 import { buildFixture } from "../verify/test-fixture.ts";
 
@@ -29,14 +30,11 @@ test("a scheduler's write and the loop's writes use one connection: a write insi
   const s = await setup();
   const store = Store.open(join(s.home.replace(/home$/, ""), "kiln.sqlite"), { clock: () => new Date() });
   store.createTask({ id: "krun#1", project: "krun", maxRuns: 5 });
-  let fenceCalls = 0;
-  const write = <T>(fn: () => T): T => { fenceCalls++; return withFence(store, "krun#1", 0, fn) ; };
   const rt = await openRuntime({ ...s.base, store, write: (fn) => store.transaction(() => fn()) });
   rt.deps.store.appendEvent({ taskId: "krun#1", type: "probe", payload: 1 });
   assert.equal(store.listEvents("krun#1").filter((e) => e.type === "probe").length, 1);
   rt.close();
   assert.equal(store.getTask("krun#1")?.id, "krun#1", "close leaves a borrowed store open");
-  assert.equal(fenceCalls, 0);
   store.close();
   await s.fixture.cleanup();
 });
@@ -57,4 +55,19 @@ test("a write on a second connection inside the fence of the first is refused (w
   a.createTask({ id: "p#1", project: "p", maxRuns: 1 });
   assert.throws(() => a.transaction(() => b.appendEvent({ taskId: "p#1", type: "x" })), (e: unknown) => e instanceof StoreError);
   a.close(); b.close();
+});
+
+test("`kiln run` and `kiln start` share the project lock: the second says who holds it, and the lock is free after close", async () => {
+  const s = await setup();
+  mkdirSync(s.home, { recursive: true });
+  const engine = Store.open(join(s.home, "kiln.sqlite"), { clock: () => new Date() });
+  const held = lockProjectSlots(engine, "krun");
+  await assert.rejects(openRuntime(s.base), /project krun is already run by another engine or `kiln run` \(pid \d+ on /);
+  assert.ok(unlockProjectSlots(engine, held));
+  const rt = await openRuntime(s.base);
+  assert.throws(() => lockProjectSlots(engine, "krun"), (e: unknown) => e instanceof StoreError && e.code === "LOCK_HELD", "`kiln run` holds the project lock while it works");
+  rt.close();
+  assert.doesNotThrow(() => unlockProjectSlots(engine, lockProjectSlots(engine, "krun")));
+  engine.close();
+  await s.fixture.cleanup();
 });

@@ -17,7 +17,9 @@ import { createProjectRepos, fetchBase, taskBranch } from "../git/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { createTokenProvider } from "../publish/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
-import { Store } from "../store/index.ts";
+import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
+import type { ProjectSlotsLock } from "../scheduler/index.ts";
+import { Store, StoreError } from "../store/index.ts";
 import type { TaskLock } from "../store/index.ts";
 import { sweepQuarantine } from "../transfer/index.ts";
 import { dockerWorkspace } from "./docker-workspace.ts";
@@ -153,8 +155,26 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   const rawStore = o.store ?? Store.open(join(o.home, "kiln.sqlite"), { clock });
   // `kiln run` has no scheduler: it holds the lock of the task and every write checks it. A scheduler passes its own `write` (the lease).
+  // The project lock is shared with `kiln start`: only one of them works on a project at a time, and the second says who holds it.
   let lock: TaskLock | undefined;
-  if (o.write === undefined) lock = rawStore.acquireTaskLock(cfg.task.task_id);
+  let projectLock: ProjectSlotsLock | undefined;
+  if (o.write === undefined) {
+    try {
+      projectLock = lockProjectSlots(rawStore, cfg.project.id);
+    } catch (e) {
+      rawStore.close();
+      if (!(e instanceof StoreError) || e.code !== "LOCK_HELD") throw e;
+      const d = e.details as { pid?: number; host?: string } | undefined;
+      throw new Error(`project ${cfg.project.id} is already run by another engine or \`kiln run\` (pid ${String(d?.pid)} on ${String(d?.host)}): stop it first`, { cause: e });
+    }
+    try {
+      lock = rawStore.acquireTaskLock(cfg.task.task_id);
+    } catch (e) {
+      unlockProjectSlots(rawStore, projectLock);
+      rawStore.close();
+      throw e;
+    }
+  }
   const store = fencedStore(rawStore, o.write ?? lockedWrite(rawStore, lock!));
   const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
   const scanner = await scannerFor(kitDir, baseReader);
@@ -195,6 +215,7 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
     deps,
     close: () => {
       if (lock !== undefined) rawStore.releaseTaskLock(lock);
+      if (projectLock !== undefined) unlockProjectSlots(rawStore, projectLock);
       if (o.store === undefined) rawStore.close();
     },
   };
