@@ -135,6 +135,8 @@ export type RunDeps = {
   /** Absent: the loop ends at the accept. Present: Finalize opens the draft PR and links it in the tracker. */
   finalize?: import("./finalize.ts").FinalizePort;
   sleep: (ms: number) => Promise<void>;
+  /** Calls `fn` every `ms` until the returned function is called (the keepalive of a long step). Absent: a real interval. */
+  every?: (ms: number, fn: () => void) => () => void;
   /** Milliseconds, monotonic enough for deadlines. */
   now: () => number;
   clock: () => Date;

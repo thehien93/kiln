@@ -1,6 +1,7 @@
 import { ASSIGNED_EVENT } from "../checkpoint/index.ts";
 import { patchId } from "../git/index.ts";
-import { abortable } from "./abort.ts";
+import { RunAborted, abortable } from "./abort.ts";
+import { evaluateLimitMs } from "./step-limits.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import type { Verdict } from "../contract/index.ts";
@@ -123,7 +124,7 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
   const runLabel = label(run.seq);
   let recorded: FindingsPayload;
   try {
-    const r = await abortable(d, port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }));
+    const r = await abortable(d, port.evaluate({ headSha: head, baseSha: d.cfg.baseSha, label: runLabel, attempt: d.store.getTask(id)!.attempts + 1, implementers, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }), evaluateLimitMs(d.cfg));
     if (r.kind === "app_failed") {
       closeRun(d.store, run.id, "app_failed");
       const end = await classifyAppFailure(d, head, r.failure);
@@ -145,7 +146,8 @@ export async function evaluateStep(d: RunDeps): Promise<TaskEnd | undefined> {
     closeRun(d.store, run.id, r.verdict.decision);
     recorded = { decision: r.verdict.decision, headSha: head, text };
   } catch (e) {
-    closeRun(d.store, run.id, "error");
+    // A stopped run keeps its reservation (no `run.cost` is written for it), so the whole reserved amount stays counted as spent.
+    closeRun(d.store, run.id, e instanceof RunAborted ? "aborted" : "error");
     return await failed(d, e, run.id);
   }
   // Outside the try: a failure to write the transition is not an evaluator failure. The verdict is recorded, so a restart applies it.
