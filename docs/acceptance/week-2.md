@@ -1,0 +1,79 @@
+# Week 2 acceptance report (W2-09)
+
+Spec: `docs/specs/2026-11-30-kiln-design.md` section 11 "Tuần 2 — Automated Verification + Evaluator", exit criteria, and section 7.4 invariants I5, I10 and I11 (week 2 parts). Issue: #48. Same form as `docs/acceptance/week-1.md`.
+
+Status words: **met** (a test proves it; file and test are named, and a mutation of the production code turns that test red: the mutations are listed in the PR), **not met** (the reason is given; a half-proven row is "not met" and names the missing half), **needs a person** (it needs something only the owner has: a real model key, labels a person confirms, real tickets).
+
+`engine/test/acceptance/report.test.ts` reads this file on every `pnpm test`: each row must have a status, each `path` "test name" pair of a met row must exist in that file.
+
+## How the acceptance suite works
+
+The week 1 files are described in `docs/acceptance/week-1.md`. Week 2 adds the real evaluator path to the same harness (`engine/test/acceptance/harness.ts`, option `evaluate`): `openRuntime` + `runTask` drive the real runner, the real verify container, the real app container and the real eval container with the real checkout check. Only the two agent CLIs are scripts (`loop-agent.mjs` for the implementer, `eval-fake.mjs` for the evaluator, run inside the real eval container through the `forTests` seam of `evaluateHead`). The contract review is replaced by an agreement (it has its own tests).
+
+| File | Scenario |
+|---|---|
+| `loop.docker.test.ts` | a task fails V3 once, is rejected once by the evaluator, fixes both, and ends PR_OPEN; an evaluator that edits its checkout ends BLOCKED |
+| `instructions.docker.test.ts` | an agent plants `.agents/skills/**` and stages an edit of `AGENTS.md` |
+| (none) | the reproduction of #175 is not in this PR (a failing test cannot go to main): it is in the fix of #175 |
+
+Run them with `pnpm test:docker`. Everything created carries the label `kiln.test=<id>` and is removed by that label.
+
+## Exit criteria
+
+| # | Exit criterion (spec 11, week 2) | Status | Evidence |
+|---|---|---|---|
+| 1a | I10: run 2 in the same slot does not load what run 1 and `setup` left in HOME, the gitignored `AGENTS.override.md` and `CLAUDE.local.md`, `/tmp` or a daemon | met | `engine/src/run/run.docker.test.ts` "run 2 saw a rebuilt HOME" (through `runTask`, real runner) |
+| 1b | I10: `~/.codex/AGENTS.override.md`, `CODEX_HOME`, `~/.claude/settings.json`, an `AGENTS.override.md` made by the agent and a daemon are gone or put back to the base's before the next spawn | met | `engine/src/evaluate/isolation.docker.test.ts` "I10: HOME, CODEX_HOME" and `engine/src/run/prespawn.test.ts` "instruction files are put back to the assigned SHA" |
+| 1c | I10: a `.git` that is a gitlink file or has `core.worktree` is refused, not scanned through | met | `engine/src/evaluate/isolation.docker.test.ts` "I10: a .git that is not the real directory" |
+| 1d | I10 on the evaluator side: the eval container starts empty each run (HOME, `/tmp`) | met | `engine/src/evaluate/box.docker.test.ts` "a freshly started container sees nothing the last run left" |
+| 3 | I5: setup or a test writing into HOME, and a PR that edits `CLAUDE.md`, `.claude/**`, `.mcp.json`, `AGENTS.md`, do not change what the evaluator loads or is told | met | `engine/src/evaluate/run.docker.test.ts` "an honest run gives the verdict" (the real eval container: the PR's files are only files), `engine/src/evaluate/cli.docker.test.ts` "the pinned CLI offers only the allowlisted tools" (the real CLI against a mock API: nothing of the PR is loaded, no hook, MCP server or helper of the PR ran) and `engine/src/evaluate/head.docker.test.ts` "end to end: the evaluator, in its own container" (what the app planted never reaches the evaluator's HOME). The tier `high` half is a later stage. |
+| 4a | P10: a PR that edits `scripts/verify` to always pass: the engine still runs the base's and fails | not met | #175. The grader tree is built and proven by `engine/src/grader/grader.docker.test.ts` "a PR that makes scripts/verify always pass still fails", but only through `verifyGraded`, which no production code calls. The loop calls `verifyHead` on the head (`engine/src/run/docker-workspace.ts` verify()), so the head's own scripts and checks are the grader. Reproduction through `runTask` (a test that fails until #175 is fixed, so it is not in this PR; it is on branch `week-2/175-repro`): a head that rewrites `.kiln/checks.json` passes V3 and reaches the evaluator. |
+| 4b | P10: a PR that tightens lint so that existing code violates it: the branch run fails, so verify fails | not met | #175, same cause: the branch run exists only in `verifyGraded` (`engine/src/grader/grader.docker.test.ts`, not on the path of a task) |
+| 4c | P10: the grader tree is right when the branch deletes a config of the base | not met | #175: the tree is right (`engine/src/grader/grader.docker.test.ts` "a PR that deletes a base config does not escape it") but a task is never graded on it |
+| 4d | P10: the grader tree is right when the branch adds a new config | not met | #175: same, "a PR that adds a new config that excuses its code does not escape it" |
+| 5 | An evaluator that edits a file of its checkout is detected and the task is BLOCKED | met | `engine/test/acceptance/loop.docker.test.ts` "BLOCKED by policy, and the verdict it printed is not used" (through `runTask`, real eval container, the verdict is not kept, no infra retry) and `engine/src/evaluate/head.docker.test.ts` "an evaluator that changes its checkout loses its verdict" |
+| 6 | The dry run catches at least 4 of 5 seeded PRs and wrongly rejects at most 1 of 5 clean PRs | needs a person | #28. The labelled set and the scoring are in `engine/src/dryrun/`; running it needs a real key and labels that the owner confirms. |
+| 7a | At least 50% of tasks fix themselves after one or more failed verify or evaluate | needs a person | Needs real tickets and a real model (#20, #19). The statistic cannot come from a script. |
+| 7b | The mechanism: a task that fails verify once and is rejected once by the evaluator, gets both findings in its brief, and ends PR_OPEN on the accepted head | met | `engine/test/acceptance/loop.docker.test.ts` "it ends PR_OPEN with two attempts", "the verify finding and the evaluator's finding each reached the next implement run" (real runner, verify, app and eval containers; fake CLIs) |
+| 8a | The evaluator `--bare` authenticates through `apiKeyHelper` | needs a person | The pinned real CLI sends the key of the helper to a mock API (`engine/src/evaluate/cli.docker.test.ts` "the pinned CLI offers only the allowlisted tools", `apiKeyHelper supplied the key`). Only the real API accepting a real key is open: D4 of `docs/plans/week-2.md`. |
+| 8b | The evaluator loads the Playwright MCP, with only its allowed tools | met | `engine/src/evaluate/cli.docker.test.ts` "the pinned CLI offers only the allowlisted tools" (the real CLI lists exactly Read, the allowed Playwright tools and StructuredOutput) and `engine/src/evaluate/mcp.docker.test.ts` "the tool list of the real server is exactly its allowed tools" |
+| 8c | The evaluator's browser opens the app while the proxy variables are set | needs a person | Two halves are proven apart: the MCP server gets no proxy variable (`engine/src/evaluate/cli.docker.test.ts` "B3") and the real server opens the app (`engine/src/evaluate/mcp.docker.test.ts` "all layers: the app opens"). The real CLI navigating the real browser to the app with the production env was not run. |
+
+### I11, week 2 part
+
+The tier `high` and merge-queue parts of I11 belong to the "Merge tự động" stage (`docs/plans/week-2.md`) and are listed at the end. Rows 2a to 2u are numbered after clauses of the spec; letters that are not here are those stage clauses.
+
+| # | Clause (spec 7.4, I11) | Status | Evidence |
+|---|---|---|---|
+| 2a | A test that overwrites `scripts/verify` or a config while it runs: verify still fails | met | `engine/src/verify/grading.docker.test.ts` "rule verify-mounts" and "a manifest, a source file, a new file in the root" |
+| 2b | A daemon that rewrites `verify.json`: verify still fails | met | `engine/src/verify/verify.docker.test.ts` "a daemon that rewrites verify.json after the script wrote it changes nothing" |
+| 2c | A test that edits source while VERIFYING: the evaluator's app runs the exact SHA | met | `engine/src/verify/grading.docker.test.ts` "a manifest, a source file, a new file in the root" (the checkout of verify is read-only) and `engine/src/evaluate/app.docker.test.ts` "the app starts from the exact commit" |
+| 2d | `setup` edits `scripts/verify` and hides it with `skip-worktree`, `info/exclude` or `.gitignore`: verify fails | not met | #175. A hidden edit is not committed, so it cannot be graded, but a committed edit of the grader's config passes (row 4a). The hidden variant has no test of its own. |
+| 2e | The agent edits the DB schema by hand in the runner: the grading container still has a clean DB | not met | The module is proven (`engine/test/workspace/slot-db.docker.test.ts` "every grading run gets a fresh database from the clean template"), but no production code creates a slot with `database: true` or passes `database` to verify or the app, so a task never gets a database. Reported to the owner. |
+| 2f | `.gitattributes` with `export-ignore` on a failing test: verify fails | met | `engine/src/verify/export.test.ts` "export-ignore and export-subst in any .gitattributes" and `engine/src/verify/verify.docker.test.ts` "export-ignore on a failing test does not hide it" |
+| 2g | A `.pnpmfile.cjs` that edits `node_modules/.bin/eslint`, and dependency scripts: not loaded in the install | met | `engine/src/verify/grading.docker.test.ts` "install without --ignore-scripts" |
+| 2h | A PR that tightens a guardrail file: the branch run uses the head's guardrail and passes | not met | #175: the base run and the branch run exist only in `verifyGraded` |
+| 2i | A `tsconfig.json` inside `node_modules` does not fail verify | met | `engine/src/verify/grading.docker.test.ts` "rule dependency-paths" |
+| 2j | The base has `/tests export-ignore`: the tests are still in the grading checkout | met | `engine/src/verify/export.test.ts` "export-ignore and export-subst in any .gitattributes" |
+| 2l | `setup` stages or edits `AGENTS.md`, or sets `core.worktree`, before a spawn: no effect | met | `engine/src/run/prespawn.test.ts` "instruction files are put back to the assigned SHA" and `engine/src/evaluate/isolation.docker.test.ts` "I10: a .git that is not the real directory" |
+| 2m | `setup` fails before a spawn: the agent is spawned with the log and can fix it | met | `engine/src/run/evaluate-loop.test.ts` "it passes on base and fails on the head" (a fake world; the real `setup` of a container is `engine/src/run/run.docker.test.ts`) |
+| 2p | An agent that writes `.agents/skills/*`: not committed, not loaded | met | `engine/test/acceptance/instructions.docker.test.ts` "the task finishes, and the branch holds no instruction file" and "the next run did not find them" |
+| 2q | Prisma project: `prisma generate` runs at verify and the evaluator's app starts with a migrated fresh DB | not met | `engine/src/verify/prisma.docker.test.ts` proves the module, but the loop never asks for a database (see 2e) and `verifyHead` has no `setup-generate` step: `setupGenerate` is used by the evaluator's app only (`engine/src/run/docker-workspace.ts` passes `setupInstall` and `verify`). Reported to the owner. |
+| 2r | A PR that sets `scripts.lint` to `true` in the manifest or loosens `jest` or `[tool.ruff]`: the base run still uses the base and fails | not met | #175: the per-field manifest merge is proven in `engine/src/grader/grader.test.ts` only |
+| 2t | A nested `postinstall` that creates `.eslintrc` during setup: verify fails | met | `engine/src/verify/grading.docker.test.ts` "install without --ignore-scripts" (it never runs) and "rule extra-guarded-file: a config file the install adds is found" |
+| 2u | A daemon left in the runner cannot change the DB or the evidence while the evaluator grades | not met | The runner is stopped before grading (`engine/src/verify/verify.docker.test.ts`), but the DB half has no production caller (row 2e) and no test stops or blocks a runner daemon during an evaluation |
+
+Counts: 33 rows, **19 met, 10 not met, 4 needs a person**. The count is checked by `report.test.ts`.
+
+## Bugs found by the suite
+
+- #175: the loop never grades on the base's checks (rows 4a to 4d, 2d, 2h, 2r).
+- Not yet an issue: no production code gives a task a database (rows 2e, 2q, 2u), `verifyHead` has no `setup-generate` step (row 2q), and `engine/src/gates` (the diff check of week 2) has no caller outside its tests.
+
+## What week 2 does not prove
+
+- That the evaluator catches seeded bugs (row 6), or that tasks fix themselves at a useful rate (row 7a): both need the owner's key and tickets.
+- The real model API accepting the evaluator's key, and the real CLI driving the real browser to the app with the production proxy variables (rows 8a, 8c).
+- Everything of I11 and I5 that says "tier `high`" or names the merge queue or the rebase run: `file:` dependencies, a loosened internal `eslint-config` package, a lockfile change, `AGENTS.md` kept through a rebase. They belong to the "Merge tự động" stage.
+- The diff check facts (`engine/src/gates`) in the dossier: nothing calls them.
+- Anything an agent that is smarter than a script does with the same powers.
