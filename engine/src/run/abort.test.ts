@@ -4,7 +4,7 @@ import { afterEach, describe, test } from "node:test";
 import { createHeartbeat } from "../scheduler/heartbeat.ts";
 import { KEEPALIVE_MS, RunAborted, abortable } from "./abort.ts";
 import { runTask } from "./loop.ts";
-import { STEP_MARGIN_MS, VERIFY_STEP_LIMIT_MS, evaluateLimitMs, reviewLimitMs } from "./step-limits.ts";
+import { GRADED_RUNS, STEP_MARGIN_MS, VERIFY_STEP_LIMIT_MS, evaluateLimitMs, reviewLimitMs } from "./step-limits.ts";
 import { TASK_ID, handoffOf, makeEnv, resultOf, verdictOf } from "./test-kit.ts";
 import type { Env, Script } from "./test-kit.ts";
 
@@ -58,7 +58,8 @@ describe("the keepalive of a step has an end", () => {
 
   test("the limits are derived from the step's own limits (literals pin them: 15+15 min, 2x10 min extract, 2x10 min integrity, 30 min verify)", () => {
     assert.equal(STEP_MARGIN_MS, 15 * MIN);
-    assert.equal(VERIFY_STEP_LIMIT_MS, (15 + 15 + 20 + 20 + 30 + 15) * MIN);
+    assert.equal(GRADED_RUNS, 2);
+    assert.equal(VERIFY_STEP_LIMIT_MS, (2 * (15 + 15 + 20 + 20 + 30) + 15) * MIN, "two graded runs of install, rebuild, extractions, integrity checks and verify");
     const cfg = { limits: { stage_timeout_min: 60 } } as Parameters<typeof evaluateLimitMs>[0];
     assert.equal(evaluateLimitMs(cfg), (15 + 15 + 20 + 20 + 10 + 2 + 60 + 15) * MIN);
     assert.equal(reviewLimitMs(cfg), (60 + 15) * MIN);

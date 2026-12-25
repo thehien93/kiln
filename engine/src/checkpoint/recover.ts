@@ -68,7 +68,7 @@ export async function recoverCrashedRuns(ctx: RecoverContext): Promise<RecoveryR
     const task = ctx.store.getTask(run.taskId);
     const a = task === undefined ? undefined : readAssignment(ctx.store, run.taskId, run.id);
     if (task === undefined || a === undefined) {
-      outcomes.push({ taskId: run.taskId, runId: run.id, action: "unassigned" });
+      outcomes.push(await closeUnassigned(ctx, run));
       continue;
     }
     const slot = slotOf(slots, a);
@@ -80,6 +80,24 @@ export async function recoverCrashedRuns(ctx: RecoverContext): Promise<RecoveryR
     }
   }
   return { outcomes, orphanSlots: slots.filter((s) => !claimed.has(s)) };
+}
+
+/**
+ * A run with no assignment record never had a workspace of its own to save: a plan run, an evaluation and a contract review have none by
+ * design, and an implement run that died between its reservation and its assignment had not started. Nothing can reach engine.git from
+ * it, so the row is closed (once, under the task lock) and its reservation counts in full as its cost, as for any run that reported none.
+ * Left open it would count for ever and the reconciler would take the task as running. Existing rows are repaired by the same pass.
+ */
+async function closeUnassigned(ctx: RecoverContext, run: Run): Promise<RecoveryOutcome> {
+  const base = { taskId: run.taskId, runId: run.id, action: "unassigned" as const };
+  try {
+    await ctx.store.withTaskLock(run.taskId, () => {
+      if (ctx.store.getRun(run.id)?.endedAt === null) ctx.store.finishRun(run.id, "crashed-unassigned");
+    });
+    return base;
+  } catch (error) {
+    return { ...base, action: "failed", error };
+  }
 }
 
 async function recoverOne(

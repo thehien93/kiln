@@ -35,6 +35,18 @@ describe("Finalize alone, for a task that nobody runs", () => {
     assert.equal(gh.prs.length, 1);
   });
 
+  test("only the tasks of the project asked for are listed: a PR_OPEN task of another project is not", async () => {
+    const gh = new FakeGithub();
+    const e = await crashedAfterAccept(gh);
+    const other = { ...e.deps, cfg: { ...e.deps.cfg, task: { ...e.deps.cfg.task, task_id: "other#1" }, project: { ...e.deps.cfg.project, id: "other" } } };
+    e.store.createTask({ id: "other#1", project: "other", maxRuns: 10 });
+    for (const [name, ctx] of [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }], ["done"], ["verify-pass"], ["accept"]] as const) move(other, name, ctx);
+    assert.equal(e.store.getTask("other#1")!.status, "PR_OPEN");
+    const store = passInput(e, gh).store;
+    assert.deepEqual(unfinalizedTasks(store, "proj").tasks.map((t) => t.id), [TASK_ID]);
+    assert.deepEqual(unfinalizedTasks(store, "other").tasks.map((t) => t.id), ["other#1"]);
+  });
+
   test("two processes at once: one finishes it, the other finds the task locked; one PR, one comment", async () => {
     const gh = new FakeGithub();
     const e = await crashedAfterAccept(gh);

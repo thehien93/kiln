@@ -72,6 +72,19 @@ describe("the accepted head is checked before a PR", () => {
     assert.equal(gh.prs.length, 0);
   });
 
+  test("the verdict event of the accepting run must agree in decision and in head: a newer event of that run with another head, or a reject, stops the PR", async () => {
+    for (const forged of [{ decision: "accept", headSha: "9".repeat(40), findings: 0 }, { decision: "reject", headSha: "", findings: 1 }]) {
+      const gh = new FakeGithub();
+      const e = await crashedAfterAccept(gh);
+      const head = await headOf(e);
+      const run = e.store.listEvents(TASK_ID).filter((x) => x.type === "eval.findings").at(-1)!.runId!;
+      e.store.appendEvent({ taskId: TASK_ID, runId: run, type: "eval.verdict", payload: { ...forged, headSha: forged.headSha === "" ? head : forged.headSha } });
+      const end = await again(e, gh);
+      assert.deepEqual([end.status, end.reason], ["paused", "verdict_unusable"], `${forged.decision}: ${end.detail}`);
+      assert.equal(gh.prs.length, 0);
+    }
+  });
+
   test("the branch of the engine moved after the accept while GitHub still holds the accepted head: no PR (the tip is compared, not only GitHub)", async () => {
     const gh = new FakeGithub();
     const e = await crashedAfterAccept(gh);

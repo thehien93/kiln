@@ -13,8 +13,14 @@ export const STEP_MARGIN_MS = 15 * DOCKER_CALL_MS;
 /** Install and rebuild, two extractions (checkout, grader files) and two integrity checks: what `prepareHead` can take. */
 const PREPARE_MS = VERIFY_DEFAULT_MS.install + VERIFY_DEFAULT_MS.rebuild + 2 * EXTRACT_MS + 2 * INTEGRITY_LIMITS.timeoutMs;
 
-/** The longest a verify of one head can take by its own limits (`verifyHead` with default stage limits) plus the margin. */
-export const VERIFY_STEP_LIMIT_MS = PREPARE_MS + VERIFY_DEFAULT_MS.verify + STEP_MARGIN_MS;
+/**
+ * How many times the verify of one head grades it. One today; PR #179 (graded verify) grades the base version of the guarded files and
+ * then the branch version, so two. The limit assumes the larger number, so that it is right after either merge order.
+ */
+export const GRADED_RUNS = 2;
+
+/** The longest a verify of one head can take by its own limits (`verifyHead` with default stage limits, `GRADED_RUNS` times) plus the margin. */
+export const VERIFY_STEP_LIMIT_MS = GRADED_RUNS * (PREPARE_MS + VERIFY_DEFAULT_MS.verify) + STEP_MARGIN_MS;
 
 /** An evaluation: the app sequence (prepare, generate, health), then the evaluator agent at `stage_timeout_min`, plus the margin. */
 export const evaluateLimitMs = (cfg: Pick<RunConfig, "limits">): number =>

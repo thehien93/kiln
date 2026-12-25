@@ -45,7 +45,7 @@ export async function ownRecovery(d: RunDeps): Promise<TaskEnd | undefined> {
   for (const r of fresh) {
     writeEvent(d, { taskId: id, type: RECOVERY_SEEN_EVENT, payload: { runId: r.runId } });
     if (r.action === "failed") bad.push(r);
-    else if (["checkpointed", "already-checkpointed", "lost"].includes(r.action)) await countInfra(d, say`run ${r.runId} was recovered after an engine crash (${word(r.action)})`);
+    else if (["checkpointed", "already-checkpointed", "lost", "unassigned"].includes(r.action)) await countInfra(d, say`run ${r.runId} was recovered after an engine crash (${word(r.action)})`);
   }
   if (bad.length === 0) return undefined;
   const what = bad.map((r) => `${id} run ${r.runId}: ${r.message ?? ""}`).join("; ");
