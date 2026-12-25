@@ -3,7 +3,7 @@ export type { PrErrorClass, PrErrorCode } from "./errors.ts";
 export { assertTaskBranch, createPrClient } from "./client.ts";
 export type { OwnedPr, PrClient, PullRequest } from "./client.ts";
 export { buildPrBody, buildPrFromDossier, buildPrTitle, MAX_PR_BODY_BYTES } from "./body.ts";
-export type { PrBodyInput } from "./body.ts";
+export type { PrBodyInput, PrDiff } from "./body.ts";
 export { ensureDraftPr } from "./ensure.ts";
 export type { EnsureInput, EnsureResult } from "./ensure.ts";
 export { syncPr } from "./sync.ts";
