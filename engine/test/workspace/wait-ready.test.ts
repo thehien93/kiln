@@ -58,7 +58,10 @@ test("the default delay is 500 ms between tries", async () => {
 // or fails whether or not the exec line was logged before the timeout. That the probe does call exec is proved by the next test.
 async function fakeDocker(dir: string, execBody: string, startDelaySeconds = 0): Promise<string> {
   const bin = join(dir, "docker");
-  await writeFile(bin, `#!/bin/sh\nsleep ${startDelaySeconds}\necho "$@" >> ${dir}/calls\ncase "$1" in exec) ${execBody};; esac\nexit 0\n`);
+  // Why `exec` and the redirect: runDocker kills the fake shell on the timeout, and a `sleep` that stays a child of it keeps
+  // the stdout pipe open, so runDocker only resolved when the sleep ended (30 s for the first test below, measured). Neither
+  // the sleep of the delayed start nor the sleep of the exec body may hold the pipe.
+  await writeFile(bin, `#!/bin/sh\nsleep ${startDelaySeconds} >/dev/null 2>&1\necho "$@" >> ${dir}/calls\ncase "$1" in exec) ${execBody};; esac\nexit 0\n`);
   await chmod(bin, 0o755);
   return bin;
 }
@@ -69,7 +72,7 @@ for (const startDelaySeconds of [0, 1]) {
   test(`a slow probe counts as not ready and never kills or starts the container (fake starts after ${startDelaySeconds} s)`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "kiln-probe-"));
     try {
-      const slot = openSlot("p", "s", { bin: await fakeDocker(dir, "sleep 30", startDelaySeconds) });
+      const slot = openSlot("p", "s", { bin: await fakeDocker(dir, "exec sleep 30", startDelaySeconds) });
       assert.equal(await psqlProbe(slot.db, 300)(), 1, "a probe that outlives its timeout is not ready");
       const calls = await loggedCalls(dir);
       assert.ok(!calls.some((c) => /^(kill|start|restart|stop|rm|run)\b/.test(c)), `only reads were issued: ${calls.join(" | ")}`);

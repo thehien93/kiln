@@ -1,6 +1,9 @@
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { PublishError } from "./errors.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MARKER, scanner } from "./fixtures/refs.ts";
 import { DEFAULT_SCAN_LIMITS, ScanSession, type ScanLimits } from "./scan-pool.ts";
 
@@ -76,6 +79,46 @@ describe("ScanSession", () => {
     const e = await rejection(session.scan("x", "p"));
     await session.close();
     assert.match(e.message, /did not answer within 250 ms/);
+  });
+
+  // The per-file timer is checked against its own value with a faked setTimeout (the worker boots on real events, so
+  // start-up speed does not matter): a timer that fires late never fires after tick(limit), and the test fails by the
+  // guard after FAIL_FAST_MS of real time instead of hanging; a timer that fires early rejects a call that was still
+  // running. Only the timers that the session created are faked, and the push timer (600 s here) is not reached.
+  const FILE_LIMIT = 5_000;
+
+  test("the per-file timer fires at its limit, not later", { timeout: 60_000 }, async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let session: ScanSession | undefined;
+    try {
+      session = await ScanSession.open(scanner("hangScan"), limits({ fileTimeoutMs: FILE_LIMIT, totalTimeoutMs: 600_000 }));
+      const pending = rejection(session.scan("x", "p"));
+      mock.timers.tick(FILE_LIMIT);
+      const e = await promptly(pending, FAIL_FAST_MS, "per-file timeout");
+      assert.equal(e.code, "UNSCANNABLE");
+      assert.match(e.message, new RegExp(`did not answer within ${FILE_LIMIT} ms`));
+    } finally {
+      mock.timers.reset();
+      await session?.close();
+    }
+  });
+
+  test("the per-file timer does not fire before its limit: a call still running at limit - 1 ms is answered", { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kiln-latch-"));
+    const latch = join(dir, "latch");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let session: ScanSession | undefined;
+    try {
+      session = await ScanSession.open(scanner("latchScan", { latch }), limits({ fileTimeoutMs: FILE_LIMIT, totalTimeoutMs: 600_000 }));
+      const pending = session.scan("x", "p");
+      mock.timers.tick(FILE_LIMIT - 1);
+      writeFileSync(latch, "");
+      assert.deepEqual(await promptly(pending, FAIL_FAST_MS, "answer after limit - 1"), []);
+    } finally {
+      mock.timers.reset();
+      await session?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("the byte cap counts what was already handed over", async () => {
