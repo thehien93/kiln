@@ -32,7 +32,7 @@ export interface EvaluatorPort {
   /** The evaluator's own (runtime, model): compared with the planner for the contract review. */
   readonly identity: AgentIdentity;
   /** One isolated evaluation of `headSha`; `implementers` come from the engine's own run records. */
-  evaluate(req: { headSha: string; baseSha: string; label: string; attempt: number; implementers: readonly AgentIdentity[]; spend: SpendGrant }): Promise<EvaluateHeadResult>;
+  evaluate(req: { headSha: string; baseSha: string; label: string; attempt: number; implementers: readonly AgentIdentity[]; spend: SpendGrant; /** The diff-check facts of the head, when there are any: the brief must carry exactly this text. */ diffFacts?: { text: string } }): Promise<EvaluateHeadResult>;
   reviewContract(req: { label: string; contractMd: string; plan: Plan; spend: SpendGrant }): Promise<ContractReview>;
 }
 

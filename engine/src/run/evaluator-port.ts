@@ -125,6 +125,7 @@ export function createEvaluatorPort(o: EvaluatorPortOptions): EvaluatorPort {
           runId: req.label, attempt: req.attempt, contractMd: readFileSync(join(o.dossier.root, "contract.md"), "utf8"),
           verify: verifyOf(o.store, o.dossier, cfg.task.task_id, cfg.baseSha, req.headSha), skill: { path: skill.path, text: skill.text },
           ...(cfg.project.knowledge?.index === undefined ? {} : { knowledgeIndex: cfg.project.knowledge.index }),
+          ...(req.diffFacts === undefined ? {} : { diffFacts: req.diffFacts }),
         },
         systemPrompt: await systemPromptAt(o.baseReader), apiKey: o.key, budgetUsd: req.spend.budgetUsd, timeoutMs, stallMs: Math.min(timeoutMs, STALL_MS),
         ...(o.forTests === undefined ? {} : { forTests: o.forTests }),
