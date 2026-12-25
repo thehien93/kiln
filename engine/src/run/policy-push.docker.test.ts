@@ -17,6 +17,8 @@ import { docker } from "../workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
+import { acceptingEvaluator } from "./test-kit.ts";
 import { openRuntime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -36,12 +38,17 @@ commands:
   setup: sh tools/noop.sh
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   writable_paths: [.cache, coverage, test-results]
   dependency_paths: [node_modules]
 agents:
-  implement: { runtime: claude, model: fake-model }
+  implement: { runtime: claude, model: claude-sonnet-4-5 }
+  evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -85,6 +92,8 @@ test("a workflow file the agent wrote blocks the task by policy, with nothing pu
     env: { ANTHROPIC_API_KEY: KEY }, labels: t.labels, image: t.image, verifyImage, slotId,
   });
   rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: AGENT_PATH });
+  rt.deps.evaluator = acceptingEvaluator();
+  await recoverEngine(rt.deps);
   const end = await runTask(rt.deps);
   assert.deepEqual([end.status, end.reason], ["blocked", "policy"], end.detail);
   assert.match(end.detail, /CI configuration|\.github\/workflows\/ci\.yml/);

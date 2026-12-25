@@ -43,9 +43,7 @@ test("only the allow-list names destroySlot, listSlots or removeLeftoverSlots ou
 const WRITE_NAMES = [["append", "Event"], ["finish", "Run"], ["record", "Handoff"], ["increment", "Counter"], ["setTask", "Status"], ["apply", "Transition"]].map((p) => p.join(""));
 export const WRITES_DIRECTLY = (t: string): boolean =>
   new RegExp(`(?<![\\p{L}\\p{N}_$])(?:${WRITE_NAMES.join("|")})\\s*\\(`, "u").test(decode(t));
-const DIRECT_WRITERS_ALLOWED: readonly string[] = [
-  "engine/src/run/agent.ts", "engine/src/run/perform.ts", "engine/src/run/plan-stage.ts", "engine/src/run/state.ts", "engine/src/run/steps.ts",
-];
+const DIRECT_WRITERS_ALLOWED: readonly string[] = ["engine/src/run/state.ts"]; // the one writer of run/: every other file calls its functions
 
 test("only today's callers in engine/src/run/ write to the store directly; new code writes through ctx.write (fence)", () => {
   const offenders = under("engine/src/run").filter((r) => !DIRECT_WRITERS_ALLOWED.includes(r) && WRITES_DIRECTLY(read(r)));

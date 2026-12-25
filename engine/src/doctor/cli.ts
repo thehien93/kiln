@@ -56,7 +56,7 @@ async function check(dir: string, tokenEnv: string | undefined, requireToken: bo
   const report = await runDoctor({
     projectYaml: await readProject(dir),
     guardrailGlobs: await loadGuardrailPaths(),
-    token, client, requireToken,
+    token, client, requireToken, env: ctx.env,
     localWorkflows: await localWorkflowSource(dir),
   });
   print(report, io);
