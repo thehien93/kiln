@@ -45,9 +45,9 @@ test("doctor with a token, a clean workflow and a clean GitHub: ok, exit 0, toke
   const dir = await installed();
   const file = join(dir, ".kiln/project.yaml");
   const text = await readFile(file, "utf8");
-  await writeFile(file, text.replace("REPLACE-WITH-CODEX-MODEL-ID", "codex-a").replace("REPLACE-WITH-CLAUDE-MODEL-ID", "claude-b"));
+  await writeFile(file, text.replace("REPLACE-WITH-CODEX-MODEL-ID", "gpt-5.1-codex").replace("REPLACE-WITH-CLAUDE-MODEL-ID", "claude-sonnet-4-5"));
   const routes = cleanRoutes({ "ci.yml": wf("  push:\n  pull_request:") });
-  const r = await run(["doctor", dir, "--token-env", "MY_TOKEN"], { MY_TOKEN: TOKEN }, routes, dir);
+  const r = await run(["doctor", dir, "--token-env", "MY_TOKEN"], { MY_TOKEN: TOKEN, ANTHROPIC_API_KEY: "k-0123456789" }, routes, dir);
   assert.equal(r.err, "");
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /kiln doctor: ok/);
@@ -112,13 +112,13 @@ test("install refuses a symlinked directory that was already there", async () =>
 test("install exits 1 for a changed directory even when the doctor part is clean", async () => {
   const dir = await installed();
   const file = join(dir, ".kiln/project.yaml");
-  await writeFile(file, (await readFile(file, "utf8")).replace("REPLACE-WITH-CODEX-MODEL-ID", "codex-a").replace("REPLACE-WITH-CLAUDE-MODEL-ID", "claude-b"));
+  await writeFile(file, (await readFile(file, "utf8")).replace("REPLACE-WITH-CODEX-MODEL-ID", "gpt-5.1-codex").replace("REPLACE-WITH-CLAUDE-MODEL-ID", "claude-sonnet-4-5"));
   await writeFile(join(dir, ".github/workflows/ci.yml"), wf("  push:\n  pull_request:"));
   const outside = await mkdtemp(join(tmpdir(), "kiln-cli-out-"));
   let done = false;
   let err = "";
   const code = await runCli(["install", dir, "--token-env", "T"], { stdout: () => {}, stderr: (s) => (err += s) }, {
-    env: { T: TOKEN }, cwd: dir, clock: () => new Date(), fetch: fakeFetch(cleanRoutes({ "ci.yml": wf("  push:\n  pull_request:") })),
+    env: { T: TOKEN, ANTHROPIC_API_KEY: "k-0123456789" }, cwd: dir, clock: () => new Date(), fetch: fakeFetch(cleanRoutes({ "ci.yml": wf("  push:\n  pull_request:") })),
     installHooks: { beforeOpen: async (rel) => {
       if (rel !== "scripts/verify" || done) return;
       done = true;

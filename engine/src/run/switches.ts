@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { sanitize } from "../context/fence.ts";
+import { cleanPlain } from "./clean.ts";
 
 /**
  * Kill switches are flag files under `$KILN_HOME/kill-switch/` (spec 7.2: "file cờ, engine kiểm tra mỗi tick").
@@ -15,7 +15,7 @@ const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export type SwitchInfo = { name: string; source: string; at: string; /** Who set it (`KILN_USER` or `USER`); `unknown` when the flag has none. */ by: string };
 
 /** A person's name as one short line: the shared `sanitize` (terminal escapes, control, bidi, zero-width), line ends to spaces, 64 characters. */
-export const oneLine = (text: string): string => sanitize(text).replaceAll("\n", " ").slice(0, 64) || "unknown";
+export const oneLine = (text: string): string => cleanPlain(text, 64).replaceAll("\n", " ") || "unknown";
 
 /** A project this home has a directory for: a run has started in it (`projects/<id>`). */
 export function projectExists(home: string, project: string): boolean {

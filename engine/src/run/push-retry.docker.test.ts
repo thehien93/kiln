@@ -17,6 +17,8 @@ import { docker } from "../workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "../../test/workspace/docker-helpers.ts";
 import type { TestEnv } from "../../test/workspace/docker-helpers.ts";
 import { runTask } from "./loop.ts";
+import { recoverEngine } from "./recovery.ts";
+import { acceptingEvaluator } from "./test-kit.ts";
 import { openRuntime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -36,12 +38,17 @@ commands:
   setup: sh tools/noop.sh
   setup_install: make -f Makefile setup-install
   setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
   verify: scripts/verify
 workspace:
+  ports: { app: 3000 }
   writable_paths: [.cache, coverage, test-results]
   dependency_paths: [node_modules]
 agents:
-  implement: { runtime: claude, model: fake-model }
+  implement: { runtime: claude, model: claude-sonnet-4-5 }
+  evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
 limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
 knowledge: { index: AGENTS.md }
 `;
@@ -88,12 +95,14 @@ test("a push that the remote declines once is pushed again from engine.git: done
     env: { ANTHROPIC_API_KEY: KEY }, labels: t.labels, image: t.image, verifyImage, slotId,
   });
   rt.deps.makeAgent = (exec) => createClaudeRunner({ exec, binary: AGENT_PATH });
+  rt.deps.evaluator = acceptingEvaluator();
+  await recoverEngine(rt.deps);
   const end = await runTask(rt.deps);
   assert.deepEqual([end.status, end.reason], ["done", "complete"], end.detail);
   const task = rt.deps.store.getTask("kret#1")!;
-  assert.equal(task.status, "AWAIT_HUMAN");
+  assert.equal(task.status, "PR_OPEN");
   assert.equal(task.infra, 1, "the declined push was one infra retry");
-  assert.equal(task.runs, 1, "the head was pushed again, not rebuilt");
+  assert.equal(task.runs, 2, "the head was pushed again, not rebuilt: one implement run and one evaluate run");
   const ref = "refs/heads/kiln/kret-1";
   const local = (await runGit(["rev-parse", ref], { gitDir: rt.deps.git.engineGit })).stdout.toString();
   assert.equal((await runGit(["rev-parse", ref], { gitDir: remote })).stdout.toString(), local, "the remote has the checkpointed head");

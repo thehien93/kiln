@@ -1,3 +1,5 @@
+import type { CleanText } from "./clean.ts";
+import { cleanFor, say, word } from "./clean.ts";
 import { createHash } from "node:crypto";
 import type { CheckpointRequest } from "../checkpoint/index.ts";
 import { storeVerifyResult, writeProgress } from "../dossier/index.ts";
@@ -5,12 +7,18 @@ import type { Progress } from "../dossier/index.ts";
 import { backoffMs } from "./classify.ts";
 import { checkpointFacts, VERIFIED_EVENT } from "./facts.ts";
 import type { VerifiedPayload } from "./facts.ts";
+import { runNumber, stepFloor } from "./replan.ts";
+import { blockSummary } from "./summary.ts";
+import { TASK_BLOCKED, writeEvent } from "./state.ts";
+import { move } from "./transition.ts";
+import type { Transition } from "../state/index.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 /** The progress of the task at `head`, recomputed from the branch and written to the dossier. */
 export async function progressAt(d: RunDeps, head: string): Promise<Progress> {
-  const facts = await checkpointFacts(d.git.engineGit, d.store, d.cfg.task.task_id, d.cfg.baseSha, head);
-  return writeProgress(d.dossier, facts);
+  const all = await checkpointFacts(d.git.engineGit, d.store, d.cfg.task.task_id, d.cfg.baseSha, head);
+  const floor = stepFloor(d);
+  return writeProgress(d.dossier, floor === 0 ? all : all.filter((f) => runNumber(f.run_id) > floor));
 }
 
 export function isComplete(p: Progress, head: string): boolean {
@@ -22,11 +30,29 @@ export function pushOptions(d: RunDeps): CheckpointRequest["push"] {
   return { remoteUrl: d.cfg.remoteUrl, base: d.cfg.baseSha, scanner: d.scanner, ...(d.tokenProvider === undefined ? {} : { tokenProvider: d.tokenProvider }) };
 }
 
-/** Counts one infrastructure retry and waits the backoff of spec 4.3. */
-export async function countInfra(d: RunDeps, why: string): Promise<void> {
-  const t = d.store.incrementCounter(d.cfg.task.task_id, "infra");
-  d.store.appendEvent({ taskId: t.id, type: "run.infra", payload: { why: why.slice(0, 500), infra: t.infra } });
-  await d.sleep(backoffMs(t.infra));
+const CEILING_NAME: Record<string, string> = { "max-attempts": "max_attempts", "max-runs": "max_runs", "max-infra": "max_infra_retries", budget: "budget" };
+
+/** After a transition that ended in BLOCKED (a ceiling of the table): the reason, the failure class and a summary for a person go into `task.blocked`. */
+export function noteBlocked(d: RunDeps, t: Transition, as?: string): TaskEnd | undefined {
+  if (t.to !== "BLOCKED") return undefined;
+  const reason = as ?? CEILING_NAME[t.reason ?? ""] ?? "policy";
+  const end: TaskEnd = { status: "blocked", reason, detail: blockSummary(d, reason) };
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: TASK_BLOCKED, payload: { reason, failure_class: t.failureClass, detail: end.detail } });
+  return end;
+}
+
+/**
+ * Counts one infrastructure retry through the table (RUNNING: `crash`; PREPARING, VERIFYING, EVALUATING: `infra-error`) and
+ * waits the backoff of spec 4.3. Never an attempt. The table blocks at `max_infra_retries`: a BLOCKED task is read by the
+ * loop at its next turn.
+ */
+export async function countInfra(d: RunDeps, why: CleanText): Promise<void> {
+  const id = d.cfg.task.task_id;
+  const status = d.store.getTask(id)!.status;
+  const t = move(d, status === "RUNNING" ? "crash" : "infra-error", {}, why);
+  writeEvent(d, { taskId: id, type: "run.infra", payload: { why: why.slice(0, 500), infra: t.infra } });
+  noteBlocked(d, t);
+  await d.sleep(backoffMs(t.infra)); // also at the ceiling: week 1 slept before it blocked, and the tests pin that
 }
 
 /** Engine-wide unique (the claim is per slot, and `cleanupVerify` matches by label): a hash of the task id, the sha and every counter that moves between two tries. */
@@ -47,8 +73,8 @@ function verifyIdFor(d: RunDeps, sha: string): string {
 export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): Promise<TaskEnd | undefined> {
   const r = await d.workspace.verify(sha, verifyIdFor(d, sha));
   const result = r.passed ? (r.evidence.state === "valid" ? r.evidence.result : null) : r.briefResult;
-  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: r.reason.slice(0, 300), result };
-  d.store.appendEvent({ taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });
+  const payload: VerifiedPayload = { sha, passed: r.passed, stage: r.stage, reason: cleanFor(d, r.reason, 300), result, ...(r.outcome === "timed_out" ? { timedOut: true } : {}) };
+  writeEvent(d, { taskId: d.cfg.task.task_id, type: VERIFIED_EVENT, payload });
   if (result !== null && r.passed) {
     try {
       storeVerifyResult(d.dossier, runLabel, JSON.stringify(result));
@@ -57,7 +83,7 @@ export async function verifyCommit(d: RunDeps, sha: string, runLabel: string): P
     }
   }
   if (!r.passed && r.stage === "install") {
-    return { status: "blocked", reason: "setup_failed", detail: `install failed at ${sha.slice(0, 8)}: ${r.reason}` };
+    return { status: "blocked", reason: "setup_failed", detail: say`install failed at ${word(sha.slice(0, 8))}: ${cleanFor(d, r.reason, 500)}` };
   }
   return undefined;
 }

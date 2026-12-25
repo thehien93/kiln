@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test";
 import { runTask } from "../run/loop.ts";
 import { reserve } from "../run/perform.ts";
 import { activeSwitch, pause } from "../run/switches.ts";
-import { TASK_ID, handoffOf, makeEnv, resultOf } from "../run/test-kit.ts";
+import { TASK_ID, handoffOf, makeEnv, resultOf, seedRunning } from "../run/test-kit.ts";
 import type { Env, Options } from "../run/test-kit.ts";
 
 const open: Env[] = [];
@@ -59,7 +59,7 @@ test("a pause set after the loop's own checks and before the reservation still s
 
 test("reserve(): runs still in flight count, so the third spawn of a 4 USD task is BLOCKED with reason budget and the second got the 1 USD left", async () => {
   const e = await env({ steps: 1, limits: { run_budget_usd: 3, task_budget_usd: 4 } });
-  e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
+  seedRunning(e, 20); // the state machine blocks a task that runs, not one still in INTAKE
   const a = reserve(e.deps);
   const b = reserve(e.deps, "plan");
   assert.ok("id" in a && "id" in b);

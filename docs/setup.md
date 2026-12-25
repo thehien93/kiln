@@ -109,7 +109,17 @@ Tạo một key riêng cho Kiln và đặt giới hạn chi tiêu ở trang qu�
 | `claude` | `ANTHROPIC_API_KEY` | Không |
 | `codex` | `OPENAI_API_KEY` | `--codex-pricing <file>`, xem mục 6 |
 
-Template mặc định dùng `codex` để viết code và `claude` để chấm (`agents.evaluate`). Vòng thử evaluator của issue #28 cần key của runtime chấm.
+Mọi task đều phải qua evaluator trước khi thành PR, nên `agents.evaluate` là bắt buộc. Evaluator chạy bằng `claude`, vì vậy **luôn cần `ANTHROPIC_API_KEY`**, kể cả khi `agents.implement` dùng `codex` (khi đó cần cả `OPENAI_API_KEY`). Ví dụ trong `.kiln/project.yaml`:
+
+```yaml
+agents:
+  implement: { runtime: codex, model: gpt-5.1-codex }
+  evaluate:  { runtime: claude, model: claude-opus-4-5 }   # khác model của implement (và của plan nếu có)
+```
+
+Cũng cần `commands.start` và `commands.healthcheck`: evaluator chấm một ứng dụng đang chạy. `kiln run` từ chối ngay từ đầu, trước mọi lệnh gọi tốn tiền, nếu thiếu `agents.evaluate`, model trùng với implement hoặc plan, thiếu key, hoặc thiếu hai lệnh trên; `kiln doctor` báo cùng các lỗi đó (`evaluator_missing`, `evaluator_same_model`, `evaluator_key_missing`, `evaluator_runtime`, `evaluator_app_missing`).
+
+Nếu sau khi chấm Kiln không dọn hết được tài nguyên docker của slot, slot bị cách ly: Kiln ghi một file trong `$KILN_HOME/quarantine/`, in một dòng ra stderr và không dùng lại slot. Xoá tài nguyên theo nhãn `kiln.slot`, rồi xoá file đó.
 
 ## 4. Khai báo cho Kiln
 
@@ -118,7 +128,7 @@ Template mặc định dùng `codex` để viết code và `claude` để chấm
 | `KILN_GITHUB_APP_ID` | App ID |
 | `KILN_GITHUB_INSTALLATION_ID` | Installation ID |
 | `KILN_GITHUB_APP_KEY_FILE` | Đường dẫn tới file `.pem`, không phải nội dung của nó |
-| `ANTHROPIC_API_KEY` hoặc `OPENAI_API_KEY` | Key của model |
+| `ANTHROPIC_API_KEY` (luôn cần, cho evaluator) và `OPENAI_API_KEY` (khi `implement` dùng `codex`) | Key của model |
 | `KILN_HOME` (tuỳ chọn) | Nơi Kiln giữ dữ liệu, mặc định `~/.kiln` |
 
 Cách nhập key mà không để lại trong lịch sử shell (dán key rồi Enter; màn hình không hiện gì):
@@ -129,7 +139,7 @@ export KILN_GITHUB_APP_ID=<số> KILN_GITHUB_INSTALLATION_ID=<số>
 export KILN_GITHUB_APP_KEY_FILE="$HOME/.config/kiln/github-app.pem"
 ```
 
-Với `runtime: codex` (mặc định của template), thay `ANTHROPIC_API_KEY` bằng `OPENAI_API_KEY`. Các biến này chỉ có trong cửa sổ terminal đang mở.
+Với `runtime: codex` (mặc định của template), đặt thêm `OPENAI_API_KEY` bằng cách tương tự. Các biến này chỉ có trong cửa sổ terminal đang mở.
 
 **Không bao giờ** đưa key hay nội dung file `.pem` vào chat, issue, commit hay `.kiln/project.yaml`.
 

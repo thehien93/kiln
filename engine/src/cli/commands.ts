@@ -8,6 +8,7 @@ import type { InstallHooks } from "../doctor/install.ts";
 import { run as entryRun } from "../entry.ts";
 import type { Io } from "../entry.ts";
 import { runTask } from "../run/loop.ts";
+import { recoverEngine } from "../run/recovery.ts";
 import { openRuntime } from "../run/runtime.ts";
 import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import { oneLine, pause, resume } from "../run/switches.ts";
@@ -77,12 +78,14 @@ async function runCommand(args: string[], io: Io, ctx: CliContext): Promise<numb
     return USAGE_ERROR;
   }
   const options: RuntimeOptions = {
-    taskFile, repo: values.repo ?? ctx.cwd, baseBranch: values.base ?? "main", home: homeOf(values.home, ctx), env: ctx.env, clock: ctx.clock,
+    taskFile, repo: values.repo ?? ctx.cwd, baseBranch: values.base ?? "main", home: homeOf(values.home, ctx), env: ctx.env, clock: ctx.clock, notify: io.stderr,
     ...(values.plan === undefined ? {} : { planFile: values.plan }), ...(values.allow === undefined ? {} : { allow: values.allow }),
     ...(values["codex-pricing"] === undefined ? {} : { codexPricing: pricingFrom(values["codex-pricing"]) }),
   };
   const rt = await (ctx.open ?? openRuntime)(options);
   try {
+    const swept = await recoverEngine(rt.deps);
+    for (const f of swept.failed) io.stderr(`kiln: could not remove the left-over folder ${f.dir}: ${f.error}\n`);
     const end = await runTask(rt.deps);
     io.stdout(`kiln: ${end.status}: ${end.reason}${end.detail === "" ? "" : `: ${end.detail}`}\n`);
     return EXIT[end.status];
