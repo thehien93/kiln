@@ -136,8 +136,7 @@ test("through the real entry: the pending Finalize pass of the parts runs after 
   let ticks = 0;
   let passes = 0;
   const done = f.run({ tickMs: 10, buildParts: async () => ({ tick: async () => { ticks++; }, recover: async () => undefined, finalizePass: async () => { passes++; if (passes === 1) throw new Error("github is down"); } }) });
-  await until(() => passes >= 3 && ticks >= 3);
-  f.handlers["SIGTERM"]!();
+  try { await until(() => passes >= 3 && ticks >= 3); } finally { f.handlers["SIGTERM"]!(); } // a failed wait must not leave the engine running
   assert.equal(await done, 0, f.err.join(""));
   assert.ok(passes >= 3, "the pass kept running after the first one failed");
 });

@@ -17,6 +17,8 @@ type Scenario = {
   /** SIGKILL this process once, at this point (a marker file makes it once). */
   killOnce?: "after-reserve" | "after-accept" | "in-intake";
   rejectOnce?: string[];
+  /** Renew the project lock this often (ms). */
+  lockRenewMs?: number;
   hold?: boolean;
   fence?: boolean;
   keyFile: string;
@@ -43,10 +45,12 @@ function move(deps: RunDeps, name: string, c: Partial<DecideContext> = {}): void
 }
 
 /** The agent of a task: the steps of the loop, scripted. Every write goes through the fenced store of the real runtime. */
-async function run(deps: RunDeps, ctx: { signal: AbortSignal }): Promise<void> {
+async function run(deps: RunDeps): Promise<void> {
+  const signal = deps.signal; // like the real loop: it stops on the signal of its deps, not on a second argument
+  if (signal === undefined) throw new Error("the runtime gave the loop no signal");
   const id = deps.cfg.task.task_id;
   const limits = resolveLimits(deps.cfg.project);
-  for (let guard = 0; guard < 20 && !ctx.signal.aborted; guard++) {
+  for (let guard = 0; guard < 20 && !signal.aborted; guard++) {
     const t = deps.store.getTask(id)!;
     if (t.status === "PREPARING") move(deps, "setup-ok", { skipsPlan: true });
     else if (t.status === "RUNNING") {
@@ -58,7 +62,7 @@ async function run(deps: RunDeps, ctx: { signal: AbortSignal }): Promise<void> {
       log("agent.log", `spawn ${id} run ${r.run.id}`);
       if (sc.fence) {
         log("fence.log", "waiting");
-        while (!existsSync(file("go")) && !ctx.signal.aborted) await new Promise((res) => setTimeout(res, 20));
+        while (!existsSync(file("go")) && !signal.aborted) await new Promise((res) => setTimeout(res, 20));
         try {
           deps.store.appendEvent({ taskId: id, type: "late.write", payload: { fence: t.fence } });
           log("fence.log", `result fence ${t.fence} written`);
@@ -67,8 +71,8 @@ async function run(deps: RunDeps, ctx: { signal: AbortSignal }): Promise<void> {
         }
         return;
       }
-      if (sc.hold) await new Promise<void>((res) => ctx.signal.addEventListener("abort", () => res(), { once: true }));
-      if (ctx.signal.aborted) return;
+      if (sc.hold) await new Promise<void>((res) => signal.addEventListener("abort", () => res(), { once: true }));
+      if (signal.aborted) { log("agent.log", `stopped ${id}`); return; }
       deps.store.finishRun(r.run.id, "done");
       move(deps, "done");
     } else if (t.status === "VERIFYING") move(deps, "verify-pass");
@@ -92,6 +96,6 @@ const env = { ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_G
 const code = await runCli(
   ["start", "--project", project, "--home", home],
   { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) },
-  { env, cwd: project, clock: () => new Date(Date.now() + skew()), fetch: net, start: { host: process, tickMs: 40, stopMs: 3000, run, dockerBin: docker, slotRunner: { create: fakeSlot, destroy: async () => undefined } } },
+  { env, cwd: project, clock: () => new Date(Date.now() + skew()), fetch: net, start: { host: process, tickMs: 40, stopMs: 3000, ...(sc.lockRenewMs === undefined ? {} : { lockRenewMs: sc.lockRenewMs }), run, dockerBin: docker, slotRunner: { create: fakeSlot, destroy: async () => undefined } } },
 );
 process.exit(code);

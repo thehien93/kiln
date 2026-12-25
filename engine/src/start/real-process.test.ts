@@ -27,7 +27,7 @@ agents: { implement: { runtime: claude, model: claude-opus-4-5 }, evaluate: { ru
 tracker: { kind: github-issues, query: { labels: [kiln:ready] }, states: { claimed: kiln:running, review: kiln:review, blocked: kiln:blocked } }
 `;
 
-type Scenario = { killOnce?: string; rejectOnce?: string[]; hold?: boolean; fence?: boolean };
+type Scenario = { lockRenewMs?: number; killOnce?: string; rejectOnce?: string[]; hold?: boolean; fence?: boolean };
 type Rig = { home: string; net: string; project: string; scenario: Scenario & { keyFile: string }; cleanup: () => Promise<void> };
 type Child = { proc: ChildProcess; out: string[]; err: string[]; exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }> };
 
@@ -97,7 +97,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
     try {
       await wait("three agents running", () => lines(r, "agent.log").length >= 3, c);
       await stopAndExpect(c, sig);
-      assert.equal(lines(r, "agent.log").length, 3, "the fourth ticket was never dispatched: three workers, then the stop");
+      assert.equal(lines(r, "agent.log").filter((l) => l.startsWith("spawn")).length, 3, "the fourth ticket was never dispatched: three workers, then the stop");
     } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
   });
 }
@@ -114,7 +114,7 @@ for (const point of ["in-intake", "after-reserve", "after-accept"] as const) {
     try {
       await wait("the second process asks GitHub (it is up and has installed its handlers)", () => lines(r, "net.log").length > before, second);
       await wait("PR_OPEN after the restart", () => status(r, "site#1") === "PR_OPEN", second, 40_000);
-      const spawns = lines(r, "agent.log");
+      const spawns = lines(r, "agent.log").filter((l) => l.startsWith("spawn"));
       assert.equal(new Set(spawns).size, spawns.length, "no run id twice");
       assert.equal(spawns.length, point === "after-reserve" ? 1 : 1, "one agent in all: the run reserved before the kill never spawned");
       const claim = readNet(r.net).issues[0]!.comments.filter((c2) => c2.user === "kiln-app[bot]");
@@ -159,5 +159,18 @@ test("the start sweeps the grader refs a killed engine left, and keeps none for 
     await wait("the engine is dispatching", () => lines(r, "agent.log").length >= 1, c);
     assert.equal(refs(), "", "the stale grader ref was swept at the start");
     await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+});
+
+test("the project lock is taken over while an agent runs: the agent is told to stop through the signal, the engine exits 1 and leaves the slots alone", async () => {
+  const r = await rig([1], { hold: true, lockRenewMs: 100 });
+  const c = start(r);
+  try {
+    await wait("the agent is running", () => lines(r, "agent.log").length >= 1, c);
+    const s = Store.open(join(r.home, "kiln.sqlite"), { clock: () => new Date() });
+    try { s.transaction((db) => { db.exec("UPDATE locks SET token = token + 1 WHERE task_id = 'slots:site'"); }); } finally { s.close(); }
+    const end = await Promise.race([c.exit, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`the engine did not stop; err: ${c.err.join("").slice(-500)}`)), 15_000))]);
+    assert.deepEqual(end, { code: 1, signal: null }, c.err.join("").slice(-500));
+    assert.ok(lines(r, "agent.log").includes("stopped site#1"), `the agent was not told to stop: ${lines(r, "agent.log").join(" | ")}`);
   } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
 });
