@@ -13,6 +13,7 @@ import { NON_PRODUCTION, isProduction, openProject, unusedExports } from "./unus
 // A guard that nobody calls protects nothing, so its PR adds a test through the real entry that is red when the call is removed.
 // To shrink: wire the function (or delete it), delete its line from the json, and lower PINNED_COUNT and update PINNED_SHA
 // New values (prints count and hash; paste them by hand): node -e 'const k=Object.keys(JSON.parse(require("fs").readFileSync("engine/test/ratchet/unused-exports.pinned.json"))).sort();console.log(k.length,require("crypto").createHash("sha256").update(k.join("\n")).digest("hex"))'
+// A listed export does not move: whoever renames or moves its file wires the export or deletes it in the same change and takes the old line off the list.
 const ROOT = new URL("../../../", import.meta.url).pathname.replace(/\/$/, "");
 const PINNED_COUNT = 42;
 const PINNED_SHA = "305b298d26d9ea196f353eca3e113c31334a92bc2cc699ff6a77d6139ef1e5c6";
@@ -36,11 +37,35 @@ function keysOnMain(): string[] | "not-yet" | "unreadable" {
   return Object.keys(JSON.parse(git("show", `origin/main:${FILE}`)) as Record<string, string>);
 }
 
+const MOVE_RULE = "A listed export does not move. Whoever renames or moves its file wires the export or deletes it in the same change, and takes the old line off the list (then lower PINNED_COUNT and update PINNED_SHA); an entry is never carried over to the new path.";
+
+/** The stale pinned keys, each with what to do; a key whose name now sits under another path is named as a move. */
+function staleMessage(found: string[], pinned: Record<string, string>): string {
+  const stale = Object.keys(pinned).filter((k) => !found.includes(k));
+  if (stale.length === 0) return "";
+  const name = (k: string) => k.slice(k.indexOf("#") + 1);
+  const moved = stale.filter((k) => found.some((f) => !Object.hasOwn(pinned, f) && name(f) === name(k)));
+  const head = moved.length > 0 ? `${moved.join(", ")}: the file was renamed or moved. ${MOVE_RULE} ` : "";
+  return `${head}${stale.join(", ")}: this now has a production user, or is gone: delete its line from ${FILE}, then lower PINNED_COUNT and update PINNED_SHA`;
+}
+
+test("a renamed file that holds a listed export is told what to do", () => {
+  const pinned = { "engine/src/a/old.ts#f": "#1 wire it" };
+  const msg = staleMessage(["engine/src/a/new.ts#f"], pinned);
+  assert.match(msg, /file was renamed or moved/);
+  assert.match(msg, /does not move/);
+  assert.match(msg, /takes the old line off the list/);
+  assert.match(staleMessage([], pinned), /now has a production user, or is gone/);
+  assert.doesNotMatch(staleMessage([], pinned), /renamed or moved/);
+  assert.equal(staleMessage(["engine/src/a/old.ts#f"], pinned), "");
+});
+
 test("every exported declaration of production code has a production user, or is pinned with a reason and a number; the list only shrinks (L171)", (t) => {
   const found = scan(ROOT);
   assert.ok(found.length > 20, "the scan reads the production files");
   assert.deepEqual(found.filter((k) => !Object.hasOwn(PINNED, k)), [], "no production code names this: wire it in the same PR, with a test through the real entry. Never add it to the pinned list.");
-  assert.deepEqual(Object.keys(PINNED).filter((k) => !found.includes(k)), [], "this now has a production user, or is gone: delete its line from engine/test/ratchet/unused-exports.pinned.json, then lower PINNED_COUNT and update PINNED_SHA");
+  const stale = staleMessage(found, PINNED);
+  assert.ok(stale === "", stale);
   assert.deepEqual(Object.entries(PINNED).filter(([, why]) => !/#\d+/.test(why)).map(([k]) => k), [], "every pinned entry names the open issue or PR that will give it a user");
   const keys = Object.keys(PINNED).sort();
   assert.equal(keys.length, PINNED_COUNT, "the count of pinned entries changed: an addition is not allowed, a removal lowers PINNED_COUNT");
