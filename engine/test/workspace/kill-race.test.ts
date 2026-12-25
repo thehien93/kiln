@@ -16,6 +16,7 @@ import { EvaluateFailure } from "../../src/evaluate/errors.ts";
 //   noexist           every inspect fails "No such container"
 //   garbage           inspect answers something that is neither true nor false
 //   slowkill          kill takes 300 ms, so two callers overlap
+//   hang              inspect never answers (a docker that does not answer)
 async function fake(initial: "true" | "false", flags: readonly string[] = []) {
   const dir = await mkdtemp(join(tmpdir(), "kiln-killrace-"));
   const bin = join(dir, "docker");
@@ -26,6 +27,7 @@ D='${dir}'
 echo "$1" >> "$D/log"
 case "$1" in
   inspect)
+    [ -e "$D/hang" ] && exec sleep 30
     if [ -e "$D/gonesecond" ]; then
       if [ -e "$D/seen" ]; then echo "Error: No such container: x" >&2; exit 1; fi
       : > "$D/seen"; echo true; exit 0
@@ -45,7 +47,7 @@ esac
 exit 0
 `);
   await chmod(bin, 0o755);
-  const handle: ContainerHandle = { name: "kiln.p.s.eval", bin, secrets: [] };
+  const handle: ContainerHandle = { name: "kiln.p.s.eval", bin, secrets: [], ...(flags.includes("hang") ? { quickMs: 300 } : {}) };
   return {
     handle,
     state: async () => (await readFile(join(dir, "state"), "utf8")).trim(),
@@ -105,4 +107,15 @@ test("freezeEval: a kill and the freeze at the same time give no error; a contai
   const stuck = await fake("true", ["nokill"]);
   const e = await freezeEval({ container: stuck.handle } as unknown as EvalBox).then(() => undefined, (x: unknown) => x);
   assert.ok(e instanceof EvaluateFailure && e.code === "checkout_unverifiable", String(e));
+});
+
+test("a docker that does not answer at the freeze is checkout_unverifiable, an infra failure that carries no verdict, within the limit of the call", async () => {
+  const f = await fake("true", ["hang"]);
+  const t0 = Date.now();
+  const e = await freezeEval({ container: f.handle } as unknown as EvalBox).then(() => undefined, (x: unknown) => x);
+  assert.ok(e instanceof EvaluateFailure && e.code === "checkout_unverifiable", String(e));
+  assert.equal((e as EvaluateFailure).class, "infra", "an infra failure is retried; it is never a verdict");
+  assert.match((e as EvaluateFailure).message, /could not be stopped/);
+  assert.ok(Date.now() - t0 < 10_000, "the call ended at its own limit, not when the hanging docker did");
+  assert.equal(await f.state(), "true", "nothing was changed by the failed call");
 });
