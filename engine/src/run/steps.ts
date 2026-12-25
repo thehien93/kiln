@@ -13,7 +13,7 @@ import { blockSummary } from "./summary.ts";
 import { TASK_BLOCKED, writeEvent } from "./state.ts";
 import { move } from "./transition.ts";
 import type { Transition } from "../state/index.ts";
-import type { RunDeps, TaskEnd } from "./types.ts";
+import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
 
 /** The progress of the task at `head`, recomputed from the branch and written to the dossier. */
 export async function progressAt(d: RunDeps, head: string): Promise<Progress> {
@@ -34,7 +34,7 @@ export function pushOptions(d: RunDeps): CheckpointRequest["push"] {
 const CEILING_NAME: Record<string, string> = { "max-attempts": "max_attempts", "max-runs": "max_runs", "max-infra": "max_infra_retries", budget: "budget" };
 
 /** After a transition that ended in BLOCKED (a ceiling of the table): the reason, the failure class and a summary for a person go into `task.blocked`. */
-export function noteBlocked(d: RunDeps, t: Transition, as?: string): TaskEnd | undefined {
+export function noteBlocked(d: TaskDeps, t: Transition, as?: string): TaskEnd | undefined {
   if (t.to !== "BLOCKED") return undefined;
   const reason = as ?? CEILING_NAME[t.reason ?? ""] ?? "policy";
   const end: TaskEnd = { status: "blocked", reason, detail: blockSummary(d, reason) };

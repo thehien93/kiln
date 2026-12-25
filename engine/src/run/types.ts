@@ -103,6 +103,9 @@ export interface Workspace {
 /** Finalize (spec 4.1): the port that opens the draft PR after an accept. See `finalize.ts`. */
 export type { FinalizePort } from "./finalize.ts";
 
+/** What the table, the end of a task and the blocked summary read: the task, its store and the redaction env. */
+export type TaskDeps = Pick<RunDeps, "cfg" | "store" | "agentEnv" | "onEvent">;
+
 export type RunDeps = {
   cfg: RunConfig;
   store: FencedStore;

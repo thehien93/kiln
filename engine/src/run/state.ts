@@ -10,7 +10,7 @@ import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
 import type { Store } from "../store/index.ts";
 import { StoreError } from "../store/index.ts";
 import { assertKnownReason } from "./failure-class.ts";
-import type { RunDeps, TaskEnd } from "./types.ts";
+import type { RunDeps, TaskDeps, TaskEnd } from "./types.ts";
 
 export const TASK_BLOCKED = "task.blocked";
 export const TASK_COMPLETED = "task.completed";
@@ -28,7 +28,7 @@ function blockEvent(reason: string, status: string, stage: string | null): { eve
 }
 
 /** The failure_class of the last transition into BLOCKED (state/ guarantees it is there). */
-function lastBlockClass(d: RunDeps): string {
+function lastBlockClass(d: TaskDeps): string {
   const e = d.store.listEvents(d.cfg.task.task_id).filter((x) => x.type === "task.transition" && (x.payload as { to?: string }).to === "BLOCKED").at(-1);
   return (e?.payload as { failure_class?: string } | undefined)?.failure_class ?? "policy";
 }
@@ -38,7 +38,7 @@ function lastBlockClass(d: RunDeps): string {
  * moved it: only the event with the reason and the failure class is written); `done` only writes its event, because the
  * state (PR_OPEN) was set by the `accept` transition. `paused` changes nothing.
  */
-export function recordEnd(d: RunDeps, end: TaskEnd): TaskEnd {
+export function recordEnd(d: TaskDeps, end: TaskEnd): TaskEnd {
   const taskId = d.cfg.task.task_id;
   if (end.status === "blocked") {
     assertKnownReason(end.reason);
@@ -143,7 +143,7 @@ export class TransitionRefused extends Error {
  * the `task.transition` event in one transaction. The task is read here, after the last run reservation, so the
  * decision is made on the row that is written. Ceilings are applied by the table: the result may be BLOCKED.
  */
-export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition {
+export function move(d: TaskDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition {
   const id = d.cfg.task.task_id;
   const task = d.store.getTask(id);
   if (task === undefined) throw new TransitionRefused("no-task", `task ${id} is not in the store`);
@@ -160,7 +160,7 @@ export function move(d: RunDeps, event: string, facts: Facts = {}, detail?: Clea
 }
 
 /** Try an event; undefined when the table has no such row for the current position (used where the position may differ, e.g. a week 1 row). */
-export function tryMove(d: RunDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition | undefined {
+export function tryMove(d: TaskDeps, event: string, facts: Facts = {}, detail?: CleanText): Transition | undefined {
   try {
     return move(d, event, facts, detail);
   } catch (e) {
