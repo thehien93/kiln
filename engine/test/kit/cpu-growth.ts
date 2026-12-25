@@ -39,10 +39,11 @@ export function cpuMs(fn: () => void): number {
 export const SMALL = 64 * 1024;
 const GROWTH = MIB / SMALL; // 16: linear work grows 16x between the two sizes, quadratic work 256x
 // Linear work grows 16x; n^1.5 work grows 64x and quadratic work 256x. The bound is 2x the linear growth (32x), so
-// even n^1.5 is caught, whatever the machine's speed. It is a security bound: do not raise it to quiet a flake.
+// even n^1.5 is caught when the small input costs more than the noise floor below. A rule whose whole 1 MiB run takes less than about 32 ms
+// (= 32x the floor) cannot be shown to grow too fast, and does no harm; the self-test in defenses.test.ts sizes its load for that. It is a security bound: do not raise it to quiet a flake.
 const MAX_GROWTH = GROWTH * 2;
 // A fixed cost that does not grow with the input (regex setup, JIT) must not make a small input look "too fast".
-const NOISE_FLOOR_MS = 1;
+export const NOISE_FLOOR_MS = 1;
 // Both sizes get the same number of samples, taken in turns (small, large, small, ...). Why: unloaded, these rules
 // grow 18 to 21x (GC time in the large run is 0). On CI the failures (issue #98) were 32.0, 32.1, 32.5, 32.7 and 33.3x,
 // all just over the bound: a 200 ms large sample is hit by contention on a shared host far more often than a 6 ms
