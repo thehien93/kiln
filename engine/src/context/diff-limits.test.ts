@@ -53,32 +53,67 @@ const spaced = (n: number): string => "x ".repeat(n / 2);
 const section = (name: string): string => `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-a\n+b\n`;
 
 test("growth: one long `diff --git` line (plain names with spaces) takes linear time", () => {
-  const r = growth((n) => { const d = section(spaced(n)); return () => assert.equal(parseDiff(d).problem, undefined); });
+  const r = growth((n) => { const d = section(spaced(n)); parsedOk(d, spaced(n), "plain names with spaces"); return () => void parseDiff(d); });
   assert.ok(r < RATIO, `ratio ${r.toFixed(2)}`);
 });
 
+// Every growth case must really be parsed at BOTH sizes: an input over a limit, or one that is not a shape git prints, comes back
+// at once and would pass any growth test (a quadratic mutant in `prefixed()` stayed green for the quoted case of the first version
+// of this test, which was over MAX_NAMES_LINE at 15 000 and "not a shape" at 300). The line of names stays below every limit
+// (MAX_NAMES_LINE = 33 000 characters, MAX_SPLITS = 32); `parsedOk` checks the result, and the cases that must hit a limit are
+// separate tests that assert the limit.
+const header = (a: string, b: string): string => `diff --git ${a} ${b}\nindex 1111111..2222222 100644\n--- ${a}\n+++ ${b}\n@@ -1 +1 @@\n-a\n+b\n`;
+function parsedOk(d: string, nameBytes: string, what: string): void {
+  const r = parseDiff(d);
+  assert.equal(r.problem, undefined, `${what}: ${r.problem}`);
+  assert.equal(r.sections?.length, 1, what);
+  assert.equal(r.sections![0]!.file, labelOf(Buffer.from(nameBytes, "latin1")), `${what}: the name that was parsed`);
+}
+const QUOTED_UNIT = "\\303\\251 "; // the octal spelling of one é and a space: 9 characters of a quoted token, 3 bytes of the name
+const quotedName = (units: number): string => "\u00c3\u00a9 ".repeat(units); // the same name, as bytes (latin1)
+const B_PIECES = 16; // 16 pieces `b/yyy` per side: 31 ways to split, one under MAX_SPLITS
+const bName = (len: number): string => Array.from({ length: B_PIECES }, () => `b/${"y".repeat(len)}`).join(" ");
+
 test("growth: a long line of quoted names, of ` b/` names and of a Binary files line takes linear time", () => {
-  const quoted = (n: number): string => `"${"\\303\\251 ".repeat(n / 8)}"`;
-  const cases: [string, (n: number) => string][] = [
-    ["quoted", (n) => `diff --git "a/${quoted(n).slice(1)} "b/${quoted(n).slice(1)}\n`],
-    ["many b/", (n) => `diff --git a/${"b/ ".repeat(n / 3)} b/${"b/ ".repeat(n / 3)}\n`],
-    ["binary", (n) => `diff --git a/${spaced(n)} b/${spaced(n)}\nindex 1111111..2222222 100644\nBinary files a/${spaced(n)} and b/${spaced(n)} differ\n`],
+  // `n` is the length of the line of names (both sides): 600 to 27 000, under MAX_NAMES_LINE.
+  const cases: [string, (n: number) => string, number, number][] = [
+    ["quoted", (n) => { const m = Math.round(n / 18); const q = `"a/${QUOTED_UNIT.repeat(m)}"`; const q2 = `"b/${QUOTED_UNIT.repeat(m)}"`; const d = header(q, q2); parsedOk(d, quotedName(m), "quoted"); return d; }, 600, 27000],
+    ["many b/", (n) => { const len = Math.round(n / (2 * B_PIECES)) - 3; const d = header(`a/${bName(len)}`, `b/${bName(len)}`); parsedOk(d, bName(len), "many b/"); return d; }, 600, 27000],
+    ["binary", (n) => { const d = `diff --git a/${spaced(n)} b/${spaced(n)}\nindex 1111111..2222222 100644\nBinary files a/${spaced(n)} and b/${spaced(n)} differ\n`; parsedOk(d, spaced(n), "binary"); return d; }, 300, 15000],
   ];
-  for (const [what, line] of cases) {
-    const r = growth((n) => { const d = line(n); return () => void parseDiff(d); });
+  for (const [what, line, short, long] of cases) {
+    const r = growth((n) => { const d = line(n); return () => void parseDiff(d); }, short, long);
     assert.ok(r < RATIO, `${what}: ratio ${r.toFixed(2)}`);
   }
 });
 
+test("a line of names over the limits is refused at once: the inputs that cannot be growth cases", () => {
+  const q = (m: number): string => QUOTED_UNIT.repeat(m);
+  for (const m of [1900, 3000]) assert.match(parseDiff(header(`"a/${q(m)}"`, `"b/${q(m)}"`)).problem ?? "", /over the limit of 33000/, `quoted, ${m} units`);
+  for (const [pieces, len] of [[40, 5], [40, 800]] as const) {
+    const side = Array.from({ length: pieces }, () => `b/${"y".repeat(len)}`).join(" ");
+    assert.match(parseDiff(header(`a/${side}`, `b/${side}`)).problem ?? "", /more than 32 ways|over the limit of 33000/, `${pieces} pieces of ${len}`);
+  }
+  assert.equal(MAX_NAMES_LINE, 33_000, "the limit moved: re-check the sizes of the growth cases");
+  assert.equal(MAX_SPLITS, 32, "the limit moved: re-check B_PIECES");
+});
+
 test("growth: splitPair and binarySides on one long line, and every other long line of a diff", () => {
-  const sp = growth((n) => { const s = `a/${spaced(n)} b/${spaced(n)}`; return () => void splitPair(s); });
-  const bs = growth((n) => { const s = `a/${spaced(n)} and b/${spaced(n)}`; return () => void binarySides(s); });
+  const sp = growth((n) => {
+    const s = `a/${spaced(n)} b/${spaced(n)}`;
+    return () => { const r = splitPair(s); assert.equal(r.problem, undefined); assert.ok((r.pairs?.length ?? 0) >= 1, "splitPair found no split"); };
+  });
+  const bs = growth((n) => {
+    const s = `a/${spaced(n)} and b/${spaced(n)}`;
+    return () => { const r = binarySides(s); assert.equal(r.problem, undefined); assert.ok((r.sides?.length ?? 0) >= 1, "binarySides found no split"); };
+  });
   assert.ok(sp < RATIO && bs < RATIO, `${sp.toFixed(2)} ${bs.toFixed(2)}`);
   // a long line anywhere else: a hunk line, the heading after @@, ---/+++ and rename lines of one long name
   const rest = growth((n) => {
     const name = "y".repeat(n);
     const d = `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@ ${"h".repeat(n)}\n-${"a".repeat(n)}\n+${"b".repeat(n)}\n`;
-    return () => assert.equal(parseDiff(d).problem, undefined);
+    parsedOk(d, name, "long lines everywhere");
+    return () => void parseDiff(d);
   });
   assert.ok(rest < RATIO, `ratio ${rest.toFixed(2)}`);
 });
