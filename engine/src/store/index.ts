@@ -29,3 +29,5 @@ export {
 export type { QuarantineRow } from "./quarantine-state.ts";
 export { MAX_PENDING_REVERTS, addPendingRevert, clearPendingCap, clearPendingReverts, listAllPendingReverts, flagPendingCap, pendingCapReached, listPendingReverts, markPendingReported, prunePendingReverts, removePendingRevert } from "./revert-pending.ts";
 export type { ClearedReverts, PendingRevert } from "./revert-pending.ts";
+export { MAX_NOTICES_PER_KIND, MAX_NOTICES_READ, MAX_NOTICE_TEXT_BYTES, NOTICE_KINDS, clearBaseCursor, listNotices, readBaseCursor, readCommentIntent, recordCommentIntent, replaceCommentIntent, recordNotice, setBaseCursor } from "./reconciler-ports.ts";
+export type { Notice, NoticeKind } from "./reconciler-ports.ts";

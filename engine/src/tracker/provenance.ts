@@ -11,6 +11,7 @@ export const EVENTS_PER_PAGE = 100;
 const COMMENTS_PER_PAGE = 30;
 const MAX_COMMENT_PAGES = 10;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]|\[bot\]){0,60}$/;
+const SINCE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const MARKER = /^<!-- kiln:[a-z-]{1,20}(?: [A-Za-z0-9._-]{1,64})? -->$/;
 
 /** Every event of a ticket, oldest first. A full last page at the page bound is TRUNCATED: a partial history is never an answer. */
@@ -81,12 +82,14 @@ export async function commentOnceOf(
   marker: string,
   text: string,
   post: (ref: string, text: string) => Promise<CommentReceipt>,
+  since?: string,
 ): Promise<CommentOnceReceipt> {
   guardRef(ref);
+  if (since !== undefined && !SINCE.test(since)) throw new TrackerError("INVALID_REQUEST", "since is not an ISO time in UTC");
   if (!MARKER.test(marker)) throw new TrackerError("INVALID_REQUEST", "the comment marker is not of the form `<!-- kiln:name id -->`");
   const mine = ctx.engineLogin.toLowerCase();
   for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
-    const path = `${ctx.base}/issues/${ref}/comments?per_page=${COMMENTS_PER_PAGE}&page=${page}`;
+    const path = `${ctx.base}/issues/${ref}/comments?per_page=${COMMENTS_PER_PAGE}&page=${page}${since === undefined ? "" : `&since=${since}`}`;
     const list = checkComments(await call(() => ctx.api.get(path), [200]));
     if (list.some((c) => c.user?.login.toLowerCase() === mine && (c.body ?? "").includes(marker))) return { id: 0, at: "", posted: false };
     if (list.length < COMMENTS_PER_PAGE) {
