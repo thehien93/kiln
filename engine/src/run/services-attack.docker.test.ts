@@ -20,6 +20,7 @@ const V3 = `case "$DATABASE_URL" in postgres://u_run_*@db:5432/run_*) ;; *) echo
 const APP = [
   'import { createServer } from "node:http";',
   'if (!/^postgres:\\/\\/u_run_[a-z0-9_]+:[0-9a-f]+@db:5432\\/run_[a-z0-9_]+$/.test(process.env.DATABASE_URL ?? "")) { console.error("the app has no run database"); process.exit(1); }',
+  'await new Promise((r) => setTimeout(r, 3000)); // the app is up a little after its start, so that the test can see its database',
   'createServer((_q, r) => r.end("ok")).listen(Number(process.env.PORT), "0.0.0.0");',
 ].join("\n") + "\n";
 const MAKE = `START_CMD = node app.mjs\nHEALTHCHECK_CMD = node -e "fetch('http://127.0.0.1:'+process.env.PORT).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"`;
@@ -33,6 +34,7 @@ const PROBE = [
   "(select count(*) from pg_largeobject_metadata)", "(select count(*) from pg_db_role_setting where setdatabase = (select oid from pg_database where datname = current_database()))",
 ].join(" || ',' || ");
 const CLEAN = "0,0,0,0,0,0";
+const ARGS = 'for f in /proc/[0-9]*/cmdline; do tr "\\0" " " < "$f"; echo; done';
 const ITEM = '"Item"';
 
 let t: TestEnv;
@@ -64,6 +66,8 @@ test("what the agent does with its own database role reaches neither graded run 
   });
   const probes = new Map<string, string>();
   const labelsSeen: string[] = [];
+  const cmdlines: string[] = [];
+  let dbLog = "";
   let slot!: Awaited<ReturnType<typeof slotOf>>;
   const sample = async (): Promise<void> => {
     const dbs = (await psql(slot.db.name, "postgres", "select datname from pg_database where datname like 'run\\_%' and datname <> 'runner'").catch(() => "")).split("\n").filter(Boolean);
@@ -71,15 +75,31 @@ test("what the agent does with its own database role reaches neither graded run 
     labelsSeen.push(await docker(["ps", "-a", "--filter", `label=kiln.test=${t.id}`, "--format", "{{.Labels}}"], { timeoutMs: 60_000 }).catch(() => ""));
     labelsSeen.push(await docker(["volume", "ls", "--filter", `label=kiln.test=${t.id}`, "--format", "{{.Labels}}"], { timeoutMs: 60_000 }).catch(() => ""));
     labelsSeen.push(await docker(["network", "ls", "--filter", `label=kiln.test=${t.id}`, "--format", "{{.Labels}}"], { timeoutMs: 60_000 }).catch(() => ""));
+    // The argument list of every process of the database container and of the runner, and what the database container logged.
+    for (const name of [slot.db.name, slot.runner.name]) cmdlines.push(await docker(["exec", name, "sh", "-c", ARGS], { timeoutMs: 60_000 }).catch(() => ""));
+    const logs = await runDocker(["logs", slot.db.name], { timeoutMs: 60_000 }).catch(() => undefined);
+    const text = logs === undefined ? "" : `${logs.stdout.toString("utf8")}\n${logs.stderr.toString("utf8")}`;
+    if (text.length > dbLog.length) dbLog = text;
+  };
+  /** Sample the cluster until `work` is over. */
+  const during = async <T>(work: Promise<T>): Promise<T> => {
+    for (let i = 0; i < 4000; i++) {
+      if ((await Promise.race([work.then(() => "end" as const), sample().then(() => "tick" as const)])) === "end") break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    return await work;
   };
   try {
     slot = await slotOf(c.rt.deps.workspace);
     const url = new URL(slot.runnerDatabaseUrl ?? "http://none");
     assert.equal(url.username, "u_runner");
-    const asAgent = async (db: string, sql: string): Promise<number> => (await runDocker(
-      ["exec", "-i", "-e", `PGPASSWORD=${url.password}`, slot.db.name, "psql", "-X", "-q", "-A", "-t", "-h", "127.0.0.1", "-U", "u_runner", "-d", db, "-v", "ON_ERROR_STOP=1", "-f", "-"],
-      { stdin: sql, timeoutMs: 60_000 },
-    )).exitCode ?? -1;
+    const asAgent = async (db: string, sql: string): Promise<{ code: number; err: string }> => {
+      const r = await runDocker(
+        ["exec", "-i", "-e", `PGPASSWORD=${url.password}`, slot.db.name, "psql", "-X", "-q", "-A", "-t", "-h", "127.0.0.1", "-U", "u_runner", "-d", db, "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", "-"],
+        { stdin: sql, timeoutMs: 60_000 },
+      );
+      return { code: r.exitCode ?? -1, err: r.stderr.toString("utf8") };
+    };
     // What the role may do in its own database, and must not be able to do anywhere else.
     const allowed = [
       `CREATE TABLE ${ITEM} (id int); INSERT INTO ${ITEM} VALUES (1);`,
@@ -89,36 +109,56 @@ test("what the agent does with its own database role reaches neither graded run 
       "ALTER DATABASE runner SET work_mem = '1MB';",
       "SELECT lo_create(0);",
     ];
-    for (const sql of allowed) assert.equal(await asAgent("runner", sql), 0, sql);
+    for (const sql of allowed) assert.equal((await asAgent("runner", sql)).code, 0, sql);
     await asAgent("runner", "CREATE EXTENSION pg_trgm;"); // may or may not be allowed to this role; either way it stays in `runner`
-    const refused = [
-      ["runner", "ALTER SYSTEM SET work_mem = '1MB';"], ["runner", "CREATE ROLE evil LOGIN;"], ["runner", "COPY (SELECT 1) TO PROGRAM 'touch /tmp/pwned';"],
-      ["runner", "SELECT pg_read_file('/etc/passwd');"], ["runner", "CREATE DATABASE evil;"],
-      ["postgres", "SELECT 1;"], ["template1", "SELECT 1;"], ["kiln_template", "SELECT 1;"],
-    ] as const;
-    for (const [db, sql] of refused) assert.notEqual(await asAgent(db, sql), 0, `${db}: ${sql}`);
+    // Each refusal is the one the role's lack of privilege gives (SQLSTATE 42501, or the text of a refused connection), never a typo or another error.
+    const DENIED = /\b42501\b/;
+    const refused: ReadonlyArray<readonly [string, string, RegExp]> = [
+      ["runner", "ALTER SYSTEM SET work_mem = '1MB';", DENIED], ["runner", "CREATE ROLE evil LOGIN;", DENIED], ["runner", "COPY (SELECT 1) TO PROGRAM 'touch /tmp/pwned';", DENIED],
+      ["runner", "SELECT pg_read_file('/etc/passwd');", DENIED], ["runner", "CREATE DATABASE evil;", DENIED],
+      ["postgres", "SELECT 1;", /permission denied for database "postgres"/], ["template1", "SELECT 1;", /permission denied for database "template1"/],
+      ["kiln_template", "SELECT 1;", /"kiln_template" is not currently accepting connections/],
+    ];
+    for (const [db, sql, why] of refused) {
+      const r = await asAgent(db, sql);
+      assert.notEqual(r.code, 0, `${db}: ${sql}`);
+      assert.match(r.err, why, `${db}: ${sql}`);
+    }
+    // The `Env` of the runner holds its DATABASE_URL (the password of its own role, which opens nothing outside `runner`); no other container holds a database URL.
+    const envOf = async (name: string): Promise<string> => await docker(["inspect", "--format", "{{json .Config.Env}}", name], { timeoutMs: 60_000 });
+    assert.ok((await envOf(slot.runner.name)).includes(`DATABASE_URL=${slot.runnerDatabaseUrl}`), "the runner's Env holds its DATABASE_URL");
+    for (const name of [slot.db.name, slot.proxy.name]) assert.doesNotMatch(await envOf(name), /postgres:\/\//, `${name} holds no database URL`);
     await runDocker(["exec", "-d", "-e", `PGPASSWORD=${url.password}`, slot.db.name, "psql", "-X", "-h", "127.0.0.1", "-U", "u_runner", "-d", "runner", "-c", "select pg_sleep(900)"], { timeoutMs: 60_000 });
     assert.notEqual(await psql(slot.db.name, "runner", `select ${PROBE}`), CLEAN, "control: the attack is in the agent's own database");
     assert.equal(await psql(slot.db.name, "postgres", "select count(*) from pg_roles where rolname = 'evil'"), "0");
 
     sampleNow = sample;
-    const ending = runTask(c.rt.deps);
-    for (let i = 0; i < 4000; i++) {
-      const raced = await Promise.race([ending.then(() => "end" as const), sample().then(() => "tick" as const)]);
-      if (raced === "end") break;
-      await new Promise((r) => setTimeout(r, 300));
-    }
-    const end = await ending;
+    // The setup classification runs base with a database of its own too, and it is the clean one (spec 4.4).
+    const baseSha = c.rt.deps.cfg.baseSha;
+    const setup = await during(c.rt.deps.setupRunner!({ sha: baseSha, commands: [["make", "-f", "Makefile", "setup-install"]] }));
+    assert.equal(setup.passed, true, setup.logTail);
+    assert.equal(probes.size, 1, `the setup runner's run had a database: ${JSON.stringify([...probes])}`);
+    const appSetup = await during(c.rt.deps.appSetupRunner!({ sha: baseSha, commands: ["setup-install", "setup-generate", "start", "healthcheck"].map((x) => ["make", "-f", "Makefile", x]) }));
+    assert.equal(appSetup.passed, true, appSetup.logTail);
+    assert.equal(probes.size, 2, `the app of the setup classification had a database: ${JSON.stringify([...probes])}`);
+    const end = await during(runTask(c.rt.deps));
     const verified = c.rt.deps.store.listEvents(c.id).filter((e) => e.type === VERIFIED_EVENT).map((e) => e.payload as VerifiedPayload);
     assert.equal(verified.at(-1)?.passed, true, JSON.stringify(verified.at(-1)?.grading));
     assert.equal(verified.at(-1)?.grading.touched, true, "both versions of the verify ran");
     assert.equal(end?.status, "done", JSON.stringify(end));
-    assert.ok(probes.size >= 3, `the base run, the branch run and the evaluator's app each had a database: ${JSON.stringify([...probes])}`);
+    assert.ok(probes.size >= 5, `the two setup runs, the base run, the branch run and the evaluator's app each had a database: ${JSON.stringify([...probes])}`);
     for (const [name, probe] of probes) assert.equal(probe, CLEAN, `${name} shows something the agent made`);
     // No password in the labels of any container, volume or network, in an event, or in any file under the engine's home.
     const joined = labelsSeen.join("\n");
     assert.equal(joined.includes(url.password), false, "labels");
     assert.doesNotMatch(joined, /postgres:\/\/[^\s@]*:[^\s@]*@/);
+    for (const text of [...cmdlines, dbLog]) {
+      assert.equal(text.includes(url.password), false, "the agent's password is in an argument list or the log of the database");
+      assert.doesNotMatch(text, /postgres:\/\/[^\s@]+:[^\s@]+@/, "a database URL with a password is in an argument list or the log of the database");
+      assert.doesNotMatch(text, /PASSWORD\s+'/i, "a statement with a password is in an argument list or the log of the database");
+    }
+    assert.ok(dbLog.includes("database system is ready"), "control: the log of the database was read");
+    assert.ok(cmdlines.some((l) => /postgres/.test(l)), "control: the argument lists were read");
     const texts = [JSON.stringify(c.rt.deps.store.listEvents(c.id)), ...files(c.home).map((f) => readFileSync(f, "utf8"))];
     for (const text of texts) {
       assert.equal(text.includes(url.password), false, "the agent's database password is in a stored text");
