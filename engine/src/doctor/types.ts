@@ -36,6 +36,13 @@ export const FINDING_CLASS = {
   ci_environment_unverified: "info",
   protection_mismatch: "policy",
   protection_unverified: "info",
+  guardrail_unguarded: "policy",
+  guardrail_unresolved: "policy",
+  guardrail_limit: "config",
+  guardrail_unreadable: "infra",
+  guardrail_format_unread: "config",
+  guardrail_cycle: "config",
+  guardrail_source_worktree: "config",
 } as const;
 
 export type FindingCode = keyof typeof FINDING_CLASS;

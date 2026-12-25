@@ -9,7 +9,7 @@ import { createGithubClient } from "./github.ts";
 import { installKit } from "./install.ts";
 import type { InstallHooks } from "./install.ts";
 import { NOT_PROVED } from "./not-proved.ts";
-import { localWorkflowSource } from "./sources.ts";
+import { localRepoSource, localWorkflowSource } from "./sources.ts";
 import type { Report } from "./types.ts";
 
 export type DoctorContext = {
@@ -51,7 +51,7 @@ function print(report: Report, io: Io): void {
   for (const n of NOT_PROVED) io.stdout(`not proved: ${n.text}\n`);
 }
 
-async function check(dir: string, tokenEnv: string | undefined, requireToken: boolean, io: Io, ctx: DoctorContext): Promise<number> {
+async function check(dir: string, tokenEnv: string | undefined, requireToken: boolean, io: Io, ctx: DoctorContext, install = false, guardrailWritten = false): Promise<number> {
   const token = tokenOf(tokenEnv, ctx);
   const client = token === undefined ? undefined : createGithubClient({ token, ...(ctx.fetch === undefined ? {} : { fetch: ctx.fetch }) });
   const report = await runDoctor({
@@ -61,6 +61,9 @@ async function check(dir: string, tokenEnv: string | undefined, requireToken: bo
     // The login only matters once the App is in the environment (kiln start); a doctor run before that stays as it was.
     ...(ctx.env["KILN_GITHUB_APP_ID"] === undefined ? {} : { app: { login: ctx.env[APP_LOGIN_ENV], appId: ctx.env["KILN_GITHUB_APP_ID"] } }),
     localWorkflows: await localWorkflowSource(dir),
+    // install reads the files it just wrote (nothing is committed yet); doctor reads the base commit.
+    localRepo: (base) => localRepoSource(dir, base, install),
+    ...(install ? { guardrailLinesWritten: guardrailWritten } : {}),
   });
   print(report, io);
   return report.ok ? 0 : 1;
@@ -89,6 +92,6 @@ export async function installCommand(args: string[], io: Io, ctx: DoctorContext)
   io.stdout(`kiln install: ${r.created.length} created, ${r.kept.length} kept (not overwritten)\n`);
   for (const k of r.kept) io.stdout(`kept ${k.replace(/[\u0000-\u001f\u007f]/g, "?")}\n`);
   for (const c of r.changed) io.stderr(`error install_target_changed: a directory of ${c.replace(/[\u0000-\u001f\u007f]/g, "?")} changed while install ran; the file may be outside the project\n`);
-  const code = await check(dir, values["token-env"], false, io, ctx);
+  const code = await check(dir, values["token-env"], false, io, ctx, true, r.created.includes(".kiln/guardrail-paths"));
   return r.changed.length > 0 ? 1 : code;
 }
