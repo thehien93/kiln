@@ -1,6 +1,6 @@
 import { requiredTiersPassed } from "../contract/index.ts";
 import type { Plan, VerifyResult, VerifyTier } from "../contract/index.ts";
-import { readPlan, readTask, replaceFile } from "./dossier.ts";
+import { readTask, replaceFile } from "./dossier.ts";
 import type { Dossier } from "./dossier.ts";
 import { DossierError } from "./errors.ts";
 
@@ -103,9 +103,7 @@ export function newlyDone(prev: Progress | null, next: Progress): string[] {
 }
 
 /** Compute progress from the dossier's frozen plan and task, then replace progress.json atomically. */
-export function writeProgress(d: Dossier, checkpoints: readonly CheckpointFacts[]): Progress {
-  const plan = readPlan(d);
-  if (plan === undefined) throw new DossierError("missing", "plan.json: the contract is not frozen yet");
+export function writeProgress(d: Dossier, checkpoints: readonly CheckpointFacts[], plan: Plan): Progress {
   const progress = computeProgress({ taskId: d.taskId, plan, requiredTiers: readTask(d).verification.required, checkpoints });
   replaceFile(d, ["progress.json"], new TextEncoder().encode(`${JSON.stringify(progress, null, 2)}\n`));
   return progress;
