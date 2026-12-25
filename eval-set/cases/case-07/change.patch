@@ -1,0 +1,30 @@
+diff --git a/src/store.mjs b/src/store.mjs
+index 392f358..70d89aa 100644
+--- a/src/store.mjs
++++ b/src/store.mjs
+@@ -15,8 +15,9 @@ export function createStore() {
+     },
+     add(title) {
+       if (typeof title !== "string" || title.length === 0) throw new ValidationError("title is required");
+-      if (title.length > MAX_TITLE) throw new ValidationError("title is too long");
+-      const task = { id: nextId++, title, done: false };
++      const trimmed = title.trim();
++      if (trimmed.length > MAX_TITLE) throw new ValidationError("title is too long");
++      const task = { id: nextId++, title: trimmed, done: false };
+       tasks.set(task.id, task);
+       return { ...task };
+     },
+diff --git a/test/store.test.mjs b/test/store.test.mjs
+index 3ababd0..64624c2 100644
+--- a/test/store.test.mjs
++++ b/test/store.test.mjs
+@@ -29,3 +29,9 @@ test("remove tells whether a task existed", () => {
+   assert.equal(s.remove(id), true);
+   assert.equal(s.remove(id), false);
+ });
++
++test("add stores the title without surrounding whitespace", () => {
++  const s = createStore();
++  assert.equal(s.add("  write docs \n").title, "write docs");
++  assert.throws(() => s.add(""), ValidationError);
++});

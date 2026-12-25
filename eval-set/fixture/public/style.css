@@ -1,0 +1,5 @@
+body { font-family: sans-serif; max-width: 32rem; margin: 2rem auto; }
+.item { display: flex; gap: 0.5rem; padding: 0.25rem 0; }
+.item .title { flex: 1; }
+.item.done .title { color: #777; }
+button { cursor: pointer; }

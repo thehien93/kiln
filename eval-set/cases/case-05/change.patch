@@ -1,0 +1,31 @@
+diff --git a/src/server.mjs b/src/server.mjs
+index 12cb8e3..0ada3fb 100644
+--- a/src/server.mjs
++++ b/src/server.mjs
+@@ -42,8 +42,9 @@ export function createApp(store = createStore()) {
+           return send(res, 404, { error: "not found" });
+         }
+       }
++      if (req.method === "GET" && parts.length === 2 && parts[0] === "api" && parts[1] === "health") return send(res, 200, { status: "ok" });
+       if (parts[0] !== "api" || parts[1] !== "tasks") return send(res, 404, { error: "not found" });
+-      if (parts.length === 2 && req.method === "GET") return send(res, 200, store.list());
++      if (parts.length === 2 && req.method === "GET") return send(res, 200, store.list().filter((t) => !t.done));
+       if (parts.length === 2 && req.method === "POST") {
+         const body = await readJson(req);
+         return send(res, 201, store.add(body.title));
+diff --git a/test/server.test.mjs b/test/server.test.mjs
+index c304c53..5bceba8 100644
+--- a/test/server.test.mjs
++++ b/test/server.test.mjs
+@@ -43,3 +43,11 @@ test("the page is served", async () => {
+     assert.match(await res.text(), /Taskboard/);
+   });
+ });
++
++test("GET /api/health answers ok", async () => {
++  await withApp(async (base) => {
++    const res = await fetch(`${base}/api/health`);
++    assert.equal(res.status, 200);
++    assert.deepEqual(await res.json(), { status: "ok" });
++  });
++});

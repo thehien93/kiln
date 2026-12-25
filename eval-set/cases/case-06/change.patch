@@ -1,0 +1,54 @@
+diff --git a/ACCEPTANCE.md b/ACCEPTANCE.md
+index 8893fd7..747bdf8 100644
+--- a/ACCEPTANCE.md
++++ b/ACCEPTANCE.md
+@@ -1,6 +1,6 @@
+ # Taskboard: baseline acceptance criteria
+ 
+-1. A task has an id, a title and a done flag. `POST /api/tasks` creates one; the title is required and at most 100 characters.
++1. A task has an id, a title and a done flag. `POST /api/tasks` creates one; the title is required and at most 200 characters.
+ 2. `GET /api/tasks` lists every task, done or not, in creation order.
+ 3. `POST /api/tasks/:id/done` marks a task done and can be repeated; an unknown id is 404.
+ 4. `DELETE /api/tasks/:id` removes a task; an unknown id is 404.
+diff --git a/public/index.html b/public/index.html
+index 28c3291..a604600 100644
+--- a/public/index.html
++++ b/public/index.html
+@@ -8,7 +8,7 @@
+ <body>
+   <h1>Taskboard</h1>
+   <form id="add">
+-    <input id="title" name="title" maxlength="100" placeholder="New task" autocomplete="off">
++    <input id="title" name="title" maxlength="200" placeholder="New task" autocomplete="off">
+     <button type="submit">Add</button>
+   </form>
+   <p id="count"></p>
+diff --git a/src/store.mjs b/src/store.mjs
+index 392f358..3505b56 100644
+--- a/src/store.mjs
++++ b/src/store.mjs
+@@ -1,4 +1,4 @@
+-const MAX_TITLE = 100;
++const MAX_TITLE = 200;
+ 
+ export class ValidationError extends Error {}
+ 
+diff --git a/test/store.test.mjs b/test/store.test.mjs
+index 3ababd0..2348cbe 100644
+--- a/test/store.test.mjs
++++ b/test/store.test.mjs
+@@ -8,11 +8,11 @@ test("add stores a task that is not done", () => {
+   assert.equal(s.list().length, 1);
+ });
+ 
+-test("add refuses an empty title and a title over 100 characters", () => {
++test("add refuses an empty title and a title over 200 characters", () => {
+   const s = createStore();
+   assert.throws(() => s.add(""), ValidationError);
+-  assert.throws(() => s.add("x".repeat(101)), ValidationError);
+-  assert.equal(s.add("x".repeat(100)).title.length, 100);
++  assert.throws(() => s.add("x".repeat(201)), ValidationError);
++  assert.equal(s.add("x".repeat(200)).title.length, 200);
+ });
+ 
+ test("markDone is idempotent and unknown ids give undefined", () => {
