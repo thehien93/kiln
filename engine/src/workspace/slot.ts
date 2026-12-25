@@ -41,11 +41,12 @@ export interface SlotOptions {
   noProxy?: readonly string[];
   /**
    * Create the slot's DB service (postgres on the slot network, alias `db`, own volume) and a database
-   * `runner` for the runner. Its DATABASE_URL goes into the runner env and "db" into NO_PROXY.
+   * `runner` for the runner. Its DATABASE_URL goes into the runner env and "db" into NO_PROXY. The `Env` of the runner container (what
+   * `docker inspect` shows) therefore holds that URL with the password of the runner's own role; it opens nothing outside the database `runner`.
    */
   database?: boolean;
-  /** Image of the DB service; default the pinned postgres. Tests give a missing one to see a service that does not start. */
-  dbImage?: string;
+  /** TEST ONLY: an image for the DB service in place of the pinned `DB_IMAGE` (a test gives a missing one to see a service that does not start). Production never passes it. */
+  dbImageForTests?: string;
   /** `workspace.ports`: base port per name. With `slotIndex` the runner env gets PORT (the "app" entry) and "app" goes into NO_PROXY. */
   ports?: Readonly<Record<string, number>>;
   /** Number of the slot (0, 1, ...). Ports are `base + slotIndex*10`. Required with `ports`. */
@@ -258,7 +259,7 @@ async function createLocked(opts: SlotOptions): Promise<Slot> {
     made.volumes.push(slot.workVolume);
     await startProxy(slot, image, allow, lab("proxy"), made, dk);
     if (opts.database) {
-      await startDb(slot, lab("db"), made, opts.bin, opts.dbImage);
+      await startDb(slot, lab("db"), made, opts.bin, opts.dbImageForTests);
       runnerDatabaseUrl = (await createRunDatabase(slot, { name: RUNNER_DB })).url;
     }
     const extra: Record<string, string> = { ...(runnerDatabaseUrl ? { DATABASE_URL: runnerDatabaseUrl } : {}) };
