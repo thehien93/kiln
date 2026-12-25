@@ -97,11 +97,41 @@ describe("the accepted head is checked before a PR", () => {
     assert.equal((events(e, "task.transition").at(-1)!.payload as { event?: string }).event, "head-diverged");
   });
 
-  test("a head whose verify did not pass is never opened, even when the findings say accept", async () => {
+  const gradedOf = (e: Env, head: string): Record<string, unknown> => {
+    const v = events(e, "run.verified").filter((x) => (x.payload as { sha?: string }).sha === head).at(-1);
+    assert.ok(v !== undefined, "the loop recorded a graded verdict for the head");
+    return { ...(v.payload as Record<string, unknown>) };
+  };
+
+  test("a head whose graded verify did not pass is never opened, even when the findings say accept", async () => {
     const gh = new FakeGithub();
     const e = await crashedAfterAccept(gh);
     const head = await headOf(e);
-    e.store.appendEvent({ taskId: TASK_ID, type: "run.verified", payload: { sha: head, passed: false, stage: "verify", reason: "later verify failed", result: { passed: true, tiers: [{ tier: "V1", status: "pass" }] } } });
+    e.store.appendEvent({ taskId: TASK_ID, type: "run.verified", payload: { ...gradedOf(e, head), passed: false, stage: "verify", reason: "later verify failed" } });
+    const end = await again(e, gh);
+    assert.deepEqual([end.status, end.reason], ["paused", "no_accepted_head"], end.detail);
+    assert.equal(gh.prs.length, 0);
+  });
+
+  test("a verdict graded against another base is no verdict of this task: nothing is opened", async () => {
+    const gh = new FakeGithub();
+    const e = await crashedAfterAccept(gh);
+    e.deps.cfg = { ...e.deps.cfg, baseSha: "c".repeat(40) };
+    const end = await again(e, gh);
+    assert.deepEqual([end.status, end.reason], ["paused", "no_accepted_head"], end.detail);
+    assert.equal(gh.prs.length, 0);
+  });
+
+  test("a recorded verify without `grading` does not count: nothing is opened for the head it names", async () => {
+    const gh = new FakeGithub();
+    const e = await crashedAfterAccept(gh);
+    const accepted = await headOf(e);
+    const bare = await commitFiles(e.git.engineGit, { "a.txt": "one\n", "y.txt": "ungraded\n" }, { parent: accepted, message: "ungraded head" });
+    await runGit(["update-ref", REF, bare], { gitDir: e.git.engineGit });
+    gh.branches.set(BRANCH, bare);
+    const { grading: _g, ...ungraded }: Record<string, unknown> = { ...gradedOf(e, accepted), sha: bare };
+    e.store.appendEvent({ taskId: TASK_ID, type: "run.verified", payload: ungraded });
+    e.store.appendEvent({ taskId: TASK_ID, type: "eval.findings", payload: { decision: "accept", headSha: bare, text: "ok" } });
     const end = await again(e, gh);
     assert.deepEqual([end.status, end.reason], ["paused", "no_accepted_head"], end.detail);
     assert.equal(gh.prs.length, 0);

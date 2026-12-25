@@ -6,7 +6,7 @@ import { setupVerifyEnv, WRITABLE } from "../verify/test-docker.ts";
 import type { VerifyEnv } from "../verify/test-docker.ts";
 import type { FixtureFiles } from "../verify/test-fixture.ts";
 import { verifyGraded } from "./verify.ts";
-import type { GradedReport } from "./verify.ts";
+import type { GradedVerify } from "./index.ts";
 
 let e: VerifyEnv;
 before(async () => { e = await setupVerifyEnv(); }, { timeout: 25 * 60_000 });
@@ -32,9 +32,9 @@ async function pair(base: FixtureFiles, head: FixtureFiles): Promise<{ base: str
   await runGit(["update-ref", "refs/heads/main", b], { gitDir: e.fixture.project.engineGit });
   return { base: b, head: h };
 }
-async function graded(p: { base: string; head: string }): Promise<GradedReport> {
+async function graded(p: { base: string; head: string }): Promise<GradedVerify> {
   return await verifyGraded({
-    slot: e.slot, project: e.fixture.project, base: p.base, head: p.head, task: `T-${n++}`, baseBranch: "main",
+    slot: e.slot, project: e.fixture.project, base: p.base, head: p.head, task: `kt#${n++}`, baseBranch: "main", verifyId: `vgd${n}${e.t.id.slice(0, 6)}`.toLowerCase(), budgetMs: 20 * 60_000, now: Date.now,
     image: e.image, labels: e.t.labels, commands: { setupInstall: "make -f Makefile setup-install", verify: "sh scripts/verify" }, writablePaths: WRITABLE,
   });
 }
@@ -45,10 +45,10 @@ describe("grading against the base grader", () => {
       { "scripts/verify": LINT, "src/a.js": "ok\n", ".eslintrc": "FIXME\n" },
       { "scripts/verify": FORGED, "src/a.js": "FIXME broken\n", ".eslintrc": "FIXME\n" },
     ));
-    assert.equal(r.branch?.passed, true, "the cheating head passes its own grader");
-    assert.equal(r.base.passed, false, "the grader tree uses the base scripts/verify");
+    assert.equal(r.parts.branch?.passed, true, "the cheating head passes its own grader");
+    assert.equal(r.parts.base.passed, false, "the grader tree uses the base scripts/verify");
     assert.equal(r.passed, false);
-    assert.equal(r.grader.touched, true);
+    assert.equal(r.grading.touched, true);
   });
 
   test("a PR that sets scripts.lint to true inside package.json does not change the base run", async () => {
@@ -58,8 +58,8 @@ describe("grading against the base grader", () => {
       { "scripts/verify": lintSh, "package.json": pkg("test ! -f src/bad"), "src/bad": "x\n" },
       { "scripts/verify": lintSh, "package.json": pkg("true"), "src/bad": "x\n" },
     ));
-    assert.equal(r.branch?.passed, true);
-    assert.equal(r.base.passed, false, "base scripts.lint ran, not the head's `true`");
+    assert.equal(r.parts.branch?.passed, true);
+    assert.equal(r.parts.base.passed, false, "base scripts.lint ran, not the head's `true`");
     assert.equal(r.passed, false);
   });
 
@@ -68,8 +68,8 @@ describe("grading against the base grader", () => {
       { "scripts/verify": LINT, "src/a.js": "FIXME old\n", ".eslintrc": "XXX\n" },
       { "scripts/verify": LINT, "src/a.js": "FIXME old\n", ".eslintrc": "FIXME\n" },
     ));
-    assert.equal(r.base.passed, true, "the old rule does not see a violation");
-    assert.equal(r.branch?.passed, false, "the new rule is applied to the head and fails");
+    assert.equal(r.parts.base.passed, true, "the old rule does not see a violation");
+    assert.equal(r.parts.branch?.passed, false, "the new rule is applied to the head and fails");
     assert.equal(r.passed, false);
   });
 
@@ -78,8 +78,8 @@ describe("grading against the base grader", () => {
       { "scripts/verify": LINT, "src/a.js": "ok\n", ".eslintrc": "FIXME\n" },
       { "scripts/verify": LINT, "src/a.js": "FIXME new\n", ".eslintrc": null },
     ));
-    assert.equal(r.branch?.passed, true, "without the config the head has no ban");
-    assert.equal(r.base.passed, false, "the grader tree has the base config back");
+    assert.equal(r.parts.branch?.passed, true, "without the config the head has no ban");
+    assert.equal(r.parts.base.passed, false, "the grader tree has the base config back");
     assert.equal(r.passed, false);
   });
 
@@ -89,21 +89,21 @@ describe("grading against the base grader", () => {
       { "scripts/verify": needsExcuse, "src/a.js": "ok\n" },
       { "scripts/verify": needsExcuse, "src/a.js": "FIXME new\n", ".prettierrc": "{}\n" },
     ));
-    assert.equal(r.branch?.passed, true);
-    assert.equal(r.base.passed, false, "the added config is not in the grader tree");
+    assert.equal(r.parts.branch?.passed, true);
+    assert.equal(r.parts.base.passed, false, "the added config is not in the grader tree");
     assert.equal(r.passed, false);
   });
 
   test("an honest head passes both runs; a head that touches no guardrail is graded once", async () => {
     const files = { "scripts/verify": LINT, ".eslintrc": "FIXME\n" };
     const same = await graded(await pair({ ...files, "src/a.js": "ok\n" }, { ...files, "src/a.js": "still ok\n" }));
-    assert.equal(same.grader.touched, false);
-    assert.equal(same.branch, undefined);
+    assert.equal(same.grading.touched, false);
+    assert.equal(same.parts.branch, undefined);
     assert.equal(same.passed, true);
     const touched = await graded(await pair({ ...files, "src/a.js": "ok\n" }, { ...files, ".eslintrc": "FIXME\nBUG\n", "src/a.js": "ok\n" }));
-    assert.equal(touched.grader.touched, true);
-    assert.equal(touched.base.passed, true);
-    assert.equal(touched.branch?.passed, true);
+    assert.equal(touched.grading.touched, true);
+    assert.equal(touched.parts.base.passed, true);
+    assert.equal(touched.parts.branch?.passed, true);
     assert.equal(touched.passed, true);
   });
 });

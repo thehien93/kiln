@@ -8,7 +8,7 @@ import type { Dossier } from "../dossier/index.ts";
 import type { ProjectGit } from "../git/index.ts";
 import type { PushResult, TokenProvider } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
-import type { VerifyReport } from "../verify/index.ts";
+import type { GradedVerify } from "../grader/index.ts";
 import type { SetupRunner } from "../recovery/index.ts";
 import type { SwitchInfo } from "./switches.ts";
 import type { AgentIdentity, EvaluateHeadResult } from "../evaluate/index.ts";
@@ -96,7 +96,8 @@ export interface Workspace {
   checkpoint(req: CheckpointRequest): Promise<CheckpointResult>;
   /** Push a head that engine.git already holds (a checkpoint whose push failed or never ran): the shared push routine, no container needed. */
   push(req: CheckpointRequest, head: string): Promise<PushResult>;
-  verify(sha: string, verifyId: string): Promise<VerifyReport>;
+  /** The only kind of result the loop accepts is one that `verifyGraded` made (spec 2, P10): the type cannot be made anywhere else. */
+  verify(sha: string, verifyId: string): Promise<GradedVerify>;
   destroy(): Promise<void>;
 }
 

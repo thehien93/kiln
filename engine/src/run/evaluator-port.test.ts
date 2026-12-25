@@ -20,13 +20,15 @@ const KEY = ["sk", "ant", "api03", "PORT-TEST-0123456789"].join("-");
 const envs: Env[] = [];
 afterEach(() => { for (const e of envs.splice(0)) e.close(); });
 
+const GRADING = (base: string) => ({ base, grader: "0".repeat(40), touched: false, failed: "none", changed: [], changedTotal: 0, baseRun: { verifyId: "v-b", passed: true, stage: "verify", outcome: "passed", reason: "ok" }, graderRefLeft: false });
+
 async function setup(result: (i: EvaluateHeadInput) => EvaluateHeadResult | Promise<EvaluateHeadResult>, record = true) {
   const e = await makeEnv();
   envs.push(e);
   const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, agents: { ...e.deps.cfg.project.agents, evaluate: { runtime: "claude", model: "claude-opus-4-5" } }, workspace: { writable_paths: ["out"], dependency_paths: ["node_modules"], rebuild: { manager: "pnpm", packages: ["esbuild"] } } } } as typeof e.deps.cfg;
   e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
   const head = e.base;
-  if (record) e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: head, passed: true, stage: "verify", reason: "ok", result: null } });
+  if (record) e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: head, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING(e.base) } });
   const slot = { key: "proj.s1" } as unknown as Slot;
   const workspace = { slot: { projectId: "proj", slotId: "s1" }, slotIndex: 0, slotHandle: async () => slot } as unknown as DockerWorkspace;
   const inputs: EvaluateHeadInput[] = [];
@@ -145,7 +147,7 @@ test("with nearly nothing left of the task or of the day, the reservation, and s
 
 test("a verify that did not pass, or was made before the current contract version, never starts the evaluator", async () => {
   const failed = await setup((i) => verdict(i.headSha), false);
-  failed.e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: failed.e.base, passed: false, stage: "verify", reason: "tests failed", result: null } });
+  failed.e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: failed.e.base, passed: false, stage: "verify", reason: "tests failed", result: null, grading: GRADING(failed.e.base) } });
   await assert.rejects(failed.port.evaluate(failed.req), /did not pass/);
   assert.equal(failed.inputs.length, 0);
 
@@ -154,11 +156,25 @@ test("a verify that did not pass, or was made before the current contract versio
   stale.e.store.appendEvent({ taskId: TASK_ID, type: VERSION_EVENT, payload: { version: 2, afterRun: 1 } });
   await assert.rejects(stale.port.evaluate(stale.req), /before contract version 2/);
   assert.equal(stale.inputs.length, 0);
-  stale.e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: stale.e.base, passed: true, stage: "verify", reason: "ok", result: null } });
+  stale.e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: stale.e.base, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING(stale.e.base) } });
   await stale.port.evaluate(stale.req);
   assert.equal(stale.inputs.length, 1, "a verify made after the version was agreed counts");
 });
 
 test("both call sites take the amount from runBudgetUsd, the one function the implementer uses", () => {
   for (const f of ["evaluate-step.ts", "contract-review.ts"]) assert.match(readFileSync(new URL(`./${f}`, import.meta.url), "utf8"), /spend: \{ runId: run\.id, budgetUsd: runBudgetUsd\(d\.store, d\.cfg, id, run\.id\) \}/, f);
+});
+
+test("a passed verify event WITHOUT the grading record (an old or forged one) never starts the evaluator", async () => {
+  const { e, port, req, inputs } = await setup((i) => verdict(i.headSha), false);
+  e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null } });
+  await assert.rejects(port.evaluate(req), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused" && /no verify result/.test(x.message));
+  assert.equal(inputs.length, 0);
+});
+
+test("a graded pass for ANOTHER base never starts the evaluator", async () => {
+  const { e, port, req, inputs } = await setup((i) => verdict(i.headSha), false);
+  e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING("f".repeat(40)) } });
+  await assert.rejects(port.evaluate(req), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused");
+  assert.equal(inputs.length, 0);
 });

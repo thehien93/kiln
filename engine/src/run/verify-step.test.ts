@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { CheckpointError } from "../checkpoint/index.ts";
 import { PublishError } from "../publish/index.ts";
+import { refTip } from "./facts.ts";
 import { runTask } from "./loop.ts";
 import { TASK_ID, makeEnv, seedRunning } from "./test-kit.ts";
 import type { Env, Options } from "./test-kit.ts";
@@ -64,5 +65,25 @@ describe("VERIFYING with a head that has no verify result (the catch of verifySt
     assert.equal(task(e).status, "VERIFYING");
     assert.equal(events(e, "run.infra").length, 0);
     assert.equal(e.calls.verify.length, 1);
+  });
+});
+
+describe("the base moves between two runs of the engine (spec 2, P10: the verdict is graded against THIS base)", () => {
+  const graded = (base: string) => ({ base, grader: "0".repeat(40), touched: false, failed: "none", changed: [], changedTotal: 0, baseRun: { verifyId: "v-b", passed: true, stage: "verify", outcome: "passed", reason: "ok" }, graderRefLeft: false });
+  const seed = async (e: Env, base: string): Promise<string> => {
+    const head = (await refTip(e.git.engineGit, e.deps.cfg.ref)) ?? e.deps.cfg.baseSha;
+    e.store.appendEvent({ taskId: TASK_ID, type: "run.verified", payload: { sha: head, passed: true, stage: "verify", reason: "ok", result: { passed: true, tiers: [{ tier: "V1", status: "pass" }] }, grading: graded(base) } });
+    return head;
+  };
+
+  test("a pass graded against another base is graded again; one graded against this base is not", async () => {
+    const moved = await verifying();
+    const head = await seed(moved, "f".repeat(40));
+    await runTask(moved.deps);
+    assert.equal(moved.calls.verify[0], head, "graded again before anything else, because a restart fetched a newer base");
+    const same = await verifying();
+    const kept = await seed(same, same.deps.cfg.baseSha);
+    await runTask(same.deps);
+    assert.ok(!same.calls.verify.includes(kept), "control: the pass for this base is used as it is");
   });
 });

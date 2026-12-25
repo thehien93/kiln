@@ -8,8 +8,9 @@ import type { GlobSet } from "../guardrails/index.ts";
 import type { PushResult } from "../publish/index.ts";
 import type { Store } from "../store/index.ts";
 import { cloneWorkspace } from "../transfer/index.ts";
-import { verifyHead } from "../verify/index.ts";
-import type { VerifyOptions, VerifyReport } from "../verify/index.ts";
+import { verifyGraded } from "../grader/index.ts";
+import type { GradedVerify, VerifyGradedOptions } from "../grader/index.ts";
+import type { VerifyOptions } from "../verify/index.ts";
 import { createSlot, destroySlot, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { containerExec } from "./agent-exec.ts";
@@ -50,8 +51,8 @@ export type DockerWorkspaceOptions = {
   slot?: Slot;
   /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
   beforeCreate?: () => void;
-  /** Test seam: the docker-backed functions. Default: the real ones. */
-  api?: Partial<{ createSlot: typeof createSlot; destroySlot: typeof destroySlot; verifyHead: typeof verifyHead }>;
+  /** Test seam: the docker-backed functions. Default: the real ones. `grade` replaces `verifyGraded`; a result it accepts can only be made by the grader module, or by test-only support that a ratchet keeps out of production files. */
+  api?: Partial<{ createSlot: typeof createSlot; destroySlot: typeof destroySlot; grade: (o: VerifyGradedOptions) => Promise<GradedVerify> }>;
 };
 
 /** The branch name in the workspace: the ref without `refs/heads/`. */
@@ -109,7 +110,7 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
   const o = borrowed(input);
   const { cfg, git } = o;
   const projectId = cfg.project.id;
-  const api = { createSlot, destroySlot, verifyHead, ...o.api };
+  const api = { createSlot, destroySlot, grade: verifyGraded, ...o.api };
   let slot: Slot | undefined = o.slot;
   let guard: GlobSet | undefined;
   const ensure = async (): Promise<Slot> => {
@@ -157,12 +158,13 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
     async push(req: CheckpointRequest, head: string): Promise<PushResult> {
       return await pushHead({ project: git, store: o.store }, req, head);
     },
-    async verify(sha: string, verifyId: string): Promise<VerifyReport> {
-      const { commands, workspace } = cfg.project;
-      return await api.verifyHead({
-        slot: await ensure(), project: git, sha, verifyId, commands: { setupInstall: commands.setup_install, verify: commands.verify },
-        writablePaths: workspace?.writable_paths ?? [], ...(workspace?.rebuild === undefined ? {} : { rebuild: workspace.rebuild }), ...(o.verifyImage === undefined ? {} : { image: o.verifyImage }),
-        ...(o.labels === undefined ? {} : { labels: o.labels }),
+    /** Spec 2 (P10): the head against the grader of the task's base, and against its own grader too when it touches it. The ONLY verify of the loop. */
+    async verify(sha: string, verifyId: string): Promise<GradedVerify> {
+      const { commands } = cfg.project;
+      return await api.grade({
+        slot: await ensure(), project: git, base: cfg.baseSha, head: sha, task: cfg.task.task_id, baseBranch: cfg.project.repo.base_branch, verifyId,
+        budgetMs: cfg.limits.stage_timeout_min * 60_000, now: () => o.clock().getTime(), kitDir: cfg.kitDir,
+        commands: { setupInstall: commands.setup_install, verify: commands.verify }, ...gradingBase(cfg, o),
       });
     },
     async destroy() {
