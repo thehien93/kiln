@@ -41,9 +41,9 @@ test("a ticket edited while its PR is open: v1 is CANCELLED, its PR is closed wi
   const r = await withOpenPr();
   try {
     asPerson(r, (s) => { Object.assign(issueOf(s), { body: `${issueOf(s).body}\n- Given a new rule, When it is used, Then it holds.`, editedAt: "2026-12-02T10:00:00Z", editor: "maint" }); });
-    await runUntil(r, "v1 cancelled and v2 made", () => task(r, TASK_ID)?.status === "CANCELLED" && task(r, `${TASK_ID}@v2`) !== undefined && pullOf(net(r)).state === "closed");
+    await runUntil(r, "v1 cancelled and v2 made", () => task(r, TASK_ID)?.status === "CANCELLED" && task(r, `${TASK_ID}@v2`) !== undefined && pullOf(net(r)).closed === true);
     assert.equal(task(r, TASK_ID)?.status, "CANCELLED");
-    assert.equal(pullOf(net(r)).state, "closed", "the PR of v1 is closed");
+    assert.equal(pullOf(net(r)).closed, true, "the PR of v1 is closed");
     assert.ok((pullOf(net(r)).comments ?? []).some((c) => /v2/.test(c.body)), "the comment on the closed PR names v2");
   } finally { await r.cleanup(); }
 });
@@ -53,9 +53,9 @@ test("a ticket closed by a person while its task is BLOCKED with an open PR: CAN
   try {
     asPerson(r, (s) => { pullOf(s).sha = OTHER; }); // somebody pushed to the branch: the engine blocks the task
     await runUntil(r, "BLOCKED with the PR still open", () => task(r, TASK_ID)?.status === "BLOCKED");
-    assert.equal(pullOf(net(r)).state ?? "open", "open");
+    assert.notEqual(pullOf(net(r)).closed, true);
     asPerson(r, (s) => { Object.assign(issueOf(s), { state: "closed", closedAt: "2026-12-02T11:00:00Z", closedBy: "maint", stateReason: "not_planned" }); });
-    await runUntil(r, "CANCELLED and the PR closed", () => task(r, TASK_ID)?.status === "CANCELLED" && pullOf(net(r)).state === "closed");
+    await runUntil(r, "CANCELLED and the PR closed", () => task(r, TASK_ID)?.status === "CANCELLED" && pullOf(net(r)).closed === true);
     assert.equal(task(r, TASK_ID)?.status, "CANCELLED");
   } finally { await r.cleanup(); }
 });
@@ -63,7 +63,7 @@ test("a ticket closed by a person while its task is BLOCKED with an open PR: CAN
 test("a ticket edited after the merge: one comment, one signal, the task stays merged, nothing is cancelled", async () => {
   const r = await withOpenPr();
   try {
-    asPerson(r, (s) => { Object.assign(pullOf(s), { state: "closed", mergedAt: "2026-12-02T09:00:00Z", mergeSha: MERGE }); });
+    asPerson(r, (s) => { Object.assign(pullOf(s), { merged: { sha: MERGE, by: "maint", at: "2026-12-02T09:00:00Z" } }); });
     await runUntil(r, "MERGED", () => ["MERGED", "LEARNING", "DONE"].includes(task(r, TASK_ID)?.status ?? ""));
     const merged = task(r, TASK_ID)?.status;
     asPerson(r, (s) => { Object.assign(issueOf(s), { body: `${issueOf(s).body}\n- late change`, editedAt: "2026-12-02T12:00:00Z", editor: "maint" }); });
@@ -89,7 +89,7 @@ test("a prerequisite that is reverted: its running dependent is BLOCKED and told
     git("commit", "-q", "-m", "chore: the project file");
     const mergeSha = execFileSync("git", ["-C", r.project, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     asPerson(r, (s) => {
-      Object.assign(pullOf(s), { state: "closed", mergedAt: "2026-12-02T09:00:00Z", mergeSha });
+      Object.assign(pullOf(s), { merged: { sha: mergeSha, by: "maint", at: "2026-12-02T09:00:00Z" } });
       for (const n of [2, 3]) { const t = ticket(n, `Dependent ${n}`); t.body = `${t.body}\n\nDepends on: #1`; s.issues.push(t); }
     });
     r.scenario.hold = true; // the agent of the claimed dependent keeps running
@@ -129,7 +129,7 @@ test("kiln pause --project stops a running engine from claiming the next ticket,
 test("a person closes the PR without merging: the task is CANCELLED", async () => {
   const r = await withOpenPr();
   try {
-    asPerson(r, (s) => { pullOf(s).state = "closed"; });
+    asPerson(r, (s) => { pullOf(s).closed = true; });
     await runUntil(r, "CANCELLED", () => task(r, TASK_ID)?.status === "CANCELLED");
     assert.equal(task(r, `${TASK_ID}@v2`), undefined, "a closed PR is not an edit: no new version");
   } finally { await r.cleanup(); }

@@ -35,7 +35,7 @@ async function setup(id = "site", home?: string) {
   const kit = makeKit(id);
   const rep = makeReporter({ store: r.store, project: id, redact: (t) => t, line: () => undefined });
   let startups = 0;
-  const x: Externals = { tracker: r.tracker, prs: noPr, gitDir: repo.dir, fetchBase: async () => undefined, baseSha: async () => "0".repeat(40), startup: async () => { startups++; }, readiness: r.model, modelName: "claude-test-1", secrets: ["canary-key-0123456789abcdef"] };
+  const x: Externals = { tracker: r.tracker, prs: noPr, gitDir: repo.dir, fetchBase: async () => undefined, baseSha: async () => "0".repeat(40), startup: async () => { startups++; }, readiness: r.model, modelName: "claude-test-1", engineLogin: "kiln-app[bot]", secrets: ["canary-key-0123456789abcdef"] };
   const parts = composeParts({ project, home: r.home, store: r.store, pool: kit.pool, control: runRegistry().control, rep, clock: r.clock.now, env: {}, remoteUrl: "", repo: "", fetch }, x);
   return { r, repo, parts, startups: () => startups, done: async () => { await repo.done(); kit.store.close(); } };
 }

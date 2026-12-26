@@ -29,6 +29,10 @@ const KIND: Readonly<Record<FindingCode, string>> = {
   "unknown-evidence": "finding.unknown-evidence",
   "unmatched-revert": "finding.unmatched-revert",
   waiting: "finding.waiting",
+  "tracker-down": "finding.tracker-down",
+  "tracker-up": "finding.tracker-up",
+  "ticket-refused": "finding.ticket-refused",
+  "ticket-phase-before-upgrade": "finding.ticket-phase-before-upgrade",
 };
 
 export const FINDING_CODES = Object.keys(KIND) as FindingCode[];

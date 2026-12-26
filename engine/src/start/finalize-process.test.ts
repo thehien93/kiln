@@ -59,6 +59,8 @@ async function expectDone(r: Rig, c: Child): Promise<void> {
   assert.equal(count(r, "pr.linked"), 1);
   const links = readNet(r.net).issues[0]!.comments.filter((x) => x.body.includes("kiln:pr"));
   assert.equal(links.length, 1, "the ticket is told once");
+  await wait("the ticket shows the review phase (#200)", () => readNet(r.net).issues[0]!.labels.includes("kiln:review"), c);
+  assert.equal(readNet(r.net).issues[0]!.events.filter((e) => e.event === "labeled" && e.label === "kiln:review").length, 1, "the phase is written once");
   const s = reader(r);
   try { assert.equal(s.getTask(TASK_ID)?.status, "PR_OPEN"); } finally { s.close(); }
 }

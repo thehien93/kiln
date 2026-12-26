@@ -220,6 +220,17 @@ CREATE TABLE engine_events (
 CREATE INDEX engine_events_project ON engine_events(project, seq);
 `,
   },
+  {
+    version: 9,
+    // #200: the ticket shows the phase of its task, written once per change and recorded as the event `ticket.phase`. A task that
+    // was already merged when this ships has no marker, and its ticket is not the engine's to touch any more (a person may have
+    // reopened it): it gets the marker `done` so that nothing is sent for it. A task that is alive gets its phase once, at the next tick.
+    sql: `
+INSERT INTO events (task_id, run_id, type, payload, at)
+  SELECT id, NULL, 'ticket.phase', '{"phase":"done","migrated":true}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  FROM tasks WHERE status IN ('MERGED', 'LEARNING', 'DONE');
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {
