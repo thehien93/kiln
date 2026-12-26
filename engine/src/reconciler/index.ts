@@ -1,6 +1,6 @@
 export { reconcileTick } from "./tick.ts";
-export { acquireOrWait, newSlotMemory, slotDuty, SLOT_STATES } from "./slots-duty.ts";
-export type { SlotMemory, AcquireOutcome } from "./slots-duty.ts";
+export { newSlotMemory, slotDuty, SLOT_STATES } from "./slots-duty.ts";
+export type { SlotMemory } from "./slots-duty.ts";
 export { revertScan, revertPhase, revertTargets } from "./revert-duty.ts";
 export { depLoss, depsPhase } from "./deps-duty.ts";
 export { PROPOSED_EVENT, tableEvent } from "./events.ts";
@@ -11,3 +11,5 @@ export { githubTicketsPort, TicketUnsettledError } from "./tickets-port.ts";
 export { gitPatchIds, verifiedPatchId } from "./patch-ids.ts";
 export { humanNotifier } from "./notify.ts";
 export type { HumanNotifier, NoticeInput } from "./notify.ts";
+export { githubPhasesPort } from "./phases-port.ts";
+export { phaseDuty, wantedPhase } from "./phase-duty.ts";

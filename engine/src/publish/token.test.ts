@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createRateGate } from "../doctor/github.ts";
 import { PublishError } from "./errors.ts";
 import { assertApiBase, createTokenProvider, type TokenProviderOptions } from "./token.ts";
 
@@ -187,11 +188,36 @@ describe("token provider", () => {
     assert.equal(e.details["retryAfterMs"], 30_000);
   });
 
-  test("a 403 with an exhausted x-ratelimit budget waits until its reset (injected clock)", async () => {
-    replyWith(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(now.getTime() / 1000) + 120) });
+  test("a 403 with an exhausted x-ratelimit budget waits until its reset, read against the Date of the same answer (the engine clock may be far off)", async () => {
+    for (const skew of [0, 5 * 60_000, -5 * 60_000]) {
+      const serverNow = now.getTime() + skew;
+      replyWith(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(serverNow / 1000) + 120), date: new Date(serverNow).toUTCString() });
+      const e = await codeOf(provider().getToken());
+      assert.equal(e.code, "RATE_LIMITED");
+      assert.ok(Math.abs((e.details["retryAfterMs"] as number) - 120_000) <= 1000, `skew ${skew}: ${String(e.details["retryAfterMs"])}`);
+    }
+  });
+
+  test("an exhausted budget without a Date waits a fixed minute, never none", async () => {
+    handler = (_req, res) => { res.sendDate = false; res.writeHead(403, { connection: "close", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "5" }); res.end("{}"); };
     const e = await codeOf(provider().getToken());
-    assert.equal(e.code, "RATE_LIMITED");
-    assert.equal(e.details["retryAfterMs"], 120_000);
+    assert.equal(e.details["retryAfterMs"], 60_000);
+  });
+
+  test("the token request goes through the shared gate: a limit it sees holds the others, a limit the others saw stops it before a request is sent", async () => {
+    const gate = createRateGate();
+    replyWith(429, { "retry-after": "30" });
+    const p = provider({ gate });
+    await codeOf(p.getToken());
+    assert.ok(gate.held() !== undefined, "the limit it saw holds the gate of the engine");
+    let sent = 0;
+    handler = (_req, res) => { sent++; res.writeHead(200); res.end("{}"); };
+    const e = await codeOf(p.getToken());
+    assert.deepEqual([e.code, e.retryable, sent], ["RATE_LIMITED", true, 0]);
+    const other = createRateGate();
+    other.hold(60_000);
+    const e2 = await codeOf(provider({ gate: other }).getToken());
+    assert.deepEqual([e2.code, sent], ["RATE_LIMITED", 0]);
   });
 
   test("a 429 without any header is retryable with an unknown delay; a plain 403 is not retryable", async () => {

@@ -4,6 +4,8 @@ import type { Project } from "../contract/types.ts";
 import type { TreeSource } from "../guardrails/tree-source.ts";
 import { makeTokenRedactor } from "../publish/auth-env.ts";
 import { evaluatorProblems } from "../run/evaluator-config.ts";
+import { checkAppLogin } from "./app-login.ts";
+import type { AppIdentity } from "./app-login.ts";
 import { checkCiSecrets } from "./ci-secrets.ts";
 import type { GithubClient } from "./github.ts";
 import { checkRequiredChecks } from "./required-checks.ts";
@@ -31,6 +33,8 @@ export type DoctorInput = {
   requireToken: boolean;
   /** Names and values the engine may read: only the model key of the evaluator is looked at (present or not, never shown). */
   env?: Readonly<Record<string, string | undefined>>;
+  /** Given when the person is setting up `kiln start` (the App is in the environment): the login the engine will use as its own is checked too. */
+  app?: AppIdentity;
 };
 
 const REMOTE_RE = /^github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?$/;
@@ -106,6 +110,7 @@ export async function runDoctor(input: DoctorInput): Promise<Report> {
     // Only a token that got this far is used again: a malformed or rejected one is not sent anywhere else.
     if (sha !== undefined) findings.push(...(await checkProtection(input.client, target.repo, target.base, required)));
   }
+  if (input.app !== undefined) findings.push(...(await checkAppLogin(sha !== undefined ? input.client : undefined, input.app)));
   const source = input.client !== undefined && sha !== undefined ? githubWorkflowSource(input.client, target.repo, sha) : input.localWorkflows;
   if (source === undefined) findings.push(issue("error", "workflows_unreadable", "no workflow source: nothing could be read"));
   else findings.push(...(await checkWorkflows(source, required)));

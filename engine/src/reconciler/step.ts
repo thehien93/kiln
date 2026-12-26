@@ -2,13 +2,13 @@ import { StoreError } from "../store/index.ts";
 import type { Store, Task } from "../store/index.ts";
 import type { Finding, TickReport } from "./types.ts";
 import { applyTransition, baseContext, decide, lastBlock, taskView } from "../state/index.ts";
-import type { DecideContext, Limits, Transition } from "../state/index.ts";
+import type { DecideContext, Limits, RefusalCode, Transition } from "../state/index.ts";
 import { tableEvent } from "./events.ts";
 import type { TaskFacts } from "./facts.ts";
 
 export type StepResult =
   | { kind: "applied"; task: Task; transition: Transition }
-  | { kind: "refused"; code: string; message: string }
+  | { kind: "refused"; code: RefusalCode; message: string }
   /** The task changed since it was read (another writer): nothing was written, the next tick decides again. */
   | { kind: "stale" };
 
@@ -19,6 +19,8 @@ export interface StepFacts {
   /** The PR was found on GitHub or recorded by the store. */
   hasOpenPr?: boolean;
   closedByEngine?: boolean;
+  /** Who did the act when the event is a person's (a login). Absent: the intervention says `unknown`. */
+  actor?: string;
 }
 
 /**
@@ -35,7 +37,7 @@ export function step(store: Store, task: Task, proposed: string, f: StepFacts, d
   const d = decide(view, { name: tableEvent(proposed), ...(detail === undefined ? {} : { detail }) }, ctx);
   if (d.kind === "refused") return { kind: "refused", code: d.code, message: d.message };
   try {
-    return { kind: "applied", task: applyTransition(store, task.id, view, d), transition: d };
+    return { kind: "applied", task: applyTransition(store, task.id, view, d, f.actor), transition: d };
   } catch (e) {
     if (e instanceof StoreError && e.code === "STALE_TRANSITION") return { kind: "stale" };
     throw e;

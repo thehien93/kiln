@@ -68,14 +68,13 @@ test("newlyDone reports steps that became done", () => {
   assert.deepEqual(newlyDone(b, b), []);
 });
 
-test("writeProgress needs the frozen plan and replaces progress.json atomically", () => {
+test("writeProgress takes the plan of the caller and replaces progress.json atomically", () => {
   const { dossier: d } = makeDossier();
-  assert.throws(() => writeProgress(d, []), (e: unknown) => e instanceof DossierError && e.code === "missing");
   freezeContract(d, PLAN, "# contract");
-  writeProgress(d, [cp("a", ["plan#1"])]);
+  writeProgress(d, [cp("a", ["plan#1"])], PLAN);
   const first = JSON.parse(readFileSync(join(d.root, "progress.json"), "utf8"));
   assert.equal(first.steps[0].status, "done");
-  writeProgress(d, [cp("a", ["plan#1"]), cp("b", ["plan#2"])]);
+  writeProgress(d, [cp("a", ["plan#1"]), cp("b", ["plan#2"])], PLAN);
   const second = JSON.parse(readFileSync(join(d.root, "progress.json"), "utf8"));
   assert.equal(second.steps[1].status, "done");
 });

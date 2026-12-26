@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analyzeSource, LOADER_STRINGS, MAX_SPAN_DEPTH, spelledWords } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
-import { growthRatio } from "./growth.ts";
+import { assertLinearWork } from "./cpu-growth.ts";
 
 const SPECIAL = new Set([..."nrtbfvxu"]);
 const hex = (c: string): string => c.charCodeAt(0).toString(16).padStart(2, "0");
@@ -96,8 +96,9 @@ test("F1: spelledWords is linear on hostile input: many \\u{000..., many line co
     (n) => "\\x72\\x65\\x71".repeat(n / 12), (n) => `re${"\\\r\n".repeat(n / 3)}q`, (n) => "\\u{0".repeat(n / 4), (n) => `${"\\\n".repeat(n / 2)}require`, (n) => "reque\\\n".repeat(n / 7),
   ];
   for (const [i, make] of shapes.entries()) {
-    const ratio = growthRatio(() => spelledWords(make(25_000)), () => spelledWords(make(200_000)), 3);
-    assert.ok(ratio < 30, `shape ${i}: 8x the input took ${ratio.toFixed(1)}x the time`);
+    const a = make(3_000);
+    const b = make(200_000);
+    assertLinearWork(`shape ${i}`, { run: () => void spelledWords(a), units: a.length }, { run: () => void spelledWords(b), units: b.length });
   }
 });
 

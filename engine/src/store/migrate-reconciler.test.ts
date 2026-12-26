@@ -53,11 +53,63 @@ for (const from of [1, 2, 4]) {
   });
 }
 
+/**
+ * What each migration from 9 on must have done, by its exact version: a migration of rows has no table to show, so it names the rows.
+ * `seed` runs on the database as it was before the migration. A migration with no entry here fails the test below, so none goes without one.
+ */
+const WITNESS: Record<number, { rowsOnly: boolean; seed?: (path: string) => void; witness: (path: string) => void }> = {
+  9: {
+    rowsOnly: true,
+    seed: (path) => {
+      const s = Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 8) });
+      for (const n of [1, 2, 3, 4, 5]) s.createTask({ id: `p#${n}`, project: "p", maxRuns: 3 });
+      s.close();
+      const raw = new DatabaseSync(path);
+      for (const [n, status] of [[1, "MERGED"], [2, "LEARNING"], [3, "DONE"], [4, "RUNNING"], [5, "CANCELLED"]] as const) raw.prepare("UPDATE tasks SET status = ? WHERE id = ?").run(status, `p#${n}`);
+      raw.close();
+    },
+    witness: (path) => {
+      const raw = new DatabaseSync(path);
+      const rows = raw.prepare("SELECT task_id, payload FROM events WHERE type = 'ticket.phase' ORDER BY task_id").all() as { task_id: string; payload: string }[];
+      raw.close();
+      assert.deepEqual(rows.map((r) => r.task_id), ["p#1", "p#2", "p#3"], "a marker for each task merged before, none for a task that runs or was cancelled");
+      for (const r of rows) assert.deepEqual(JSON.parse(r.payload), { phase: "done", migrated: true });
+    },
+  },
+  10: {
+    rowsOnly: false,
+    seed: (path) => {
+      const s = Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 9) });
+      s.createTask({ id: "p#1", project: "p", maxRuns: 3 });
+      s.close();
+    },
+    witness: (path) => {
+      const raw = new DatabaseSync(path);
+      const rows = raw.prepare("SELECT name, since FROM metric_epoch").all() as { name: string; since: string }[];
+      raw.close();
+      assert.deepEqual(rows.map((r) => r.name), ["human_intervention"]);
+      assert.ok(rows[0]!.since > "2020", "a store that had tasks counts from the upgrade, not from the beginning");
+    },
+  },
+};
+
+test("a store with no task when it gets the intervention epoch counts from the beginning", () => {
+  const path = join(dir, "epoch-empty.sqlite");
+  Store.open(path, { clock }).close();
+  const raw = new DatabaseSync(path);
+  const row = raw.prepare("SELECT since FROM metric_epoch WHERE name = 'human_intervention'").get() as { since: string };
+  raw.close();
+  assert.equal(row.since, "1970-01-01T00:00:00.000Z");
+});
+
 test("EVERY migration that dies halfway leaves the database at the version before it, with none of its tables; the next open finishes it", () => {
   assert.ok(MIGRATIONS.length >= 7);
   for (const [i, m] of MIGRATIONS.entries()) {
     const path = join(dir, `crash-${m.version}.sqlite`);
     if (i > 0) Store.open(path, { clock, migrations: MIGRATIONS.slice(0, i) }).close();
+    const w = WITNESS[m.version];
+    if (m.version >= 9) assert.ok(w, `migration ${m.version}: has its own witness in WITNESS`);
+    w?.seed?.(path);
     const before = i > 0 ? tables(path) : [];
     const beforeShape = i > 0 ? shape(path) : "";
     const broken = [...MIGRATIONS.slice(0, i), { version: m.version, sql: `${m.sql}\nINSERT INTO no_such_table VALUES (1);` }];
@@ -66,6 +118,8 @@ test("EVERY migration that dies halfway leaves the database at the version befor
     assert.deepEqual(tables(path).sort(), before.sort(), `migration ${m.version}: none of its tables is left`);
     Store.open(path, { clock, migrations: MIGRATIONS.slice(0, i + 1) }).close();
     assert.equal(version(path), m.version, `migration ${m.version}: the next open finishes it`);
-    assert.notEqual(shape(path), beforeShape, `migration ${m.version}: its change is there`);
+    if (w?.rowsOnly === true) assert.equal(shape(path), beforeShape, `migration ${m.version}: it writes rows only, and says so`);
+    else assert.notEqual(shape(path), beforeShape, `migration ${m.version}: its change is there`);
+    w?.witness(path);
   }
 });

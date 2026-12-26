@@ -1,6 +1,7 @@
 import type { FencedStore } from "./fenced-store.ts";
 import type { CleanText } from "../state/clean.ts";
-import type { AgentRunner, ExecFn } from "../adapters/agent/index.ts";
+import type { AgentRunner, ExecFn, RunInput, RunResult } from "../adapters/agent/index.ts";
+import type { Proof } from "./dossier-proof.ts";
 import type { CheckpointRequest, CheckpointResult, RecoveryReport } from "../checkpoint/index.ts";
 import type { ResolvedLimits, Project, Task } from "../contract/index.ts";
 import type { BaseReader } from "../context/index.ts";
@@ -32,9 +33,12 @@ export interface EvaluatorPort {
   /** The evaluator's own (runtime, model): compared with the planner for the contract review. */
   readonly identity: AgentIdentity;
   /** One isolated evaluation of `headSha`; `implementers` come from the engine's own run records. */
-  evaluate(req: { headSha: string; baseSha: string; label: string; attempt: number; implementers: readonly AgentIdentity[]; spend: SpendGrant }): Promise<EvaluateHeadResult>;
-  reviewContract(req: { label: string; contractMd: string; plan: Plan; spend: SpendGrant }): Promise<ContractReview>;
+  evaluate(req: { headSha: string; baseSha: string; label: string; attempt: number; implementers: readonly AgentIdentity[]; spend: SpendGrant; /** The diff-check facts of the head, when there are any: the brief must carry exactly this text. */ diffFacts?: { text: string } }, proof: Proof): Promise<EvaluateHeadResult>;
+  reviewContract(req: { label: string; contractMd: string; plan: Plan; spend: SpendGrant }, proof: Proof): Promise<ContractReview>;
 }
+
+/** An agent runner whose `run` takes the proof of the guard (dossier-proof.ts): an adapter (`AgentRunner`) is assignable, a call without the proof is not. */
+export type GuardedAgent = Omit<AgentRunner, "run"> & { run(input: RunInput, proof: Proof): Promise<RunResult> };
 
 /** What `kiln run` ended with. `done` means every plan step is done and the head passed verify (a person reviews the branch). */
 export type EndStatus = "done" | "blocked" | "paused";
@@ -115,7 +119,7 @@ export type RunDeps = {
   dossier: Dossier;
   workspace: Workspace;
   /** Builds the agent runner on the transport the loop gives it (the workspace's exec, tapped to record the stream). */
-  makeAgent: (exec: ExecFn) => AgentRunner;
+  makeAgent: (exec: ExecFn) => GuardedAgent;
   /** Absolute path of the handoff schema on the host (Claude reads it there). */
   hostSchemaPath: string;
   /** Same for the plan schema (a plan run). */

@@ -13,3 +13,5 @@ export type { CrashFacts } from "./crash-handoff.ts";
 export { recoverCrashedRuns } from "./recover.ts";
 export type { RecoverContext, RecoveryAction, RecoveryOutcome, RecoveryReport } from "./recover.ts";
 export { pushHead } from "./checkpoint.ts";
+export { ACCEPTED_EVENT, CHECKED_EVENT, EXPECTED_EVENT, MAX_LISTED, acceptDossier, acceptedManifest, compareStoredExpectation, describeDiff, pendingDifference } from "./dossier-expected.ts";
+export type { Acceptance } from "./dossier-expected.ts";

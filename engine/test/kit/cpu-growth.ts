@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { fakeSecrets } from "./helpers.ts";
 
 // Catastrophic backtracking: the engine scans hostile diffs in-process.
@@ -102,6 +103,7 @@ function growthOf(scan: (text: string) => void, small: string, large: string): {
 const PROBE = 16 * 1024;
 const MID = 256 * 1024;
 const STEP_ABORT = 4 * 3;
+export const STEP_SAMPLES = 5;
 
 export type Emit = (line: string) => void;
 
@@ -112,8 +114,11 @@ function tooFast(name: string, from: number, cpuFrom: number, to: number, cpuTo:
 function measureInput(scan: (text: string) => void, name: string, texts: { probe: string; small: string; mid: string; large: string }): string | undefined {
   scan(texts.probe); // not measured: compiles the rule's code
   const cpuProbe = Math.max(batchedCpuMs(() => scan(texts.probe)), NOISE_FLOOR_MS);
+  // The probe is the minimum of a batch, so the 64 KiB side gets samples to match: the first quiet one decides, a fail has used all of them.
+  // (L86: on CI one 64 KiB scan took 27 ms where it takes 3.3 ms alone, twice in a row, while other files used the same CPUs. A rule that is
+  // really slow is over the step bound at every sample, so this lowers no bound and passes no rule that grows too fast.)
   let cpuSmall1 = cpuMs(() => scan(texts.small));
-  if (cpuSmall1 > cpuProbe * STEP_ABORT) cpuSmall1 = Math.min(cpuSmall1, cpuMs(() => scan(texts.small)));
+  for (let k = 1; k < STEP_SAMPLES && cpuSmall1 > cpuProbe * STEP_ABORT; k++) cpuSmall1 = Math.min(cpuSmall1, cpuMs(() => scan(texts.small)));
   if (cpuSmall1 > cpuProbe * STEP_ABORT) return tooFast(name, PROBE, cpuProbe, SMALL, cpuSmall1);
   const cpuSmall0 = Math.max(batchedCpuMs(() => scan(texts.small)), NOISE_FLOOR_MS);
   const cpuMid = Math.min(...Array.from({ length: 3 }, () => cpuMs(() => scan(texts.mid))));
@@ -176,4 +181,19 @@ export function perUnitRatio(
     if (pairs >= MIN_PAIRS && minLong / minShort < maxRatio) break;
   }
   return { ratio: minLong / minShort, pairs };
+}
+
+/** Per-character cost of the long input over the short one: linear work is about 1, n^1.5 over a 40x range about 6. */
+export const MAX_UNIT_RATIO = 3;
+/**
+ * A scan that ends early on the long input (a size limit, an `unchecked` exit, a first match) costs about short / long
+ * per character, here 1/40 or less; real linear work stays near 1 (0.8 to 1.4 measured). So a ratio below this means the
+ * long input was not worked through, and the growth test proved nothing (lesson AR).
+ */
+export const MIN_UNIT_RATIO = 0.3;
+export function assertLinearWork(label: string, short: { run: () => void; units: number }, long: { run: () => void; units: number }): void {
+  const { ratio, pairs } = perUnitRatio(short, long, MAX_UNIT_RATIO);
+  const per = `per character the long input (${long.units}) cost ${ratio.toFixed(2)}x the short one (${short.units}) after ${pairs} pairs`;
+  assert.ok(ratio < MAX_UNIT_RATIO, `${label}: grows too fast: ${per}`);
+  assert.ok(ratio > MIN_UNIT_RATIO, `${label}: the long input was not worked through (a scan that ended early): ${per}`);
 }

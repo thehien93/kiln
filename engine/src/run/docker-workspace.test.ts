@@ -11,42 +11,43 @@ import { openRuntime } from "./runtime.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import type { Slot } from "../workspace/index.ts";
 import { gradedForTest } from "../grader/test-support.ts";
+import { createManagedPool } from "../scheduler/index.ts";
 import { dockerWorkspace, gradingBase, portsOf } from "./docker-workspace.ts";
 import { makeEnv, PASS } from "./test-kit.ts";
 
-/** The slot is gone at engine start (recoverCrashedRuns destroyed it): whatever method runs first must make it. */
+/** The slot is gone at engine start (recoverCrashedRuns destroyed it): whatever method runs first takes one from the pool. */
 async function setup() {
   const e = await makeEnv({ steps: 1 });
   const calls: string[] = [];
-  const slot = { projectId: "proj", slotId: "s1", runner: { name: "r" }, key: "proj.s1" } as unknown as Slot;
+  const slot = { projectId: "proj", slotId: "s0", runner: { name: "r" }, key: "proj.s0" } as unknown as Slot;
+  const pool = createManagedPool({
+    store: e.store, projectId: "proj", size: 1, slot: { mirrorPath: e.git.mirrorGit, env: {}, allowlist: [] }, report: () => undefined,
+    create: async () => { calls.push("create"); return slot; }, destroy: async () => { calls.push("destroy"); },
+  });
   const ws = dockerWorkspace({
-    cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
-    api: {
-      destroySlot: async () => void calls.push("destroy"),
-      createSlot: async () => { calls.push("create"); return slot; },
-      grade: async (o) => await verifyGradedWith(o, async (r) => { calls.push(`verify:${r.slot === slot}`); return PASS; }),
-    },
+    cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s0", slotEnv: {}, ports: {}, allowlist: [], pool,
+    api: { grade: async (o) => await verifyGradedWith(o, async (r) => { calls.push(`verify:${r.slot === slot}`); return PASS; }) },
   });
   return { e, calls, ws };
 }
 
-test("verify as the first call after a restart makes the slot instead of failing", async () => {
+test("verify as the first call after a restart takes the slot from the pool instead of failing", async () => {
   const { e, calls, ws } = await setup();
   await ws.verify(e.base, "vtest-0001");
-  assert.deepEqual(calls, ["destroy", "create", "verify:true"]);
+  assert.deepEqual(calls, ["create", "verify:true"]);
   await ws.verify(e.base, "vtest-0002");
-  assert.deepEqual(calls.slice(3), ["verify:true"], "the slot is made once");
+  assert.deepEqual(calls.slice(2), ["verify:true"], "the slot is taken once");
   await ws.destroy();
   assert.equal(calls.at(-1), "destroy");
   e.close();
 });
 
-test("destroy with no slot made does nothing, and the next call makes one again", async () => {
+test("destroy with no slot taken does nothing, and the next call takes one again", async () => {
   const { e, calls, ws } = await setup();
   await ws.destroy();
   assert.deepEqual(calls, []);
   await ws.verify(e.base, "vtest-0003");
-  assert.deepEqual(calls, ["destroy", "create", "verify:true"]);
+  assert.deepEqual(calls, ["create", "verify:true"]);
   e.close();
 });
 
@@ -72,11 +73,11 @@ async function graded(baseYaml: string, headYaml: string): Promise<{ given: Veri
   });
   try {
     let given: VerifyOptions | undefined;
-    const slot = { projectId: "demo", slotId: "s1", runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;
+    const slot = { projectId: "demo", slotId: "s1", ports: {}, runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;
     const d = rt.deps;
     const ws = dockerWorkspace({
-      cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
-      api: { destroySlot: async () => undefined, createSlot: async () => slot, grade: async (o) => await verifyGradedWith(o, async (r) => { given = r; return PASS; }) },
+      cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [], slot,
+      api: { grade: async (o) => await verifyGradedWith(o, async (r) => { given = r; return PASS; }) },
     });
     await runGit(["fetch", "--quiet", source, "refs/heads/kiln/demo-1:refs/heads/kiln/demo-1"], { gitDir: d.git.engineGit });
     await ws.verify(head, "vtest-0004");
@@ -105,25 +106,6 @@ test("an empty list at base is passed on as it is: nothing to build", async () =
   assert.deepEqual(r.given.rebuild, { manager: "pnpm", packages: [] });
 });
 
-test("workspace.ports and a slot index reach createSlot, so the evaluator's app has a grader port", async () => {
-  const e = await makeEnv({ steps: 1 });
-  try {
-    let given: Parameters<typeof import("../workspace/index.ts").createSlot>[0] | undefined;
-    const cfg = { ...e.deps.cfg, project: { ...e.deps.cfg.project, workspace: { ports: { app: 3000 } } } };
-    assert.deepEqual(portsOf(cfg.project), { app: 3000 }, "the project's ports are what the runtime passes");
-    assert.deepEqual(portsOf(e.deps.cfg.project), {});
-    const ws = dockerWorkspace({
-      cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [],
-      api: { destroySlot: async () => undefined, createSlot: async (o) => { given = o; return { key: "k" } as unknown as Slot; } },
-    });
-    await ws.slotHandle();
-    assert.deepEqual(given?.ports, { app: 3000 });
-    assert.equal(given?.slotIndex, 0);
-  } finally {
-    e.close();
-  }
-});
-
 // workspace.services (#178): the project at base decides, through `openRuntime`, whether the slot has a database and whether each grading
 // container asks for one. The slot is made with it, and the grading options (both runs, the setup classification, the app of the evaluator
 // all take `gradingBase`) carry it.
@@ -140,20 +122,18 @@ async function runtimeOf(yaml: string) {
   });
 }
 
-test("services: [postgres] at base gives the slot a database and every grading container its own; no services gives neither", async () => {
+test("services: [postgres] at base gives every grading container its own database (the slot of the pool has its own: runtime-borrow.test.ts); no services gives neither", async () => {
   for (const [yaml, want] of [[withServices("[postgres]"), true], [withServices("[]"), false], [TEMPLATE, false]] as const) {
     const rt = await runtimeOf(yaml);
     try {
       const d = rt.deps;
-      let made: Parameters<typeof import("../workspace/index.ts").createSlot>[0] | undefined;
       let graded: VerifyOptions | undefined;
-      const slot = { projectId: "demo", slotId: "s1", runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;
+      const slot = { projectId: "demo", slotId: "s1", ports: {}, runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;
       const ws = dockerWorkspace({
-        cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
-        api: { destroySlot: async () => undefined, createSlot: async (o) => { made = o; return slot; }, grade: async (o) => await verifyGradedWith(o, async (r) => { graded = r; return PASS; }) },
+        cfg: d.cfg, git: d.git, store: d.store, tmpDir: d.tmpDir, clock: d.clock, baseReader: d.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [], slot,
+        api: { grade: async (o) => await verifyGradedWith(o, async (r) => { graded = r; return PASS; }) },
       });
       await ws.verify(d.cfg.baseSha, "vtest-0010");
-      assert.equal(made?.database, want ? true : undefined, "the slot");
       assert.equal(graded?.database, want ? true : undefined, "the grading run");
       assert.equal(gradingBase(d.cfg, {}).database, want ? true : undefined, "the base of the setup runners and of the evaluator's app");
     } finally {
@@ -192,5 +172,59 @@ test("a borrowed slot that is not the one the options describe is refused: anoth
   assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({}) }), /has ports \[\]/);
   assert.throws(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: {}, slot: mk({ ports: { app: 3010 } }) }), /has ports \[app\]/);
   assert.doesNotThrow(() => dockerWorkspace({ ...base, slotId: "pool-1", ports: { app: 3000 }, slot: mk({ ports: { app: 3010 } }) }));
+  e.close();
+});
+
+// `kiln run`: the slot comes from a pool of one, with the same quarantine and the same clean-up as under the scheduler.
+async function pooled(o: { failDestroy?: boolean } = {}) {
+  const e = await makeEnv({ steps: 1 });
+  const calls: string[] = [];
+  const reports: string[] = [];
+  const slot = { projectId: "proj", slotId: "s0", runner: { name: "r" }, key: "proj.s0" } as unknown as Slot;
+  const pool = createManagedPool({
+    store: e.store, projectId: "proj", size: 1, slot: { mirrorPath: e.git.mirrorGit, env: {}, allowlist: [] }, report: (q) => { reports.push(q.slotId); },
+    create: async () => { calls.push("create"); return slot; },
+    destroy: async () => { calls.push("destroy"); if (o.failDestroy) throw new Error("docker rm failed"); },
+  });
+  const ws = dockerWorkspace({
+    cfg: e.deps.cfg, git: e.git, store: e.deps.store, tmpDir: e.deps.tmpDir, clock: e.deps.clock, baseReader: e.deps.baseReader, slotId: "s0", slotEnv: {}, ports: {}, allowlist: [],
+    pool, beforePool: async () => { calls.push("leftovers"); },
+    api: { grade: async (g) => await verifyGradedWith(g, async () => PASS) },
+  });
+  return { e, calls, reports, ws, pool };
+}
+
+test("kiln run takes its slot from the pool on first use, after the leftovers are cleaned, once; destroy gives it back", async () => {
+  const { e, calls, ws, pool } = await pooled();
+  assert.deepEqual(calls, [], "nothing is made before the workspace needs it");
+  await ws.verify(e.base, "vtest-0010");
+  await ws.verify(e.base, "vtest-0011");
+  assert.deepEqual(calls, ["leftovers", "create"]);
+  assert.deepEqual(pool.holders(), ["proj#1"]);
+  await ws.destroy();
+  assert.deepEqual(calls, ["leftovers", "create", "destroy"]);
+  assert.deepEqual(pool.holders(), []);
+  e.close();
+});
+
+test("kiln run: a slot that cannot be removed is quarantined and reported like under the scheduler, and the next run refuses to reuse it", async () => {
+  const { e, reports, ws, pool } = await pooled({ failDestroy: true });
+  await ws.verify(e.base, "vtest-0012");
+  await ws.destroy();
+  assert.deepEqual(reports, ["s0"]);
+  assert.deepEqual(pool.quarantined().map((q) => q.slotId), ["s0"]);
+  const again = await pool.acquire("proj#2");
+  assert.equal(again.kind, "full", "the quarantined slot is not handed out again");
+  e.close();
+});
+
+test("kiln run with every slot in quarantine says so and names the commands, it does not hang or make a slot", async () => {
+  const { e, calls, ws, pool } = await pooled({ failDestroy: true });
+  await ws.verify(e.base, "vtest-0013");
+  await ws.destroy();
+  calls.length = 0;
+  void pool;
+  await assert.rejects(ws.verify(e.base, "vtest-0014"), /in quarantine.*kiln slots/);
+  assert.ok(!calls.includes("create"));
   e.close();
 });

@@ -5,7 +5,7 @@ import type { DiffFact } from "./diff-check.ts";
 import type { Files } from "../git/test-helpers.ts";
 import { facts, summary } from "./gate-test-helpers.ts";
 import { declaresTests, isTestPath, FOCUS_RULES, FOCUS_WORDS, OBSCURED_RULES, SKIP_EXTRA, SKIP_RULES, SKIP_WORDS, SUPPRESSION_RULES } from "./patterns.ts";
-import { growthRatio } from "../../test/kit/growth.ts";
+import { assertLinearWork } from "../../test/kit/cpu-growth.ts";
 import { hasDeclaration, scanDeclarations } from "./declarations.ts";
 import { parsePatch, unquoteGitPath } from "./patch-parse.ts";
 
@@ -345,14 +345,16 @@ test("a suppression that an old test line carried is not new; a test removed but
   assert.deepEqual(summary(f), ["tests_removed checks/a.ts:2"]);
 });
 
-test("B3: every rule runs in about linear time on long adversarial lines (growth between two sizes, not a wall-clock limit)", () => {
-  const shapes: ((n: number) => string)[] = [
-    (n) => " ".repeat(n), (n) => "it.".repeat(n / 3), (n) => "it[".repeat(n / 3), (n) => "@".repeat(n), (n) => "type ".repeat(n / 5),
-    (n) => "a".repeat(n), (n) => "#[".repeat(n / 2), (n) => `${"it".repeat(n / 2)}(`, (n) => "x\\u".repeat(n / 3),
-    (n) => "[Test".repeat(n / 5), (n) => "/*".repeat(n / 2), (n) => 'a\\"'.repeat(n / 3), (n) => "'".repeat(n), (n) => "it.a ".repeat(n / 5), (n) => "def test_".repeat(n / 8),
-    (n) => "//".repeat(n / 2), (n) => '"""'.repeat(n / 3), (n) => "#if false\n".repeat(n / 10), (n) => "/* ".repeat(n / 3), (n) => "`".repeat(n), (n) => "<<EOF\n".repeat(n / 6), (n) => "def f():\n  if False:\n".repeat(n / 22), (n) => "#if X\n".repeat(n / 6), (n) => "=begin\n".repeat(n / 7), (n) => 'it("a")\n'.repeat(n / 8),
-    (n) => '@"'.repeat(n / 2), (n) => 'r#"'.repeat(n / 3), (n) => '$@"a""'.repeat(n / 5), (n) => "--[[".repeat(n / 4), (n) => "{-".repeat(n / 2), (n) => "(*".repeat(n / 2), (n) => "=pod\n".repeat(n / 5), (n) => "__END__\n".repeat(n / 8),
+const SHAPES: ((n: number) => string)[] = [
+  (n) => " ".repeat(n), (n) => "it.".repeat(n / 3), (n) => "it[".repeat(n / 3), (n) => "@".repeat(n), (n) => "type ".repeat(n / 5),
+  (n) => "a".repeat(n), (n) => "#[".repeat(n / 2), (n) => `${"it".repeat(n / 2)}(`, (n) => "x\\u".repeat(n / 3),
+  (n) => "[Test".repeat(n / 5), (n) => "/*".repeat(n / 2), (n) => 'a\\"'.repeat(n / 3), (n) => "'".repeat(n), (n) => "it.a ".repeat(n / 5), (n) => "def test_".repeat(n / 8),
+  (n) => "//".repeat(n / 2), (n) => '"""'.repeat(n / 3), (n) => "#if false\n".repeat(n / 10), (n) => "/* ".repeat(n / 3), (n) => "`".repeat(n), (n) => "<<EOF\n".repeat(n / 6), (n) => "def f():\n  if False:\n".repeat(n / 22), (n) => "#if X\n".repeat(n / 6), (n) => "=begin\n".repeat(n / 7), (n) => 'it("a")\n'.repeat(n / 8),
+  (n) => '@"'.repeat(n / 2), (n) => 'r#"'.repeat(n / 3), (n) => '$@"a""'.repeat(n / 5), (n) => "--[[".repeat(n / 4), (n) => "{-".repeat(n / 2), (n) => "(*".repeat(n / 2), (n) => "=pod\n".repeat(n / 5), (n) => "__END__\n".repeat(n / 8),
   ];
+
+test("B3: every rule runs in about linear time on long adversarial lines (growth between two sizes, not a wall-clock limit)", () => {
+  const shapes = SHAPES;
   const run = (text: string): void => {
     for (const r of [...SKIP_RULES, ...FOCUS_RULES, ...OBSCURED_RULES, ...SUPPRESSION_RULES]) r.re.test(text);
     declaresTests(text);
@@ -361,7 +363,54 @@ test("B3: every rule runs in about linear time on long adversarial lines (growth
     hasDeclaration(text);
   };
   shapes.forEach((make, idx) => {
-    const ratio = growthRatio(() => run(make(25_000)), () => run(make(200_000)), 3);
-    assert.ok(ratio < 30, `shape ${idx}: 8x the input took ${ratio.toFixed(1)}x the time`);
+    const a = make(500);
+    const b = make(20_000); // 40x: per character n^1.5 grows 6 times and quadratic 40 times (bound 3); one run of all rules takes about 60 ms here
+    assertLinearWork(`shape ${idx}`, { run: () => run(a), units: a.length }, { run: () => run(b), units: b.length });
   });
+});
+
+const PATHS = ["a.test.ts", "a.py", "a.rb", "T.cs", "a.rs", "a.php", "A.java", "a.lua", "a.hs", "a.pl"];
+const SENTINEL = '\nit("endmark", () => {});\n';
+
+// Lesson AR, per rule: the measure above is the sum of all rules, so one rule that stops early or that does extra work on the
+// long input is not seen in it. Here every rule must report its finding at the END of each hostile input, at both sizes: an early
+// end is red without any time measure. (Two mutants in `scanDeclarations` on a.lua stayed green with the sum alone.)
+test("B3: every rule reports its finding at the end of every hostile input, at both sizes", () => {
+  const sample = new Map<string, string>();
+  for (const [id, , line] of CORPUS) sample.set(id.startsWith("word:") ? id.slice(5) : id, line);
+  const bad: string[] = [];
+  for (const rule of ALL_RULES) {
+    const line = sample.get(rule.id);
+    assert.ok(line !== undefined, `rule ${rule.id} has no corpus row`);
+    SHAPES.forEach((make, idx) => {
+      for (const n of [500, 20_000]) if (!rule.re.test(`${make(n)}\n${line}`) && bad.length < 8) bad.push(`${rule.id} after shape ${idx} of ${n}`);
+    });
+  }
+  assert.deepEqual(bad, [], "a rule did not find its own line after the hostile text");
+});
+
+test("B3: the declaration scan finds a declaration at the end of every hostile input, in every path kind and both readings, at both sizes", () => {
+  const bad: string[] = [];
+  SHAPES.forEach((make, idx) => {
+    for (const path of PATHS) for (const reading of ["strict", "lenient"] as const) for (const n of [500, 20_000]) {
+      const found = scanDeclarations(path, make(n) + SENTINEL, reading).all.some((k) => k.includes("endmark"));
+      if (!found && bad.length < 8) bad.push(`${path} ${reading} shape ${idx} of ${n}`);
+    }
+  });
+  assert.deepEqual(bad, [], "the scan ended before the declaration at the end");
+  assert.ok(hasDeclaration('it("endmark", () => {});'), "the sentinel is a declaration");
+  assert.equal(declaresTests(SENTINEL), true);
+});
+
+// The cost per path kind of the declaration scan (both readings, every shape in one unit): n^1.5 or worse in the code of one
+// language shows here and not in the sum of all rules. 500 to 10 000 characters is 20x: n^1.5 is 4.5x per character, bound 3.
+test("B3: the declaration scan takes linear time in every path kind", () => {
+  for (const path of PATHS) {
+    const scanAll = (n: number): (() => void) => {
+      const texts = SHAPES.map((make) => make(n));
+      return () => { for (const t of texts) for (const reading of ["strict", "lenient"] as const) scanDeclarations(path, t, reading); };
+    };
+    const units = (n: number): number => SHAPES.reduce((sum, make) => sum + make(n).length, 0) * 2;
+    assertLinearWork(`scanDeclarations ${path}`, { run: scanAll(500), units: units(500) }, { run: scanAll(10_000), units: units(10_000) });
+  }
 });

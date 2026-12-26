@@ -12,7 +12,7 @@ import { verifyGraded } from "../grader/index.ts";
 import type { GradedVerify, VerifyGradedOptions } from "../grader/index.ts";
 import type { VerifyOptions } from "../verify/index.ts";
 import { createSlot, destroySlot, execInContainer, killContainerProcesses, startContainer } from "../workspace/index.ts";
-import type { Slot } from "../workspace/index.ts";
+import type { PoolOptions, Slot, SlotPool } from "../workspace/index.ts";
 import { containerExec } from "./agent-exec.ts";
 import { homeFilesFor, PLAN_SCHEMA_FILE, SCHEMA_FILE } from "./home.ts";
 import { prespawn } from "./prespawn.ts";
@@ -24,7 +24,15 @@ const WORK = "/work";
 const HOME = "/home/kiln";
 const CODEX_HOME = "/home/kiln/.codex";
 
-export type DockerWorkspaceOptions = {
+/**
+ * Where the task's slot comes from. There is no third way: a workspace never makes a slot under a name of its own (that would throw away the
+ * slot the pool made and work in one the pool does not know: quarantine, clean-up and the handle belong to the other).
+ */
+type SlotSource =
+  | { slot: Slot; pool?: undefined; beforePool?: undefined }
+  | { slot?: undefined; pool: SlotPool; beforePool?: () => Promise<unknown> };
+
+export type DockerWorkspaceOptions = SlotSource & {
   cfg: RunConfig;
   git: ProjectGit;
   /** Fenced: the checkpoint and the push write through it. The raw store does not fit this type. */
@@ -47,8 +55,10 @@ export type DockerWorkspaceOptions = {
   ports: Readonly<Record<string, number>>;
   /** The number of the slot (ports are `base + index*10`). Default 0: one slot per process until the scheduler hands out numbers. */
   slotIndex?: number;
-  /** The slot the scheduler's pool handed out (`RunContext.slot`). Borrowed: this workspace makes no slot of its own and never destroys it; the pool releases it. */
-  slot?: Slot;
+  /**
+   * `kiln run`: the slot comes from a pool of one, the same pool and the same clean-up as under the scheduler. Made on first use
+   * (`acquire` after `beforePool`) and given back by `destroy` (`release`, which quarantines a slot that cannot be removed). Not with `slot`.
+   */
   /** Called before a slot is made; throws to refuse (a slot in quarantine is never reused). */
   beforeCreate?: () => void;
   /** Test seam: the docker-backed functions. Default: the real ones. `grade` replaces `verifyGraded`; a result it accepts can only be made by the grader module, or by test-only support that a ratchet keeps out of production files. */
@@ -87,6 +97,11 @@ export function gradingBase(cfg: RunConfig, o: Pick<DockerWorkspaceOptions, "ver
   };
 }
 
+/** The docker functions of a pool that the test seam `api` replaces (only the ones it names). */
+export function poolRunner(api: DockerWorkspaceOptions["api"]): Pick<PoolOptions, "create" | "destroy"> {
+  return { ...(api?.createSlot === undefined ? {} : { create: api.createSlot }), ...(api?.destroySlot === undefined ? {} : { destroy: api.destroySlot }) };
+}
+
 /** Does the project at base ask for a database (`workspace.services: [postgres]`)? Unknown services were refused when the contract was loaded. */
 export const wantsDatabase = (project: RunConfig["project"]): boolean => project.workspace?.services?.includes("postgres") ?? false;
 
@@ -121,15 +136,14 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
   const ensure = async (): Promise<Slot> => {
     if (slot !== undefined) return slot;
     o.beforeCreate?.();
-    await api.destroySlot(projectId, o.slotId);
-    slot = await api.createSlot({
-      projectId, slotId: o.slotId, mirrorPath: git.mirrorGit, env: o.slotEnv, allowlist: o.allowlist,
-      ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }),
-      ...(wantsDatabase(cfg.project) ? { database: true } : {}),
-      // The evaluator grades the app on the grader lane of this slot: without `workspace.ports.app` it cannot start (evaluate/app.ts).
-      ...(Object.keys(o.ports).length === 0 ? {} : { ports: o.ports, slotIndex: o.slotIndex ?? 0 }),
-    });
-    return slot;
+    if (o.pool === undefined) throw new Error("the workspace has neither a borrowed slot nor a pool");
+    {
+      await o.beforePool?.();
+      const got = await o.pool.acquire(cfg.task.task_id);
+      if (got.kind === "full") throw new Error(`no slot for this task: ${got.quarantined} of ${got.size} slot(s) of project ${projectId} are in quarantine: \`kiln slots\` lists them, \`kiln slots clear <id>\` clears one`);
+      slot = got.slot;
+      return slot;
+    }
   };
   const agentExec: ExecFn = async (req) => containerExec(await ensure().then((s) => s.runner))(req);
   return {
@@ -159,7 +173,7 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
       return r.stdout.toString("utf8").split("\0").filter((e) => e !== "").map((e) => e.slice(3));
     },
     async checkpoint(req: CheckpointRequest): Promise<CheckpointResult> {
-      return await checkpointRun({ project: git, store: o.store, runner: (await ensure()).runner, clock: o.clock, tmpDir: o.tmpDir }, req);
+      return await checkpointRun({ project: git, store: o.store, runner: (await ensure()).runner, clock: o.clock, tmpDir: o.tmpDir, outputPaths: cfg.project.workspace?.writable_paths ?? [] }, req);
     },
     async push(req: CheckpointRequest, head: string): Promise<PushResult> {
       return await pushHead({ project: git, store: o.store }, req, head);
@@ -175,8 +189,11 @@ export function dockerWorkspace(input: DockerWorkspaceOptions): DockerWorkspace 
     },
     async destroy() {
       if (o.slot !== undefined) return; // borrowed from the pool
-      if (slot !== undefined) await api.destroySlot(projectId, o.slotId);
-      slot = undefined;
+      if (o.pool !== undefined) {
+        if (slot !== undefined) await o.pool.release(cfg.task.task_id);
+        slot = undefined;
+        return;
+      }
     },
   };
 }

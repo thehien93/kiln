@@ -8,6 +8,7 @@ import { Store, StoreError } from "../store/index.ts";
 import { buildFixture } from "../verify/test-fixture.ts";
 import { keepLocks } from "./lock-keeper.ts";
 import { openRuntime } from "./runtime.ts";
+import type { RuntimeBase } from "./runtime.ts";
 
 const MIN = 60_000;
 const PROJECT = `kiln: 1
@@ -34,7 +35,7 @@ async function setup(files: Record<string, string> = {}) {
   const clock = clockAt();
   const other = Store.open(join(home, "kiln.sqlite"), { clock: clock.now });
   other.createTask({ id: "krun#1", project: "krun", maxRuns: 5 });
-  const open = (extra: Partial<Parameters<typeof openRuntime>[0]> = {}) => openRuntime({ taskFile, repo: fixture.project.engineGit, baseBranch: "main", home, env: { ANTHROPIC_API_KEY: "k-0123456789" }, clock: clock.now, lockRenewMs: 15, ...extra });
+  const open = (extra: Partial<RuntimeBase> = {}) => openRuntime({ taskFile, repo: fixture.project.engineGit, baseBranch: "main", home, env: { ANTHROPIC_API_KEY: "k-0123456789" }, clock: clock.now, lockRenewMs: 15, ...extra });
   return { clock, other, open, cleanup: async () => { other.close(); await fixture.cleanup(); } };
 }
 const held = (s: { other: Store }): boolean => { try { s.other.releaseTaskLock(lockProjectSlots(s.other, "krun").lock); return false; } catch (e) { return e instanceof StoreError && e.code === "LOCK_HELD"; } };

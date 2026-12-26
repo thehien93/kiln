@@ -204,6 +204,44 @@ CREATE TABLE comment_intents (
 ) STRICT;
 `,
   },
+  {
+    version: 8,
+    // What the engine process itself wants a person to see (a failed tick, a worker that threw, a slot, a stop of the dispatch).
+    // `events` belongs to a task and cannot hold these. Written only by `recordEngineEvent`, which takes cleaned text (#155).
+    sql: `
+CREATE TABLE engine_events (
+  seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  task_id TEXT,
+  text    TEXT NOT NULL,
+  at      TEXT NOT NULL
+) STRICT;
+CREATE INDEX engine_events_project ON engine_events(project, seq);
+`,
+  },
+  {
+    version: 9,
+    // #200: the ticket shows the phase of its task, written once per change and recorded as the event `ticket.phase`. A task that
+    // was already merged when this ships has no marker, and its ticket is not the engine's to touch any more (a person may have
+    // reopened it): it gets the marker `done` so that nothing is sent for it. A task that is alive gets its phase once, at the next tick.
+    sql: `
+INSERT INTO events (task_id, run_id, type, payload, at)
+  SELECT id, NULL, 'ticket.phase', '{"phase":"done","migrated":true}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  FROM tasks WHERE status IN ('MERGED', 'LEARNING', 'DONE');
+`,
+  },
+  {
+    version: 10,
+    // #201: every act of a person is a `human.intervention` with its kind from this version on. Before it only two commands wrote one, so a
+    // report for a window that starts before this moment would count too few. The row says since when they are counted; a store that had
+    // no task yet counts from the beginning. Read by the metrics (`loadWindow`), never written again.
+    sql: `
+CREATE TABLE metric_epoch (name TEXT PRIMARY KEY, since TEXT NOT NULL) STRICT;
+INSERT INTO metric_epoch (name, since) VALUES ('human_intervention',
+  CASE WHEN EXISTS (SELECT 1 FROM tasks) THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE '1970-01-01T00:00:00.000Z' END);
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

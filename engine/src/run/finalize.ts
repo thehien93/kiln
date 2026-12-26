@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
+import { mustContract } from "./contract-current.ts";
 import { join } from "node:path";
 import { loadVerdict } from "../contract/index.ts";
 import type { Verdict, VerifyResult } from "../contract/index.ts";
 import { runDirName } from "../dossier/index.ts";
 import { buildPrFromDossier, ensureDraftPr } from "../pr/index.ts";
 import type { PrBodyInput, PrClient } from "../pr/index.ts";
-import { say, word } from "./clean.ts";
+import { cleanPlain, say, word } from "./clean.ts";
+import { diffClearance } from "./diff-facts.ts";
 import type { CleanText } from "./clean.ts";
 import { refTip, verifiedBySha } from "./facts.ts";
 import { label } from "./perform.ts";
@@ -43,7 +45,7 @@ export const str = (r: Record<string, unknown>, k: string): string | undefined =
 /** What Finalize reads: the task, its fenced store and its dossier, git for the branch tip, and the port. No slot, no agent, no workspace. */
 export type FinalizeDeps = TaskDeps & Pick<RunDeps, "git" | "home" | "dossier" | "finalize">;
 
-type Accepted = { head: string; verify: VerifyResult; grading: PrBodyInput["grading"]; verdict: Verdict };
+type Accepted = { head: string; verify: VerifyResult; grading: PrBodyInput["grading"]; diff: PrBodyInput["diff"]; verdict: Verdict };
 
 /** The accepted head cannot be used: what a person must look at, in words that hold no path and no text of the file. */
 type Unusable = { unusable: CleanText };
@@ -63,6 +65,8 @@ function acceptedHead(d: FinalizeDeps): Accepted | Unusable | undefined {
   if (head === undefined) return undefined;
   const v = verifiedBySha(d.store, id, d.cfg.baseSha).get(head);
   if (v === undefined || !v.passed || v.result === null) return undefined;
+  const clear = diffClearance(d.store, id, d.cfg.baseSha, head);
+  if (!clear.ok) return { unusable: say`${word(head.slice(0, 8))} is not opened: ${cleanPlain(clear.why, 200)}` };
   const run = d.store.getRun(accepted.runId ?? -1);
   if (run === undefined) return { unusable: say`the run of the accepting findings is not in the store` };
   const ev = events.filter((e) => e.type === VERDICT_EVENT && e.runId === run.id).at(-1);
@@ -76,7 +80,7 @@ function acceptedHead(d: FinalizeDeps): Accepted | Unusable | undefined {
     return { unusable: code === "ENOENT" ? say`the verdict file of run ${run.seq} is missing: no pull request is opened` : say`the verdict file of run ${run.seq} is unreadable or invalid: no pull request is opened` };
   }
   if (verdict.decision !== "accept") return { unusable: say`the verdict file of run ${run.seq} says ${word(String(verdict.decision))}, the events say accept: no pull request is opened` };
-  return { head, verify: v.result, grading: v.grading, verdict };
+  return { head, verify: v.result, grading: v.grading, diff: clear.facts, verdict };
 }
 
 /**
@@ -128,7 +132,7 @@ export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined
   const tip = await refTip(d.git.engineGit, d.cfg.ref);
   if (tip !== accepted.head) return noteBlocked(d, move(d, "head-diverged", {}, say`the branch is at ${word(String(tip).slice(0, 8))}, the accepted head is ${word(accepted.head.slice(0, 8))}`));
   try {
-    const built = buildPrFromDossier({ home: d.home, projectId: d.cfg.project.id, taskId: d.cfg.task.task_id }, { verify: accepted.verify, grading: accepted.grading, verdict: accepted.verdict, knownSecrets: port.knownSecrets });
+    const built = buildPrFromDossier({ home: d.home, projectId: d.cfg.project.id, taskId: d.cfg.task.task_id }, { plan: mustContract(d.store, d.dossier, d.cfg.task.task_id).plan, verify: accepted.verify, grading: accepted.grading, diff: accepted.diff, verdict: accepted.verdict, knownSecrets: port.knownSecrets });
     const res = await ensureDraftPr({ client: port.client, branch: d.cfg.ref.replace(/^refs\/heads\//, ""), title: built.title, body: built.body, verifiedSha: accepted.head });
     switch (res.kind) {
       case "opened": {

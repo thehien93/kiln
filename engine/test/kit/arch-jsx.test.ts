@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { REGEX_AFTER_KEYWORD } from "../../../kit/templates/.kiln/lib/arch-tokens.mjs";
 import { analyzeSource, MAX_SPAN_DEPTH } from "../../../kit/templates/.kiln/lib/arch-imports.mjs";
 import { type Source, miss, parseAll } from "./arch-oracle.ts";
-import { growthRatio } from "./growth.ts";
+import { assertLinearWork } from "./cpu-growth.ts";
 import { FIXTURES } from "./arch-fixtures.ts";
 
 const R = 'require("forbidden")';
@@ -121,7 +121,7 @@ test("B1: strings nested deeper than the bound make the file unchecked; the boun
   assert.deepEqual(analyzeSource("a.jsx", 'const a = "x";').unchecked, []);
 });
 
-const small = 20_000;
+const small = 2_500;
 const large = 160_000;
 const SHAPES: [string, (n: number) => string][] = [
   ["apostrophes in JSX text", (n) => "<p>don't</p>\n".repeat(n / 13)], ["nested spans", (n) => `x = "a \\"b ' c\\" d";\n`.repeat(n / 20)],
@@ -134,7 +134,6 @@ for (const [name, make] of SHAPES) {
   test(`B1: time in a JSX file grows about linearly with input size: ${name}`, () => {
     const a = make(small);
     const b = make(large);
-    const ratio = growthRatio(() => analyzeSource("a.tsx", a), () => analyzeSource("a.tsx", b));
-    assert.ok(ratio < 30, `8x the input took ${ratio.toFixed(1)}x the time`);
+    assertLinearWork(name, { run: () => void analyzeSource("a.tsx", a), units: a.length }, { run: () => void analyzeSource("a.tsx", b), units: b.length });
   });
 }

@@ -8,12 +8,15 @@ import { readAssignment, readCheckpointRecord } from "./assignment.ts";
 import type { Assignment } from "./assignment.ts";
 import { checkpointRun, pushHead, readCommit } from "./checkpoint.ts";
 import type { CheckpointContext, CheckpointRequest, CheckpointResult } from "./checkpoint.ts";
+import { compareStoredExpectation } from "./dossier-expected.ts";
 import { buildCrashHandoff, diffStat, eventTail, journalTail, storeCrashHandoff } from "./crash-handoff.ts";
 import { parseTrailers } from "./message.ts";
+import { outputPathsAt } from "./output-paths.ts";
 import type { RestoreAction } from "./restore.ts";
 import { runGit } from "../git/index.ts";
 
-export interface RecoverContext extends Omit<CheckpointContext, "runner" | "store"> {
+/** The output paths come from the project file at the base of each recovered run (`outputPathsAt`), never from the caller. */
+export interface RecoverContext extends Omit<CheckpointContext, "runner" | "store" | "outputPaths" | "outputPathsUnread"> {
   store: Store;
   /** `$KILN_HOME`: the dossiers are under it. */
   home: string;
@@ -164,7 +167,8 @@ async function recoverOne(
   let action: RecoveryAction = "checkpointed";
   if (slot) {
     const runner = ctx.runnerFor?.(a) ?? openSlot(a.projectId, a.slotId, { ...(ctx.slotBin ? { bin: ctx.slotBin } : {}) }).runner;
-    result = await checkpointRun({ ...ctx, runner }, req);
+    const out = await outputPathsOfRun(ctx, req.push.base, a);
+    result = await checkpointRun({ ...ctx, runner, outputPaths: out.paths, ...(out.unread === undefined ? {} : { outputPathsUnread: out.unread }) }, req);
   } else {
     result = await pushExisting(ctx, req, a);
     action = result === undefined ? "lost" : "already-checkpointed";
@@ -172,6 +176,20 @@ async function recoverOne(
   await handoff(ctx, task, run, a, result);
   const closed = await finish(api, ctx, a, run, slot, result === undefined ? "crashed-lost" : "crashed");
   return closed ? { ...base, action, ...(result ? { result } : {}) } : leasedOutcome(run);
+}
+
+/**
+ * The output paths of a run come from the project file at the BASE of its task, never at `assignedSha` (a checkpoint of the agent from run 2 on).
+ * The base is the one recorded with the assignment; for an older assignment it is the merge base of `assignedSha` with the base branch tip.
+ * No base found: nothing is left out, and the event says why.
+ */
+async function outputPathsOfRun(ctx: RecoverContext, baseTip: string, a: Assignment): Promise<{ paths: string[]; unread?: string }> {
+  const gitDir = ctx.project.engineGit;
+  if (a.baseSha !== undefined) return await outputPathsAt(gitDir, a.baseSha);
+  const r = await runGit(["merge-base", a.assignedSha, baseTip], { gitDir, okExitCodes: [1] });
+  const sha = r.stdout.toString("utf8").trim();
+  if (r.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(sha)) return { paths: [], unread: "the base of the task is not known (no merge base with the base branch)" };
+  return await outputPathsAt(gitDir, sha);
 }
 
 /** The slot is gone: if engine.git already holds this run's checkpoint on the branch, push it again (the push reconciles). */
@@ -185,12 +203,14 @@ async function pushExisting(ctx: RecoverContext, req: CheckpointRequest, a: Assi
   const t = parseTrailers(c.message);
   if (c.parents.length !== 1 || c.parents[0] !== a.assignedSha || t === undefined || t.run !== a.runLabel) return undefined;
   const push = await pushHead(ctx, req, head);
-  const restores = (readCheckpointRecord(ctx.store, req.taskId, head)?.restores ?? []) as RestoreAction[];
-  return { head, assignedSha: a.assignedSha, reused: true, steps: t.steps, restores, changed: [], push };
+  const record = readCheckpointRecord(ctx.store, req.taskId, head);
+  const restores = (record?.restores ?? []) as RestoreAction[];
+  return { head, assignedSha: a.assignedSha, reused: true, steps: t.steps, restores, changed: [], omitted: record?.omitted ?? { count: 0, paths: [] }, push };
 }
 
 async function handoff(ctx: RecoverContext, task: Task, run: Run, a: Assignment, result: CheckpointResult | undefined): Promise<void> {
   const d = openDossier(ctx.home, task.project, task.id);
+  await compareStoredExpectation(ctx.store, d, ctx.redact); // before the first write of the engine into this dossier
   const stat = result ? await diffStat(ctx.project.engineGit, a.assignedSha, result.head) : "";
   const facts = {
     taskId: task.id, assignment: a,

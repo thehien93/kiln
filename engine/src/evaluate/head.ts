@@ -60,7 +60,7 @@ export type EvaluateHeadInput = {
 
 export type EvaluateHeadResult =
   /** A validated verdict. The only result that moves the task forward. */
-  | { kind: "verdict"; verdict: Verdict; costUsd?: number; healthchecks: number; cleanupFailed: boolean }
+  | { kind: "verdict"; verdict: Verdict; costUsd?: number; healthchecks: number; cleanupFailed: boolean; /** The digest of the diff-check text the brief carried (absent: the brief had none). */ factsDigest?: string }
   /** The app did not start. No evaluator ran and nothing was paid. The caller classifies it (spec 4.4 "Setup fail"). */
   | { kind: "app_failed"; failure: AppFailure };
 
@@ -101,5 +101,5 @@ export async function evaluateHead(i: EvaluateHeadInput): Promise<EvaluateHeadRe
   const cleanupFailed = await teardownBox(i.slot, out?.box, i.forTests, app.stop);
   if (error !== undefined) throw withCleanup(cleanupFailed && !(error instanceof EvaluateFailure) ? new EvaluateFailure("docker_failed", `unexpected error: ${error instanceof Error ? error.message : String(error)}`) : error, cleanupFailed);
   const done = out!;
-  return { kind: "verdict", verdict: done.verdict, ...(done.costUsd === undefined ? {} : { costUsd: done.costUsd }), healthchecks: app.healthchecks, cleanupFailed };
+  return { kind: "verdict", verdict: done.verdict, ...(brief.report.diffFactsDigest === undefined ? {} : { factsDigest: brief.report.diffFactsDigest }), ...(done.costUsd === undefined ? {} : { costUsd: done.costUsd }), healthchecks: app.healthchecks, cleanupFailed };
 }
