@@ -80,10 +80,11 @@ test("a ticket of a trusted person goes through intake, a slot of the pool, the 
     await wait("the draft PR is opened", () => pullsOf().length === 1, c, 20 * 60_000);
     const pull = pullsOf()[0]!;
     const head = (await sh("git", ["--git-dir", remote, "rev-parse", "refs/heads/kiln/site-1"])).stdout.trim();
-    assert.equal(pull.draft, true);
+    assert.equal(pull.wasDraft, true, "the engine opens a draft");
     assert.equal(pull.sha, head, "the PR head is the commit the loop pushed");
     assert.match(head, /^[0-9a-f]{40}$/);
-    await wait("the task is recorded as finished", () => ["PR_OPEN", "DONE"].includes(status(r, "site#1") ?? ""), c, 2 * 60_000);
+    await wait("the task is recorded as finished and waits for a person (#216)", () => status(r, "site#1") === "AWAIT_HUMAN", c, 2 * 60_000);
+    assert.equal(pullsOf()[0]!.draft, false, "the PR is ready for review");
     assert.deepEqual(lines(r, "net.log").filter((l) => l.startsWith("POST api.github.com/repos/acme/site/pulls")).length, 1, "exactly one PR was asked for");
     await seen.stop();
     assert.deepEqual([...seen.slots], ["s0"], "the whole task, agent, verify, evaluation and app, ran in the one slot of the pool: no slot under another name was ever made");

@@ -4,12 +4,15 @@ import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, write
 import { join } from "node:path";
 
 export type FakeIssue = { number: number; title: string; body: string; labels: string[]; state: "open" | "closed"; author: string; comments: { id: number; user: string; body: string; at: string }[]; events: { event: string; label?: string; at: string; actor?: string; commit_id?: string }[]; stateReason?: string | null; closedAt?: string; closedBy?: string };
-export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string; closed?: boolean; merged?: { sha: string; by: string; at: string } };
+export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string; closed?: boolean; merged?: { sha: string; by: string; at: string }; /** Set when the PR was created as a draft: the engine opens drafts, and a test can still ask after it was marked ready. */ wasDraft?: true };
 /** What a person does on GitHub while the engine runs: a test writes a list of these to `person.json`; the fake applies them at the start of the next request, so only one process writes `net.json`. */
 export type PersonAct =
   | { do: "close"; issue: number; reason: "completed" | "not_planned"; by?: string; commit?: boolean }
   | { do: "merge"; pr: number; sha: string; by?: string; closes?: number }
   | { do: "reopen"; issue: number }
+  /** A person turns a PR into a draft, or marks it ready for review. */
+  | { do: "draft"; pr: number }
+  | { do: "ready"; pr: number }
   | { do: "edit"; issue: number; title: string }
   | { do: "unlabel" | "label"; issue: number; label: string };
 export type NetState = { issues: FakeIssue[]; nextId: number; pulls?: FakePull[] };
@@ -74,6 +77,12 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
   if (method === "POST" && /^\/app\/installations\/\d+\/access_tokens$/.test(p)) {
     return json(201, { token: `ghs_${"a1B2c3D4e5".repeat(4)}`, expires_at: new Date(Date.now() + 3_600_000).toISOString(), repository_selection: "selected", repositories: [{ full_name: o.repo }], permissions: (body?.["permissions"] as object | undefined) ?? {} });
   }
+  if (method === "POST" && p === "/graphql" && String(body?.["query"] ?? "").includes("markPullRequestReadyForReview")) {
+    const target = (st.pulls ?? []).find((x) => `PR_${x.number}` === (body?.["variables"] as { id?: string } | undefined)?.id);
+    if (target === undefined) return json(200, { data: { markPullRequestReadyForReview: null }, errors: [{ message: "Could not resolve to a node" }] });
+    target.draft = false;
+    return json(200, { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } });
+  }
   if (method === "POST" && p === "/graphql") {
     const n = Number((body?.["variables"] as { number?: number } | undefined)?.number);
     const i = issueAt(String(n));
@@ -99,7 +108,7 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
   }
   if (method === "POST" && p === `${base}/pulls`) {
     const branch = String(body?.["head"] ?? "");
-    const made: FakePull = { number: st.nextId++, branch, sha: o.headOf?.(branch) ?? o.branches?.[branch] ?? "0".repeat(40), title: String(body?.["title"] ?? ""), draft: body?.["draft"] === true, author: "kiln-app[bot]" };
+    const made: FakePull = { number: st.nextId++, branch, sha: o.headOf?.(branch) ?? o.branches?.[branch] ?? "0".repeat(40), title: String(body?.["title"] ?? ""), draft: body?.["draft"] === true, author: "kiln-app[bot]", ...(body?.["draft"] === true ? { wasDraft: true as const } : {}) };
     pulls.push(made);
     return json(201, pullJson(made));
   }
@@ -163,6 +172,9 @@ function applyPerson(dir: string, st: NetState): void {
       if (pr !== undefined) pr.merged = { sha: a.sha, by: a.by ?? "maint", at: stamp(st) };
       const i = a.closes === undefined ? undefined : st.issues.find((x) => x.number === a.closes);
       if (i !== undefined) closeIssue(st, i, a.by ?? "maint", "completed", true);
+    } else if (a.do === "draft" || a.do === "ready") {
+      const pr = (st.pulls ?? []).find((x) => x.number === a.pr);
+      if (pr !== undefined) pr.draft = a.do === "draft";
     } else if (a.do === "edit") {
       const i = st.issues.find((x) => x.number === a.issue);
       if (i !== undefined) i.title = a.title;

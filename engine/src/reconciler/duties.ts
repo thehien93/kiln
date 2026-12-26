@@ -12,6 +12,7 @@ export const DUTIES: Readonly<Record<string, readonly InterventionKind[]>> = Obj
   prPhase: ["merged_by_person"],
   ticketPhase: ["new_version_after_claim"],
   phaseDuty: [],
+  readyDuty: [],
   depsPhase: [],
   versionDuty: [],
   closePrDuty: [],

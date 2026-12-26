@@ -28,6 +28,10 @@ export const T_REVERTED = "task.reverted";
 export const T_CLAIMED = "task.claimed";
 export const T_PR_OPENED = "pr.opened";
 export const T_CLOSED_BY_ENGINE = "ticket.closed_by_engine";
+/** Written by Finalize (run/finalize.ts, run/state.ts, run/summary.ts): the PR is linked to its ticket, the loop ended its pass, the evaluator's decision with its head. */
+export const T_PR_LINKED = "pr.linked";
+export const T_COMPLETED = "task.completed";
+export const T_FINDINGS = "eval.findings";
 
 // Event types of the reconciler: markers that make a duty a no-op the second time (each is written AFTER its action).
 /** The hash of the ticket text and the gate labels the task was last taken from: `{ hash, gate }`. */
