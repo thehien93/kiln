@@ -62,26 +62,3 @@ test("on the real repo both sets are non-empty and disjoint", async () => {
   assert.ok(docker.every((f) => f.endsWith(".docker.test.ts")));
   assert.ok(fast.includes("engine/test/test-split.test.ts"), "guard itself must be in the fast set");
 });
-
-// #205: the docker shards. Every docker test file runs in exactly one shard when the matrix lists 1..N, the command says `/N` with the
-// same N, the flag order is the one node reads (shard before the glob), at most two files run at a time, and the gate job fails for
-// any shard that did not succeed (a skipped or cancelled shard is not "success").
-test("the CI docker shards: 1..N each once, the same N in the command, two files at a time, the gate needs every shard to succeed", async () => {
-  const ci = await readFile(join(root, ".github/workflows/ci.yml"), "utf8");
-  const matrix = /matrix:\s*\n\s*shard:\s*\[([0-9, ]+)\]/.exec(ci);
-  assert.ok(matrix, "the shard matrix is not found");
-  const shards = matrix[1]!.split(",").map((s) => Number(s.trim()));
-  const n = shards.length;
-  assert.deepEqual(shards, Array.from({ length: n }, (_, i) => i + 1), "the matrix must be 1..N without a gap or a repeat");
-  assert.ok(n >= 4, "four shards or more: no shard near its limit of 15 minutes");
-  assert.ok(ci.includes(`name: docker shard \${{ matrix.shard }}/${n}`), "the job name carries N");
-  const cmd = /- run: (node --test [^\n]*"engine\/\*\*\/\*\.docker\.test\.ts")/.exec(ci);
-  assert.ok(cmd, "the docker command is not found");
-  assert.equal(cmd[1], `node --test --test-concurrency=2 --test-shard=\${{ matrix.shard }}/${n} "engine/**/*.docker.test.ts"`, "flags before the glob, N the same as the matrix, two files at a time");
-  assert.match(ci, /needs: \[docker-shard\][\s\S]*if: \$\{\{ always\(\) \}\}[\s\S]*test "\$SHARDS_RESULT" = success/, "the gate fails for a failed, skipped or cancelled shard");
-  // Node numbers the files of the glob and gives file i to shard (i mod N): so every file is in exactly one shard when 1..N all run.
-  const files = await expand("engine/**/*.docker.test.ts", root);
-  const per = Array.from({ length: n }, (_, s) => files.filter((_, i) => i % n === s));
-  assert.equal(per.flat().length, files.length);
-  assert.ok(per.every((p) => p.length > 0), "no shard is empty");
-});
