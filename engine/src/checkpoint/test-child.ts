@@ -28,7 +28,7 @@ if (mode === "hold-lock") {
   const project = await openProjectRepos(cfg.projectDir);
   const runner = openSlot(cfg.projectId, cfg.slotId).runner;
   const result = await checkpointRun({
-    project, store, runner, clock: () => new Date(cfg.now), tmpDir: cfg.tmpDir,
+    project, store, runner, clock: () => new Date(cfg.now), tmpDir: cfg.tmpDir, outputPaths: [],
     onStage: (s) => { if (s === cfg.stage) hang(); },
   }, {
     project: cfg.projectId, taskId: cfg.taskId, runId: cfg.runLabel, role: "implement", assignedSha: cfg.assignedSha, ref: cfg.ref, handoff: null,

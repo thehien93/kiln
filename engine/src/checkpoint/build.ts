@@ -2,6 +2,8 @@ import { assertAbsoluteDir, assertSha } from "../git/index.ts";
 import { TransferError, brief, execOn } from "../transfer/index.ts";
 import type { ExecFn, Runner } from "../transfer/index.ts";
 import { CheckpointError } from "./errors.ts";
+import { dropNewOutput, isOutputPath, outputPrefixes, summariseOmitted } from "./output-paths.ts";
+import type { Omitted } from "./output-paths.ts";
 import { assertRestored, parseLsFiles, parseLsTree, parseRawDiff, planRestore } from "./restore.ts";
 import type { RestoreAction } from "./restore.ts";
 
@@ -39,6 +41,12 @@ export interface BuildRequest {
   identity: Identity;
   /** Unix seconds, from the injected clock. */
   when: number;
+  /**
+   * `workspace.writable_paths` of the project file AT THE BASE (never read from the agent's work tree). New files under them are not
+   * committed, whatever the repository's ignore files say; files the parent tracks there are committed as any other. Required: a
+   * caller that forgets it would commit test output.
+   */
+  outputPaths: readonly string[];
   paths?: Partial<BuildPaths>;
   limits?: Partial<BuildLimits>;
 }
@@ -50,6 +58,8 @@ export interface BuiltCommit {
   restores: RestoreAction[];
   /** Paths that differ from the parent after the restore (latin1 decoded). */
   changed: string[];
+  /** New files under the output paths that were left out, with a bounded, cleaned list. */
+  omitted: Omitted;
 }
 
 // Applied with -c: they outrank anything in a config file. The fresh repo has no config of its own beyond what init wrote.
@@ -107,10 +117,11 @@ type GitFn = (what: string, args: readonly string[], more?: Parameters<Run>[1]) 
  * files that differ from the parent. Ignored trees (node_modules, caches) do not count. Every exit code is
  * checked: a failed listing or measurement throws.
  */
-async function assertSizes(run: Run, max: number, listing: { max: number }, git: GitFn): Promise<void> {
+async function assertSizes(run: Run, max: number, listing: { max: number }, git: GitFn, prefixes: readonly string[]): Promise<void> {
   const untracked = await git("ls-files others", ["ls-files", "-z", "--others", "--exclude-standard"], listing);
   const changed = await git("diff-files", ["diff-files", "--name-only", "-z", "--diff-filter=MT"], listing);
-  const names = [...untracked.toString("latin1").split("\0"), ...changed.toString("latin1").split("\0")].filter((n) => n !== "");
+  // Untracked files under an output path are left out of the commit, so their size is not a reason to stop.
+  const names = [...untracked.toString("latin1").split("\0").filter((n) => !isOutputPath(prefixes, n)), ...changed.toString("latin1").split("\0")].filter((n) => n !== "");
   if (names.length === 0) return;
   const stdin = Buffer.from(names.map((n) => `./${n}\0`).join(""), "latin1");
   if (!Number.isSafeInteger(max) || max < 0) throw new CheckpointError("BAD_REQUEST", "maxFileBytes must be a non-negative integer");
@@ -144,13 +155,16 @@ export async function buildCheckpoint(r: Runner, req: BuildRequest): Promise<Bui
   if (have.exitCode !== 0) throw new TransferError("SHA_NOT_IN_MIRROR", `commit ${parent} is not in the mirror`);
 
   await git("read-tree", ["read-tree", parent]);
-  await assertSizes(run, limits.maxFileBytes, listing, git);
+  const prefixes = outputPrefixes(req.outputPaths);
+  await assertSizes(run, limits.maxFileBytes, listing, git, prefixes);
   const add = await run(gitArgs(p, ["add", "-A", "--", "."]));
   if (add.exitCode !== 0) throw new CheckpointError("WORKSPACE_ADD_FAILED", `git add failed: ${brief(add.stderr)}`);
 
   const index = parseLsFiles(await git("ls-files", ["ls-files", "-s", "-z", "--full-name"], listing));
   const parentEntries = parseLsTree(await git("ls-tree", ["ls-tree", "-r", "-z", "--full-tree", parent], listing));
-  const plan = planRestore(index, parentEntries);
+  const { kept, dropped } = dropNewOutput(index, parentEntries, prefixes);
+  if (dropped.length > 0) await git("update-index remove", ["update-index", "--force-remove", "-z", "--stdin"], { stdin: Buffer.from(dropped.map((d) => `${d}\0`).join(""), "latin1") });
+  const plan = planRestore(kept, parentEntries);
   if (plan.actions.length > 0) await git("update-index", ["update-index", "--replace", "-z", "--index-info"], { stdin: plan.indexInfo });
   const changes = parseRawDiff(await git("diff-index", ["diff-index", "--cached", "--raw", "-z", "--no-renames", parent], listing));
   assertRestored(changes);
@@ -164,7 +178,7 @@ export async function buildCheckpoint(r: Runner, req: BuildRequest): Promise<Bui
   };
   const commit = (await git("commit-tree", ["commit-tree", tree, "-p", parent, "-F", "-"], { stdin: req.message, env })).toString("utf8").trim();
   await git("update-ref", ["update-ref", req.ref, commit]);
-  return { commit, tree, parentTree, restores: plan.actions, changed: changes.map((c) => c.path) };
+  return { commit, tree, parentTree, restores: plan.actions, changed: changes.map((c) => c.path), omitted: summariseOmitted(dropped) };
 }
 
 export type { ExecFn };
