@@ -9,6 +9,8 @@ import { CHECKED_EVENT, EXPECTED_EVENT } from "./dossier-guard.ts";
 import { HEALED_EVENT } from "./dossier-recover.ts";
 import { TASK_ID, filesUnder, rig } from "./dossier-kit.ts";
 import type { Rig } from "./dossier-kit.ts";
+import { StoreError } from "../store/index.ts";
+import { fencedStore } from "./fenced-store.ts";
 import { runTask } from "./loop.ts";
 import { recoverEngine } from "./recovery.ts";
 import { handoffOf, resultOf } from "./test-kit.ts";
@@ -225,6 +227,29 @@ describe("the recovery of a task heals the journal and sweeps temp files, once",
     await runTask(again.rt.deps);
     assert.equal(readFileSync(join(again.dossierRoot, "journal.ndjson"), "utf8").startsWith(lines), true);
     assert.equal(events(again, HEALED_EVENT).length, 1, "the second pass had nothing to heal and wrote no event");
+  });
+
+  test("a lost lock or lease of the task: nothing is healed, nothing in the dossier is written, no agent starts", async () => {
+    const dead = await start();
+    const d = dead.rt.deps.dossier;
+    mkdirSync(join(d.root, "journal.ndjson"));
+    const h = handoffOf({ taskId: d.taskId, runId: "r-0001" } as RunInput, { completed_steps: ["plan#1"], decisions: [{ what: "use X", why: "simple" }] });
+    assert.throws(() => storeHandoff(d, JSON.stringify(h), { runId: "r-0001" }));
+    rmdirSync(join(d.root, "journal.ndjson"));
+    const temp = join(d.root, "evidence", ".verify.json.4242-aabbcc.kiln-tmp");
+    mkdirSync(join(d.root, "evidence"), { recursive: true });
+    writeFileSync(temp, "half");
+    const r = await dead.reopen();
+    open.push(r);
+    r.rt.deps.store.createTask({ id: TASK_ID, project: r.rt.deps.cfg.project.id, maxRuns: 20 }); // so that `begin` writes nothing and the loss is met at the repairs
+    const before = filesUnder(r.dossierRoot);
+    const lost = (): never => { throw new StoreError("LOCK_LOST", "the lock of the task was taken over"); };
+    r.rt.deps.store = fencedStore(r.rt.deps.store, lost); // the right to write is gone: every write of the store throws
+    await assert.rejects(runTask(r.rt.deps), (e: unknown) => e instanceof StoreError && e.code === "LOCK_LOST");
+    assert.deepEqual(filesUnder(r.dossierRoot), before, "no file of the dossier was written, renamed or removed");
+    assert.equal(existsSync(temp), true, "the temp file of the other process is still there");
+    assert.equal(readJournal(r.rt.deps.dossier).entries.length, 0, "the journal was not healed");
+    assert.equal(r.calls.length, 0);
   });
 
   test("temp files of a killed write are removed at the next start, once; a live engine on the same task is left alone", async () => {

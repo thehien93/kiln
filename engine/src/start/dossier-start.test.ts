@@ -66,14 +66,17 @@ test("the loop of `kiln start` goes through the guard: an agent that changes the
   assert.deepEqual(k.events(CHECKED_EVENT).map((e) => (e.payload as { intact: boolean }).intact), [false]);
 });
 
-test("the recovery of the task, not `kiln start`'s own pass, heals the journal when the loop starts", async () => {
+test("a journal line lost by a kill is there again before the first run (the test that took the place of `recover writes again the journal lines` of parts.test.ts): the recovery of the task, not the start pass, heals it", async () => {
   const k = await startKit();
   storeHandoff(k.dossier, JSON.stringify({ ...handoffOf({ taskId: TASK_ID, runId: "r-0001" } as Parameters<typeof handoffOf>[0], { completed_steps: ["plan#1"], decisions: [{ what: "use X", why: "simple" }] }) }), { runId: "r-0001" });
   writeFileSync(join(k.dossier.root, "journal.ndjson"), ""); // the journal lines of that handoff were lost
   assert.equal(readJournal(k.dossier).entries.length, 0);
   await k.runner(k.ctx());
   assert.equal(readJournal(k.dossier).entries.some((e) => e.kind === "handoff" && e.handoff === 1), true, "the lost lines are back");
+  const order = k.store.listEvents(TASK_ID).map((e) => e.type);
   assert.equal(k.events("dossier.healed").length, 1);
+  assert.equal(order.indexOf("dossier.healed") < order.indexOf("dossier.expected"), true, "the lines were written again before the first run started");
+  assert.equal(k.calls.length > 0, true, "the loop went on to run the agent");
 });
 
 const resume = async (k: Awaited<ReturnType<typeof startKit>>): Promise<{ code: number; out: string }> => {

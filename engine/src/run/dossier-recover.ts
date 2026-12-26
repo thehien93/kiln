@@ -18,11 +18,16 @@ function storedLook(d: RunDeps, p: object): Look {
   return { diff: { changed: list("changed"), added: list("added"), removed: list("removed") } };
 }
 
+/** A fenced store write that does nothing: it throws LOCK_LOST or LEASE_LOST, and writes nothing, when the right to write is gone. */
+function holdsTheTask(d: RunDeps): void {
+  d.store.transaction(() => undefined);
+}
+
 /**
  * The recovery of a task (called where the process holds the task's lease or lock: nobody else works on it, as for the other repairs):
  * 1. a run whose expected state is stored and whose comparison was never made (the process died between): compare now, the engine had
  *    not written anything yet, so any difference is foreign;
- * 2. a difference that nobody accepted blocks the task and names `kiln resume`; 3. heal the journal; 4. sweep temp files (under the same proof
+ * 2. a difference that nobody accepted blocks the task and names `kiln resume`; 3. prove the right to write is still held, then heal the journal; 4. sweep temp files (under the same proof
  *    every temp file, not only the old ones); both are idempotent: the second pass finds nothing and writes nothing; 5. after a
  *    `kiln resume`, the first run compares with the state the person accepted (`seedBaseline`), minus what this process writes or sweeps.
  */
@@ -35,6 +40,7 @@ export async function recoverDossier(d: RunDeps): Promise<TaskEnd | undefined> {
     const why = describe(d, storedLook(d, pending.payload)) ?? say`unknown`;
     return { status: "blocked", reason: "policy", detail: say`the dossier was changed outside the engine (${why}): a person must look, then run \`kiln resume <task.yaml>\` to accept it as it is` };
   }
+  holdsTheTask(d); // the repairs below write files that no fence covers: only while the lock or the lease of the task is still ours
   try {
     const journal = healJournal(d.dossier);
     const swept = sweepTempFiles(d.dossier, 0);

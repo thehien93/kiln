@@ -48,7 +48,7 @@ export async function reviewAndFreeze(d: RunDeps, planLabel: string, plan: Plan,
   if ("status" in run) return run;
   let review: ContractReview;
   try {
-    review = checkReview(await abortable(d, aroundAgentRun(d, { runId: run.id, label: label(run.seq) }, (proof) => port.reviewContract({ label: label(run.seq), contractMd: markdown, plan, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }, proof)), reviewLimitMs(d.cfg)));
+    review = checkReview(await abortable(d, aroundAgentRun(d, { runId: run.id, label: label(run.seq) }, (proof) => { proof.assertFor(run.id); return port.reviewContract({ label: label(run.seq), contractMd: markdown, plan, spend: { runId: run.id, budgetUsd: runBudgetUsd(d.store, d.cfg, id, run.id) } }, proof); }), reviewLimitMs(d.cfg)));
   } catch (e) {
     // A stopped run writes nothing: its row stays open as after a kill of the engine, and the recovery at the next start closes it with the whole reservation as its cost.
     if (e instanceof RunAborted) throw e;

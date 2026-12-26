@@ -79,7 +79,7 @@ export async function aroundAgentRun<T>(d: RunDeps, run: { runId: number; label:
   const stop = watchWrites(d.dossier.root);
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
-    outcome = { ok: true, value: await fn(makeProof()) };
+    outcome = { ok: true, value: await fn(makeProof(run.runId)) };
   } catch (error) {
     outcome = { ok: false, error };
   }
