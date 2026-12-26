@@ -29,6 +29,9 @@ async function takeIn(d: ReconcilerDeps, pr: OwnedPr, r: GhReview): Promise<Take
   return { id: r.id, login, submittedAt: r.submittedAt, body: cleanForPerson(r.body, d.redact, MAX_BODY), comments };
 }
 
+/** Who asked, for the intervention that the transition writes: the logins of the batch (they were checked as logins when the reviews were read). */
+const actorOf = (batch: TakenBatch): string => batch.reviews.map((r) => r.login).join(",").slice(0, 200);
+
 const reply = (key: string, logins: readonly string[]): { marker: string; text: string } => {
   const marker = `<!-- kiln:review ${key} -->`;
   return { marker, text: `${marker}\nKiln took in the request for changes from ${logins.map((l) => `\`${l}\``).join(", ")} and is working on it, on this branch and in this pull request. It will say here when a new head is ready. Kiln never dismisses a review: the reviewer does that, or approves again.` };
@@ -72,7 +75,7 @@ export async function reviewPhase(d: ReconcilerDeps, task: Task, facts: TaskFact
     // The lock is still ours and the task is still waiting for a person right before the reply: a cancelled task gets no "working on it".
     if (!guarded(() => WAITING.includes(d.store.getTask(task.id)?.status ?? ""))) return false;
     await d.prs.commentOnce(owned, say.marker, say.text);
-    const r = guarded(() => step(d.store, task, "changes-requested", { limits: d.limits, redact: d.redact, facts, hasOpenPr: true }, `${REVIEW_DETAIL_PREFIX}${key}`));
+    const r = guarded(() => step(d.store, task, "changes-requested", { limits: d.limits, redact: d.redact, facts, hasOpenPr: true, actor: actorOf(batch) }, `${REVIEW_DETAIL_PREFIX}${key}`));
     if (r.kind === "applied") report.applied.push({ taskId: task.id, event: "changes-requested", to: r.task.status });
     else emit(d, report, { taskId: task.id, phase: "review", code: r.kind === "stale" ? "stale" : r.code, detail: "changes-requested" });
     return r.kind === "applied";

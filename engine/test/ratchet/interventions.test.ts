@@ -58,7 +58,7 @@ test("the detector of commands sees a new one", () => {
 
 // Every kind has ONE entry, typed so that a kind without one does not compile: either the test that proves it through the real path, or the
 // issue that adds its producer. No search for producers: a kind is "waiting" only while no command and no duty names it (second test).
-type Proof = { file: string; test: string } | { waiting: "#204" | "#210" };
+type Proof = { file: string; test: string } | { waiting: "#210" };
 export const PROOF: Readonly<Record<InterventionKind, Proof>> = {
   breaker_reset: { file: "engine/src/cli/interventions-report.test.ts", test: "`kiln breaker reset` is an intervention of kind breaker_reset on the first task, and the report counts it" },
   base_cursor_reset: { file: "engine/src/reconciler/base-source.test.ts", test: "a cursor that is not in the repository: the whole history is read while it fits, a person is told; over the cap the read is cut, the cursor stays, and the named command ends it" },
@@ -67,7 +67,7 @@ export const PROOF: Readonly<Record<InterventionKind, Proof>> = {
   new_version_after_claim: { file: "engine/src/start/interventions-process.test.ts", test: "a ticket a person edits after the first claim: the task ends, a new version starts, one intervention, once" },
   resume: { waiting: "#210" },
   abandon: { waiting: "#210" },
-  changes_requested: { waiting: "#204" },
+  changes_requested: { file: "engine/src/start/review-process.test.ts", test: "kiln start: a request for changes is taken in once, answered once, and the task runs again on the same PR" },
 };
 
 /** The text of the test with exactly this title (a `test(` at the start of a line), up to the next top-level statement; undefined when there is none. */

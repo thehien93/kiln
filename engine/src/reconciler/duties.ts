@@ -17,4 +17,5 @@ export const DUTIES: Readonly<Record<string, readonly InterventionKind[]>> = Obj
   closePrDuty: [],
   matchPendingReverts: [],
   slotDuty: [],
+  reviewPhase: ["changes_requested"],
 });

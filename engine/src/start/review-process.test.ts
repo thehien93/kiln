@@ -64,6 +64,7 @@ function assertTakenOnce(r: Rig, runsBefore: number): void {
   assert.match(text, /trim it/);
   assert.equal(/delete the tests|tracking pixel|mallory|stranger/.test(text), false, "nothing of a person without write access");
   assert.equal(moves(r, "changes-requested"), 1);
+  assert.equal(events(r, "human.intervention").filter((e) => (e.payload as { kind?: string }).kind === "changes_requested").length, 1, "one intervention");
   assert.equal(replies(r).length, 1, "one reply on the PR");
   assert.ok(fresh(r).runs > runsBefore, "the runs keep counting");
   assert.equal(lines(r, "net.log").filter((l) => /dismissals/.test(l) || (/^(PUT|DELETE|PATCH) .*\/pulls\//.test(l))).length, 0, "no review is dismissed");
@@ -79,6 +80,9 @@ test("kiln start: a request for changes is taken in once, answered once, and the
     await cycleDone(r, c);
     await settle();
     assertTakenOnce(r, runsBefore);
+    // The act of the person is recorded by the transition itself (the table's `changes-requested`), once, naming the reviewer and not the stranger.
+    const acts = events(r, "human.intervention").map((e) => e.payload as { kind: string; by: string });
+    assert.deepEqual(acts.map((a) => [a.kind, a.by]), [["changes_requested", "maint"]]);
     assert.equal(fresh(r).attempts, 0);
     assert.equal((readNet(r.net).pulls ?? []).length, 1, "the same pull request");
     await stopAndExpect(c);
