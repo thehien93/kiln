@@ -1,3 +1,4 @@
+import type { RateGate } from "../doctor/github.ts";
 import { isTokenShape } from "./auth-env.ts";
 import { PublishError, type PublishErrorCode } from "./errors.ts";
 import { loadAppKey, signAppJwt } from "./jwt.ts";
@@ -33,6 +34,8 @@ export interface TokenProviderOptions {
   /** Refresh this long before the token expires. Default 5 minutes. */
   refreshSkewMs?: number;
   fetch?: typeof fetch;
+  /** The gate every GitHub client of one engine shares: a rate limit seen here holds them all, and one seen by them holds this. */
+  gate?: RateGate;
 }
 
 export interface InstallationToken {
@@ -78,16 +81,21 @@ function checkPermissions(p: Readonly<Record<string, PermissionLevel>>): Record<
  * `x-ratelimit-remaining` is 0, the time until `x-ratelimit-reset`. null when it
  * says nothing, which also means a 403 is a refusal and not a rate limit.
  */
+const UNKNOWN_WAIT_MS = 60_000;
+
 export function retryDelayMs(headers: Headers, now: Date): number | null {
+  const server = Date.parse(headers.get("date") ?? "");
+  const serverNow = Number.isFinite(server) ? server : now.getTime();
   const retry = headers.get("retry-after");
   if (retry !== null) {
     if (/^\d{1,9}$/.test(retry)) return Number(retry) * 1000;
     const at = Date.parse(retry);
-    if (!Number.isNaN(at)) return Math.max(0, at - now.getTime());
+    if (!Number.isNaN(at)) return Math.max(0, at - serverNow);
   }
   const reset = headers.get("x-ratelimit-reset");
   if (headers.get("x-ratelimit-remaining") === "0" && reset !== null && /^\d{1,12}$/.test(reset)) {
-    return Math.max(0, Number(reset) * 1000 - now.getTime());
+    // GitHub's epoch against GitHub's clock (the Date of the same answer), never against this machine's. Without a Date: a fixed minute, never none.
+    return Number.isFinite(server) ? Math.max(0, Number(reset) * 1000 - server) : UNKNOWN_WAIT_MS;
   }
   return null;
 }
@@ -164,6 +172,10 @@ export function createTokenProvider(opts: TokenProviderOptions): TokenProvider {
   let inflight: Promise<InstallationToken> | null = null;
 
   async function request(): Promise<InstallationToken> {
+    const held = opts.gate?.held();
+    if (held !== undefined) {
+      throw new PublishError("RATE_LIMITED", "GitHub asked to wait: no request was sent", { retryable: true, details: { retryAfterMs: Math.max(0, held.retryAt - opts.clock().getTime()) } });
+    }
     const jwt = signAppJwt(String(opts.appId), key, opts.clock());
     let res: Response;
     try {
@@ -186,6 +198,7 @@ export function createTokenProvider(opts: TokenProviderOptions): TokenProvider {
       if (status === 401) return fail("TOKEN_UNAUTHORIZED", "GitHub refused the app JWT (401): check the app id, key and clock");
       const delay = retryDelayMs(res.headers, opts.clock());
       if (status === 429 || (status === 403 && delay !== null)) {
+        opts.gate?.hold(delay ?? UNKNOWN_WAIT_MS);
         throw new PublishError("RATE_LIMITED", `GitHub rate limit (${status})`, { retryable: true, details: { retryAfterMs: delay } });
       }
       if (status === 403) return fail("TOKEN_FORBIDDEN", "GitHub refused the token request (403)");
