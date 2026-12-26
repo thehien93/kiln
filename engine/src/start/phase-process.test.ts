@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { step } from "../scheduler/testkit.ts";
-import { Store } from "../store/index.ts";
+import { Store, listEngineEvents } from "../store/index.ts";
 import { personActs, readNet } from "./fake-net.ts";
 import type { PersonAct } from "./fake-net.ts";
 import { T, lines, reader, rig, start, status, stopAndExpect, wait, withDraftPr } from "./process-kit.ts";
@@ -189,4 +189,32 @@ for (const point of ["after-review-label", "before-close", "after-close"] as con
     } finally { first.proc.kill("SIGKILL"); second?.proc.kill("SIGKILL"); await r.cleanup(); }
   });
 }
+const engineKinds = (r: Rig): string[] => {
+  const s = reader(r);
+  try { return listEngineEvents(s, "site", 50).events.map((e) => e.kind); } finally { s.close(); }
+};
+
+test("the tracker is down for the writes, the process is killed and started again while it is still down: no write got through, one finding, no crash, and the phase comes when the tracker is back", async () => {
+  const r = await withDraftPr();
+  writeFileSync(join(r.net, "down"), "");
+  const first = start(r);
+  let second: Child | undefined;
+  try {
+    await wait("the tracker is reported down", () => existsSync(join(r.home, "kiln.sqlite")) && engineKinds(r).includes("finding.tracker-down"), first);
+    assert.equal(labeled(r, "kiln:review"), 0, "nothing reached the ticket");
+    assert.deepEqual(phases(r).filter((p) => p !== "claimed"), [], "and no marker was written for a write that failed");
+    first.proc.kill("SIGKILL");
+    const tried = issueWrites(r).length;
+    second = await restart(r, first);
+    await wait("the new process tried a write and was refused", () => issueWrites(r).length > tried, second);
+    assert.equal(labeled(r, "kiln:review"), 0, "still down: still nothing");
+    assert.equal(second.proc.exitCode, null, "it did not die of the outage");
+    unlinkSync(join(r.net, "down"));
+    await wait("the review phase after the tracker is back", () => phases(r).at(-1) === "review", second);
+    assert.equal(labeled(r, "kiln:review"), 1, "written once");
+    await wait("reported up", () => engineKinds(r).includes("finding.tracker-up"), second);
+    await stopAndExpect(second);
+  } finally { first.proc.kill("SIGKILL"); second?.proc.kill("SIGKILL"); await r.cleanup(); }
+});
+
 void T;

@@ -55,6 +55,8 @@ export function fakeNet(o: NetOptions): typeof fetch {
       return json(200, { stop_reason: "end_turn", content: [{ type: "text", text: (o.verdict ?? (() => JSON.stringify({ verdict: "ready", questions: [] })))() }], usage: { input_tokens: 100, output_tokens: 20 } });
     }
     if (url.host !== "api.github.com") return json(502, { message: `unexpected host ${url.host}` });
+    // A file `down` in the net directory makes every write to an issue fail with 503 (the tracker is down); the reads still work.
+    if (method !== "GET" && /\/issues\/\d+/.test(path) && existsSync(join(o.dir, "down"))) return json(503, { message: "Service Unavailable" });
     const st = readNet(o.dir);
     applyPerson(o.dir, st);
     const body = init?.body === undefined ? undefined : (JSON.parse(String(init.body)) as Record<string, unknown>);

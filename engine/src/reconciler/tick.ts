@@ -5,6 +5,7 @@ import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
 import { factsOf } from "./facts.ts";
 import { phaseDuty } from "./phase-duty.ts";
+import { preUpgradeNotice } from "./phase-notice.ts";
 import { prPhase } from "./pr-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
@@ -66,6 +67,11 @@ export async function reconcileTick(d: ReconcilerDeps, memory: SlotMemory = newS
     emit(d, report, { taskId: null, phase: "revert", code: "error", detail: e instanceof Error ? e.name : "error" });
   }
   const shared = load(d);
+  try {
+    preUpgradeNotice(d, shared.tasks, report);
+  } catch (e) {
+    emit(d, report, { taskId: null, phase: "phase", code: "error", detail: e instanceof Error ? e.name : "error" });
+  }
   const running = new Set(d.store.listOpenRuns().map((r) => r.taskId));
   for (const t of shared.tasks) {
     let lock;

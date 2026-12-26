@@ -38,3 +38,32 @@ test("an old store with 50 finished tasks: no ticket call for them over 3 ticks,
   assert.deepEqual(calls, ["ticket.phase 51 claimed"]);
   r.cleanup();
 });
+
+test("the first tick after the upgrade says ONCE, from the store and from the store, which merged tasks have a ticket nobody closed; a restart says nothing more", async () => {
+  const path = join(dir, "old-notice.sqlite");
+  oldStore(path);
+  const r = rig({}, path);
+  for (let n = 1; n <= 52; n++) r.state.reads.set(String(n), openRead());
+  for (let i = 0; i < 3; i++) await reconcileTick(r.deps);
+  const notes = r.findings.filter((f) => f.code === "ticket-phase-before-upgrade");
+  assert.equal(notes.length, 1, "one finding, not one per task and tick");
+  assert.match(notes[0]!.detail, /^50 task\(s\)/);
+  assert.ok(notes[0]!.detail.includes("proj#1,"), "it lists the tasks");
+  assert.ok(notes[0]!.detail.includes("and 30 more"), "the list is cut, the count is not");
+  assert.deepEqual(r.log.filter((l) => /^ticket\.(phase|finish) /.test(l) && Number(/ (\d+)/.exec(l)![1]) <= 50), [], "and nothing is written for them");
+  r.cleanup();
+  const again = rig({}, path);
+  for (let n = 1; n <= 52; n++) again.state.reads.set(String(n), openRead());
+  await reconcileTick(again.deps);
+  assert.equal(again.findings.filter((f) => f.code === "ticket-phase-before-upgrade").length, 0, "told once for good: a restart does not tell it again");
+  again.cleanup();
+});
+
+test("a store with no task merged before the upgrade has nothing to tell", async () => {
+  const r = rig();
+  r.task("proj#1", "RUNNING", { claimed: true });
+  r.state.reads.set("1", openRead());
+  await reconcileTick(r.deps);
+  assert.equal(r.findings.filter((f) => f.code === "ticket-phase-before-upgrade").length, 0);
+  r.cleanup();
+});
