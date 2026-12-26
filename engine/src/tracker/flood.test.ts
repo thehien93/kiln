@@ -158,3 +158,11 @@ test("a ticket with 3000 events: the close is found from the newest page (last, 
   await assert.rejects(closure(closureFake(1500)), (e: unknown) => e instanceof TrackerError && e.code === "TRUNCATED");
   await assert.rejects(closure(closureFake(0)), (e: unknown) => e instanceof TrackerError && e.code === "TRUNCATED");
 });
+
+test("the timeline query asks only for the three kinds that decide, newest first, 100 at a time: a stranger's mention is never read", async () => {
+  const f = eventsFake(0);
+  await prov(f);
+  const q = String((f.log.find(isTimeline)?.body as { query: string }).query);
+  assert.match(q, /itemTypes:\[LABELED_EVENT,UNLABELED_EVENT,RENAMED_TITLE_EVENT\]/);
+  assert.match(q, /timelineItems\(last:100,before:\$before/);
+});
