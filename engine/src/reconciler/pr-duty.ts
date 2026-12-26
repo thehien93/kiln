@@ -1,6 +1,7 @@
 import { effectiveMerges, revertedShas } from "../scheduler/index.ts";
 import type { DepEvent } from "../scheduler/index.ts";
 import { syncPr } from "../pr/index.ts";
+import type { PullRequest } from "../pr/index.ts";
 import { taskBranch } from "../git/index.ts";
 import type { SyncDecision } from "../pr/index.ts";
 import type { Task } from "../store/index.ts";
@@ -16,7 +17,7 @@ const versionOf = (id: string): number => Number(/@v(\d+)$/.exec(id)?.[1] ?? 1);
 export type PrPhase =
   /** A read failed: no destructive step may rely on the PR this tick. */
   | { kind: "unknown" }
-  | { kind: "ok"; prMerged: boolean; changed: boolean };
+  | { kind: "ok"; prMerged: boolean; changed: boolean; /** The PR of the task branch as this tick read it, when there is one. */ pr?: PullRequest };
 
 export interface TickShared {
   /** `task.merged` and `task.reverted` events of every task, read once per tick. */
@@ -119,5 +120,5 @@ export async function prPhase(d: ReconcilerDeps, task: Task, facts: TaskFacts, s
     return { kind: "unknown" };
   }
   const changed = await applyDecision(d, task, facts, decision, report);
-  return { kind: "ok", prMerged: decision.kind === "merged", changed };
+  return { kind: "ok", prMerged: decision.kind === "merged", changed, ...(decision.pr === undefined ? {} : { pr: decision.pr }) };
 }

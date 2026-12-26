@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { rig } from "./testkit.ts";
-import { finished, graphql, idOf, status, transitions } from "./ready-kit.ts";
+import { HEAD, finished, graphql, idOf, status, transitions } from "./ready-kit.ts";
+import { MAX_READY_PER_TICK } from "./ready-duty.ts";
 import { reconcileTick } from "./tick.ts";
 
 // Spec 4.2: PR_OPEN, a person is needed -> AWAIT_HUMAN, and the PR goes from draft to ready for review. Order of the effects: (1) the PR is marked ready
@@ -114,25 +115,53 @@ test("a second cycle: an old task.completed (before the newest accept) does not 
   r.cleanup();
 });
 
+test("a head that was reported as foreign before (so the PR phase is quiet about it) is still not the head the engine pushed: nothing is marked ready", async () => {
+  const r = rig();
+  const { pr } = finished(r, 1, { pushedHead: "b".repeat(40), reportedForeign: HEAD });
+  await reconcileTick(r.deps);
+  assert.equal(status(r, 1), "PR_OPEN");
+  assert.equal(graphql(r), 0);
+  assert.equal(pr.draft, true);
+  r.cleanup();
+});
+
+test("a PR the engine itself closed (a cancel in flight) is not marked ready", async () => {
+  const r = rig();
+  const { pr, id } = finished(r, 1, { state: "closed" });
+  r.store.appendEvent({ taskId: id, type: "pr.close_requested", payload: { number: pr.number } });
+  await reconcileTick(r.deps);
+  assert.equal(status(r, 1), "PR_OPEN");
+  assert.equal(graphql(r), 0);
+  assert.equal(pr.draft, true);
+  r.cleanup();
+});
+
 // Lesson AU: one bad item never stops the others, and a long list is walked, not refused.
-test("one PR that cannot be marked ready (not the engine's) at the first place, and more healthy tasks than one tick takes: all healthy ones follow, the bad one is told once", async () => {
+test("one PR that cannot be marked ready (not the engine's) at the first place, and more healthy tasks than one tick takes: all healthy ones follow, the bad one is told once and tried with a backoff", async () => {
   const r = rig();
   finished(r, 1, { author: "mallory" });
   for (let n = 2; n <= 31; n++) finished(r, n);
-  for (let i = 0; i < 3; i++) await reconcileTick(r.deps);
-  const states = Array.from({ length: 30 }, (_, k) => status(r, k + 2));
-  assert.deepEqual([...new Set(states)], ["AWAIT_HUMAN"]);
+  const tries = new Map<number, number>();
+  const own = r.deps.prs.own.bind(r.deps.prs);
+  r.deps.prs.own = (pr, branch) => { tries.set(pr.number, (tries.get(pr.number) ?? 0) + 1); return own(pr, branch); };
+  const healthy = (): string[] => Array.from({ length: 30 }, (_, k) => String(status(r, k + 2)));
+  await reconcileTick(r.deps);
+  assert.equal(healthy().filter((s) => s === "AWAIT_HUMAN").length, MAX_READY_PER_TICK - 1, "one tick takes at most 25 PRs, the bad one among them");
+  for (let i = 0; i < 5; i++) await reconcileTick(r.deps);
+  assert.deepEqual([...new Set(healthy())], ["AWAIT_HUMAN"]);
   assert.equal(status(r, 1), "PR_OPEN");
   assert.equal(r.findings.filter((f) => f.taskId === idOf(1) && f.code === "NOT_OWNED").length, 1, "told once, not every tick");
+  assert.ok((tries.get(r.github.prs[0]!.number) ?? 0) <= 2, `the bad PR is tried with a backoff, not every tick: ${tries.get(r.github.prs[0]!.number)}`);
   r.cleanup();
 });
 
 test("GitHub is down for the writes: one request per tick, not one per task; when it is back every task follows", async () => {
   const r = rig();
   for (let n = 1; n <= 12; n++) finished(r, n);
-  r.state.fetchFault = (url) => (url.endsWith("/graphql") ? new Response("{}", { status: 503 }) : undefined);
+  let asked = 0;
+  r.state.fetchFault = (url) => (url.endsWith("/graphql") ? (asked++, new Response("{}", { status: 503 })) : undefined);
   await reconcileTick(r.deps);
-  assert.equal(graphql(r), 1, "the outage ended the duty for this tick");
+  assert.equal(asked, 1, "the outage ended the duty for this tick: one request, not one per task");
   r.state.fetchFault = undefined;
   for (let i = 0; i < 400 && Array.from({ length: 12 }, (_, k) => status(r, k + 1)).some((s) => s !== "AWAIT_HUMAN"); i++) await reconcileTick(r.deps);
   assert.deepEqual([...new Set(Array.from({ length: 12 }, (_, k) => status(r, k + 1)))], ["AWAIT_HUMAN"]);

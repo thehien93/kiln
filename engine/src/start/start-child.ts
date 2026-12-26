@@ -17,6 +17,7 @@ import type { Runtime, RuntimeOptions } from "../run/runtime.ts";
 import { createSlot } from "../workspace/index.ts";
 import type { SlotOptions } from "../workspace/index.ts";
 import { refTip } from "../run/facts.ts";
+import { taskBranch } from "../git/index.ts";
 import { containerExec, putHomeFile } from "../evaluate/container.ts";
 import { acceptVerdict, resultLine } from "../evaluate/test-fixtures.ts";
 import { fakeNet } from "./fake-net.ts";
@@ -24,7 +25,7 @@ import { fakeSlot } from "./testkit.ts";
 
 type Scenario = {
   /** SIGKILL this process once, at this point (a marker file makes it once). */
-  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link" | "before-close" | "after-close" | "after-review-label";
+  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link" | "before-close" | "after-close" | "after-review-label" | "after-ready";
   /** The agent of each task says it is blocked, once (a person resumes it). */
   blockOnce?: boolean;
   /** The branches GitHub holds (name to sha). */
@@ -34,6 +35,8 @@ type Scenario = {
   lockRenewMs?: number;
   hold?: boolean;
   fence?: boolean;
+  /** After the accept, the records that Finalize leaves for this draft PR (the PR is seeded in the fake GitHub): the push, the accepting findings, `pr.opened`, `pr.linked`, `task.completed`. */
+  finished?: { pr: number; sha: string };
   /** The real loop in the real docker pool (an acceptance test): the labels and images of the test, the plan, the bare repository the branches go to, the scripted agent CLI inside the runner. */
   docker?: { labels: Record<string, string>; image: string; verifyImage: string; evalImage: string; remote: string; agentBinary: string };
   keyFile: string;
@@ -57,6 +60,18 @@ function move(deps: RunDeps, name: string, c: Partial<DecideContext> = {}): void
   const d = decide(taskView(t), { name }, { ...baseContext(LIMITS, (x) => x), ...c });
   if (d.kind !== "transition") throw new Error(`${name} on ${id}: ${d.message}`);
   applyTransition(deps.store, id, taskView(t), d);
+}
+
+/** What the loop and Finalize write, in their order, for a PR that is already in the fake GitHub: the engine pushed `sha`, the evaluator accepted it, the PR is recorded and linked. */
+function recordFinalize(deps: RunDeps, f: { pr: number; sha: string }): void {
+  const taskId = deps.cfg.task.task_id;
+  const ref = `refs/heads/${taskBranch(taskId)}`;
+  deps.store.beginPush(deps.cfg.project.id, ref, f.sha);
+  deps.store.promotePush(deps.cfg.project.id, ref);
+  deps.store.appendEvent({ taskId, type: "eval.findings", payload: { decision: "accept", headSha: f.sha, text: "" } });
+  deps.store.appendEvent({ taskId, type: "pr.opened", payload: { number: f.pr, url: `https://github.com/acme/site/pull/${f.pr}`, headSha: f.sha } });
+  deps.store.appendEvent({ taskId, type: "pr.linked", payload: { number: f.pr } });
+  deps.store.appendEvent({ taskId, type: "task.completed", payload: { reason: "complete", detail: "scripted" } });
 }
 
 /** The agent of a task: the steps of the loop, scripted. Every write goes through the fenced store of the real runtime. */
@@ -100,7 +115,7 @@ async function run(deps: RunDeps): Promise<void> {
     else if (t.status === "EVALUATING") {
       const rejected = deps.store.listEvents(id).some((e) => e.type === "eval.rejected");
       if ((sc.rejectOnce ?? []).includes(id) && !rejected) { deps.store.appendEvent({ taskId: id, type: "eval.rejected", payload: { findings: 1 } }); move(deps, "reject"); }
-      else { move(deps, "accept"); maybeKill("after-accept"); }
+      else { move(deps, "accept"); maybeKill("after-accept"); if (sc.finished !== undefined) recordFinalize(deps, sc.finished); }
     } else return;
   }
 }
@@ -122,6 +137,7 @@ const net = fakeNet({
     if (line === "PATCH /repos/acme/site/issues/1") maybeKill("before-close");
   },
   afterRoute: (line, body) => {
+    if (line === "POST /graphql" && String(body?.["query"] ?? "").includes("markPullRequestReadyForReview")) { log("ready.log", "ready"); maybeKill("after-ready"); }
     if (line === "PATCH /repos/acme/site/issues/1") maybeKill("after-close");
     if (line === "POST /repos/acme/site/issues/1/labels" && Array.isArray(body?.["labels"]) && body["labels"].includes("kiln:review")) maybeKill("after-review-label");
     if (line === "POST /repos/acme/site/pulls") maybeKill("after-pr-post");

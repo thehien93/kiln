@@ -7,6 +7,7 @@ import { factsOf } from "./facts.ts";
 import { phaseDuty } from "./phase-duty.ts";
 import { preUpgradeNotice } from "./phase-notice.ts";
 import { prPhase } from "./pr-duty.ts";
+import { readyDuty } from "./ready-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
 import { SLOT_STATES, newSlotMemory, slotDuty } from "./slots-duty.ts";
@@ -48,6 +49,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, 
     await d.control.stop(task.id);
     return;
   }
+  if (await readyDuty(d, task, facts, pr, report)) return;
   await phaseDuty(d, task, facts, shared.tasks, report);
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
