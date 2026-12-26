@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import type { PoolOptions, Slot, SlotPool } from "../workspace/index.ts";
 import type { RecoverContext } from "../checkpoint/index.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
+import { UNSUPPORTED_REPO, hasRootManifest } from "./supported-repo.ts";
 import { keepLocks } from "./lock-keeper.ts";
 import type { WriteFn } from "./fenced-store.ts";
 import { cleanPlain, redactorOf } from "./clean.ts";
@@ -130,6 +131,7 @@ async function load(o: RuntimeOptions) {
   const git = await createProjectRepos(join(o.home, "projects", projectId, "repos"));
   const baseSha = await fetchBase(git, { url: o.repo, base: o.baseBranch });
   const baseReader = await gitBaseReader(git.engineGit, baseSha);
+  if (!(await hasRootManifest({ read: baseReader }))) throw new Error(UNSUPPORTED_REPO);
   return { git, baseSha, baseReader, taskYaml, cfg: await config(o, baseSha, baseReader, taskYaml) };
 }
 

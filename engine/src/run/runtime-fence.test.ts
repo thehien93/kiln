@@ -24,7 +24,7 @@ async function open() {
   const root = await tmp();
   dirs.push(root);
   const source = await initBare(join(root, "source.git"));
-  await commitFiles(source, { ".kiln": { "project.yaml": TEMPLATE } }, { branch: "main" });
+  await commitFiles(source, { "package.json": "{}\n", ".kiln": { "project.yaml": TEMPLATE } }, { branch: "main" });
   writeFileSync(join(root, "task.yaml"), TASK);
   const raw = Store.open(join(root, "own.sqlite"), { clock: () => new Date() });
   raw.createTask({ id: "demo#1", project: "demo", maxRuns: 5 });

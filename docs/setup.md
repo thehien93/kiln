@@ -4,7 +4,7 @@ Hướng dẫn này dành cho người vận hành. Nó gồm những việc ch�
 
 **Repo Kiln là repo công khai (public).** Ai cũng đọc được mọi file, issue, PR, comment và lịch sử commit của nó, kể cả bản đã xoá. Vì vậy: **key và file `.pem` không bao giờ vào một file của repo, một issue, một PR, một comment hay một cuộc chat.** Key chỉ nằm ở hai nơi: file `.pem` trong `~/.config/kiln/` (ngoài mọi repo) và biến môi trường của cửa sổ terminal đang mở. Nếu lỡ dán một key ở đâu đó, coi nó đã lộ: huỷ nó ở trang của nhà cung cấp và tạo key mới, đừng chỉ xoá bài viết.
 
-**Trạng thái:** `kiln install` và `kiln doctor` đã có (PR #131). `kiln start` (issue #155) ghép các phần của engine vào một tiến trình, xem `docs/start.md`; nó chỉ chạy được khi intake (#167), các cổng của reconciler (#168) và bước mở PR (#169) đã vào main. Kiln chưa chạy ticket thật nào.
+**Trạng thái:** `kiln install`, `kiln doctor` (PR #131) và `kiln start` (issue #155, xem `docs/start.md`) đã có trên main, cùng intake (#167), các cổng của reconciler (#168) và bước mở PR (#169). Kiln chưa chạy ticket thật nào: người vận hành còn phải làm #19 và #20. Kiln chỉ chạy được repo Node (mục 1); `kiln doctor`, `kiln run` và `kiln start` từ chối repo khác trước khi tốn tiền.
 
 ## Danh sách việc, theo thứ tự
 
@@ -41,6 +41,12 @@ Lệnh thứ hai in ra danh sách lệnh là máy đã sẵn sàng: `run`, `paus
 
 ## 1. Chọn repo thử nghiệm
 
+- **Repo phải là dự án Node, có `package.json` ở thư mục gốc của nhánh base.** Hôm nay Kiln chạy được:
+  - repo Node dùng pnpm hoặc npm;
+  - một ứng dụng web chạy được bằng một lệnh (`commands.start`) và có lệnh kiểm tra sống (`commands.healthcheck`), vì evaluator chấm ứng dụng đang chạy;
+  - một job CI (mặc định tên `ci/test`).
+
+  Hôm nay Kiln **không** chạy được: repo Python, PHP, Ruby; công cụ dòng lệnh; thư viện (không có ứng dụng để chạy và chấm). Ba image (`runner`, `verify`, `eval`) chỉ có Node, pnpm/npm và make, và dự án không tự chọn được image. Monorepo: kiểm tra chỉ cần `package.json` ở gốc (kèm `pnpm-workspace.yaml` nếu dùng pnpm); chỉ có `package.json` trong thư mục con thì bị từ chối. Kiln chưa được thử trên monorepo thật. `kiln doctor` báo lỗi `repo_unsupported` cho repo không có `package.json` ở gốc nhánh base, `kiln run` và `kiln start` từ chối cùng một câu, trước khi tạo gì hay gọi model. Hỗ trợ stack khác là việc sau này (issue #212).
 - Repo không chứa dữ liệu khách hàng.
 - Không workflow nào của repo đưa secret cho nhánh `kiln/*`. Kiln push code do agent viết lên các nhánh đó, nên workflow `push` hay `pull_request` sẽ chạy code chưa ai kiểm. Loại `kiln/**` khỏi các workflow dùng secret, hoặc đặt secret trong một environment có người duyệt nếu gói GitHub của bạn có tính năng đó cho repo này. `kiln doctor` kiểm điều này ở mục 5 (mã `ci_secret_on_kiln`).
 - Repo cần một workflow có job tên `ci/test` (hoặc đổi `required_checks` trong `.kiln/project.yaml` cho khớp tên job của bạn), xem mục 5.

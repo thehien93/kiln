@@ -20,7 +20,7 @@ test("engine start removes the grader refs that a killed run left, and keeps the
   const root = await tmp();
   dirs.push(root);
   const source = await initBare(join(root, "source.git"));
-  await commitFiles(source, { ".kiln": { "project.yaml": TEMPLATE } }, { branch: "main" });
+  await commitFiles(source, { "package.json": "{}\n", ".kiln": { "project.yaml": TEMPLATE } }, { branch: "main" });
   writeFileSync(join(root, "task.yaml"), TASK);
   const rt = await openRuntime({
     taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" },

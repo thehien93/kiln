@@ -50,7 +50,7 @@ export type Routes = Record<string, GithubResponse | (() => GithubResponse)>;
 
 /** Routes are exact paths. An unlisted path answers 404 and is recorded. */
 /** The files of the base commit that the fixture project has: what `commands.verify` runs. */
-export const BASE_FILES: Record<string, string> = { "scripts/verify": "#!/bin/sh\nexit 0\n" };
+export const BASE_FILES: Record<string, string> = { "scripts/verify": "#!/bin/sh\nexit 0\n", "package.json": "{}\n" };
 const oidOf = (i: number): string => i.toString(16).padStart(40, "0");
 
 /** Routes for the tree and the blobs of a base commit with these files (GitHub's git data API). */

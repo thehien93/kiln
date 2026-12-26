@@ -8,6 +8,8 @@ import type { Io } from "../entry.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { EVALUATOR_KEY_NAME, evaluatorProblems } from "../run/evaluator-config.ts";
 import { remoteUrlOf } from "../run/runtime.ts";
+import { UNSUPPORTED_REPO, hasRootManifest } from "../run/supported-repo.ts";
+import { localRepoSource } from "../doctor/sources.ts";
 import { MAX_CONCURRENCY, createManagedPool, startupSlots } from "../scheduler/index.ts";
 import type { PoolOptions } from "../workspace/index.ts";
 import type { FinalizePort } from "../run/finalize.ts";
@@ -150,6 +152,11 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
   const home = values.home ?? ctx.env["KILN_HOME"] ?? join(homedir(), ".kiln");
   const project = loadProject(readFileSync(join(dir, ".kiln", "project.yaml"), "utf8"), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
   const remoteUrl = remoteUrlOf(project, dir);
+  const base = values.base ?? project.repo.base_branch;
+  if (!(await hasRootManifest((await localRepoSource(dir, base)).source))) {
+    io.stderr(`kiln start: ${UNSUPPORTED_REPO}\n`);
+    return 1;
+  }
   // The configuration is judged before anything is written: a refused start leaves no home directory and no database behind.
   const problems = startProblems(project, ctx.env, remoteUrl);
   if (problems.length > 0) {
@@ -164,7 +171,7 @@ export async function startCommand(args: string[], io: Io, ctx: CliContext): Pro
   const unhook = installShutdown(ctl, ctx.start?.host ?? process, io.stderr);
   try {
     const rep = makeReporter({ store, project: project.id, redact, line: io.stderr });
-    const code = await startEngine(engineOptions({ project, dir, home, base: values.base ?? project.repo.base_branch, remoteUrl, io, ctx, store, redact, rep, signal: ctl.signal }));
+    const code = await startEngine(engineOptions({ project, dir, home, base, remoteUrl, io, ctx, store, redact, rep, signal: ctl.signal }));
     io.stdout(`kiln: stopped project ${project.id}\n`);
     return code;
   } catch (e) {

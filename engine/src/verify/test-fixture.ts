@@ -56,6 +56,8 @@ export function kitTree(extra: FixtureFiles = {}, checks: Record<string, unknown
   for (const f of FILLED) all.set(f, [all.get(f)![0], all.get(f)![1].replace(/REPLACE-[A-Za-z0-9-]*|replace-me/g, "filled-in")]);
   all.set(".kiln/checks.json", ["100644", JSON.stringify(checks)]);
   all.set("Makefile", ["100644", `${all.get("Makefile")![1]}\nINSTALL_CMD = true\nGENERATE_CMD = true\n`]);
+  // Kiln runs Node projects only (issue #212): a fixture repo has a root manifest unless a test removes it with null.
+  all.set("package.json", ["100644", "{\"name\":\"fixture\",\"private\":true}\n"]);
   for (const [path, v] of Object.entries(extra)) {
     if (v === null) all.delete(path);
     else all.set(path, typeof v === "string" ? ["100644", v] : v);
