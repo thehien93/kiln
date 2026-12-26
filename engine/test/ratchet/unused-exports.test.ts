@@ -15,10 +15,10 @@ import { NON_PRODUCTION, isProduction, openProject, unusedExports } from "./unus
 // New values (prints count and hash; paste them by hand): node -e 'const k=Object.keys(JSON.parse(require("fs").readFileSync("engine/test/ratchet/unused-exports.pinned.json"))).sort();console.log(k.length,require("crypto").createHash("sha256").update(k.join("\n")).digest("hex"))'
 // A listed export does not move: whoever renames or moves its file wires the export or deletes it in the same change and takes the old line off the list.
 const ROOT = new URL("../../../", import.meta.url).pathname.replace(/\/$/, "");
-const PINNED_COUNT = 42;
-const PINNED_SHA = "305b298d26d9ea196f353eca3e113c31334a92bc2cc699ff6a77d6139ef1e5c6";
-const NON_PRODUCTION_COUNT = 46;
-const NON_PRODUCTION_SHA = "427b0bcdd75f7b532e4149e27b6118646026d1be1dfbf9943e2f0e28b1a53e9a";
+const PINNED_COUNT = 25;
+const PINNED_SHA = "d96e605fafcf942606e37fec0758d0938cacce2e9d7c3676a0e88e2c977a6138";
+const NON_PRODUCTION_COUNT = 51;
+const NON_PRODUCTION_SHA = "1111b494403944d1141957a6e741e42fb1ef1a2abfcaa67101e5ee53d8cda7be";
 const FILE = "engine/test/ratchet/unused-exports.pinned.json";
 const PINNED = JSON.parse(readFileSync(join(ROOT, FILE), "utf8")) as Record<string, string>;
 

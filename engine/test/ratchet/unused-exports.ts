@@ -27,8 +27,8 @@ export const NON_PRODUCTION: ReadonlySet<string> = new Set([
   "evaluate/docker-fixture.ts", "evaluate/fake-world.ts", "evaluate/test-fixtures.ts", "gates/gate-test-helpers.ts", "git/test-child.ts",
   "git/test-helpers.ts", "intake/driver-child.ts", "intake/driver-testkit.ts", "intake/test-fixtures.ts",
   "metrics/test-db.ts", "pr/test-fixtures.ts", "publish/test-child.ts", "reconciler/ports-child-comment.ts", "reconciler/ports-child.ts",
-  "reconciler/ports-testkit.ts", "reconciler/testkit.ts", "reconciler/tick-child.ts", "run/finalize-kit.ts", "run/kill-child.ts",
-  "run/oops-fixtures.ts", "run/oops-kit.ts", "run/test-kit.ts", "scheduler/claim-child.ts", "scheduler/exit-child.ts", "scheduler/testkit.ts",
+  "reconciler/ports-testkit.ts", "reconciler/testkit.ts", "reconciler/tick-child.ts", "run/dossier-kit.ts", "run/finalize-kit.ts", "run/kill-child.ts",
+  "run/oops-fixtures.ts", "run/oops-kit.ts", "run/test-kit.ts", "scheduler/claim-child.ts", "scheduler/exit-child.ts", "scheduler/testkit.ts", "start/fake-net.ts", "start/process-kit.ts", "start/start-child.ts", "start/testkit.ts",
   "state/table.cases.ts", "state/test-kit.ts", "state/test-seed.ts", "tracker/test-fixtures.ts", "transfer/test-fixtures.ts",
   "verify/test-docker.ts", "verify/test-fixture.ts", "verify/test-pnpm.ts", "verify/test-prisma.ts", "verify/test-registry.ts", "verify/test-tar.ts",
 ].map((p) => `engine/src/${p}`));
