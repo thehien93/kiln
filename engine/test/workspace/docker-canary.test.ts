@@ -81,9 +81,14 @@ test("a slow docker start is named as such", async () => {
 test("a jump of the canary's own clock between two ticks is written (the process or the machine stood still)", async () => {
   const f = await fake(undefined, 0);
   const lines: string[] = [];
-  const jumpAt = Date.now() + 700;
-  const stop = startDockerCanary({ bin: f.bin, tickMs: 50, slowMs: 3000, write: (l) => lines.push(l), procDir: f.proc, now: () => Date.now() + (Date.now() > jumpAt ? 6000 : 0) });
-  await wait(1800);
+  let shift = 0;
+  let pauses = 0;
+  // The clock jumps by 6 s inside the second wait, between two ticks and never in the middle of a probe.
+  const pause = async (ms: number): Promise<void> => { if (++pauses === 2) shift = 6000; await wait(ms); };
+  const stop = startDockerCanary({ bin: f.bin, tickMs: 50, slowMs: 3000, write: (l) => lines.push(l), procDir: f.proc, now: () => Date.now() + shift, pause });
+  await wait(1500);
   stop();
-  assert.match(lines.join("\n"), /the canary's own clock jumped 6\.\ds between two ticks/);
+  const text = lines.join("\n");
+  assert.match(text, /the canary's own clock jumped 6\.\ds between two ticks/);
+  assert.ok(!/docker (version|ps|start) took/.test(text), "no probe was slow");
 });

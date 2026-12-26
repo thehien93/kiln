@@ -25,6 +25,8 @@ export interface CanaryOptions {
   /** `/proc` by default; tests give a folder with a loadavg and pressure/{io,memory,cpu}. */
   procDir?: string;
   now?: () => number;
+  /** The wait between two ticks; a test replaces it to move the clock exactly there (L10: a jump in the middle of a probe is a slow probe, not a gap). */
+  pause?: (ms: number) => Promise<void>;
 }
 
 const secs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
@@ -58,6 +60,7 @@ export function startDockerCanary(opts: CanaryOptions = {}): () => void {
   const events: string[] = [];
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
+  const pause = opts.pause ?? ((ms: number): Promise<void> => new Promise((r) => { timer = setTimeout(r, ms); timer.unref(); }));
   let containerId = "";
 
   const ev = spawn(bin, ["events", "--format", "{{.Type}} {{.Action}} {{.Actor.Attributes.name}}"], { env: dockerEnv(), stdio: ["ignore", "pipe", "ignore"] });
@@ -98,7 +101,9 @@ export function startDockerCanary(opts: CanaryOptions = {}): () => void {
       if (r.ms >= slow) report(`${name} took ${secs(r.ms)}${r.ok ? "" : " and failed or was killed"}`);
     }
     last = now();
-    if (!stopped) { timer = setTimeout(() => void loop(), tick); timer.unref(); }
+    if (stopped) return;
+    await pause(tick);
+    void loop();
   };
 
   void setup().then(() => { if (!stopped) void loop(); });
