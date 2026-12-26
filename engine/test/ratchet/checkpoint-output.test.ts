@@ -30,7 +30,12 @@ test("the production contexts of the checkpoint carry the writable_paths of the 
   assert.match(text("engine/src/run/docker-workspace.ts"), /outputPaths:\s*cfg\.project\.workspace\?\.writable_paths\s*\?\?\s*\[\]/, "docker-workspace.ts must pass the writable_paths of cfg.project as outputPaths");
   // The recovery of any task: the project file at the base of the recovered assignment, never the caller's project (a path can be source at one base and output at another).
   const recover = text("engine/src/checkpoint/recover.ts");
-  assert.match(recover, /outputPathsAt\(ctx\.project\.engineGit,\s*a\.assignedSha\)/);
+  // The base of the task, never `assignedSha` (a checkpoint of the agent from run 2 on): the recorded one, else the merge base with the base branch.
+  assert.match(recover, /outputPathsOfRun\(ctx,\s*req\.push\.base,\s*a\)/);
+  assert.match(recover, /outputPathsAt\(gitDir,\s*a\.baseSha\)/);
+  assert.match(recover, /\["merge-base",\s*a\.assignedSha,\s*baseTip\]/);
+  assert.ok(!/outputPathsAt\([^)]*assignedSha/.test(recover), "the project file is never read at the clone point");
+  for (const f of ["engine/src/run/perform.ts", "engine/src/run/oops.ts"]) assert.match(text(f), /baseSha:\s*d\.cfg\.baseSha/, `${f} must record the base of the task with the assignment`);
   assert.match(recover, /outputPaths:\s*out\.paths/);
   assert.ok(!/outputPaths/.test(text("engine/src/run/runtime.ts")), "runtime.ts gives the recovery no paths: the recovery reads them at each base");
   const makers = prod.filter((f) => /(?<![\w$])(checkpointRun|recoverCrashed)\(/.test(text(f)) && !f.startsWith("engine/src/checkpoint/") && f !== "engine/src/run/recovery.ts");
