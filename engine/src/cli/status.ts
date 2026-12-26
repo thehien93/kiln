@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
 import { assertTimeZone, buildSnapshot, dateOf, dayWindow, loadStatus, openReadOnly, renderStatus } from "../metrics/index.ts";
 import { budgetLines } from "./status-budget.ts";
+import { engineLines } from "./status-engine.ts";
 import { noticeLines } from "./status-notices.ts";
 import { listSwitches } from "../run/switches.ts";
 
@@ -43,7 +44,7 @@ export function statusCommand(args: string[], io: Io, ctx: ReadContext, defaultH
   try {
     const now = ctx.clock();
     const text = renderStatus(buildSnapshot(loadStatus(db, dayWindow(dateOf(now, tz), tz)), listSwitches(home), now, tz), now);
-    io.stdout(`${text.trimEnd()}\n${budgetLines(db, home, now).join("\n")}${noticeLines(db).map((l) => `\n${l}`).join("")}\n`);
+    io.stdout(`${text.trimEnd()}\n${budgetLines(db, home, now).join("\n")}${noticeLines(db).map((l) => `\n${l}`).join("")}\n${engineLines(db).join("\n")}\n`);
   } finally {
     db.close();
   }

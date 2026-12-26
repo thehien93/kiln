@@ -97,11 +97,11 @@ test("a task that left the slot states is released; a quarantined release is an 
   await a.p.acquire("T1"); // s0
   await a.p.acquire("T2"); // s1
   const alerts: unknown[] = [];
-  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); } });
+  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); }, live: new Set() });
   assert.deepEqual([a.destroyed, alerts], [[], []], "both still RUNNING: nothing released");
   step(store, "T1", "blocked");
   step(store, "T2", "blocked");
-  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); } });
+  await releaseLeft({ store, pool: a.p, alert: (x) => { alerts.push(x); }, live: new Set() });
   assert.deepEqual(a.destroyed, ["s0"]);
   assert.deepEqual(alerts, [{ kind: "slot-quarantined", taskId: "T2" }]);
   assert.deepEqual(a.p.holders(), []);
@@ -127,7 +127,7 @@ test("a pool that turns out full after the claim: the worker gives the lease bac
   queued(store, { id: "T1", project: "p", maxRuns: 5 });
   const ctl = new AbortController();
   let calls = 0;
-  const fullPool = { acquire: async () => ({ kind: "full" as const, size: 1, quarantined: 0 }), release: async () => "none" as const, holders: () => [] as string[], held: () => new Map(), removeIfIdle: async () => "unknown" as const, quarantined: () => [], retryQuarantined: async () => true, size: 1 };
+  const fullPool = { acquire: async () => ({ kind: "full" as const, size: 1, quarantined: 0 }), release: async () => "none" as const, slotOf: async () => undefined, holders: () => [] as string[], held: () => new Map(), removeIfIdle: async () => "unknown" as const, quarantined: () => [], retryQuarantined: async () => true, size: 1 };
   const p = runWorkers({
     deps: makeDeps(store), workerPrefix: "w", concurrency: 1, signal: ctl.signal, nowMs: clock.ms, every: () => () => {},
     sleep: (_ms, signal) => new Promise((r) => signal.addEventListener("abort", () => r(), { once: true })),
@@ -192,10 +192,10 @@ test("MERGE_QUEUED and LEARNING hold a slot: the sweep leaves them alone, and re
   const a = pool({});
   await a.p.acquire("TM");
   await a.p.acquire("TL");
-  await releaseLeft({ store, pool: a.p, alert: () => {} });
+  await releaseLeft({ store, pool: a.p, alert: () => {}, live: new Set() });
   assert.deepEqual(a.p.holders().sort(), ["TL", "TM"]);
   step(store, "TL", "reflect-finished");
-  await releaseLeft({ store, pool: a.p, alert: () => {} });
+  await releaseLeft({ store, pool: a.p, alert: () => {}, live: new Set() });
   assert.deepEqual(a.p.holders(), ["TM"]);
 });
 
