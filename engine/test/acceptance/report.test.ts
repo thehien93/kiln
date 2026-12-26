@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
-const REPORTS = ["week-1", "week-2"] as const;
+const REPORTS = ["week-1", "week-2", "week-3", "week-4"] as const;
 type Report = { name: string; text: string; rows: string[][] };
 const reports: Report[] = REPORTS.map((name) => {
   const text = readFileSync(`${root}docs/acceptance/${name}.md`, "utf8");
@@ -20,7 +20,7 @@ const STATUS = ["met", "not met", "needs a person", "later stage"];
 
 for (const { name, text: report, rows } of reports) {
 test(`${name}: every exit criterion row has a status, and a met row names tests that exist`, () => {
-  assert.ok(rows.length >= 20, `only ${rows.length} rows`);
+  assert.ok(rows.length >= 18, `only ${rows.length} rows`);
   assert.equal(new Set(rows.map((r) => r[1])).size, rows.length, "row ids are unique");
   for (const [, id, , status, evidence] of rows) {
     assert.ok(STATUS.includes(status!), `row ${id}: status ${status}`);
@@ -74,4 +74,26 @@ const WEEK_2_IDS = ["1a", "1b", "1c", "1d", "3", "3b", "4a", "4b", "4c", "4d", "
 test("week-2: the rows of the report are exactly the pinned list", () => {
   const wk = reports.find((x) => x.name === "week-2")!;
   assert.deepEqual(wk.rows.map((r) => r[1]).sort(), [...WEEK_2_IDS].sort());
+});
+
+const WEEK_3_IDS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"];
+const WEEK_4_IDS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"];
+test("week-3 and week-4: the rows of the reports are exactly the pinned lists, and the 'not met' and 'needs a person' rows name their issue", () => {
+  const rows = (n: string) => reports.find((x) => x.name === n)!.rows;
+  assert.deepEqual(rows("week-3").map((r) => r[1]).sort(), [...WEEK_3_IDS].sort());
+  assert.deepEqual(rows("week-4").map((r) => r[1]).sort(), [...WEEK_4_IDS].sort());
+  for (const n of ["week-3", "week-4"]) for (const r of rows(n)) if (r[3] === "not met" || r[3] === "needs a person") assert.match(r[4]!, /#\d+/, `${n} row ${r[1]}: ${r[3]} without an issue number`);
+});
+
+test("every week-3 and week-4 exit criterion of the spec is in its report", () => {
+  const spec = readFileSync(`${root}docs/specs/2026-11-30-kiln-design.md`, "utf8");
+  const section = (from: string, to: string): string => { const s = spec.slice(spec.indexOf(from), spec.indexOf(to)); return s.slice(s.indexOf("**Tiêu chí thoát:**")); };
+  const week3 = section("### Tuần 3", "### Tuần 4");
+  const week4 = section("### Tuần 4", "### Sau tuần 4");
+  const wk3 = reports.find((x) => x.name === "week-3")!.text;
+  const wk4 = reports.find((x) => x.name === "week-4")!.text;
+  const pairs3: Array<[string, string]> = [["10 ticket", "10 tickets"], ["không PR trùng", "no duplicate PR"], ["không 2 worker", "no 2 workers"], ["I3, I4", "I3"], [".mcp.json", ".mcp.json"], ["output test không lọt vào commit", "test output"], ["không** làm task bị CANCELLED", "does not make the task CANCELLED"], ["`kiln doctor` báo lỗi", "kiln doctor"], ["giữa push và cập nhật SQLite", "between push and the SQLite update"], ["`max_runs` đúng cho mọi vai", "max_runs"], ["trước claim đầu", "before the first claim"]];
+  const pairs4: Array<[string, string]> = [["24–48h", "24 to 48 hours"], ["metric đầu tiên", "first metric report"], ["PR v1 bị đóng, v2 được tạo", "v2 is made"], ["BLOCKED có PR mở", "BLOCKED with an open PR"], ["verdict sai schema", "off schema"], ["giữa VERIFYING", "VERIFYING"], ["`deps-unsatisfiable`", "deps-unsatisfiable"], ["ở MERGED không huỷ", "MERGED"], ["request changes", "request changes"]];
+  for (const [inSpec, inReport] of pairs3) { assert.ok(week3.includes(inSpec), `spec no longer says ${inSpec}: update the report`); assert.ok(wk3.includes(inReport), `the week 3 report does not mention ${inReport}`); }
+  for (const [inSpec, inReport] of pairs4) { assert.ok(week4.includes(inSpec), `spec no longer says ${inSpec}: update the report`); assert.ok(wk4.toLowerCase().includes(inReport.toLowerCase()), `the week 4 report does not mention ${inReport}`); }
 });

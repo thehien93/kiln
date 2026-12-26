@@ -113,11 +113,21 @@ test("kiln pause --project stops a running engine from claiming the next ticket,
     await wait("ticket 1 runs", () => spawns().length === 1, c);
     assert.equal(await say("pause"), 0);
     asPerson(r, (s) => { s.issues.push(ticket(2, "Task number 2")); });
-    await new Promise((res) => setTimeout(res, 4000));
+    await new Promise((res) => setTimeout(res, 14_000)); // an engine that was not paused takes a ticket through intake and claims it within this time
     assert.equal(spawns().length, 1, "the paused project claimed nothing new");
+    assert.equal(status(r, "site#2"), "INTAKE", "the new ticket gets no further than its row");
     assert.equal(status(r, "site#1"), "RUNNING", "the claimed task is not touched");
     assert.equal(await say("resume"), 0);
     await wait("ticket 2 is claimed after the resume", () => spawns().length === 2, c);
     await stopAndExpect(c);
   } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+});
+
+test("a person closes the PR without merging: the task is CANCELLED", async () => {
+  const r = await withOpenPr();
+  try {
+    asPerson(r, (s) => { pullOf(s).state = "closed"; });
+    await runUntil(r, "CANCELLED", () => task(r, TASK_ID)?.status === "CANCELLED");
+    assert.equal(task(r, `${TASK_ID}@v2`), undefined, "a closed PR is not an edit: no new version");
+  } finally { await r.cleanup(); }
 });
