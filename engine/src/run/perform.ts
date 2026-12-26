@@ -138,7 +138,7 @@ async function execute(d: RunDeps, run: Run, head: string, prog: Progress, start
   const runLabel = label(run.seq);
   const a: Assignment = {
     projectId: d.workspace.slot.projectId, slotId: d.workspace.slot.slotId, runLabel, role: "implement", attempt: t.attempts + 1,
-    agent: d.cfg.project.agents.implement, assignedSha: head, ref: d.cfg.ref,
+    agent: d.cfg.project.agents.implement, assignedSha: head, baseSha: d.cfg.baseSha, ref: d.cfg.ref,
   };
   recordAssignment(d.store, t.id, run.id, a);
   const brief = await briefFor(d, { label: runLabel, attempt: a.attempt, previousHandoffInvalid: previousHandoffInvalid(d), ...feedbackOf(d, head) }, prog);
