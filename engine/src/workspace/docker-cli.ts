@@ -55,10 +55,44 @@ export function dockerEnv(): Record<string, string> {
   return env;
 }
 
+/** One finished docker client call: what it was (`start kiln.p.s.runner`), how long it took, and whether the client was killed for the limit. */
+export interface DockerCallRecord {
+  call: string;
+  ms: number;
+  timedOut: boolean;
+}
+type Observer = (r: DockerCallRecord) => void;
+let observer: Observer | undefined;
+
+/**
+ * A test setup switches this on to see how long docker calls take (the evidence for a "did not answer" in CI: #98). Production never calls it,
+ * so nothing is measured or written there. One observer at a time; `undefined` switches it off. The observer must not throw: a throw is dropped.
+ */
+export function observeDockerCalls(f: Observer | undefined): void {
+  observer = f;
+}
+
+const GROUPS = new Set(["network", "volume", "container", "image", "system", "builder"]);
+/** The call as a person reads it: the verb, the group's sub-verb, and the first name that is not a flag. Never an argument value after `--env`/`--label`/`-e`. */
+export function describeCall(args: readonly string[]): string {
+  const verb = args[0] ?? "";
+  const words = [verb, ...(GROUPS.has(verb) && args[1] !== undefined ? [args[1]] : [])];
+  const skip = new Set(["--env", "-e", "--env-file", "--label", "-l", "--mount", "--tmpfs", "--entrypoint", "--workdir", "-w", "--user", "-u", "--format", "--filter", "--name", "--network", "--network-alias", "--memory", "--memory-swap", "--pids-limit", "--cpus", "--restart", "--security-opt", "--cap-drop", "--signal", "-s", "--opt"]);
+  for (let i = words.length; i < args.length; i++) {
+    const a = args[i]!;
+    if (skip.has(a)) { i++; continue; }
+    if (a.startsWith("-")) continue;
+    words.push(a.slice(0, 80));
+    break;
+  }
+  return words.join(" ");
+}
+
 /** Run `docker <args>` with an argument array. Resolves with the result even when exit is non-zero. */
 export function runDocker(args: readonly string[], opts: RunOptions): Promise<RunResult> {
   try { checkTimeoutMs(opts.timeoutMs, "timeoutMs"); } catch (e) { return Promise.reject(e); }
   const limit = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
+  const started = Date.now();
   return new Promise((resolve, reject) => {
     const child = spawn(opts.bin ?? "docker", [...args], { env: dockerEnv(), stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", ...(opts.fd3 === undefined ? [] : [opts.fd3])] });
     const out: Buffer[] = [];
@@ -88,6 +122,7 @@ export function runDocker(args: readonly string[], opts: RunOptions): Promise<Ru
     });
     child.once("close", (exitCode, signal) => {
       if (timer) clearTimeout(timer);
+      if (observer !== undefined) { try { observer({ call: describeCall(args), ms: Date.now() - started, timedOut }); } catch { /* an observer never changes a docker call */ } }
       if (failure !== undefined) return reject(failure);
       resolve({ exitCode, signal, stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut, truncated });
     });
@@ -104,7 +139,7 @@ export function runDocker(args: readonly string[], opts: RunOptions): Promise<Ru
  */
 export async function runDockerChecked(args: readonly string[], opts: RunOptions): Promise<RunResult> {
   const r = await runDocker(args, opts);
-  if (r.timedOut) throw new DockerTimeoutError(args[0] ?? "", opts.timeoutMs);
+  if (r.timedOut) throw new DockerTimeoutError(args[0] ?? "", opts.timeoutMs, describeCall(args));
   return r;
 }
 

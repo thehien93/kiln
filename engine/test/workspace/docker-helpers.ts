@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { docker } from "../../src/workspace/docker-cli.ts";
 import { ensureRunnerImage } from "../../src/workspace/image.ts";
 import { destroySlot, listSlots } from "../../src/workspace/slot.ts";
+import { watchDockerCalls } from "./docker-evidence.ts";
 
 const run = promisify(execFile);
 const GIT_ENV = { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" };
@@ -31,6 +32,7 @@ async function git(args: string[], cwd?: string): Promise<string> {
 
 /** Image (own tag, removed at the end), a bare mirror.git with one commit, and bookkeeping for cleanup. */
 export async function setupTestEnv(): Promise<TestEnv> {
+  watchDockerCalls();
   const id = randomBytes(5).toString("hex");
   const labels = { "kiln.test": id };
   const tag = `kiln-runner-test:${id}`;

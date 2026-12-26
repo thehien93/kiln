@@ -27,8 +27,9 @@ export class DockerUnavailableError extends WorkspaceError {
 
 /** A docker call did not answer within its limit and was killed. Infra: what it may have created is not known, the slot cleanup removes it by label. */
 export class DockerTimeoutError extends WorkspaceError {
-  constructor(verb: string, timeoutMs: number) {
-    super("DOCKER_TIMEOUT", `docker ${verb} did not answer within ${timeoutMs} ms`);
+  /** `call` names the container or volume (`start kiln.p.s.runner`): the client was killed, and the daemon may still finish the call. */
+  constructor(verb: string, timeoutMs: number, call?: string) {
+    super("DOCKER_TIMEOUT", `docker ${verb} did not answer within ${timeoutMs} ms${call !== undefined && call !== verb ? ` (${call}; the client was stopped, the daemon may still finish it)` : ""}`);
   }
 }
 
