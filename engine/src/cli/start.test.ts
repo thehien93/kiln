@@ -65,11 +65,18 @@ for (const [name, make] of Object.entries(UNSUPPORTED)) {
     const f = fixture();
     make(join(f.dir, "project"));
     let built = 0;
-    const code = await f.run({ buildParts: async () => { built++; return { ...finalizing, tick: async () => undefined, recover: async () => undefined }; } });
-    assert.equal(code, 1);
-    assert.equal(f.err.join(""), `kiln start: ${UNSUPPORTED_REPO}\n`);
-    assert.equal(built, 0);
-    assert.equal(existsSync(f.home), false);
+    const done = f.run({ buildParts: async () => { built++; return { ...finalizing, tick: async () => undefined, recover: async () => undefined }; } });
+    // Without the refusal the engine runs on: the test ends at the first of "the command returned" and "the parts were built", and stops that engine itself.
+    const first = await Promise.race([done.then((code) => ({ code })), until(() => built > 0).then(() => ({ code: undefined })).catch(() => ({ code: undefined }))]);
+    try {
+      assert.equal(first.code, 1, "the start was not refused: the engine began");
+      assert.equal(f.err.join(""), `kiln start: ${UNSUPPORTED_REPO}\n`);
+      assert.equal(built, 0);
+      assert.equal(existsSync(f.home), false);
+    } finally {
+      f.handlers["SIGTERM"]?.();
+      await done;
+    }
   });
 }
 
