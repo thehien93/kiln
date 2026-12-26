@@ -75,6 +75,8 @@ export type ReportInput = {
   blocked: { taskId: string; reason: string }[];
   /** Blocks (task.blocked) in the window that carry no failure_class. */
   unclassified: number;
+  /** Interventions in the window whose doer the engine could not name. They count as a person's, never as the engine's. */
+  unknownInterventions: number;
   malformed: readonly Malformed[];
   incomplete: readonly string[];
 };
@@ -94,6 +96,7 @@ export function renderReport(r: ReportInput): string {
     ...(r.blocked.length > MAX_LISTED ? [`  - ... and ${r.blocked.length - MAX_LISTED} more`] : []),
     "", "## Data quality", "",
     `- Blocks with no failure_class: ${r.unclassified}`,
+    `- Interventions whose doer is unknown (counted as a person's): ${r.unknownInterventions}`,
     r.malformed.length === 0 ? "- Malformed records: 0" : `- Malformed records: ${r.malformed.length} (not used in any number above)`,
     ...malformedLines(r.malformed, (x) => m(x, 80)).map((l) => `  - ${l}`),
   ];

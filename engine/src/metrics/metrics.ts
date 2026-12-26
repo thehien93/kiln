@@ -35,40 +35,76 @@ function mergedIn(input: MetricInput, w: Window): Of<"task.merged">[] {
   return [...firstPerTask(ofType(input, "task.merged")).values()].filter((e) => inWindow(e.at, w));
 }
 
+/** The task of a ticket is all its versions (`id`, `id@v2`, ...): a person's act on any of them is an act on the task. */
+const baseOf = (id: string): string => id.replace(/@v\d+$/, "");
+
+/** A task that reached its end: merged (its first merge), or cancelled with no version left alive. `endSeq` bounds the interventions that came before the merge. */
+type Ended = { base: string; how: "merged" | "cancelled"; at: Date; seq: number; by: "engine" | "human" | undefined };
+
 /**
- * An intervention counts when it came before the merge. A merge by a person is itself the act: its event is written in the
- * transition that follows the `task.merged` record (same transaction as the state change), so it is counted whatever its stamp.
+ * Spec 9 counts per task, not per merged task: a task that was cancelled, or abandoned, or replaced by a new version after a person
+ * edited the ticket, is a task a person had to touch, and leaving it out would show a better rate than the work had. The cohort of the
+ * two intervention metrics is every task that ENDED in the window: merged (its first `task.merged`) or cancelled (its last
+ * `task.transition` to CANCELLED, when every known version is cancelled).
  */
-const counts = (h: Of<"human.intervention">, m: Of<"task.merged">): boolean => h.taskId === m.taskId && (h.seq < m.seq || h.kind === "merged_by_person");
+function endedIn(input: MetricInput, w: Window): Ended[] {
+  const out = new Map<string, Ended>();
+  for (const e of input.events) {
+    if (e.type === "task.merged" && !out.has(baseOf(e.taskId))) out.set(baseOf(e.taskId), { base: baseOf(e.taskId), how: "merged", at: e.at, seq: e.seq, by: e.by });
+  }
+  const alive = new Set(input.tasks.filter((t) => t.status !== "CANCELLED").map((t) => baseOf(t.id)));
+  const cancelled = new Map<string, Ended>();
+  for (const e of input.events) {
+    if (e.type === "task.transition" && e.to === "CANCELLED") cancelled.set(baseOf(e.taskId), { base: baseOf(e.taskId), how: "cancelled", at: e.at, seq: e.seq, by: undefined });
+  }
+  for (const [b, c] of cancelled) if (!out.has(b) && !alive.has(b)) out.set(b, c);
+  return [...out.values()].filter((u) => inWindow(u.at, w));
+}
 
-const NO_MERGE = "no task was merged in the window (no task.merged event)";
+/** The interventions that belong to an ended task: before its merge (a merge by a person is itself one, written just after the record), or any of a cancelled one. */
+function interventionsOf(input: MetricInput, u: Ended): Of<"human.intervention">[] {
+  return ofType(input, "human.intervention").filter((h) => baseOf(h.taskId) === u.base && (u.how === "cancelled" || h.seq < u.seq || h.kind === "merged_by_person"));
+}
+
+/** Before migration 10 only two commands wrote an intervention: a window that starts before that has too few of them to count. */
+function sinceGuard(name: MetricName, input: MetricInput, w: Window): Metric | undefined {
+  const since = input.interventionsSince;
+  if (since === undefined) return undefined;
+  if (since === null) return { name, status: "no_source", note: "the database does not say since when acts of a person are counted (an older schema): open it with this version of kiln first" };
+  return w.from < since ? { name, status: "no_source", note: `acts of a person are counted only since ${since.toISOString()}, and this window starts before it: the number would be too good` } : undefined;
+}
+
+const NO_MERGE =  "no task was merged in the window (no task.merged event)";
+const NO_END = "no task ended in the window (none merged, none cancelled)";
 
 /**
- * Autonomous completion rate. Cohort (denominator): tasks whose first `task.merged` event is in the window.
- * Numerator: those merged `by: "engine"` with no `human.intervention` event before the merge.
+ * Autonomous completion rate (spec 9: the share of tasks that reached MERGED with no person). Cohort (denominator): every task that
+ * ended in the window, merged or cancelled. Numerator: those merged by the engine with no `human.intervention` on any version of the task.
+ * Without any merge by the engine on record (it does not merge by itself yet) every merge is a person's: no value, and the reason.
  */
 export function autonomousCompletionRate(input: MetricInput, w: Window): Metric {
-  const merged = mergedIn(input, w);
-  // Spec 9 asks for the share of tasks that reached MERGED without a person. While no merge by the engine was ever recorded
-  // (it does not merge by itself yet), every merge is a person's and the share would read 0 % for a reason that says nothing
-  // about the work: no value, and the reason.
-  if (merged.length > 0 && !ofType(input, "task.merged").some((m) => m.by === "engine")) {
+  const guard = sinceGuard("autonomous_completion_rate", input, w);
+  if (guard !== undefined) return guard;
+  const ended = endedIn(input, w);
+  if (ended.length === 0) return { name: "autonomous_completion_rate", status: "no_data", note: NO_END };
+  if (ended.some((u) => u.how === "merged") && !ofType(input, "task.merged").some((m) => m.by === "engine")) {
     return { name: "autonomous_completion_rate", status: "no_source", note: "no merge by the engine was ever recorded (the engine does not merge by itself yet): every merge is a person's, so 0 % would say nothing" };
   }
-  const clean = merged.filter((m) => m.by === "engine" && !ofType(input, "human.intervention").some((h) => counts(h, m)));
-  return ratio("autonomous_completion_rate", clean.length, merged.length, "merged by the engine with no human.intervention before the merge", NO_MERGE);
+  const clean = ended.filter((u) => u.how === "merged" && u.by === "engine" && interventionsOf(input, u).length === 0);
+  return ratio("autonomous_completion_rate", clean.length, ended.length, "tasks that ended merged by the engine with no human.intervention, out of every task that ended (merged or cancelled)", NO_END);
 }
 
 /**
- * Human interventions per task. Cohort (denominator): tasks merged in the window. Numerator: their
- * `human.intervention` events before the merge. A merge `by: "human"` is not counted again here: the person's
- * action is recorded as a human.intervention event by the module that sees it.
+ * Human interventions per task. Cohort (denominator): every task that ended in the window, merged or cancelled, all versions of it as one.
+ * Numerator: their `human.intervention` events. An act whose doer the engine could not name (`by: "unknown"`) counts like any other, as a person's.
  */
 export function humanInterventionsPerTask(input: MetricInput, w: Window): Metric {
-  const merged = mergedIn(input, w);
-  if (merged.length === 0) return { name: "human_interventions_per_task", status: "no_data", note: NO_MERGE };
-  const n = ofType(input, "human.intervention").filter((h) => merged.some((m) => counts(h, m))).length;
-  return { name: "human_interventions_per_task", status: "value", value: n / merged.length, numerator: n, denominator: merged.length, unit: "count", note: "human.intervention events before the merge, per merged task" };
+  const guard = sinceGuard("human_interventions_per_task", input, w);
+  if (guard !== undefined) return guard;
+  const ended = endedIn(input, w);
+  if (ended.length === 0) return { name: "human_interventions_per_task", status: "no_data", note: NO_END };
+  const n = ended.reduce((s, u) => s + interventionsOf(input, u).length, 0);
+  return { name: "human_interventions_per_task", status: "value", value: n / ended.length, numerator: n, denominator: ended.length, unit: "count", note: "human.intervention events, per task that ended (merged or cancelled)" };
 }
 
 /**

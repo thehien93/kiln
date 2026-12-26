@@ -230,3 +230,58 @@ test("while no merge by the engine was ever recorded the rate has no value and s
   assert.equal(m?.status, "no_source");
   assert.match(m?.note ?? "", /does not merge by itself/);
 });
+
+// ---- the unit is the task with all its versions, the cohort is every task that ended (#201) ----
+const transition = (id: string, at: string, to: string) => ev(id, "task.transition", at, { from: "RUNNING", event: "x", to, attempts: 0, infra: 0, ...(to === "BLOCKED" ? { reason: "r", failure_class: "spec" } : {}) });
+const interv = (id: string, at: string, kind: string, by = "alice") => ev(id, "human.intervention", at, { kind, by });
+const day = () => dayWindow("2026-12-06", "UTC");
+const at = (ms: readonly Metric[], name: MetricName): Metric => ms.find((m) => m.name === name)!;
+const rowsOf = (events: RawEvent[], tasks: { id: string; status: string }[]): RawRows => ({ tasks: tasks.map((t) => ({ ...task(t.id, "2026-12-05T01:00:00Z"), status: t.status })), runs: [], truncated: [], events });
+
+test("a task that was cancelled counts in the cohort, and the intervention that cancelled it counts", () => {
+  seq = 0;
+  const raw = rowsOf([
+    merged("E", "2026-12-05T01:00:00Z"), // the engine has merged before: the rate has a meaning
+    merged("A", "2026-12-06T02:00:00Z"),
+    transition("B", "2026-12-06T03:00:00Z", "CANCELLED"), interv("B", "2026-12-06T03:00:00Z", "new_version_after_claim"),
+  ], [{ id: "A", status: "MERGED" }, { id: "B", status: "CANCELLED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0.5, numerator: 1, denominator: 2 });
+  assert.deepEqual(value(ms, "human_interventions_per_task"), { value: 0.5, numerator: 1, denominator: 2 });
+});
+
+test("all versions of a ticket are one task: an intervention on v1 counts for v2's merge, and a replaced v1 is not a task of its own", () => {
+  seq = 0;
+  const raw = rowsOf([
+    merged("E", "2026-12-05T01:00:00Z"),
+    transition("T@v1", "2026-12-06T01:00:00Z", "CANCELLED"), interv("T@v1", "2026-12-06T01:00:00Z", "new_version_after_claim"),
+    merged("T@v2", "2026-12-06T05:00:00Z"),
+  ], [{ id: "T@v1", status: "CANCELLED" }, { id: "T@v2", status: "MERGED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "human_interventions_per_task"), { value: 1, numerator: 1, denominator: 1 });
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0, numerator: 0, denominator: 1 });
+});
+
+test("a cancelled version whose next version is still alive is not an ended task", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), transition("T@v1", "2026-12-06T01:00:00Z", "CANCELLED")], [{ id: "T@v1", status: "CANCELLED" }, { id: "T@v2", status: "RUNNING" }]);
+  assert.equal(at(computeMetrics(buildInput(raw), day()), "human_interventions_per_task").status, "no_data");
+});
+
+test("an act whose doer is unknown counts as a person's", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), interv("A", "2026-12-06T01:00:00Z", "resume", "unknown"), merged("A", "2026-12-06T02:00:00Z")], [{ id: "A", status: "MERGED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0, numerator: 0, denominator: 1 });
+});
+
+test("a window that starts before the interventions were counted has no value and says why, never a plain 0 or a flattering rate", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), merged("A", "2026-12-06T02:00:00Z")], [{ id: "A", status: "MERGED" }]);
+  for (const [since, status] of [[new Date("2026-12-06T12:00:00Z"), "no_source"], [new Date("2026-12-06T00:00:00Z"), "value"], [null, "no_source"]] as const) {
+    const ms = computeMetrics(buildInput(raw, [], since), day());
+    assert.equal(at(ms, "autonomous_completion_rate").status, status, String(since));
+    assert.equal(at(ms, "human_interventions_per_task").status, status, String(since));
+  }
+  assert.match(at(computeMetrics(buildInput(raw, [], new Date("2026-12-06T12:00:00Z")), day()), "human_interventions_per_task").note, /counted only since 2026-12-06T12:00:00.000Z/);
+});

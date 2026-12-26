@@ -27,7 +27,7 @@ export type ParsedEvent = Base & (
   | { type: "run.verified"; passed: boolean }
   | { type: "task.merged"; by: "engine" | "human" }
   | { type: "task.reverted" }
-  | { type: "human.intervention"; kind: string }
+  | { type: "human.intervention"; kind: string; by: string }
   | { type: "eval.verdict"; decision: "accept" | "reject"; headSha: string }
   | { type: "task.blocked"; reason: string; detail: string; failureClass: FailureClass | undefined }
   | { type: "task.transition"; from: string; to: string; reason: string | undefined; detail: string; failureClass: FailureClass | undefined }
@@ -51,7 +51,7 @@ function fields(type: string, p: Obj): { ok: true; rest: object } | { ok: false;
     case "task.reverted":
       return text(p["sha"]) && p["sha"] !== "" ? { ok: true, rest: {} } : { ok: false, why: "sha must be a non-empty string" };
     case "human.intervention":
-      return text(p["kind"]) && p["kind"] !== "" && text(p["by"]) ? { ok: true, rest: { kind: p["kind"] } } : { ok: false, why: "kind and by must be strings" };
+      return text(p["kind"]) && p["kind"] !== "" && text(p["by"]) ? { ok: true, rest: { kind: p["kind"], by: p["by"] } } : { ok: false, why: "kind and by must be strings" };
     case "eval.verdict":
       return (p["decision"] === "accept" || p["decision"] === "reject") && text(p["headSha"]) && p["headSha"] !== "" && Number.isInteger(p["findings"])
         ? { ok: true, rest: { decision: p["decision"], headSha: p["headSha"] } } : { ok: false, why: 'decision must be "accept" or "reject", headSha a string and findings an integer' };

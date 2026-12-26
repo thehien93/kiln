@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { StoreError } from "./errors.ts";
+import type { Store } from "./store.ts";
 
 /**
  * The acts of a person that count in the metrics (spec 9: "human interventions per task", "autonomous completion rate"). Each one
@@ -46,6 +47,9 @@ const TRANSITION_KIND: Readonly<Record<string, InterventionKind | undefined>> = 
   "ticket-edited": "new_version_after_claim",
 });
 
+/** The doer of an act the engine cannot name. The report counts it as a person's, never as the engine's, and shows how many there are. */
+export const UNKNOWN = "unknown";
+
 export type InterventionPayload = { kind: InterventionKind; by: string } & Record<string, unknown>;
 
 /** The payload of an intervention; the kind and the doer are checked here. */
@@ -64,14 +68,26 @@ export function insertIntervention(db: DatabaseSync, taskId: string, now: string
  * Called by every transition write, in its transaction. A person's transition writes its intervention here, so no caller can
  * forget it and none can write it without the effect. `ticket-edited` counts only when it ends the task (after the first claim).
  */
-export function interventionOfTransition(db: DatabaseSync, taskId: string, payload: { event?: unknown; from?: unknown; to?: unknown }): InterventionPayload | undefined {
+export function interventionOfTransition(db: DatabaseSync, taskId: string, payload: { event?: unknown; from?: unknown; to?: unknown }, actor?: string): InterventionPayload | undefined {
   const event = typeof payload.event === "string" ? payload.event : "";
   const kind = Object.hasOwn(TRANSITION_KIND, event) ? TRANSITION_KIND[event] : undefined;
   if (kind === undefined) return undefined;
   if (event === "ticket-edited" && payload.to !== "CANCELLED") return undefined;
+  const by = actor ?? UNKNOWN;
   if (event === "merged-externally") {
     const last = db.prepare("SELECT payload FROM events WHERE task_id = ? AND type = 'task.merged' ORDER BY seq DESC LIMIT 1").get(taskId) as { payload: string } | undefined;
     if ((last === undefined ? undefined : (JSON.parse(last.payload) as { by?: unknown }).by) !== "human") return undefined;
   }
-  return interventionPayload(kind, "person", { event, from: payload.from, to: payload.to });
+  return interventionPayload(kind, by, { event, from: payload.from, to: payload.to });
+}
+
+/**
+ * A merge by a person of a task that is already CANCELLED: no transition follows (the task stays cancelled), so the merge record
+ * and its intervention are written together here, in one transaction.
+ */
+export function appendMergeByPerson(store: Store, taskId: string, merged: Record<string, unknown>, by: string | undefined): void {
+  store.transaction((db, now) => {
+    db.prepare("INSERT INTO events (task_id, run_id, type, payload, at) VALUES (?, NULL, 'task.merged', ?, ?)").run(taskId, JSON.stringify(merged), now);
+    insertIntervention(db, taskId, now, interventionPayload("merged_by_person", by ?? UNKNOWN, { event: "merged-externally", from: "CANCELLED", to: "CANCELLED" }));
+  });
 }

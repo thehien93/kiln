@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { drive, TO_MERGED, TO_RUNNING } from "../metrics/test-db.ts";
-import { INTERVENTION_KINDS, Store, StoreError, clearBaseCursor } from "../store/index.ts";
+import { DatabaseSync } from "node:sqlite";
+import { INTERVENTION_KINDS, MIGRATIONS, Store, StoreError, clearBaseCursor } from "../store/index.ts";
 import { applyTransition, baseContext, decide, taskView } from "../state/index.ts";
 import { runCli } from "./commands.ts";
 
@@ -32,6 +33,10 @@ async function kiln(dir: string, ...args: string[]): Promise<{ code: number; out
   const code = await runCli([...args, "--home", dir], { stdout: (x) => void out.push(x), stderr: (x) => void err.push(x) }, { env: { KILN_USER: "alice" }, cwd: dir, clock: () => new Date("2030-01-01T00:00:00Z") });
   return { code, out: out.join(""), err: err.join("") };
 }
+const epoch = (dir: string): string => {
+  const raw = new DatabaseSync(join(dir, "kiln.sqlite"), { readOnly: true });
+  try { return (raw.prepare("SELECT since FROM metric_epoch WHERE name = 'human_intervention'").get() as { since: string }).since; } finally { raw.close(); }
+};
 const row = (report: string, metric: string): string => report.split("\n").find((l) => l.startsWith(`| ${metric} |`)) ?? "";
 const reportOf = async (dir: string): Promise<string> => (await kiln(dir, "report", "--date", DAY)).out;
 
@@ -71,21 +76,23 @@ test("a merge by a person is an intervention (written after the merge record, st
   assert.match(row(r, "Autonomous completion rate"), /50\.0% \(1\/2\)/);
 });
 
-test("a ticket edited after the first claim ends the task with one intervention; before the first claim it writes none", () => {
-  const { s } = home();
+test("a ticket edited after the first claim ends the task with one intervention; before the first claim it writes none", async () => {
+  const { dir, s } = home();
   s.createTask({ id: "p#1", project: "p", maxRuns: 9 });
   s.createTask({ id: "p#2", project: "p", maxRuns: 9 });
   drive(s, "p#1", [...TO_RUNNING, { event: "ticket-edited", ctx: { everClaimed: true } }]);
   drive(s, "p#2", ["readiness-ok", { event: "ticket-edited", ctx: { everClaimed: false } }]);
   assert.deepEqual([s.getTask("p#1")?.status, kinds(s, "p#1")], ["CANCELLED", ["new_version_after_claim"]]);
   assert.deepEqual([s.getTask("p#2")?.status, kinds(s, "p#2")], [s.getTask("p#2")?.status, []]);
+  assert.match(row(await reportOf(dir), "Human interventions per task"), /1\.00 \(1\/1\)/, "the cancelled task is in the report");
 });
 
-test("an abandoned blocked task: one intervention of kind abandon", () => {
-  const { s } = home();
+test("an abandoned blocked task: one intervention of kind abandon, and the task is in the report", async () => {
+  const { dir, s } = home();
   s.createTask({ id: "p#1", project: "p", maxRuns: 9 });
   drive(s, "p#1", [...TO_RUNNING, "blocked", "abandon"]);
   assert.deepEqual(kinds(s, "p#1"), ["abandon"]);
+  assert.match(row(await reportOf(dir), "Human interventions per task"), /1\.00 \(1\/1\)/);
 });
 
 test("the same decision applied twice (a retry after a crash) is refused the second time and writes no second intervention", () => {
@@ -138,4 +145,36 @@ test("the rate of tasks without a person has no value, with the reason, while no
   assert.match(line, /no source yet/);
   assert.doesNotMatch(line, /0\.0%/);
   assert.match(line, /does not merge by itself/);
+});
+
+test("an act whose doer the engine cannot name is written as `unknown`, shown in the report and counted as a person's", async () => {
+  const { dir, s } = home();
+  s.createTask({ id: "p#1", project: "p", maxRuns: 9 });
+  drive(s, "p#1", [...TO_RUNNING, "blocked", { event: "resume", ctx: BLOCKED_FROM_RUNNING }, ...FINISH]);
+  s.appendEvent({ taskId: "p#1", type: "task.merged", payload: merged("engine") });
+  const by = s.listEvents("p#1").filter((e) => e.type === "human.intervention").map((e) => (e.payload as { by: string }).by);
+  assert.deepEqual(by, ["unknown"]);
+  const r = await reportOf(dir);
+  assert.match(r, /Interventions whose doer is unknown \(counted as a person's\): 1/);
+  assert.match(row(r, "Human interventions per task"), /1\.00 \(1\/1\)/);
+});
+
+test("a window before the interventions were counted says so: a database that had tasks when it was migrated counts only from then on", async () => {
+  const { dir, s } = home();
+  s.createTask({ id: "p#1", project: "p", maxRuns: 9 });
+  assert.equal(epoch(dir), "1970-01-01T00:00:00.000Z", "a store with no task counts from the beginning");
+  const dir2 = mkdtempSync(join(tmpdir(), "kiln-interv-old-"));
+  cleanup.push(() => rmSync(dir2, { recursive: true, force: true }));
+  const old = Store.open(join(dir2, "kiln.sqlite"), { clock: () => new Date(`${DAY}T03:00:00Z`), migrations: MIGRATIONS.slice(0, 9) });
+  old.createTask({ id: "p#1", project: "p", maxRuns: 9 });
+  drive(old, "p#1", [...TO_RUNNING, "done", "verify-pass", "accept", "auto-merge-allowed", "merge-done"]);
+  old.appendEvent({ taskId: "p#1", type: "task.merged", payload: merged("engine") });
+  old.close();
+  Store.open(join(dir2, "kiln.sqlite"), { clock: () => new Date(`${DAY}T03:00:00Z`) }).close();
+  assert.notEqual(epoch(dir2), "1970-01-01T00:00:00.000Z");
+  const r = (await kiln(dir2, "report", "--date", "2020-01-01")).out; // a day long before the migration, whatever the clock of the machine
+  assert.match(row(r, "Human interventions per task"), /no source yet/);
+  assert.match(row(r, "Human interventions per task"), /counted only since/);
+  assert.match(row(r, "Autonomous completion rate"), /no source yet/);
+  assert.doesNotMatch(row(r, "Autonomous completion rate"), /100\.0%|0\.0%/);
 });
