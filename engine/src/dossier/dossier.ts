@@ -87,10 +87,15 @@ export function contractFiles(n: number): { plan: string; md: string } {
   return n <= 1 ? { plan: "plan.json", md: "contract.md" } : { plan: `plan.v${n}.json`, md: `contract.v${n}.md` };
 }
 
-/** The newest frozen contract version: 0 before the Plan stage ends, then 1, and one more for each re-plan. */
+const hasBoth = (d: Dossier, n: number): boolean => readFileSafe(d.root, [contractFiles(n).plan], MAX_FILE) !== undefined && readFileSafe(d.root, [contractFiles(n).md], MAX_FILE) !== undefined;
+
+/**
+ * The newest frozen contract version: 0 before the Plan stage ends, then 1, and one more for each re-plan. A version counts only when BOTH its
+ * files are there: a kill between the two writes leaves a half version that no reader sees (and `freezeContract` replaces).
+ */
 export function contractVersion(d: Dossier): number {
   let n = 0;
-  while (n < MAX_CONTRACT_VERSIONS && readFileSafe(d.root, [contractFiles(n + 1).plan], MAX_FILE) !== undefined) n += 1;
+  while (n < MAX_CONTRACT_VERSIONS && hasBoth(d, n + 1)) n += 1;
   return n;
 }
 
@@ -108,8 +113,10 @@ export function freezeContract(d: Dossier, plan: Plan, contractMd: string, versi
   const md = enc.encode(contractMd);
   if (md.length > MAX_CONTRACT_MD_BYTES) throw new DossierError("too_large", `contract.md over ${MAX_CONTRACT_MD_BYTES} bytes`);
   const files = contractFiles(version);
-  writeOnceOrSame(d, files.plan, enc.encode(`${JSON.stringify(checked, null, 2)}\n`));
-  writeOnceOrSame(d, files.md, md);
+  // A version with one file only was never agreed (the kill came between the two writes): it is replaced, a whole one never.
+  const write = hasBoth(d, version) ? writeOnceOrSame : (dossier: Dossier, name: string, data: Uint8Array): void => replaceFile(dossier, [name], data);
+  write(d, files.plan, enc.encode(`${JSON.stringify(checked, null, 2)}\n`));
+  write(d, files.md, md);
 }
 
 /** The frozen plan of `version` (default: the newest), or undefined before the Plan stage ends. A plan file edited into invalid shape is `corrupt`. */

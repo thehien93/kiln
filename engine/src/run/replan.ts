@@ -1,10 +1,10 @@
-import { contractVersion } from "../dossier/index.ts";
+import { VERSION_EVENT, contractNumber } from "./contract-current.ts";
 import { writeEvent } from "./state.ts";
 import { cleanFor } from "./clean.ts";
 import type { RunDeps } from "./types.ts";
 
 export const REPLAN_EVENT = "contract.replan";
-export const VERSION_EVENT = "contract.version";
+export { VERSION_EVENT };
 const MAX_BLOCKER = 1500;
 
 export type VersionPayload = { version: number; afterRun: number };
@@ -19,7 +19,7 @@ export function noteReplan(d: RunDeps, runLabel: string, blocker: string): void 
 
 /** A re-plan is owed while there are more `replan` requests than contract versions after the first. */
 export function replanPending(d: RunDeps): boolean {
-  return eventsOf(d, REPLAN_EVENT).length > Math.max(0, contractVersion(d.dossier) - 1);
+  return eventsOf(d, REPLAN_EVENT).length > Math.max(0, contractNumber(d.store, d.dossier, d.cfg.task.task_id) - 1);
 }
 
 /** The last request for a re-plan: rejections and objections count from here (0 when there was none). */
@@ -41,7 +41,7 @@ export function noteVersion(d: RunDeps, version: number, afterRun: number): void
  * checkpoint made before version N was agreed cannot finish a step of version N: only runs after it count.
  */
 export function stepFloor(d: RunDeps): number {
-  const current = contractVersion(d.dossier);
+  const current = contractNumber(d.store, d.dossier, d.cfg.task.task_id);
   const last = eventsOf(d, VERSION_EVENT).filter((e) => (e.payload as VersionPayload).version === current).at(-1);
   return last === undefined ? 0 : (last.payload as VersionPayload).afterRun;
 }

@@ -41,7 +41,10 @@ import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
 import type { RunConfig, RunDeps } from "./types.ts";
 
-export type RuntimeOptions = {
+/** The scheduler's fence (`write`, its `store`) comes with the slot of its pool: a task under the scheduler never makes a slot under a name of its own. */
+export type RuntimeOptions = RuntimeBase & ({ write: WriteFn; store: Store; slot: Slot } | { write?: undefined; store?: undefined; slot?: Slot });
+
+export type RuntimeBase = {
   taskFile: string;
   /** Where the product repo is fetched from: a path or an https URL. */
   repo: string;
@@ -66,12 +69,6 @@ export type RuntimeOptions = {
   clock?: () => Date;
   /** Where a person is told something that needs them (a slot in quarantine). Default: stderr. */
   notify?: (line: CleanText) => void;
-  /** Scheduler: the fenced write of its lease (`RunContext.write`). Default: the lock of the task, taken here and released by `close`. */
-  write?: WriteFn;
-  /** The scheduler's own handle: `write` runs a transaction on it, so the loop must write on the same connection (a second one is BUSY inside that transaction). Borrowed: `close` leaves it open. */
-  store?: Store;
-  /** The slot of the scheduler's pool (`RunContext.slot`): used as it is, never made or destroyed here. Absent: `kiln run` makes its own. */
-  slot?: Slot;
   /** Test seam: how `kiln run`'s own pool makes and removes a slot (default: the real docker functions). */
   slotRunner?: Pick<PoolOptions, "create" | "destroy">;
   /** Test seam: the docker slot functions of the start-up recovery (default: the real ones). */
@@ -162,7 +159,7 @@ function ownPool(i: { slotId: string; store: Store; project: ProjectSlotsLock | 
 
 /** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
 export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
-  if ((o.store === undefined) !== (o.write === undefined)) throw new Error("openRuntime: `store` and `write` go together: the fence of a scheduler runs on its own handle");
+  if ((o.store === undefined) !== (o.write === undefined) || (o.write !== undefined && o.slot === undefined)) throw new Error("openRuntime: `store`, `write` and `slot` go together: the fence of a scheduler runs on its own handle, with the slot of its pool");
   const clock = o.clock ?? (() => new Date());
   const kitDir = o.kitDir ?? KIT_DIR;
   const { git, baseSha, baseReader, cfg, taskYaml } = await load(o);
@@ -231,12 +228,12 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   try {
     const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
     const scanner = await scannerFor(kitDir, baseReader);
-    const own = o.slot === undefined && o.write === undefined ? ownPool({ slotId: o.slotId ?? "s1", store: rawStore, project: projectLock, cfg, git, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])], o }) : undefined;
+    const source = o.slot !== undefined ? { slot: o.slot } : ownPool({ slotId: o.slotId ?? "s1", store: rawStore, project: projectLock, cfg, git, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])], o });
     const workspace = dockerWorkspace({
-      ...(own === undefined ? {} : own),
-      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slot?.slotId ?? o.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
-      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slot?.slotId ?? o.slotId ?? "s1"),
-      ...(o.slot === undefined ? {} : { slot: o.slot }), ...(o.runApi?.workspace === undefined ? {} : { api: o.runApi.workspace }),
+      ...source,
+      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? o.slot?.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? o.slot?.slotId ?? "s1"),
+      ...(o.runApi?.workspace === undefined ? {} : { api: o.runApi.workspace }),
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
     });
     const agentEnv = { [KEY_NAME[runtime]]: key };
