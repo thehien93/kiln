@@ -41,7 +41,7 @@ export function transitionPayload(t: Transition): TransitionPayload {
  * The store commit of a decided transition, checked but not written. For a caller that must write more in the same
  * transaction (the scheduler's lease change): `applyTransition` is this followed by `store.commitTransition`.
  */
-export function transitionCommit(taskId: string, seen: TaskView, t: Transition): TransitionCommit {
+export function transitionCommit(taskId: string, seen: TaskView, t: Transition, actor?: string): TransitionCommit {
   assertTransition(t);
   if (seen.state !== t.from) throw new TypeError(`transition from ${t.from} does not fit the task seen in ${seen.state}`);
   return {
@@ -53,6 +53,7 @@ export function transitionCommit(taskId: string, seen: TaskView, t: Transition):
     next: { status: t.to, stage: t.stage, resumeStage: t.resumeStage, attempts: t.attempts, infra: t.infra, mergeLaps: t.mergeLaps, maxRuns: t.maxRuns },
     eventType: TRANSITION_EVENT,
     payload: transitionPayload(t),
+    ...(actor === undefined ? {} : { actor }),
   };
 }
 
@@ -61,6 +62,6 @@ export function transitionCommit(taskId: string, seen: TaskView, t: Transition):
  * `seen` is the TaskView the decision was made on; if the task changed since (another writer, another tick), this
  * throws StoreError STALE_TRANSITION and writes nothing. The caller decides again from the fresh row.
  */
-export function applyTransition(store: Store, taskId: string, seen: TaskView, t: Transition): Task {
-  return store.commitTransition(transitionCommit(taskId, seen, t));
+export function applyTransition(store: Store, taskId: string, seen: TaskView, t: Transition, actor?: string): Task {
+  return store.commitTransition(transitionCommit(taskId, seen, t, actor));
 }

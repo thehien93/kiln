@@ -131,6 +131,7 @@ test("a cursor that is not in the repository: the whole history is read while it
   const mirror = await new Repo().init(`${home}projects/${PROJECT}/repos/mirror.git`);
   const m1 = await mirror.commit("one", { f: "1" });
   await mirror.commit(`Revert "one"\n\nThis reverts commit ${m1}.`, { f: "2" });
+  e.r.store.createTask({ id: `${PROJECT}#9`, project: PROJECT, maxRuns: 3 });
   e.r.store.close();
   const { renameSync } = await import("node:fs");
   renameSync(e.r.dbPath, `${home}kiln.sqlite`);
@@ -150,6 +151,9 @@ test("a cursor that is not in the repository: the whole history is read while it
   assert.match(done.text, /Reset by pat at 1970-01-01T00:00:00\.000Z/);
   const reopened = Store.open(`${home}kiln.sqlite`, { clock: () => new Date(0) });
   assert.equal(readBaseCursor(reopened, PROJECT), undefined, "the next read starts at the tip");
+  const acts = reopened.listEvents(`${PROJECT}#9`).filter((x) => x.type === "human.intervention").map((x) => x.payload as { kind: string; by: string });
+  assert.deepEqual(acts.map((x) => x.kind), ["base_cursor_reset"], "the person's reset counts in the metrics, once");
+  assert.equal(acts[0]?.by, "pat");
   reopened.close();
   await mirror.done();
   await e.repo.done();

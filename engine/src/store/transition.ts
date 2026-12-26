@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { sanitize } from "../context/fence.ts";
 import { StoreError } from "./errors.ts";
+import { insertIntervention, interventionOfTransition } from "./intervention.ts";
 import { requireText } from "./types.ts";
 
 /** The states of a task (spec 4.2). The database refuses any other value in `tasks.status` (migration 2 triggers). */
@@ -58,6 +59,8 @@ export interface TransitionCommit {
   next: TransitionNext;
   eventType: string;
   payload: unknown;
+  /** Who did it, when the transition is a person's act (a login, or `cli`). Absent: the intervention says `unknown`. */
+  actor?: string;
 }
 
 /**
@@ -110,5 +113,7 @@ export function writeTransition(db: DatabaseSync, commit: TransitionCommit, now:
   const ev = db
     .prepare("INSERT INTO events (task_id, run_id, type, payload, at) VALUES (?, NULL, ?, ?, ?)")
     .run(commit.taskId, commit.eventType, JSON.stringify(commit.payload ?? null), now);
+  const mine = interventionOfTransition(db, commit.taskId, commit.payload as { event?: unknown; from?: unknown; to?: unknown }, commit.actor);
+  if (mine !== undefined) insertIntervention(db, commit.taskId, now, mine);
   return Number(ev.lastInsertRowid);
 }
