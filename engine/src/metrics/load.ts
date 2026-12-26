@@ -116,6 +116,26 @@ function runsOfTasks(db: DatabaseSync, ids: readonly string[], cap: number): { r
   return { runs, hitLimit: false };
 }
 
+/** Since when the interventions are counted; null when the database has no such row (an older schema). */
+function interventionsSince(db: DatabaseSync): Date | null {
+  const has = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'metric_epoch'").get();
+  if (has === undefined) return null;
+  const row = db.prepare("SELECT since FROM metric_epoch WHERE name = 'human_intervention'").get() as { since: string } | undefined;
+  const d = row === undefined ? undefined : new Date(row.since);
+  return d === undefined || Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** The ids of every version of the given tasks (`<id>`, `<id>@v2`, ...): a task's interventions are those of all its versions. */
+function withVersions(db: DatabaseSync, ids: readonly string[]): string[] {
+  const out = new Set(ids);
+  const bases = [...new Set(ids.map((id) => id.replace(/@v\d+$/, "")))];
+  for (const b of bases) {
+    const rows = db.prepare("SELECT id FROM tasks WHERE substr(id, 1, length(?)) = ? AND (length(id) = length(?) OR substr(id, length(?) + 1, 2) = '@v')").all(b, b, b, b) as Row[];
+    for (const r of rows) out.add(r["id"] as string);
+  }
+  return [...out];
+}
+
 /**
  * Reads what the metrics of one window need and nothing more: the tasks created in the window, the tasks that have
  * a metric event in the window, and every metric event of those tasks (a merged task's cost, its earlier verifies
@@ -137,12 +157,13 @@ export function loadWindow(db: DatabaseSync, w: Window, opts: LoadOptions = {}):
     for (const t of badTasks) tasks.set(t.id, t);
     tasksByIds(db, active.slice(0, cap).filter((id) => !tasks.has(id)), tasks);
     const events = new Map<number, RawEvent>();
-    const ids = [...new Set([...created.slice(0, cap).map((t) => t.id), ...active.slice(0, cap)])];
+    const ids = withVersions(db, [...new Set([...created.slice(0, cap).map((t) => t.id), ...active.slice(0, cap)])]);
+    tasksByIds(db, ids.filter((id) => !tasks.has(id)), tasks);
     if (eventsOfTasks(db, ids, METRIC_EVENT_TYPES, cap, events)) truncated.push(`events: more than ${cap} events matched; the rest were not read`);
     addUnique(events, badStampEvents(db, METRIC_EVENT_TYPES));
     const runs = runsOfTasks(db, ids, cap);
     if (runs.hitLimit) truncated.push(`runs: more than ${cap} runs matched; the rest were not read`);
-    return buildInput({ tasks: [...tasks.values()], runs: runs.runs, events: [...events.values()], truncated });
+    return buildInput({ tasks: [...tasks.values()], runs: runs.runs, events: [...events.values()], truncated }, [], interventionsSince(db));
   });
 }
 

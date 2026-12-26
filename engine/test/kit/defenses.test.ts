@@ -8,7 +8,7 @@ import { findPlaceholders } from "../../../kit/templates/.kiln/lib/project-check
 import { RULES, redactPath, scanText } from "../../../kit/templates/.kiln/lib/secret-scan.mjs";
 import { writeVerified } from "../../../kit/templates/.kiln/lib/write-result.mjs";
 import type { Project } from "./helpers.ts";
-import { MIB, MIN_SAMPLE_MS, NOISE_FLOOR_MS, SMALL, batchedCpuMs, cpuMs, growthRatios, repeatTo } from "./cpu-growth.ts";
+import { MIB, MIN_SAMPLE_MS, NOISE_FLOOR_MS, SMALL, STEP_SAMPLES, batchedCpuMs, cpuMs, growthRatios, repeatTo } from "./cpu-growth.ts";
 import { runSuite } from "./cpu-growth-run.ts";
 import { TEMPLATES, cleanEnv, configure, fakeSecrets, installKit, passingChecks, runVerify } from "./helpers.ts";
 
@@ -100,6 +100,23 @@ test("the growth measure: linear work passes; n^1.4 (between the bound 32x and 2
   const quad = growthRatios(syntheticScan(2, rate), syntheticInput);
   assert.equal(quad.length, 1, "a rule with n^2 work must be red");
   assert.match(quad[0]!, /stopped before the 1 MiB run/);
+  assert.ok(Number.isFinite(sink));
+});
+
+// L86: a linear rule whose first 64 KiB scans meet a busy host (a neighbour on the same CPUs: 8x the CPU time, twice in a row on CI) is not red. A rule that is
+// slow at every scan is: the n^2 synthetic above, and a rule that is slow at all STEP_SAMPLES scans here.
+test("the growth measure: a linear rule whose first 64 KiB scans are slow because of the host passes; one that is slow at every sample is red", () => {
+  const rate = addsPerMs();
+  const base = syntheticScan(1, rate);
+  const slowFirst = (n: number): ((text: string) => void) => {
+    let seen = 0;
+    return (text) => { if (text.length === SMALL && ++seen <= n) { for (let i = 0; i < 12; i++) base(text); return; } base(text); };
+  };
+  assert.deepEqual(growthRatios(slowFirst(4), syntheticInput), [], "four busy scans, then a quiet one: linear work passes");
+  assert.ok(STEP_SAMPLES >= 5, "the number of samples that this test relies on");
+  const bad = growthRatios(slowFirst(1000), syntheticInput);
+  assert.equal(bad.length, 1, "slow at every sample: red");
+  assert.match(bad[0]!, /ms at 16384 bytes, .* ms at 65536 bytes/);
   assert.ok(Number.isFinite(sink));
 });
 

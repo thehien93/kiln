@@ -1,4 +1,5 @@
 import type { Store, StoreEvent } from "../store/index.ts";
+import { interventionPayload } from "../store/index.ts";
 import { isFailureClass } from "./table.ts";
 import type { FailureClass } from "./table.ts";
 
@@ -115,5 +116,5 @@ export function projectBreaker(store: Pick<Store, "listProjectEvents">, project:
 /** The event a person's reset appends (the caller writes it on any task of the project). */
 export function breakerResetEvent(by: string): { type: string; payload: { kind: string; by: string } } {
   if (by.length === 0) throw new RangeError("by must not be empty");
-  return { type: "human.intervention", payload: { kind: BREAKER_RESET_KIND, by } };
+  return { type: "human.intervention", payload: interventionPayload("breaker_reset", by) };
 }

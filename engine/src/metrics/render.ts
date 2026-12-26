@@ -27,6 +27,7 @@ export function duration(ms: number): string {
 export function formatMetric(m: Metric): string {
   if (m.status === "no_data") return "no data";
   if (m.status === "no_source") return "no source yet";
+  if (m.status === "count_only") return `${m.value} (no rate: no task ended)`;
   if (m.unit === "ratio") return `${(m.value * 100).toFixed(1)}% (${m.numerator}/${m.denominator})`;
   if (m.unit === "usd") {
     const lb = m.lowerBound === undefined ? "" : `, lower bound: ${m.lowerBound.unpricedRuns} of ${m.lowerBound.runs} runs have no run.cost event`;
@@ -76,6 +77,10 @@ export type ReportInput = {
   blocked: { taskId: string; reason: string }[];
   /** Blocks (task.blocked) in the window that carry no failure_class. */
   unclassified: number;
+  /** Interventions in the window whose doer the engine could not name. They count as a person's, never as the engine's. */
+  unknownInterventions: number;
+  /** Acts on the project (breaker reset, base cursor reset, reverts cleared) in the window, by kind. */
+  projectActs: Readonly<Record<string, number>>;
   malformed: readonly Malformed[];
   incomplete: readonly string[];
 };
@@ -95,6 +100,8 @@ export function renderReport(r: ReportInput): string {
     ...(r.blocked.length > MAX_LISTED ? [`  - ... and ${r.blocked.length - MAX_LISTED} more`] : []),
     "", "## Data quality", "",
     `- Blocks with no failure_class: ${r.unclassified}`,
+    `- Acts on the project in the window: ${Object.values(r.projectActs).reduce((a, b) => a + b, 0)}${Object.entries(r.projectActs).map(([k, n]) => ` ${k} ${n}`).join(",")}`,
+    `- Interventions whose doer is unknown (counted as a person's): ${r.unknownInterventions}`,
     r.malformed.length === 0 ? "- Malformed records: 0" : `- Malformed records: ${r.malformed.length} (not used in any number above)`,
     ...malformedLines(r.malformed, (x) => m(x, 80)).map((l) => `  - ${l}`),
   ];
