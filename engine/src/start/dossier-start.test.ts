@@ -82,21 +82,24 @@ const resume = async (k: Awaited<ReturnType<typeof startKit>>): Promise<{ code: 
   return { code, out: out.join("") };
 };
 
-test("`kiln resume` against a task of `kiln start`: refused while the scheduler holds the project (nothing written), works once it let go (the worker releases the lease when the task is blocked, so a BLOCKED task has none)", async () => {
+test("`kiln resume` against a task of `kiln start`: works while the scheduler holds the project (#210: it takes the task lock, not the project), and a task lock held by another process refuses it with nothing written", async () => {
   const k = await startKit();
   k.agent.run = (input) => { writeFileSync(join(k.dossier.root, "notes.txt"), "evil\n"); return resultOf({ handoff: handoffOf(input) }); };
   await k.runner(k.ctx());
   assert.equal(k.store.getTask(TASK_ID)!.status, "BLOCKED");
 
   const mine = lockProjectSlots(k.store, "krun"); // what `kiln start` holds while it runs the project
-  const held = await resume(k);
-  assert.notEqual(held.code, 0, held.out);
-  assert.match(held.out, /already run by another engine/);
+  const held = k.store.acquireTaskLock(`run:${TASK_ID}`);
+  assert.ok(held, "another engine process works on the task");
+  const refused = await resume(k);
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.match(refused.out, /lock/);
   assert.equal(k.store.getTask(TASK_ID)!.status, "BLOCKED", "nothing was changed");
   assert.equal(k.events("dossier.accepted").length, 0);
-  unlockProjectSlots(k.store, mine);
+  k.store.releaseTaskLock(held);
 
   const done = await resume(k);
+  unlockProjectSlots(k.store, mine);
   assert.equal(done.code, 0, done.out);
   assert.match(done.out, /accepted the dossier/);
   assert.notEqual(k.store.getTask(TASK_ID)!.status, "BLOCKED");
