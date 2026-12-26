@@ -27,7 +27,7 @@ agents: { implement: { runtime: claude, model: claude-opus-4-5 }, evaluate: { ru
 tracker: { kind: github-issues, query: { labels: [kiln:ready] }, states: { claimed: kiln:running, review: kiln:review, blocked: kiln:blocked } }
 `;
 
-export type Scenario = { /** Runs the real loop in the real docker pool on these test resources (start-child.ts). */ docker?: DockerScenario; lockRenewMs?: number; killOnce?: string; branches?: Record<string, string>; rejectOnce?: string[]; hold?: boolean; fence?: boolean };
+export type Scenario = { /** Runs the real loop in the real docker pool on these test resources (start-child.ts). */ docker?: DockerScenario; lockRenewMs?: number; killOnce?: string; blockOnce?: boolean; branches?: Record<string, string>; rejectOnce?: string[]; hold?: boolean; fence?: boolean };
 /** What a test of the whole engine gives the child: the labels and images of its own docker resources, the plan, and the bare repository the branches go to. */
 export type DockerScenario = { labels: Record<string, string>; image: string; verifyImage: string; evalImage: string; remote: string; agentBinary: string };
 export type Rig = { home: string; net: string; project: string; scenario: Scenario & { keyFile: string }; cleanup: () => Promise<void> };

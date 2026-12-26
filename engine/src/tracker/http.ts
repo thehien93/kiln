@@ -26,8 +26,8 @@ export async function callWithDate(run: () => Promise<GithubResponse>, expected:
     if (e instanceof GithubError) throw new TrackerError("UPSTREAM", `GitHub gave no usable answer (${e.code})`);
     throw new TrackerError("UPSTREAM", "GitHub gave no usable answer");
   }
-  if (res.status === 404 || res.status === 410) throw new TrackerError("NOT_FOUND", "the ticket or the repository does not exist for this token");
-  if (!expected.includes(res.status)) throw new TrackerError("UNEXPECTED_STATUS", `GitHub answered with status ${res.status}`);
+  if (res.status === 404 || res.status === 410) throw new TrackerError("NOT_FOUND", "the ticket or the repository does not exist for this token", res.status);
+  if (!expected.includes(res.status)) throw new TrackerError("UNEXPECTED_STATUS", `GitHub answered with status ${res.status}`, res.status);
   return { body: res.body, date: res.date };
 }
 
