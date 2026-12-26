@@ -16,15 +16,15 @@ workspace: { ports: { app: 3000 } }
 agents: { implement: { runtime: claude, model: claude-opus-4-5 }, evaluate: { runtime: claude, model: claude-sonnet-4-5 } }
 `;
 export const TASK_ID = "krun#1";
-const TASK = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
-const PLAN = {
+export const TASK_YAML = `task_id: "${TASK_ID}"\ntype: feature\ntitle: T\nobjective: O\nacceptance_criteria:\n  - A one\n  - A two\nverification:\n  required: [V1]\nreadiness: ready\n`;
+export const PLAN = {
   task_id: TASK_ID, definition_of_done: "Done.", steps: [{ id: "plan#1", title: "Step 1", description: "do it" }, { id: "plan#2", title: "Step 2", description: "do it" }],
   ac_map: [{ ac_index: 1, verification: "test", step_ids: ["plan#1"] }, { ac_index: 2, verification: "test", step_ids: ["plan#2"] }],
 };
 
 /** The outer edge only: no container. The workspace can prepare and nothing else; a run that is not stopped by the guard fails loudly at `checkpoint`. */
 export type Hooks = { prepare?: (n: number) => void; checkpoint?: () => Promise<never> };
-const stubWorkspace = (hooks: Hooks): Workspace => {
+export const stubWorkspace = (hooks: Hooks): Workspace => {
   let prepared = 0;
   const nope = (what: string) => async (): Promise<never> => { throw new Error(`the stub workspace has no ${what}`); };
   return {
@@ -50,7 +50,7 @@ export async function rig(o: { home?: string; dir?: string; noPlan?: boolean } =
   const fixture = await buildFixture({ ".kiln/project.yaml": PROJECT });
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), "kiln-dossier-"));
   const taskFile = join(dir, "task.yaml");
-  writeFileSync(taskFile, TASK);
+  writeFileSync(taskFile, TASK_YAML);
   const planFile = join(dir, "plan-input.txt");
   writeFileSync(planFile, JSON.stringify(PLAN));
   const home = o.home ?? join(dir, "home");

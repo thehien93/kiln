@@ -8,7 +8,7 @@ import type { AnswerBatch } from "./answers.ts";
 // The acts of a person on a BLOCKED task (spec 4.2, rows "BLOCKED resume" and "BLOCKED abandon"). The table decides; this file puts
 // the effects of the row into ONE transaction with the transition, under the proof of the task lock (lesson V).
 
-export type RefusalCode = "unknown-task" | "not-blocked" | "lease-live" | "head-needed" | "head-unexpected" | "head-refused" | "comments-unreadable" | "table";
+export type RefusalCode = "unknown-task" | "not-blocked" | "lease-live" | "head-needed" | "head-unexpected" | "head-refused" | "comments-unreadable" | "dossier-too-large" | "table";
 export type Refused = { kind: "refused"; code: RefusalCode; message: string };
 
 /** The head a person's act takes in: the branch of the task at the full SHA the person was shown, or `null` when the branch is gone. */

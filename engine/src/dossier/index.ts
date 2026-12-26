@@ -19,3 +19,5 @@ export { DEFAULT_SNAPSHOT_LIMITS, diffSnapshots, snapshotDossier, snapshotDossie
 export type { DossierDiff, DossierSnapshot, Manifest, SnapshotLimits } from "./checksum.ts";
 export { watchWrites } from "./safe-fs.ts";
 export { sweepTempFiles } from "./sweep.ts";
+export { heaviestEvidence } from "./weight.ts";
+export type { Weight } from "./weight.ts";

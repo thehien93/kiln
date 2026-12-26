@@ -5,7 +5,7 @@ import { makeRedactor } from "../adapters/agent/index.ts";
 import { acceptDossier } from "../checkpoint/index.ts";
 import { loadProject, resolveLimits } from "../contract/index.ts";
 import type { Project } from "../contract/index.ts";
-import { openDossier } from "../dossier/index.ts";
+import { DossierError, heaviestEvidence, openDossier } from "../dossier/index.ts";
 import type { Io } from "../entry.ts";
 import { fetchBase, openProjectRepos, taskBranch } from "../git/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
@@ -81,8 +81,17 @@ async function answersOf(e: Env): Promise<AnswerBatch | string> {
   return await collectAnswers({ tracker: gh.tracker, ref, marker: blockedMarker(e.id, seq), engineLogin: gh.login, redact: e.redact });
 }
 
-async function acceptsDossier(e: Env, taskId: string): Promise<boolean> {
-  const a = await acceptDossier(e.store, openDossier(e.home, projectIdOf(taskId), taskId), e.redact);
+/** True when a difference was accepted, false when none waited, or the way out as text when the dossier is over the bound of a snapshot (#195). */
+async function acceptsDossier(e: Env, taskId: string): Promise<boolean | string> {
+  const dossier = openDossier(e.home, projectIdOf(taskId), taskId);
+  let a;
+  try {
+    a = await acceptDossier(e.store, dossier, e.redact);
+  } catch (err) {
+    if (!(err instanceof DossierError) || err.code !== "too_large") throw err;
+    const heavy = heaviestEvidence(dossier).map((w) => `${w.path} (${w.entries} paths, ${Math.ceil(w.bytes / 1024)} KiB)`);
+    return `${shown(err.message, e.redact, 300)}. The dossier is over the bound of a snapshot, so it cannot be accepted as it is. Remove old evidence that nobody needs (one folder of evidence/ per run, in ${shown(dossier.root, e.redact, 300)}), then run this command again.${heavy.length === 0 ? "" : ` Heaviest: ${shown(heavy.join(", "), e.redact, 600)}.`}`;
+  }
   if (!a.pending) return false;
   if (a.equalsExpected) e.io.stdout("kiln: the dossier equals the last expected state again (the foreign change was undone)\n");
   for (const [kind, paths] of [["changed", a.listed.changed], ["added", a.listed.added], ["removed", a.listed.removed]] as const) {
@@ -123,7 +132,10 @@ export async function resumeTaskCommand(args: string[], io: Io, ctx: CliContext)
     const out = await withActLock(store, id, ctx.act ?? {}, async (lock) => {
       const plan = planResume(store, id, ctx.clock().toISOString(), limits, redact);
       if ("kind" in plan) return plan;
-      if (yaml) await acceptsDossier(e, id);
+      if (yaml) {
+        const accepted = await acceptsDossier(e, id);
+        if (typeof accepted === "string") return { kind: "refused" as const, code: "dossier-too-large" as const, message: accepted };
+      }
       let adoption: Adoption | undefined;
       if (adoptsHead(plan.t)) {
         if (project === undefined) return { kind: "refused" as const, code: "head-needed" as const, message: `the head of the branch must be fetched and checked first: ${e.projectNote ?? "no project"} (pass --project <dir>)` };

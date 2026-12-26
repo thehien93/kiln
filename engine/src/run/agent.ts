@@ -52,7 +52,7 @@ export async function runAgent(d: RunDeps, req: AgentRequest): Promise<RunResult
     // A planner only reads (the skill says so): no verify or setup command, and Edit and Write are denied on top of the kit settings that allow them.
     ...(spec.runtime === "claude" ? plan ? { allowedTools: allowedTools(), disallowedTools: PLAN_DISALLOWED } : { allowedTools: allowedTools({ verify: project.commands.verify, ...(project.commands.setup === undefined ? {} : { setup: project.commands.setup }) }) } : {}),
   };
-  const result = await aroundAgentRun(d, { runId: req.runId, label: req.label }, () => agent.run(input));
+  const result = await aroundAgentRun(d, { runId: req.runId, label: req.label }, (proof) => agent.run(input, proof));
   throwIfAborted(d);
   return result;
 }

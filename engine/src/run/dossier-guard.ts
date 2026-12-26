@@ -4,6 +4,8 @@ import { CHECKED_EVENT, EXPECTED_EVENT, MAX_LISTED } from "../checkpoint/index.t
 import { RunAborted } from "./abort.ts";
 import { cleanFor, joinClean, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
+import { makeProof } from "./dossier-proof.ts";
+import type { Proof } from "./dossier-proof.ts";
 import { DossierTampered } from "./dossier-tampered.ts";
 import { writeEvent } from "./state.ts";
 import type { RunDeps } from "./types.ts";
@@ -71,13 +73,13 @@ export function seedBaseline(d: RunDeps, files: Manifest, swept: readonly string
  * anything of that run. A difference ends the run as a policy failure (`DossierTampered`): no retry, a person looks (`kiln resume`).
  * What this process itself wrote meanwhile (`watchWrites`) is no difference. A stop by the scheduler (`RunAborted`) writes nothing.
  */
-export async function aroundAgentRun<T>(d: RunDeps, run: { runId: number; label: string }, fn: () => Promise<T>): Promise<T> {
+export async function aroundAgentRun<T>(d: RunDeps, run: { runId: number; label: string }, fn: (proof: Proof) => Promise<T>): Promise<T> {
   const before = await snapshotBefore(d, run);
   writeEvent(d, { taskId: d.cfg.task.task_id, runId: run.runId, type: EXPECTED_EVENT, payload: { runId: run.runId, label: run.label, checksum: before.checksum, files: before.files } });
   const stop = watchWrites(d.dossier.root);
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
-    outcome = { ok: true, value: await fn() };
+    outcome = { ok: true, value: await fn(makeProof()) };
   } catch (error) {
     outcome = { ok: false, error };
   }
@@ -103,7 +105,8 @@ async function snapshotBefore(d: RunDeps, run: { runId: number; label: string })
   try {
     before = await snapshotDossierAsync(d.dossier);
   } catch (e) {
-    const why = e instanceof DossierError ? cleanFor(d, `the dossier cannot be read before the run (${e.code})`, 200, true) : say`the dossier cannot be read before the run`;
+    const hint = e instanceof DossierError && e.code === "too_large" ? " Remove old evidence from the evidence folder of the dossier, then run `kiln resume <task.yaml>`." : "";
+    const why = e instanceof DossierError ? cleanFor(d, `the dossier cannot be read before the run (${e.code}).${hint}`, 300, true) : say`the dossier cannot be read before the run`;
     record(d, run.runId, run.label, { unreadable: why }, why);
     throw new DossierTampered(why);
   }

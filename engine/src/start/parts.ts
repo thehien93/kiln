@@ -12,7 +12,7 @@ import { ticketRefOf } from "../reconciler/facts.ts";
 import type { Task } from "../store/index.ts";
 import { taskFileOf } from "./task-runner.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
-import { DossierError, healJournal, openDossier } from "../dossier/index.ts";
+import { openDossier } from "../dossier/index.ts";
 import { listTasks } from "../store/index.ts";
 import { DEFAULT_RISK_POLICY, intakePass } from "../intake/index.ts";
 import type { ReadinessModel } from "../intake/index.ts";
@@ -45,24 +45,6 @@ export type Externals = {
 };
 
 const describe = (s: Signal): string => `${s.kind}${"taskId" in s ? ` ${s.taskId}` : ""}`;
-
-/**
- * A crash between a handoff and its journal lines is repaired here, once, for every task of the project before anything
- * runs. A journal is written by whoever runs the task, so this runs only while the project lock is ours: it is renewed
- * before each task, and a lock that was lost (another engine or `kiln run` owns the project now) stops the healing.
- */
-function healJournals(i: PartsInput, lock: ProjectSlotsLock, say: (kind: string, text: string, taskId?: string) => void): void {
-  for (const t of listTasks(i.store).filter((x) => x.project === i.project.id)) {
-    i.store.renewTaskLock(lock.lock);
-    try {
-      const healed = healJournal(openDossier(i.home, i.project.id, t.id));
-      if (healed > 0) say("journal.healed", `${healed} journal line(s) were missing after a crash and were written again`, t.id);
-    } catch (e) {
-      if (e instanceof DossierError && e.code === "missing") continue; // a task that never had a dossier
-      say("journal.heal-failed", e instanceof Error ? e.message : String(e), t.id);
-    }
-  }
-}
 
 /** The same masking the agents' output gets: each secret raw, as base64 (all alignments) and in parts. Not only the exact value. */
 export function redactorOf(secrets: readonly string[]): (text: string) => string {
@@ -155,7 +137,6 @@ export function composeParts(i: PartsInput, x: Externals): StartParts {
   return {
     finalizeFor, finalizePass,
     recover: async (lock) => {
-      healJournals(i, lock, say);
       await x.startup(lock);
     },
     tick: async () => {
