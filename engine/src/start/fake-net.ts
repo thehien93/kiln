@@ -5,7 +5,9 @@ import { join } from "node:path";
 
 export type FakeIssue = { number: number; title: string; body: string; labels: string[]; state: "open" | "closed"; author: string; comments: { id: number; user: string; body: string; at: string }[]; events: { event: string; label?: string; at: string }[] };
 export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string };
-export type NetState = { issues: FakeIssue[]; nextId: number; pulls?: FakePull[] };
+export type FakePrComment = { id: number; user: string; body: string };
+export type FakeNetReview = { id: number; pr: number; user: string; state: string; body: string; at: string; comments: { id: number; user: string; path: string; line: number | null; body: string }[] };
+export type NetState = { issues: FakeIssue[]; nextId: number; pulls?: FakePull[]; reviews?: FakeNetReview[]; prComments?: Record<string, FakePrComment[]> };
 export type NetOptions = {
   dir: string;
   repo: string;
@@ -71,8 +73,14 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
     return json(200, st.issues.filter((i) => i.state === "open" && want.every((l) => i.labels.includes(l))).map(issueBody));
   }
   const m = new RegExp(`^${base}/issues/(\\d+)(/[a-z/%:.A-Z0-9_-]*)?$`).exec(p);
+  if (m !== null && (st.pulls ?? []).some((x) => String(x.number) === m[1])) return prCommentRoute(st, m[1]!, m[2] ?? "", method, body);
   if (m !== null) return issueRoute(st, issueAt(m[1]!), method, m[2] ?? "", body);
-  if (method === "GET" && /\/collaborators\/[^/]+\/permission$/.test(p)) return json(200, { permission: decodeURIComponent(p.split("/").at(-2) ?? "") === "maint" ? "write" : "read" });
+  if (method === "GET" && /\/collaborators\/[^/]+\/permission$/.test(p)) {
+    const who = decodeURIComponent(p.split("/").at(-2) ?? "");
+    return who === "ghost" ? json(404, { message: "Not Found" }) : json(200, { permission: who === "maint" ? "write" : "read" });
+  }
+  const rv = reviewRoute(st, base, p, method, url, body);
+  if (rv !== undefined) return rv;
   const pulls = (st.pulls ??= []);
   const pullJson = (x: FakePull): Record<string, unknown> => ({
     number: x.number, node_id: `PR_${x.number}`, html_url: `https://github.com/${o.repo}/pull/${x.number}`, state: "open", draft: x.draft, merged_at: null, merge_commit_sha: null,
@@ -99,6 +107,29 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
     return sha === undefined ? json(404, { message: "Not Found" }) : json(200, { ref: "refs/heads/x", object: { sha, type: "commit" } });
   }
   return json(404, { message: `fake GitHub: no route for ${method} ${p}` });
+}
+
+/** The comments of a pull request (an issue comment on its number): the engine's reply is posted here. */
+function prCommentRoute(st: NetState, pr: string, rest: string, method: string, body: Record<string, unknown> | undefined): Response {
+  const all = ((st.prComments ??= {})[pr] ??= []);
+  if (rest !== "/comments") return json(404, { message: `fake GitHub: no route for ${method} pull ${pr}${rest}` });
+  if (method === "GET") return json(200, all.map((c) => ({ id: c.id, body: c.body, user: { login: c.user }, created_at: T0 })));
+  const c = { id: st.nextId++, user: "kiln-app[bot]", body: String(body?.["body"] ?? "") };
+  all.push(c);
+  return json(201, { id: c.id, created_at: T0, body: c.body, user: { login: c.user } });
+}
+
+/** `GET /pulls/{n}/reviews` and `/reviews/{id}/comments`, paged like GitHub. */
+function reviewRoute(st: NetState, base: string, p: string, method: string, url: URL, _body: Record<string, unknown> | undefined): Response | undefined {
+  if (method !== "GET") return undefined;
+  const page = Number(url.searchParams.get("page") ?? "1");
+  const slice = <T>(xs: T[]): T[] => xs.slice((page - 1) * 100, page * 100);
+  const list = new RegExp(`^${base}/pulls/(\\d+)/reviews$`).exec(p);
+  if (list !== null) return json(200, slice((st.reviews ?? []).filter((r) => String(r.pr) === list[1]).map((r) => ({ id: r.id, user: { login: r.user, type: "User" }, state: r.state, body: r.body, submitted_at: r.at }))));
+  const one = new RegExp(`^${base}/pulls/(\\d+)/reviews/(\\d+)/comments$`).exec(p);
+  if (one === null) return undefined;
+  const r = (st.reviews ?? []).find((x) => String(x.pr) === one[1] && String(x.id) === one[2]);
+  return json(200, slice((r?.comments ?? []).map((c) => ({ id: c.id, user: { login: c.user }, path: c.path, line: c.line, body: c.body }))));
 }
 
 function issueRoute(st: NetState, i: FakeIssue | undefined, method: string, rest: string, body: Record<string, unknown> | undefined): Response {
@@ -132,4 +163,10 @@ export function ticket(number: number, title: string, labels: string[] = ["kiln:
 }
 export function seedNet(dir: string, issues: FakeIssue[]): void {
   save(dir, { issues, nextId: 1000 });
+}
+
+/** A review that a person left on the pull request `pr` (the number the engine will give it): written before the engine starts, so no process races the file. */
+export function seedReview(dir: string, review: FakeNetReview): void {
+  const st = readNet(dir);
+  save(dir, { ...st, reviews: [...(st.reviews ?? []), review] });
 }

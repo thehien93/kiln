@@ -23,7 +23,7 @@ import { fakeSlot } from "./testkit.ts";
 
 type Scenario = {
   /** SIGKILL this process once, at this point (a marker file makes it once). */
-  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link";
+  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link" | "before-review-reply" | "after-review-reply" | "in-review-run";
   /** The branches GitHub holds (name to sha). */
   branches?: Record<string, string>;
   rejectOnce?: string[];
@@ -64,7 +64,7 @@ async function run(deps: RunDeps): Promise<void> {
   const limits = resolveLimits(deps.cfg.project);
   for (let guard = 0; guard < 20 && !signal.aborted; guard++) {
     const t = deps.store.getTask(id)!;
-    if (t.status === "PREPARING") move(deps, "setup-ok", { skipsPlan: true });
+    if (t.status === "PREPARING") { maybeKill("in-review-run"); move(deps, "setup-ok", { skipsPlan: true }); }
     else if (t.status === "RUNNING") {
       // What the loop does with the run a killed process left (checkpoint/recover.ts); the scripted agent has no workspace to recover.
       for (const o of deps.store.listRuns(id)) if (o.endedAt === null) deps.store.finishRun(o.id, "crashed");
@@ -109,10 +109,12 @@ const net = fakeNet({
   onRequest: (line) => {
     if (/^GET \/repos\/acme\/site\/collaborators\//.test(line)) maybeKill("in-intake");
     if (line === "POST /repos/acme/site/pulls") maybeKill("before-pr-post");
+    if (/^POST \/repos\/acme\/site\/issues\/\d{3,}\/comments$/.test(line)) maybeKill("before-review-reply");
     if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("before-link");
   },
   afterRoute: (line) => {
     if (line === "POST /repos/acme/site/pulls") maybeKill("after-pr-post");
+    if (/^POST \/repos\/acme\/site\/issues\/\d{3,}\/comments$/.test(line)) maybeKill("after-review-reply");
     if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("after-link");
   },
 });
