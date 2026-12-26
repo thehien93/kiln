@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { runCli } from "../cli/commands.ts";
 import { blockedMarker } from "../reconciler/blocked-duty.ts";
 import { fakeNet, readNet, save } from "./fake-net.ts";
-import { PROJECT, lines, open, reader, rig, start, status, stopAndExpect, wait } from "./process-kit.ts";
+import { PROJECT, lines, reader, rig, start, status, stopAndExpect, wait } from "./process-kit.ts";
 import type { Child, Rig } from "./process-kit.ts";
 import { until } from "./testkit.ts";
 
@@ -88,18 +88,26 @@ test("criteria 1, 2, 4, 6, 7: beside a running `kiln start` a blocked task is re
   } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
 });
 
+/** What the act of a person writes (never what a running worker writes meanwhile): the transitions `resume` and `abandon`, the refill, the adopted head, the answers. */
+function actWrites(r: Rig, id: string): string[] {
+  const s = reader(r);
+  try {
+    return s.listEvents(id).filter((e) => ["task.budget_refill", "task.head_adopted", "task.answers"].includes(e.type) || (e.type === "task.transition" && ["resume", "abandon"].includes(String((e.payload as { event?: unknown } | null)?.event)))).map((e) => e.type);
+  } finally { s.close(); }
+}
+
 test("criterion 1: a task whose lock another engine process holds is refused, naming that, and nothing changes; a task that a worker runs is refused as not blocked", async () => {
   const { r, c } = await blockedRig();
   const holder = spawn(process.execPath, [fileURLToPath(new URL("./hold-task-child.ts", import.meta.url)), join(r.home, "kiln.sqlite"), "site#1"], { stdio: ["ignore", "pipe", "pipe"] });
   try {
     await new Promise<void>((res, rej) => { holder.stdout!.once("data", () => res()); holder.once("exit", () => rej(new Error("the holder died"))); });
-    const before = open(r, "site#1").length;
+    assert.deepEqual(actWrites(r, "site#1"), []);
     for (const args of [["resume", "site#1", "--home", r.home, "--project", r.project], ["abandon", "site#1", "--home", r.home]]) {
       const held = await cli(r, args);
       assert.equal(held.code, 1, args[0]);
       assert.match(held.err, /another engine process works on this task; nothing was changed/, args[0]);
     }
-    assert.equal(open(r, "site#1").length, before, "nothing was written");
+    assert.deepEqual(actWrites(r, "site#1"), [], "nothing was written");
     assert.equal(status(r, "site#1"), "BLOCKED");
     holder.kill("SIGKILL");
     await new Promise((res) => holder.once("exit", res));
@@ -114,12 +122,11 @@ test("criterion 1: a task that a worker is running (its lease is live) is refuse
   const c = start(r);
   try {
     await wait("the agent holds the task", () => lines(r, "agent.log").some((l) => l.startsWith("spawn")), c, 30_000);
-    const before = open(r, "site#1").length;
     const held = await resume(r);
     assert.equal(held.code, 1);
     assert.match(held.err, /RUNNING, not BLOCKED/);
     assert.equal((await abandon(r)).code, 1);
-    assert.equal(open(r, "site#1").length, before);
+    assert.deepEqual(actWrites(r, "site#1"), [], "the act wrote nothing (a running worker writes its own events meanwhile)");
     assert.equal(status(r, "site#1"), "RUNNING");
     await stopAndExpect(c);
   } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
