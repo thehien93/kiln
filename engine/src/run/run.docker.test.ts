@@ -168,6 +168,12 @@ describe("kiln run end to end with a fake agent in the real runner image", () =>
       "settings-planted-gone=true", "settings-from-kit=true", "override-gone=true", "tmp-clean=true", "daemon-gone=true", "brief-has-k=true", "schema-in-home=true",
     ].join("\n") + "\n");
     assert.ok(!checks.includes("=false"));
+    // #199: the agent of run 1 left coverage/ and test-results/ in its clone; the pushed head has none of it, and the event counts it.
+    const files = (await runGit(["ls-tree", "-r", "--name-only", ref], { gitDir: remote })).stdout.toString().split("\n");
+    assert.deepEqual(files.filter((p) => p.startsWith("coverage/") || p.startsWith("test-results/")), []);
+    assert.ok(files.includes("src/step1.txt") && files.includes(".gitignore"), "the rest of the agent's work is there");
+    const kept = runtimes[runtimes.length - 1]!.deps.store.listEvents("krun#1").filter((e) => e.type === "run.checkpoint").map((e) => (e.payload as { omitted?: { count: number; paths: string[] } }).omitted);
+    assert.ok(kept.some((o) => o !== undefined && o.count === 2 && o.paths.join() === "coverage/lcov.info,test-results/report.xml"), JSON.stringify(kept));
     for (const f of ["AGENTS.override.md", "CLAUDE.local.md"]) {
       const r = await runGit(["cat-file", "-e", `${ref}:${f}`], { gitDir: remote, okExitCodes: [1, 128] });
       assert.notEqual(r.exitCode, 0, `${f} was never committed (H8a)`);

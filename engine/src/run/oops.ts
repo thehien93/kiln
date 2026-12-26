@@ -1,4 +1,5 @@
 import { RunAborted } from "./abort.ts";
+import { DossierTampered } from "./dossier-tampered.ts";
 import { parseTrailers, readCommit, recordAssignment, readAssignment } from "../checkpoint/index.ts";
 import type { Assignment, CheckpointRequest } from "../checkpoint/index.ts";
 import { loadSkill } from "../context/index.ts";
@@ -176,7 +177,7 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
   const taskId = d.cfg.task.task_id;
   const a: Assignment = {
     projectId: d.workspace.slot.projectId, slotId: d.workspace.slot.slotId, runLabel, role: OOPS_ROLE, attempt: d.store.getTask(taskId)!.attempts + 1,
-    agent: project.agents.implement, assignedSha: c.head, ref: d.cfg.ref,
+    agent: project.agents.implement, assignedSha: c.head, baseSha: d.cfg.baseSha, ref: d.cfg.ref,
   };
   recordAssignment(d.store, taskId, run.id, a);
   let outcome: Outcome;
@@ -187,6 +188,7 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
     const f = classifyFor(d, e);
     closeRun(d.store, run.id, `error-${f.kind}`);
     if (f.kind === "bug") throw e;
+    if (e instanceof DossierTampered) return { status: "blocked", reason: "policy", detail: f.message }; // not an environment failure: no hint about the setup
     // The failure may have come after the check passed (the push): the commit is then on the branch and the loop pushes it as any head.
     if ((await settleRun(d, run.id)).phase === "adopted") return undefined;
     return blockedEnd(d, c, say`The repair run could not finish (${word(f.kind)}): ${f.message}`);

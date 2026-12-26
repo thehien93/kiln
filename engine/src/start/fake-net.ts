@@ -10,6 +10,7 @@ export type PersonAct =
   | { do: "close"; issue: number; reason: "completed" | "not_planned"; by?: string; commit?: boolean }
   | { do: "merge"; pr: number; sha: string; by?: string; closes?: number }
   | { do: "reopen"; issue: number }
+  | { do: "edit"; issue: number; title: string }
   | { do: "unlabel" | "label"; issue: number; label: string };
 export type FakePrComment = { id: number; user: string; body: string };
 export type FakeNetReview = { id: number; pr: number; user: string; state: string; body: string; at: string; comments: { id: number; user: string; path: string; line: number | null; body: string }[] };
@@ -193,6 +194,9 @@ function applyPerson(dir: string, st: NetState): void {
       if (pr !== undefined) pr.merged = { sha: a.sha, by: a.by ?? "maint", at: stamp(st) };
       const i = a.closes === undefined ? undefined : st.issues.find((x) => x.number === a.closes);
       if (i !== undefined) closeIssue(st, i, a.by ?? "maint", "completed", true);
+    } else if (a.do === "edit") {
+      const i = st.issues.find((x) => x.number === a.issue);
+      if (i !== undefined) i.title = a.title;
     } else if (a.do === "reopen") {
       const i = st.issues.find((x) => x.number === a.issue);
       if (i === undefined) continue;

@@ -4,6 +4,7 @@ import { syncPr } from "../pr/index.ts";
 import { taskBranch } from "../git/index.ts";
 import type { SyncDecision } from "../pr/index.ts";
 import type { Task } from "../store/index.ts";
+import { appendMergeByPerson } from "../store/index.ts";
 import { T_MERGED } from "./events.ts";
 import { noteOnce } from "./ticket-duty.ts";
 import { baseOf } from "./facts.ts";
@@ -76,10 +77,15 @@ async function applyDecision(d: ReconcilerDeps, task: Task, facts: TaskFacts, de
   };
   if (decision.kind === "merged") {
     const p = await withPatchId(d, task, decision.event.payload, report);
-    if (!facts.merged.some((m) => m.mergeSha === p.mergeSha)) d.store.appendEvent({ taskId: task.id, type: decision.event.type, payload: p });
+    const merger = decision.pr.mergedBy ?? undefined;
+    if (!facts.merged.some((m) => m.mergeSha === p.mergeSha)) {
+      // A person's merge counts as an intervention; the transition that follows writes it, except for a cancelled task, which has none.
+      if (p.by === "human" && decision.to === "CANCELLED") appendMergeByPerson(d.store, task.id, p, merger);
+      else d.store.appendEvent({ taskId: task.id, type: decision.event.type, payload: p });
+    }
     if (p.acMismatch === true) await noteOnce(d, task, facts, `ac-mismatch:${p.mergeSha}`, MISMATCH, { kind: "ac-mismatch", taskId: task.id, sha: p.mergeSha });
     if (decision.to === "CANCELLED") return true;
-    return record(step(d.store, task, "merged-externally", { ...sf, hasOpenPr: true }), "merged-externally");
+    return record(step(d.store, task, "merged-externally", { ...sf, hasOpenPr: true, ...(merger === undefined ? {} : { actor: merger }) }), "merged-externally");
   }
   if (decision.kind === "closed") return record(step(d.store, task, decision.transition.event, { ...sf, hasOpenPr: true, closedByEngine: false }), decision.transition.event);
   if (decision.kind === "foreign-push") {

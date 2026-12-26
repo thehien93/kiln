@@ -97,6 +97,30 @@ function refuseExisting(target: string, mode: "create" | "replace"): void {
   }
 }
 
+const watchers = new Map<string, Set<Set<string>>>();
+
+/**
+ * Every path (and its parent directories) that this process writes under `root` from now on, as relative `/` paths, until the returned
+ * function is called: it returns them. This is how the engine's own writes are told from a write it did not make (checksum.ts).
+ */
+export function watchWrites(root: string): () => ReadonlySet<string> {
+  const mine = new Set<string>();
+  const all = watchers.get(root) ?? new Set<Set<string>>();
+  all.add(mine);
+  watchers.set(root, all);
+  return () => {
+    all.delete(mine);
+    if (all.size === 0) watchers.delete(root);
+    return mine;
+  };
+}
+
+function noteWrite(root: string, segments: readonly string[]): void {
+  const all = watchers.get(root);
+  if (all === undefined) return;
+  for (let i = 1; i <= segments.length; i++) for (const w of all) w.add(segments.slice(0, i).join("/"));
+}
+
 /**
  * Temp file in the same directory, fsync, then rename (`replace`) or hard link (`create`, which fails
  * atomically with `exists` when two writers race), then fsync of the directory. After a crash the target
@@ -105,6 +129,7 @@ function refuseExisting(target: string, mode: "create" | "replace"): void {
 export function writeFileAtomic(root: string, segments: readonly string[], data: Uint8Array, options: WriteOptions): void {
   const name = checkSegment(segments[segments.length - 1] ?? "");
   const dir = resolveDir(root, segments.slice(0, -1), true);
+  noteWrite(root, segments); // also when the write fails below: the engine made the directories
   const target = join(dir, name);
   refuseExisting(target, options.mode);
   const temp = join(dir, `.${name}.${process.pid}-${randomBytes(6).toString("hex")}${TEMP_SUFFIX}`);
@@ -183,6 +208,7 @@ export function readFileSafe(root: string, segments: readonly string[], maxBytes
 export function appendFileSafe(root: string, segments: readonly string[], data: Uint8Array): void {
   const name = checkSegment(segments[segments.length - 1] ?? "");
   const dir = resolveDir(root, segments.slice(0, -1), true);
+  noteWrite(root, segments);
   const target = join(dir, name);
   let existed = true;
   try {
