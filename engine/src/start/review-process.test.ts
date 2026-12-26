@@ -63,7 +63,7 @@ function assertTakenOnce(r: Rig, runsBefore: number): void {
   assert.equal(moves(r, "changes-requested"), 1);
   assert.equal(replies(r).length, 1, "one reply on the PR");
   assert.ok(fresh(r).runs > runsBefore, "the runs keep counting");
-  assert.equal(lines(r, "net.log").filter((l) => /dismissals|^(PUT|DELETE) /.test(l)).length, 0, "no review is dismissed");
+  assert.equal(lines(r, "net.log").filter((l) => /dismissals/.test(l) || (/^(PUT|DELETE|PATCH) .*\/pulls\//.test(l))).length, 0, "no review is dismissed");
 }
 
 test("kiln start: a request for changes is taken in once, answered once, and the task runs again on the same PR", async () => {
