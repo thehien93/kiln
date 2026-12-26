@@ -77,7 +77,7 @@ export type Signal =
  */
 export type FindingCode =
   | PrErrorCode | RefusalCode
-  | "stale" | "error" | "pending-full" | "retry-failed" | "revert-target-not-in-history" | "truncated" | "unknown-evidence" | "unmatched-revert" | "waiting" | "tracker-down" | "tracker-up";
+  | "stale" | "error" | "pending-full" | "retry-failed" | "revert-target-not-in-history" | "truncated" | "unknown-evidence" | "unmatched-revert" | "waiting" | "tracker-down" | "tracker-up" | "ticket-refused" | "ticket-phase-before-upgrade";
 
 export type Finding = {
   taskId: string | null;

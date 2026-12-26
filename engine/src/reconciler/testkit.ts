@@ -57,6 +57,10 @@ export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
     reads: new Map<string, TicketRead>(),
     readFails: undefined as Error | undefined,
     phaseFails: undefined as Error | undefined,
+    /** A write that fails for one ticket only, by its reference. */
+    phaseFailsFor: new Map<string, Error>(),
+    /** Every write the tracker was asked for, the failed ones too. */
+    phaseTries: [] as string[],
     finishReceipt: undefined as { ticket: string; at: string } | undefined,
     commentFails: undefined as Error | undefined,
     /** Markers GitHub already holds: the tracker side of commentOnce. */
@@ -131,11 +135,15 @@ export function rig(over: Partial<ReconcilerDeps> = {}, existingDb?: string) {
     },
     phases: {
       async move(ref, to) {
+        state.phaseTries.push(ref);
         if (state.phaseFails) throw state.phaseFails;
+        if (state.phaseFailsFor.has(ref)) throw state.phaseFailsFor.get(ref)!;
         log.push(`ticket.phase ${ref} ${to}`);
       },
       async finish(ref) {
+        state.phaseTries.push(ref);
         if (state.phaseFails) throw state.phaseFails;
+        if (state.phaseFailsFor.has(ref)) throw state.phaseFailsFor.get(ref)!;
         log.push(`ticket.finish ${ref}`);
         return state.finishReceipt === undefined ? {} : { engineClosure: state.finishReceipt };
       },

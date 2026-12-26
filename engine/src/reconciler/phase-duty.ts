@@ -2,7 +2,7 @@ import type { Task } from "../store/index.ts";
 import { T_CLOSED_BY_ENGINE, T_TICKET_PHASE } from "./events.ts";
 import { baseOf, ticketRefOf } from "./facts.ts";
 import type { TaskFacts } from "./facts.ts";
-import { emit } from "./step.ts";
+import { failed, mayWrite, settled, wrote } from "./phase-health.ts";
 import type { ReconcilerDeps, TickReport } from "./types.ts";
 
 export type WantedPhase = "claimed" | "review" | "blocked" | "done";
@@ -35,15 +35,6 @@ function lastWritten(facts: TaskFacts): string | undefined {
 }
 
 /**
- * Whether the tracker answered the last write. A tracker that is down is reported once when it goes down and once when it is back,
- * not once per task and tick (those findings would push the older events of the engine out of its log); while it is down the
- * rest of the tick writes nothing, so a dead tracker costs one request per tick, not one per task.
- */
-const down = new WeakMap<object, boolean>();
-/** The ticks in which a write already failed: the rest of that tick writes nothing. */
-const failedThisTick = new WeakSet<TickReport>();
-
-/**
  * The duty that brings the ticket to the phase of its task: once per CHANGE of phase, never per tick, and never against a person.
  * What it compares is the phase it wrote last (its own marker, written after the tracker call), not the labels on the ticket:
  * a person who removes or adds a label by hand changes nothing until the task moves to another phase. A failed write leaves no
@@ -52,9 +43,10 @@ const failedThisTick = new WeakSet<TickReport>();
  */
 export async function phaseDuty(d: ReconcilerDeps, task: Task, facts: TaskFacts, all: readonly Task[], report: TickReport): Promise<void> {
   const want = wantedPhase(task.status, facts.everClaimed);
-  if (want === undefined || lastWritten(facts) === want) return;
+  if (want === undefined || lastWritten(facts) === want) return settled(d, report, task.id);
   if (all.some((t) => baseOf(t.id) === baseOf(task.id) && versionOf(t.id) > versionOf(task.id))) return;
-  if (failedThisTick.has(report)) return;
+  const index = all.findIndex((t) => t.id === task.id);
+  if (!mayWrite(d, report, task.id, index)) return;
   const ref = ticketRefOf(task);
   try {
     if (want === "done") {
@@ -66,14 +58,9 @@ export async function phaseDuty(d: ReconcilerDeps, task: Task, facts: TaskFacts,
       await d.phases.move(ref, want);
     }
   } catch (e) {
-    failedThisTick.add(report);
-    if (down.get(d) !== true) emit(d, report, { taskId: task.id, phase: "phase", code: "tracker-down", detail: `${want}: ${e instanceof Error ? e.name : "error"}` });
-    down.set(d, true);
+    failed(d, report, task.id, index, want, e);
     return;
   }
-  if (down.get(d) === true) {
-    down.set(d, false);
-    emit(d, report, { taskId: task.id, phase: "phase", code: "tracker-up", detail: "the tracker answers again" });
-  }
+  wrote(d, report, task.id);
   d.store.appendEvent({ taskId: task.id, type: T_TICKET_PHASE, payload: { phase: want } });
 }
