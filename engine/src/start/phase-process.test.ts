@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { step } from "../scheduler/testkit.ts";
 import { Store, listEngineEvents } from "../store/index.ts";
-import { personActs, readNet, seedNet, ticket } from "./fake-net.ts";
+import { personActs, readNet } from "./fake-net.ts";
 import type { PersonAct } from "./fake-net.ts";
-import { T, lines, reader, rig, start, status, stopAndExpect, wait } from "./process-kit.ts";
+import { T, lines, reader, rig, start, status, stopAndExpect, wait, withDraftPr } from "./process-kit.ts";
 import type { Child, Rig, Scenario } from "./process-kit.ts";
 
 // The phase of the ticket (#200), through the real `kiln start` process with GitHub at the HTTP edge (fake-net.ts): what the engine writes
@@ -26,12 +26,6 @@ const issueReads = (r: Rig): number => lines(r, "net.log").filter((l) => /GET ap
 const issueWrites = (r: Rig): string[] => lines(r, "net.log").filter((l) => /^(PATCH|POST|DELETE) api.github.com\/repos\/acme\/site\/issues\/1(\/labels.*)?$/.test(l));
 const act = (r: Rig, a: PersonAct): void => personActs(r.net, [a]);
 
-/** The draft PR the engine opened for the task, as GitHub holds it. (The way to it through the real Finalize is `finalize-process.test.ts`, which also checks the review phase.) */
-async function withDraftPr(sc: Scenario = {}): Promise<Rig> {
-  const r = await rig([1], sc);
-  seedNet(r.net, [ticket(1, "Task number 1")], [{ number: 7, branch: "kiln/site-1", sha: "a".repeat(40), title: "Task number 1", draft: true, author: "kiln-app[bot]" }]);
-  return r;
-}
 async function toReview(sc: Scenario = {}): Promise<{ r: Rig; c: Child }> {
   const r = await withDraftPr(sc);
   const c = start(r);

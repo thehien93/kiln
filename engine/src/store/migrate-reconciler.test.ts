@@ -80,6 +80,21 @@ const WITNESS: Record<number, { rowsOnly: boolean; seed?: (path: string) => void
     rowsOnly: false,
     seed: (path) => {
       const s = Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 9) });
+      s.createTask({ id: "p#1", project: "p", maxRuns: 3 });
+      s.close();
+    },
+    witness: (path) => {
+      const raw = new DatabaseSync(path);
+      const rows = raw.prepare("SELECT name, since FROM metric_epoch").all() as { name: string; since: string }[];
+      raw.close();
+      assert.deepEqual(rows.map((r) => r.name), ["human_intervention"]);
+      assert.ok(rows[0]!.since > "2020", "a store that had tasks counts from the upgrade, not from the beginning");
+    },
+  },
+  11: {
+    rowsOnly: false,
+    seed: (path) => {
+      const s = Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 10) });
       s.close();
       const raw = new DatabaseSync(path);
       raw.prepare("INSERT INTO comment_intents (project, marker, at) VALUES ('p', '<!-- kiln:note a -->', '2026-01-01T00:00:00.000Z')").run();
@@ -94,6 +109,15 @@ const WITNESS: Record<number, { rowsOnly: boolean; seed?: (path: string) => void
     },
   },
 };
+
+test("a store with no task when it gets the intervention epoch counts from the beginning", () => {
+  const path = join(dir, "epoch-empty.sqlite");
+  Store.open(path, { clock }).close();
+  const raw = new DatabaseSync(path);
+  const row = raw.prepare("SELECT since FROM metric_epoch WHERE name = 'human_intervention'").get() as { since: string };
+  raw.close();
+  assert.equal(row.since, "1970-01-01T00:00:00.000Z");
+});
 
 test("EVERY migration that dies halfway leaves the database at the version before it, with none of its tables; the next open finishes it", () => {
   assert.ok(MIGRATIONS.length >= 7);

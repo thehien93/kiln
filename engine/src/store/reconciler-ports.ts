@@ -1,4 +1,5 @@
 import { StoreError } from "./errors.ts";
+import { insertIntervention, interventionPayload } from "./intervention.ts";
 import { assertCleanText } from "./transition.ts";
 import type { Store } from "./store.ts";
 import type { Row } from "./types.ts";
@@ -52,7 +53,7 @@ export function clearBaseCursor(store: Store, project: string, by: string): bool
     const had = Number(db.prepare("DELETE FROM base_cursor WHERE project = ?").run(project).changes) > 0;
     const task = db.prepare("SELECT id FROM tasks WHERE project = ? ORDER BY created_at, id LIMIT 1").get(project) as { id: string } | undefined;
     if (had && task !== undefined) {
-      db.prepare("INSERT INTO events (task_id, run_id, type, payload, at) VALUES (?, NULL, 'human.intervention', ?, ?)").run(task.id, JSON.stringify({ kind: "base_cursor_reset", by, at: now }), now);
+      insertIntervention(db, task.id, now, interventionPayload("base_cursor_reset", by, { at: now }));
     }
     return had;
   });

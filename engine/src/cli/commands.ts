@@ -20,6 +20,7 @@ import type { StartSeams } from "./start.ts";
 import { BREAKER_USAGE, breakerCommand } from "./breaker.ts";
 import { SLOTS_USAGE, slotsCommand } from "./slots.ts";
 import type { ClearSlot } from "./slots.ts";
+import { RESUME_TASK_USAGE, resumeTaskCommand } from "./resume-task.ts";
 import { statusCommand } from "./status.ts";
 import type { EndStatus } from "../run/types.ts";
 
@@ -56,6 +57,7 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
   resume [--project <id>]   Remove the flags that "kiln pause" wrote, and only those
   status [--home <dir>] [--tz <zone>]   Tasks per state, runs, blocked tasks, kill switches, cost today (read only)
   report --date YYYY-MM-DD [--tz <zone>] [--home <dir>]   Daily metrics report in markdown (zone default: UTC)
+${RESUME_TASK_USAGE}
 ${REVERTS_USAGE}
 ${START_USAGE}
 ${SLOTS_USAGE}
@@ -130,6 +132,7 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
     if (cmd === "start") return await startCommand(rest, io, ctx);
     if (cmd === "install") return await installCommand(rest, io, ctx);
     if (cmd === "doctor") return await doctorCommand(rest, io, ctx);
+    if (cmd === "resume" && rest.some((a) => /\.ya?ml$/.test(a))) return await resumeTaskCommand(rest, io, ctx);
     if (cmd === "pause" || cmd === "resume") return switchCommand(cmd, rest, io, ctx);
     if (cmd === "status") return statusCommand(rest, io, ctx, join(homedir(), ".kiln"));
     if (cmd === "report") return reportCommand(rest, io, ctx, join(homedir(), ".kiln"));
