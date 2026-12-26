@@ -49,9 +49,14 @@ export function slotAvailability(pool: SlotPool): (task: { id: string }) => bool
   return (task) => pool.holders().includes(task.id) || pool.size - pool.holders().length - pool.quarantined().length > 0;
 }
 
-/** Release the slot of every holder whose task left the slot states. A quarantined release is an alert. */
-export async function releaseLeft(o: { store: Store; pool: SlotPool; alert: (a: SlotAlert) => void | Promise<void> }): Promise<void> {
+/**
+ * Release the slot of every holder whose task left the slot states. A quarantined release is an alert.
+ * `live` names the tasks whose runner is still going: their slots are left alone whatever the status says (a runner may
+ * be finishing after its task was blocked or closed by someone else), and are released once the runner has ended.
+ */
+export async function releaseLeft(o: { store: Store; pool: SlotPool; alert: (a: SlotAlert) => void | Promise<void>; live: ReadonlySet<string> }): Promise<void> {
   for (const id of o.pool.holders()) {
+    if (o.live.has(id)) continue;
     const t = o.store.getTask(id);
     if (t && SLOT_STATES.includes(t.status)) continue;
     if ((await o.pool.release(id)) === "quarantined") await o.alert({ kind: "slot-quarantined", taskId: id });

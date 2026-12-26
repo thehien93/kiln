@@ -20,7 +20,7 @@ import type { Env } from "./test-kit.ts";
 
 // The loop's verify through the production workspace (`dockerWorkspace().verify` -> `verifyGraded`) and the production `verifyCommit`, with
 // real git and a fake single run, so each rule runs in milliseconds. The same rules run on real containers in graded-verify.docker.test.ts.
-const slot = { projectId: "proj", slotId: "s1", runner: { name: "r" }, key: "proj.s1" } as unknown as Slot;
+const slot = { projectId: "proj", slotId: "s1", ports: {}, runner: { name: "r" }, key: "proj.s1" } as unknown as Slot;
 
 async function setup(says: (o: VerifyOptions, i: number) => VerifyReport | Promise<VerifyReport>) {
   const e = await makeEnv({ steps: 1 });
@@ -28,8 +28,8 @@ async function setup(says: (o: VerifyOptions, i: number) => VerifyReport | Promi
   e.store.createTask({ id: deps.cfg.task.task_id, project: "proj", maxRuns: 20 });
   const calls: VerifyOptions[] = [];
   const ws = dockerWorkspace({
-    cfg: deps.cfg, git: e.git, store: deps.store, tmpDir: deps.tmpDir, clock: deps.clock, baseReader: deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [],
-    api: { destroySlot: async () => undefined, createSlot: async () => slot, grade: async (g) => await verifyGradedWith(g, async (o) => { calls.push(o); return { ...(await says(o, calls.length)), sha: o.sha, verifyId: o.verifyId ?? "x" }; }) },
+    cfg: deps.cfg, git: e.git, store: deps.store, tmpDir: deps.tmpDir, clock: deps.clock, baseReader: deps.baseReader, slotId: "s1", slotEnv: {}, ports: {}, allowlist: [], slot,
+    api: { grade: async (g) => await verifyGradedWith(g, async (o) => { calls.push(o); return { ...(await says(o, calls.length)), sha: o.sha, verifyId: o.verifyId ?? "x" }; }) },
   });
   // The head adds `scripts/verify` that base does not have: the grader tree deletes it, so the head touches the grader.
   const touching = await commitFiles(e.git.engineGit, { "a.txt": "one\n", scripts: { verify: "exit 0\n" } }, { parent: e.base });

@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
-import type { Slot } from "../workspace/index.ts";
+import type { PoolOptions, Slot, SlotPool } from "../workspace/index.ts";
 import type { RecoverContext } from "../checkpoint/index.ts";
 import { fencedStore, lockedWrite } from "./fenced-store.ts";
 import { keepLocks } from "./lock-keeper.ts";
@@ -17,10 +17,11 @@ import type { Project } from "../contract/index.ts";
 import { DEFAULT_STEPS_PER_RUN, dirReader, gitBaseReader } from "../context/index.ts";
 import { initDossier } from "../dossier/index.ts";
 import { createProjectRepos, fetchBase, taskBranch } from "../git/index.ts";
+import type { ProjectGit } from "../git/index.ts";
 import { KIT_DIR, loadGuardrailPaths } from "../guardrails/index.ts";
 import { createTokenProvider } from "../publish/index.ts";
 import type { TokenProvider } from "../publish/index.ts";
-import { lockProjectSlots, unlockProjectSlots } from "../scheduler/index.ts";
+import { createManagedPool, lockProjectSlots, startupSlots, unlockProjectSlots } from "../scheduler/index.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import { Store, StoreError } from "../store/index.ts";
 import type { TaskLock } from "../store/index.ts";
@@ -34,13 +35,16 @@ import { assertNotQuarantined } from "./slot-quarantine.ts";
 import { verifyHeadSetupRunner } from "../recovery/index.ts";
 import type { SetupRunner } from "../recovery/index.ts";
 import { appSetupRunner } from "../evaluate/app-setup-runner.ts";
-import { gradingBase, portsOf } from "./docker-workspace.ts";
+import { gradingBase, poolRunner, portsOf, wantsDatabase } from "./docker-workspace.ts";
 import type { DockerWorkspaceOptions } from "./docker-workspace.ts";
 import { freezePlan } from "./plan.ts";
 import { activeSwitch } from "./switches.ts";
 import type { RunConfig, RunDeps } from "./types.ts";
 
-export type RuntimeOptions = {
+/** The scheduler's fence (`write`, its `store`) comes with the slot of its pool: a task under the scheduler never makes a slot under a name of its own. */
+export type RuntimeOptions = RuntimeBase & ({ write: WriteFn; store: Store; slot: Slot } | { write?: undefined; store?: undefined; slot?: Slot });
+
+export type RuntimeBase = {
   taskFile: string;
   /** Where the product repo is fetched from: a path or an https URL. */
   repo: string;
@@ -52,8 +56,12 @@ export type RuntimeOptions = {
   allow?: readonly string[];
   codexPricing?: CodexPricing;
   slotId?: string;
+  /** The index of the slot in the scheduler's pool (ports and names derive from it); `kiln run` uses 0. */
+  slotIndex?: number;
   /** Test seam: how often `kiln run` renews its project and task locks (default a third of their life). */
   lockRenewMs?: number;
+  /** Test seam: where branches are pushed, in place of the project's `repo.remote` (an acceptance test pushes to a local bare repository). */
+  pushUrl?: string;
   labels?: Readonly<Record<string, string>>;
   image?: string;
   verifyImage?: string;
@@ -61,12 +69,8 @@ export type RuntimeOptions = {
   clock?: () => Date;
   /** Where a person is told something that needs them (a slot in quarantine). Default: stderr. */
   notify?: (line: CleanText) => void;
-  /** Scheduler: the fenced write of its lease (`RunContext.write`). Default: the lock of the task, taken here and released by `close`. */
-  write?: WriteFn;
-  /** The scheduler's own handle: `write` runs a transaction on it, so the loop must write on the same connection (a second one is BUSY inside that transaction). Borrowed: `close` leaves it open. */
-  store?: Store;
-  /** The slot of the scheduler's pool (`RunContext.slot`): used as it is, never made or destroyed here. Absent: `kiln run` makes its own. */
-  slot?: Slot;
+  /** Test seam: how `kiln run`'s own pool makes and removes a slot (default: the real docker functions). */
+  slotRunner?: Pick<PoolOptions, "create" | "destroy">;
   /** Test seam: the docker slot functions of the start-up recovery (default: the real ones). */
   recoverSlots?: RecoverContext["slots"];
   /** Test seam: the docker-backed functions of the evaluator. */
@@ -115,7 +119,7 @@ async function config(o: RuntimeOptions, baseSha: string, reader: Awaited<Return
   const project = loadProject(text, { guardrailGlobs: await loadGuardrailPaths(o.kitDir ?? KIT_DIR) });
   if (project.repo.base_branch !== o.baseBranch) throw new Error(`project.yaml says base_branch ${project.repo.base_branch}, the run was given ${o.baseBranch}`);
   if (!task.task_id.startsWith(`${project.id}#`)) throw new Error(`task_id ${task.task_id} must start with the project id and #: ${project.id}#`);
-  return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/${taskBranch(task.task_id)}`, remoteUrl: remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
+  return { project, task, limits: resolveLimits(project), baseSha, ref: `refs/heads/${taskBranch(task.task_id)}`, remoteUrl: o.pushUrl ?? remoteUrlOf(project, o.repo), stepsPerRun: DEFAULT_STEPS_PER_RUN, kitDir: o.kitDir ?? KIT_DIR };
 }
 
 /** Repos, base SHA, and the project and task read at it. */
@@ -130,15 +134,32 @@ async function load(o: RuntimeOptions) {
 }
 
 /** The scanner is Kiln's own copy in `kit/`, never a file of the product repo; its allow list is read at base. */
-async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof gitBaseReader>>): Promise<RunDeps["scanner"]> {
+export async function scannerFor(kitDir: string, baseReader: Awaited<ReturnType<typeof gitBaseReader>>): Promise<RunDeps["scanner"]> {
   const raw = await baseReader(".kiln/secret-allow.json");
   const allow = raw === undefined ? [] : (JSON.parse(raw) as { allow?: unknown }).allow ?? [];
   return { modulePath: join(kitDir, "templates/.kiln/lib/secret-scan.mjs"), exportName: "scanText", allow };
 }
 
+/**
+ * `kiln run` has no scheduler, but its slot comes from the same kind of pool (a pool of one under the project lock it holds): same
+ * names, same quarantine, same clean-up of leftovers before the first slot, same removal at the end. Never made before the workspace needs it.
+ */
+function ownPool(i: { slotId: string; store: Store; project: ProjectSlotsLock | undefined; cfg: RunConfig; git: ProjectGit; allowlist: readonly string[]; o: RuntimeOptions }): { pool: SlotPool; beforePool: () => Promise<unknown> } {
+  const { cfg, store } = i;
+  const say = i.o.notify ?? ((line: CleanText) => void process.stderr.write(line));
+  const report = (q: { slotId: string; error: string }): void => say(cleanPlain(`slot ${q.slotId} could not be removed (${q.error}): \`kiln slots\` lists it, \`kiln slots clear ${q.slotId}\` clears it\n`, 400));
+  const ports = portsOf(cfg.project);
+  const pool = createManagedPool({
+    ...(i.o.slotRunner ?? poolRunner(i.o.runApi?.workspace)), store, projectId: cfg.project.id, size: 1, report, slotName: () => i.slotId,
+    slot: { mirrorPath: i.git.mirrorGit, env: {}, allowlist: i.allowlist, ...(i.o.labels === undefined ? {} : { labels: i.o.labels }), ...(i.o.image === undefined ? {} : { image: i.o.image }), ...(Object.keys(ports).length === 0 ? {} : { ports }), ...(wantsDatabase(cfg.project) ? { database: true } : {}) },
+  });
+  const lock = i.project;
+  return { pool, beforePool: async () => { if (lock !== undefined) await startupSlots({ store, projectId: cfg.project.id, lock, report: (q) => report(q), live: new Set(), ...(i.o.labels === undefined ? {} : { labels: i.o.labels }) }); } };
+}
+
 /** Everything `runTask` needs, made from the command line: repos, base SHA, project and task, dossier, store, slot port. */
 export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
-  if ((o.store === undefined) !== (o.write === undefined)) throw new Error("openRuntime: `store` and `write` go together: the fence of a scheduler runs on its own handle");
+  if ((o.store === undefined) !== (o.write === undefined) || (o.write !== undefined && o.slot === undefined)) throw new Error("openRuntime: `store`, `write` and `slot` go together: the fence of a scheduler runs on its own handle, with the slot of its pool");
   const clock = o.clock ?? (() => new Date());
   const kitDir = o.kitDir ?? KIT_DIR;
   const { git, baseSha, baseReader, cfg, taskYaml } = await load(o);
@@ -207,10 +228,12 @@ export async function openRuntime(o: RuntimeOptions): Promise<Runtime> {
   try {
     const tokenProvider = tokenProviderFor(o.env, cfg.remoteUrl, clock);
     const scanner = await scannerFor(kitDir, baseReader);
+    const source = o.slot !== undefined ? { slot: o.slot } : ownPool({ slotId: o.slotId ?? "s1", store: rawStore, project: projectLock, cfg, git, allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])], o });
     const workspace = dockerWorkspace({
-      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slot?.slotId ?? o.slotId ?? "s1", slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
-      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slot?.slotId ?? o.slotId ?? "s1"),
-      ...(o.slot === undefined ? {} : { slot: o.slot }), ...(o.runApi?.workspace === undefined ? {} : { api: o.runApi.workspace }),
+      ...source,
+      cfg, git, store, tmpDir, clock, baseReader, slotId: o.slotId ?? o.slot?.slotId ?? "s1", slotIndex: o.slotIndex ?? 0, slotEnv: {}, ports: portsOf(cfg.project), allowlist: [API_HOST[runtime], "registry.npmjs.org:443", ...(o.allow ?? [])],
+      beforeCreate: () => assertNotQuarantined(store, cfg.project.id, o.slotId ?? o.slot?.slotId ?? "s1"),
+      ...(o.runApi?.workspace === undefined ? {} : { api: o.runApi.workspace }),
       ...(o.labels === undefined ? {} : { labels: o.labels }), ...(o.image === undefined ? {} : { image: o.image }), ...(o.verifyImage === undefined ? {} : { verifyImage: o.verifyImage }),
     });
     const agentEnv = { [KEY_NAME[runtime]]: key };
