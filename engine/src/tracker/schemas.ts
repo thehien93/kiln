@@ -67,7 +67,7 @@ const comments = {
   items: {
     type: "object",
     required: ["body", "user"],
-    properties: { body: { type: ["string", "null"], maxLength: GITHUB_LIMITS.body }, user: { type: ["object", "null"], required: ["login"], properties: { login: { type: "string", maxLength: 100 } } } },
+    properties: { id: { type: "integer", minimum: 1 }, body: { type: ["string", "null"], maxLength: GITHUB_LIMITS.body }, user: { type: ["object", "null"], required: ["login"], properties: { login: { type: "string", maxLength: 100 } } } },
   },
 } as const;
 
@@ -99,6 +99,49 @@ const graphIssue = {
                 lastEditedAt: { type: ["string", "null"], maxLength: GITHUB_LIMITS.time },
                 author: graphActor,
                 editor: graphActor,
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+/** The answer of the query for the events that decide trust (labeled, unlabeled, renamed), newest page first. */
+const timelineNode = {
+  type: "object",
+  required: ["__typename", "createdAt", "actor"],
+  properties: {
+    __typename: { enum: ["LabeledEvent", "UnlabeledEvent", "RenamedTitleEvent"] },
+    createdAt: { type: "string", maxLength: GITHUB_LIMITS.time },
+    actor: graphActor,
+    label: { type: "object", required: ["name"], properties: { name: { type: "string", maxLength: GITHUB_LIMITS.labelName } } },
+  },
+} as const;
+const graphTimeline = {
+  type: "object",
+  required: ["data"],
+  properties: {
+    errors: {},
+    data: {
+      type: ["object", "null"],
+      properties: {
+        repository: {
+          type: ["object", "null"],
+          properties: {
+            issue: {
+              type: ["object", "null"],
+              required: ["timelineItems"],
+              properties: {
+                timelineItems: {
+                  type: "object",
+                  required: ["pageInfo", "nodes"],
+                  properties: {
+                    pageInfo: { type: "object", required: ["hasPreviousPage", "startCursor"], properties: { hasPreviousPage: { type: "boolean" }, startCursor: { type: ["string", "null"], maxLength: 200 } } },
+                    nodes: { type: "array", maxItems: 100, items: timelineNode },
+                  },
+                },
               },
             },
           },
@@ -141,6 +184,11 @@ export type GraphIssue = {
   errors?: unknown;
   data: { repository?: { issue?: { createdAt: string; lastEditedAt: string | null; author: GraphActor; editor: GraphActor } | null } | null } | null;
 };
+export type TimelineNode = { __typename: "LabeledEvent" | "UnlabeledEvent" | "RenamedTitleEvent"; createdAt: string; actor: GraphActor; label?: { name: string } };
+export type GraphTimeline = {
+  errors?: unknown;
+  data: { repository?: { issue?: { timelineItems: { pageInfo: { hasPreviousPage: boolean; startCursor: string | null }; nodes: TimelineNode[] } } | null } | null } | null;
+};
 export type GithubCreated = { id: number; created_at: string };
 
 function checker<T>(schema: object, what: string): (data: unknown) => T {
@@ -155,6 +203,7 @@ export const checkIssue = checker<GithubIssue>(issue, "an issue");
 export const checkIssueList = checker<GithubIssue[]>(issueList, "a list of issues");
 export const checkEvents = checker<GithubEvent[]>(closedEvents, "issue events");
 export const checkCreated = checker<GithubCreated>(created, "a created comment");
-export const checkComments = checker<{ body: string | null; user: { login: string } | null }[]>(comments, "comments");
+export const checkComments = checker<{ id?: number; body: string | null; user: { login: string } | null }[]>(comments, "comments");
 export const checkPermission = checker<{ permission: string }>(permission, "a permission");
+export const checkGraphTimeline = checker<GraphTimeline>(graphTimeline, "the issue's deciding events");
 export const checkGraphIssue = checker<GraphIssue>(graphIssue, "the issue's edit history");

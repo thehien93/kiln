@@ -18,7 +18,7 @@ export function config(ok: boolean, what: string): void {
   if (!ok) throw new TrackerError("INVALID_CONFIG", `the GitHub Issues setting ${what} is not valid`);
 }
 
-export async function callWithDate(run: () => Promise<GithubResponse>, expected: readonly number[]): Promise<{ body: unknown; date: string | undefined }> {
+export async function callWithDate(run: () => Promise<GithubResponse>, expected: readonly number[]): Promise<{ body: unknown; date: string | undefined; link: string | undefined }> {
   let res: GithubResponse;
   try {
     res = await run();
@@ -28,7 +28,7 @@ export async function callWithDate(run: () => Promise<GithubResponse>, expected:
   }
   if (res.status === 404 || res.status === 410) throw new TrackerError("NOT_FOUND", "the ticket or the repository does not exist for this token", res.status);
   if (!expected.includes(res.status)) throw new TrackerError("UNEXPECTED_STATUS", `GitHub answered with status ${res.status}`, res.status);
-  return { body: res.body, date: res.date };
+  return { body: res.body, date: res.date, link: res.link };
 }
 
 export async function call(run: () => Promise<GithubResponse>, expected: readonly number[]): Promise<unknown> {

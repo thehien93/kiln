@@ -198,7 +198,7 @@ test("linkPr posts one comment with the engine's marker and never edits the tick
   const { api, log } = fakeApi((c) => (c.method === "GET" ? OK([]) : OK({ id: 9, created_at: "2026-12-05T08:30:01Z" }, 201)));
   const a = createGithubIssuesAdapter(options(api));
   await a.linkPr("42", "https://github.com/acme/site/pull/50");
-  assert.deepEqual(log.map((c) => `${c.method} ${c.path}`), ["GET /repos/acme/site/issues/42/comments?per_page=30&page=1", "POST /repos/acme/site/issues/42/comments"]);
+  assert.deepEqual(log.map((c) => `${c.method} ${c.path}`), ["GET /repos/acme/site/issues/42/comments?per_page=100&page=1", "POST /repos/acme/site/issues/42/comments"]);
   assert.match(String((log[1]?.body as { body: string }).body), /^<!-- kiln:pr-link [0-9a-f]{16} -->\n.*pull\/50/s);
   for (const url of ["http://github.com/a/b/pull/1", "https://github.com/a/b/pull/1 ![x](y)", "javascript:alert(1)", "https://x/\n"]) {
     await rejects(a.linkPr("42", url), "INVALID_REQUEST");

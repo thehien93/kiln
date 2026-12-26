@@ -7,7 +7,7 @@ export interface GithubClient {
 }
 
 /** `date`: the `Date` header of the answer, exactly as GitHub sent it (not checked here; the reader that needs a time validates it). */
-export type GithubResponse = { status: number; body: unknown; date?: string };
+export type GithubResponse = { status: number; body: unknown; date?: string; /** The `Link` header (paging), cut to 2000 characters. */ link?: string };
 
 export type GithubMethod = "POST" | "PATCH" | "PUT" | "DELETE";
 
@@ -187,7 +187,8 @@ function secondaryWait(n: number): [number, string] {
 
 function parseAnswer(res: Response, text: string, unknown: boolean): GithubResponse {
   const date = res.headers.get("date") ?? undefined;
-  const extra = date === undefined ? {} : { date };
+  const link = res.headers.get("link");
+  const extra = { ...(date === undefined ? {} : { date }), ...(link === null ? {} : { link: link.slice(0, 2000) }) };
   if (text.trim() === "") return { status: res.status, body: undefined, ...extra };
   try {
     return { status: res.status, body: JSON.parse(text) as unknown, ...extra };
