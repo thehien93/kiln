@@ -38,17 +38,24 @@ export async function checkGuardrailImports(a: Args): Promise<Finding[]> {
   }
   const first = sources[0];
   if (first === undefined) return [issue("error", "guardrail_unreadable", "no repository source was given, so the guardrail check was not run")];
-  try {
-    out.push(...(await checkNodeManifest(first.source)));
-  } catch (e) {
-    return [...out, failure(e)];
-  }
   const commands = [a.project.commands.verify];
+  let used = first.source;
   let r = await resolveGuardrailImports(first.source, input.guardrailGlobs, { commands });
   if (!r.listed && first.github && input.localRepo !== undefined) {
     // The tree was too large for one GitHub answer, or GitHub failed: a local checkout of the very same commit answers instead.
     const local = await input.localRepo(a.base).catch(() => undefined);
-    if (local !== undefined && local.sha !== undefined && local.sha === a.sha) r = await resolveGuardrailImports(local.source, input.guardrailGlobs, { commands });
+    if (local !== undefined && local.sha !== undefined && local.sha === a.sha) {
+      used = local.source;
+      r = await resolveGuardrailImports(local.source, input.guardrailGlobs, { commands });
+    }
+  }
+  // Only a tree that could be listed is judged: otherwise guardrail_unreadable already says the base was not read.
+  if (r.listed) {
+    try {
+      out.push(...(await checkNodeManifest(used)));
+    } catch (e) {
+      return [...out, failure(e)];
+    }
   }
   const written = input.guardrailLinesWritten === true;
   return [...out, ...r.findings.map((f) => (written && r.fixable.has(f) ? { ...f, level: "warn" as const, message: `${f.message} (install wrote it: commit .kiln/guardrail-paths to the base branch)` } : f))];

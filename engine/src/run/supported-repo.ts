@@ -11,7 +11,8 @@ export async function hasRootManifest(source: { read(path: string): Promise<unkn
     return (await source.read("package.json")) !== undefined;
   } catch (e) {
     // The source of a directory (the working copy of `doctor` and `start`) throws for a missing path, where the others answer undefined.
-    if (["ENOENT", "ENOTDIR"].includes((e as { code?: string }).code ?? "")) return false;
+    const code = typeof e === "object" && e !== null && "code" in e ? e.code : undefined;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
     throw e;
   }
 }
