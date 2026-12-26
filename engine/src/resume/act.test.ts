@@ -56,6 +56,17 @@ for (const [name, path, block, to] of REASONS) {
   });
 }
 
+test("criterion 2: a task blocked before the PR gets the same: counters reset, +50% max_runs once, one refill, a second call changes nothing", () => {
+  const { store, id } = blockedTask(TO_RUNNING, ["policy-violation"], 10);
+  const r = resumed(act(store, id));
+  assert.equal(r.maxRuns, 15, "10 + 50%");
+  assert.equal(store.getTask(id)!.maxRuns, 15);
+  assert.equal(count(store, BUDGET_REFILL_EVENT), 1);
+  assert.equal(act(store, id).kind, "refused", "a second call is refused: the task is not blocked any more");
+  assert.deepEqual([store.getTask(id)!.maxRuns, count(store, BUDGET_REFILL_EVENT)], [15, 1]);
+  store.close();
+});
+
 test("criterion 2: counters reset, max_runs gets +50% once, the budget is refilled once, a second call changes nothing", () => {
   const { store, id } = blockedTask([...TO_MERGE, ["merge-lap"], ["merge-lap"]], ["deps-unsatisfied"], 10);
   assert.equal(store.getTask(id)!.mergeLaps, 2);

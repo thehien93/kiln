@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { briefFor } from "./brief.ts";
+import { FINDINGS_EVENT } from "./summary.ts";
+import { runGit } from "../git/index.ts";
 import { commitFiles } from "../git/test-helpers.ts";
 import { resumeTask } from "../resume/act.ts";
 import { step } from "../scheduler/testkit.ts";
@@ -63,6 +66,27 @@ test("criterion 3, through the real loop: the guardrail checks see the person's 
   assert.ok(mine, "the diff check ran on the person's head");
   assert.deepEqual(mine.facts.map((f) => [f.path, f.kind]), [["x.ts", "ts_ignore"]]);
   assert.ok(e.store.listEvents(TASK_ID).some((x) => x.type === "task.transition" && (x.payload as { event?: string }).event === "reject"), "the engine did not carry the earlier accept over to a head with a suppression");
+});
+
+test("criterion 3, the same SHA: a person who puts the branch back to the head the engine once accepted gets a new verify and a new evaluation, not the old verdict", async () => {
+  const { e, engineHead } = await blockedByHead({});
+  await runGit(["update-ref", REF, engineHead], { gitDir: e.git.engineGit }); // the person pushed back to the head that was accepted once
+  assert.equal(resume(e, engineHead).kind, "resumed");
+  const verifiedBefore = e.calls.verify.length;
+  const end = await runTask(e.deps);
+  assert.equal(end.status, "done", end.detail);
+  assert.deepEqual(e.calls.verify.slice(verifiedBefore), [engineHead], "verified again: the earlier verify result is void");
+  assert.equal(e.evalCalls.length, 2, "evaluated again: the earlier accept is void");
+  assert.equal(e.evalCalls[1]!.headSha, engineHead);
+});
+
+test("criterion 3: the findings of an evaluator of before the person's head are not in the brief of the next run", async () => {
+  const { e, theirs } = await blockedByHead({});
+  e.store.appendEvent({ taskId: TASK_ID, type: FINDINGS_EVENT, payload: { decision: "reject", headSha: "d".repeat(40), text: "OLD-FINDING-TEXT the button is red" } });
+  const req = (label: string) => ({ label, attempt: 1, previousHandoffInvalid: false, stage: "implement" as const });
+  assert.match(await briefFor(e.deps, req("before-adoption"), null), /OLD-FINDING-TEXT/, "before the adoption the finding is shown");
+  assert.equal(resume(e, theirs).kind, "resumed");
+  assert.doesNotMatch(await briefFor(e.deps, req("after-adoption"), null), /OLD-FINDING-TEXT/);
 });
 
 for (const status of ["foreign", "missing", "lease_failed"] as const) {
