@@ -50,7 +50,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, 
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
   await closePrDuty(d, task, facts, after, report);
-  await blockedDuty(d, task, facts, report);
+  if (pr.kind === "ok") await blockedDuty(d, task, facts, report); // with the PR unknown the state of the task itself may be stale: say nothing
 }
 
 /**

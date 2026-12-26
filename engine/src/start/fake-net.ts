@@ -1,10 +1,10 @@
 // The outer edge of the process tests: GitHub and the model as `fetch`, with their state in files so it outlives a SIGKILL.
 // Not a test and not production code. The engine under test is the real `kiln start`; only the network behind its `fetch` is fake.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type FakeIssue = { number: number; title: string; body: string; labels: string[]; state: "open" | "closed"; author: string; comments: { id: number; user: string; body: string; at: string }[]; events: { event: string; label?: string; at: string }[] };
-export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string };
+export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string; state?: "open" | "closed"; comments?: { id: number; user: string; body: string; at: string }[] };
 export type NetState = { issues: FakeIssue[]; nextId: number; pulls?: FakePull[] };
 export type NetOptions = {
   dir: string;
@@ -21,14 +21,19 @@ export type NetOptions = {
   verdict?: () => string;
 };
 const T0 = "2026-12-01T10:00:00Z";
-const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", date: new Date().toUTCString(), ...headers } });
 const issueBody = (i: FakeIssue): Record<string, unknown> => ({ number: i.number, html_url: `https://github.com/acme/site/issues/${i.number}`, title: i.title, body: i.body, state: i.state, state_reason: null, closed_at: null, updated_at: T0, labels: i.labels.map((name) => ({ name })) });
 
 export function readNet(dir: string): NetState {
   const f = join(dir, "net.json");
   return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as NetState) : { issues: [], nextId: 1 };
 }
-const save = (dir: string, s: NetState): void => writeFileSync(join(dir, "net.json"), JSON.stringify(s));
+/** Written aside and renamed: a process that reads the file (the test beside the engine) never sees half of it. */
+export const save = (dir: string, s: NetState): void => {
+  const tmp = join(dir, `net.json.${process.pid}`);
+  writeFileSync(tmp, JSON.stringify(s));
+  renameSync(tmp, join(dir, "net.json"));
+};
 export const netLog = (dir: string): string[] => (existsSync(join(dir, "net.log")) ? readFileSync(join(dir, "net.log"), "utf8").split("\n").filter(Boolean) : []);
 
 /** `fetch` for the engine: api.github.com and api.anthropic.com, nothing else (anything else fails the request). */
@@ -71,11 +76,19 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
     return json(200, st.issues.filter((i) => i.state === "open" && want.every((l) => i.labels.includes(l))).map(issueBody));
   }
   const m = new RegExp(`^${base}/issues/(\\d+)(/[a-z/%:.A-Z0-9_-]*)?$`).exec(p);
+  const pullOfIssue = m !== null && issueAt(m[1]!) === undefined ? (st.pulls ?? []).find((x) => String(x.number) === m[1]) : undefined;
+  if (pullOfIssue !== undefined && m![2] === "/comments") {
+    const list = (pullOfIssue.comments ??= []);
+    if (method === "GET") return json(200, list.map((c) => ({ id: c.id, body: c.body, user: { login: c.user }, created_at: c.at })));
+    const c = { id: st.nextId++, user: "kiln-app[bot]", body: String(body?.["body"] ?? ""), at: new Date().toISOString() };
+    list.push(c);
+    return json(201, { id: c.id, created_at: c.at, body: c.body, user: { login: c.user } });
+  }
   if (m !== null) return issueRoute(st, issueAt(m[1]!), method, m[2] ?? "", body);
   if (method === "GET" && /\/collaborators\/[^/]+\/permission$/.test(p)) return json(200, { permission: decodeURIComponent(p.split("/").at(-2) ?? "") === "maint" ? "write" : "read" });
   const pulls = (st.pulls ??= []);
   const pullJson = (x: FakePull): Record<string, unknown> => ({
-    number: x.number, node_id: `PR_${x.number}`, html_url: `https://github.com/${o.repo}/pull/${x.number}`, state: "open", draft: x.draft, merged_at: null, merge_commit_sha: null,
+    number: x.number, node_id: `PR_${x.number}`, html_url: `https://github.com/${o.repo}/pull/${x.number}`, state: x.state ?? "open", draft: x.draft, merged_at: null, merge_commit_sha: null,
     user: { login: x.author }, head: { ref: x.branch, sha: x.sha, repo: { full_name: o.repo } }, base: { ref: "main", repo: { full_name: o.repo } },
   });
   if (method === "GET" && p === `${base}/pulls`) {
@@ -89,6 +102,12 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
     return json(201, pullJson(made));
   }
   const one = new RegExp(`^${base}/pulls/(\\d+)$`).exec(p);
+  if (method === "PATCH" && one !== null) {
+    const x = pulls.find((q) => String(q.number) === one[1]);
+    if (x === undefined) return json(404, { message: "Not Found" });
+    if (body?.["state"] === "closed") x.state = "closed";
+    return json(200, pullJson(x));
+  }
   if (method === "GET" && one !== null) {
     const x = pulls.find((q) => String(q.number) === one[1]);
     return x === undefined ? json(404, { message: "Not Found" }) : json(200, pullJson(x));
@@ -106,7 +125,7 @@ function issueRoute(st: NetState, i: FakeIssue | undefined, method: string, rest
   if (rest === "" && method === "GET") return json(200, issueBody(i));
   if (rest === "" && method === "PATCH") { if (body?.["state"] === "closed") i.state = "closed"; return json(200, issueBody(i)); }
   if (rest === "/events" && method === "GET") return json(200, i.events.map((e) => ({ event: e.event, created_at: e.at, actor: { login: "maint", type: "User" }, ...(e.label === undefined ? {} : { label: { name: e.label } }) })));
-  if (rest === "/comments" && method === "GET") return json(200, i.comments.map((c) => ({ id: c.id, body: c.body, user: { login: c.user }, created_at: c.at })));
+  if (rest === "/comments" && method === "GET") return json(200, i.comments.map((c) => ({ id: c.id, body: c.body, user: { login: c.user, type: c.user.endsWith("[bot]") ? "Bot" : "User" }, created_at: c.at })));
   if (rest === "/comments" && method === "POST") {
     const c = { id: st.nextId++, user: "kiln-app[bot]", body: String(body?.["body"] ?? ""), at: new Date().toISOString() };
     i.comments.push(c);

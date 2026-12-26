@@ -53,7 +53,8 @@ export async function collectAnswers(i: CollectInput): Promise<AnswerBatch> {
   let bytes = 0;
   const out: AnswerBatch = { ...base, items: [] };
   for (const c of listed.comments) {
-    if (c.id <= anchor.id || c.login === null || c.login.toLowerCase() === me) continue;
+    if (c.id <= anchor.id || c.login?.toLowerCase() === me) continue;
+    if (c.login === null) { out.notWriters++; continue; }
     const verdict = await check({ login: c.login, person: c.person });
     if (verdict === "not-writer") { out.notWriters++; continue; }
     if (verdict === "unchecked") { out.unchecked++; continue; }

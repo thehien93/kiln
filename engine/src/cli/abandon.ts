@@ -4,7 +4,7 @@ import { abandonTask } from "../resume/act.ts";
 import { makeRedactor } from "../adapters/agent/index.ts";
 import { oneLine } from "../run/switches.ts";
 import type { CliContext } from "./commands.ts";
-import { homeOf, limitsOf, openStore, taskIdOf, withActLock } from "./task-act.ts";
+import { homeOf, limitsOf, openStore, shown, taskIdOf, withActLock } from "./task-act.ts";
 
 export const ABANDON_USAGE = `  abandon <task> [--home <dir>]   Give up a BLOCKED task (by its id as \`kiln status\` prints it, or by its task.yaml): it ends CANCELLED; its open
                             pull request is closed with the reason by \`kiln start\`, the branch stays. A task that is not blocked is refused`;
@@ -31,7 +31,7 @@ export async function abandonCommand(args: string[], io: Io, ctx: CliContext): P
       return 1;
     }
     if (out.kind === "refused") {
-      io.stderr(`kiln abandon: ${oneLine(out.message)}\n`);
+      io.stderr(`kiln abandon: ${shown(out.message, redact)}\n`);
       return 1;
     }
     io.stdout(`kiln: abandoned ${oneLine(id)}: the task is ${out.to}; the open pull request is closed with the reason, and the slot released, by \`kiln start\` (the branch stays)\n`);

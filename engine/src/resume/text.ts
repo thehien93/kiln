@@ -11,6 +11,11 @@ export function quoteId(taskId: string): string {
   return `'${taskId}'`;
 }
 
+/** "kiln resume 'id' or kiln abandon 'id'" for the lines of `kiln status`, or nothing for an id that cannot be quoted safely. */
+export function commandsLine(taskId: string): string {
+  return SAFE_ID.test(taskId) ? `: ${resumeCommand(taskId)} or ${abandonCommand(taskId)}` : " (the id cannot be quoted for a shell: use the task.yaml)";
+}
+
 export const resumeCommand = (taskId: string): string => `kiln resume ${quoteId(taskId)}`;
 export const abandonCommand = (taskId: string): string => `kiln abandon ${quoteId(taskId)}`;
 

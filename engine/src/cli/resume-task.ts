@@ -24,7 +24,7 @@ import { remoteUrlOf, scannerFor } from "../run/runtime.ts";
 import { githubFromEnv } from "../start/externals.ts";
 import type { Store } from "../store/index.ts";
 import type { CliContext } from "./commands.ts";
-import { homeOf, limitsOf, openStore, projectIdOf, taskIdOf, withActLock } from "./task-act.ts";
+import { homeOf, limitsOf, openStore, projectIdOf, shown, taskIdOf, withActLock } from "./task-act.ts";
 
 export const RESUME_TASK_USAGE = `  resume <task> [--project <dir>] [--head <sha>] [--home <dir>]   The act of a person on a BLOCKED task, by its id as \`kiln status\` prints it or by its task.yaml.
                             Works beside a running \`kiln start\`, which takes the task again. Refused, with the reason and no change, for a task that is not
@@ -38,28 +38,27 @@ async function loadProjectAt(dir: string): Promise<Project | string> {
   try {
     return loadProject(readFileSync(join(dir, ".kiln", "project.yaml"), "utf8"), { guardrailGlobs: await loadGuardrailPaths(KIT_DIR) });
   } catch (e) {
-    return `no usable .kiln/project.yaml in ${oneLine(dir)}: ${oneLine(e instanceof Error ? e.message : "unreadable")}`;
+    return `no usable .kiln/project.yaml in ${oneLine(dir)}: ${shown(e instanceof Error ? e.message : "unreadable", (t) => t, 300)}`;
   }
 }
 
 const secretsOf = (env: CliContext["env"]): Record<string, string> => Object.fromEntries(Object.entries(env).filter(([k, v]) => v !== undefined && /KEY|TOKEN|SECRET/.test(k)) as [string, string][]);
 
-type Env = { store: Store; id: string; home: string; project: Project | undefined; projectNote: string | undefined; redact: (t: string) => string; io: Io; ctx: CliContext; head: string | undefined };
+type Env = { dir: string; store: Store; id: string; home: string; project: Project | undefined; projectNote: string | undefined; redact: (t: string) => string; io: Io; ctx: CliContext; head: string | undefined };
 
 /** The remote the head is read from: the project's, with the token of the engine for https (a test names a local repository). */
-async function remoteOf(e: Env, project: Project, dir: string): Promise<RemoteSpec> {
+async function remoteOf(e: Env, project: Project): Promise<RemoteSpec> {
   const git = await openProjectRepos(join(e.home, "projects", project.id, "repos"));
-  const url = e.ctx.act?.remoteUrl ?? remoteUrlOf(project, dir);
+  const url = e.ctx.act?.remoteUrl ?? remoteUrlOf(project, e.dir);
   if (!url.startsWith("https://") && !url.startsWith("http://")) return { git, url, redact: e.redact };
   const gh = githubFromEnv({ project, env: e.ctx.env, remoteUrl: url, clock: e.ctx.clock, fetch: e.ctx.fetch ?? fetch });
   const { token } = await gh.providers.publish.getToken();
   return { git, url, env: gitAuthEnv(url, token), redact: makeRedactor({ ...secretsOf(e.ctx.env), token }) };
 }
 
-async function headOf(e: Env, project: Project, dir: string): Promise<{ adoption: Adoption } | { error: string }> {
-  const remote = await remoteOf(e, project, dir);
-  const url = remoteUrlOf(project, dir);
-  const base = await fetchBase(remote.git, { url: e.ctx.act?.remoteUrl ?? url, base: project.repo.base_branch, ...(remote.env === undefined ? {} : { env: remote.env }) });
+async function headOf(e: Env, project: Project): Promise<{ adoption: Adoption } | { error: string }> {
+  const remote = await remoteOf(e, project);
+  const base = await fetchBase(remote.git, { url: remote.url, base: project.repo.base_branch, ...(remote.env === undefined ? {} : { env: remote.env }) });
   const scanner = await scannerFor(KIT_DIR, await gitBaseReader(remote.git.engineGit, base));
   const branch = taskBranch(e.id);
   const taken = await takeHead({ remote, branch, base, scanner, expect: e.head, onStep: e.ctx.act?.onStep });
@@ -71,7 +70,12 @@ async function answersOf(e: Env): Promise<AnswerBatch | string> {
   if (e.project === undefined) return e.projectNote ?? "no project";
   const seq = lastBlockSeq(e.store.listEvents(e.id));
   if (seq === undefined) return "this block has no recorded entry, so no comment was read as an answer";
-  const gh = githubFromEnv({ project: e.project, env: e.ctx.env, remoteUrl: remoteUrlOf(e.project, e.ctx.cwd), clock: e.ctx.clock, fetch: e.ctx.fetch ?? fetch });
+  let gh: ReturnType<typeof githubFromEnv>;
+  try {
+    gh = githubFromEnv({ project: e.project, env: e.ctx.env, remoteUrl: remoteUrlOf(e.project, e.dir), clock: e.ctx.clock, fetch: e.ctx.fetch ?? fetch });
+  } catch (err) {
+    return `comments on the ticket were not read: ${shown(err instanceof Error ? err.message : "no GitHub configuration", e.redact, 300)}`;
+  }
   const ref = /#([^@#]+)(?:@v\d+)?$/.exec(e.id)?.[1];
   if (ref === undefined) return "the id of the task has no ticket";
   return await collectAnswers({ tracker: gh.tracker, ref, marker: blockedMarker(e.id, seq), engineLogin: gh.login, redact: e.redact });
@@ -114,7 +118,7 @@ export async function resumeTaskCommand(args: string[], io: Io, ctx: CliContext)
     const loaded = await loadProjectAt(dir);
     const project = typeof loaded === "string" ? undefined : loaded;
     const redact = makeRedactor(secretsOf(ctx.env));
-    const e: Env = { store, id, home, project, projectNote: typeof loaded === "string" ? loaded : undefined, redact, io, ctx, head: values.head };
+    const e: Env = { dir, store, id, home, project, projectNote: typeof loaded === "string" ? loaded : undefined, redact, io, ctx, head: values.head };
     const limits = limitsOf(project === undefined ? undefined : resolveLimits(project));
     const out = await withActLock(store, id, ctx.act ?? {}, async (lock) => {
       const plan = planResume(store, id, ctx.clock().toISOString(), limits, redact);
@@ -123,12 +127,18 @@ export async function resumeTaskCommand(args: string[], io: Io, ctx: CliContext)
       let adoption: Adoption | undefined;
       if (adoptsHead(plan.t)) {
         if (project === undefined) return { kind: "refused" as const, code: "head-needed" as const, message: `the head of the branch must be fetched and checked first: ${e.projectNote ?? "no project"} (pass --project <dir>)` };
-        const h = await headOf(e, project, dir);
-        if ("error" in h) return { kind: "refused" as const, code: "head-needed" as const, message: h.error };
+        const h = await headOf(e, project);
+        if ("error" in h) return { kind: "refused" as const, code: "head-refused" as const, message: h.error };
         adoption = h.adoption;
       }
       await ctx.act?.onStep?.("dossier");
-      const answers = await answersOf(e).catch((err: unknown) => `comments on the ticket could not be read (${oneLine(err instanceof Error ? err.name : "error")}): none reach the next run`);
+      // A configuration that is missing is said and the act goes on; a read that failed is refused: the person wrote the answers for this run.
+      let answers: AnswerBatch | string;
+      try {
+        answers = await answersOf(e);
+      } catch (err) {
+        return { kind: "refused" as const, code: "comments-unreadable" as const, message: `the comments of the ticket could not be read (${oneLine(err instanceof Error ? err.name : "error")}): nothing was changed; run the command again` };
+      }
       if (typeof answers === "string") io.stdout(`kiln: ${answers}\n`);
       else io.stdout(`kiln: ${describeAnswers(answers)}\n`);
       return resumeTask({ store, taskId: id, lock, limits, redact, adoption, ...(typeof answers === "string" ? {} : { answers }) });
@@ -140,10 +150,10 @@ export async function resumeTaskCommand(args: string[], io: Io, ctx: CliContext)
     if (out.kind === "refused") {
       if (yaml && (out.code === "not-blocked" || out.code === "unknown-task")) {
         io.stdout("kiln: nothing to accept: no difference of the dossier waits for a person\n");
-        io.stderr(`kiln resume: ${oneLine(out.message)}\n`);
+        io.stderr(`kiln resume: ${shown(out.message, redact)}\n`);
         return 0;
       }
-      io.stderr(`kiln resume: ${oneLine(out.message)}\n`);
+      io.stderr(`kiln resume: ${shown(out.message, redact)}\n`);
       return 1;
     }
     await ctx.act?.onStep?.("committed");

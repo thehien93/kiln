@@ -5,6 +5,7 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 import { loadTask, resolveLimits } from "../contract/index.ts";
 import type { Limits } from "../state/index.ts";
 import type { Step } from "../resume/head.ts";
+import { cleanText } from "../state/clean.ts";
 import { oneLine } from "../run/switches.ts";
 import { Store, StoreError } from "../store/index.ts";
 import type { TaskLock } from "../store/index.ts";
@@ -21,6 +22,9 @@ export type ActSeams = {
 
 export const LOCK_TRIES = 5;
 export const LOCK_WAIT_MS = 200;
+
+/** A message for the person: sanitized, redacted, cut at a length that holds a reason with two commit ids, and folded to one line. */
+export const shown = (text: string, redact: (t: string) => string, max = 1500): string => cleanText(text, redact, max).replaceAll("\n", " ");
 
 export const projectIdOf = (taskId: string): string => taskId.split("#")[0]!;
 
@@ -57,7 +61,7 @@ export async function withActLock<T>(store: Store, taskId: string, seams: ActSea
       return await store.withTaskLock(`run:${taskId}`, () => store.withTaskLock(taskId, (lock, signal) => { started = true; return fn(lock, signal); }));
     } catch (e) {
       if (started || !(e instanceof StoreError) || e.code !== "LOCK_HELD") throw e;
-      if (n >= LOCK_TRIES) return { locked: `${oneLine(e.message)}: another engine process works on this task; nothing was changed` };
+      if (n >= LOCK_TRIES) return { locked: `${shown(e.message, (t) => t, 300)}: another engine process works on this task; nothing was changed` };
       await wait(LOCK_WAIT_MS);
     }
   }

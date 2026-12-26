@@ -26,6 +26,7 @@ export async function blockedDuty(d: ReconcilerDeps, task: Task, facts: TaskFact
   const cls = (entry?.payload as { failure_class?: unknown } | null)?.failure_class;
   const reason = lastBlock(facts.events).blockedReason ?? "unknown";
   try {
+    await d.tickets.read(ticketRefOf(task)); // positive evidence that the ticket can be read, like every other duty that writes to it
     const text = blockHelp(task.id, cleanText(reason, d.redact, 80), typeof cls === "string" ? cleanText(cls, d.redact, 40) : undefined).join("\n\n");
     await d.tickets.commentOnce(ticketRefOf(task), blockedMarker(task.id, seq), text);
     d.store.appendEvent({ taskId: task.id, type: T_NOTED, payload: { key: blockedKey(seq) } });

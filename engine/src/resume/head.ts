@@ -56,12 +56,14 @@ export async function lookHead(r: RemoteSpec, branch: string): Promise<string | 
  */
 export async function takeHead(i: TakeInput): Promise<Taken> {
   const step = async (s: Step): Promise<void> => void (await i.onStep?.(s));
+  const own = `refs/heads/${i.branch}`;
+  // What engine.git holds NOW is what the final compare-and-set expects: whoever moves the branch in between makes the act refuse.
+  const before = await tipOf(i.remote.git.engineGit, own);
   const first = await lookHead(i.remote, i.branch);
   await step("look");
   if (i.expect !== undefined && i.expect !== first) return { kind: "refused", code: "named-other", message: `you named ${short(i.expect)}, the branch is at ${short(first)} now: look at it again and name that head, or run the command without --head` };
   if (first === null) return { kind: "taken", sha: null };
   const temp = `refs/kiln-foreign/${i.branch}`;
-  const own = `refs/heads/${i.branch}`;
   try {
     await runGit(["fetch", "--quiet", "--force", "--no-tags", "--no-recurse-submodules", "--", i.remote.url, `+refs/heads/${i.branch}:${temp}`], { gitDir: i.remote.git.engineGit, ...(i.remote.env === undefined ? {} : { env: i.remote.env }) });
     await step("fetched");
@@ -74,8 +76,7 @@ export async function takeHead(i: TakeInput): Promise<Taken> {
     await step("relook");
     if (again !== first) return { kind: "refused", code: "moved", message: `the branch moved again: you were shown ${short(first)}, it is at ${short(again)} now. Nothing was changed; look at it and run the command again` };
     await withLock(i.remote.git.lockPath, async () => {
-      const old = await tipOf(i.remote.git.engineGit, own);
-      await runGit(["update-ref", own, first, old ?? "0".repeat(40)], { gitDir: i.remote.git.engineGit });
+      await runGit(["update-ref", own, first, before ?? "0".repeat(40)], { gitDir: i.remote.git.engineGit });
     });
     // A refusal leaves the temporary ref where it is: the next fetch overwrites it (`+` refspec), and nothing reads it.
     await runGit(["update-ref", "-d", temp], { gitDir: i.remote.git.engineGit });

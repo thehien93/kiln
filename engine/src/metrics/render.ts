@@ -1,3 +1,4 @@
+import { commandsLine } from "../resume/text.ts";
 import { cleanText, markdownText } from "./text.ts";
 import type { Metric, MetricName } from "./metrics.ts";
 import { MAX_LISTED } from "./limits.ts";
@@ -58,7 +59,7 @@ export function renderStatus(s: Snapshot, now: Date): string {
   const lines = [`kiln status at ${now.toISOString()}`, "", ...incompleteLines(s.incomplete, (x) => c(x, 120)), "Tasks per state:"];
   lines.push(...(s.tasksPerState.length === 0 ? ["  (no tasks)"] : listed(s.tasksPerState, ([k, n]) => `  ${c(k, 40)}: ${n}`)));
   lines.push("", `Runs in progress: ${s.runsTotal}`, ...listed(s.runsInProgress, (r) => `  ${c(r.taskId)} ${c(r.role, 40)} since ${c(r.since, 40)}`, s.runsTotal));
-  lines.push("", `Blocked tasks: ${s.blockedTotal}`, ...listed(s.blocked, (b) => `  ${c(b.taskId)} [${c(b.project, 60)}]: ${c(b.reason)} (class ${c(b.failureClass, 20)})${b.detail === "" ? "" : ` (${c(b.detail)})`}`, s.blockedTotal));
+  lines.push("", `Blocked tasks: ${s.blockedTotal}`, ...listed(s.blocked, (b) => `  ${c(b.taskId)} [${c(b.project, 60)}]: ${c(b.reason)} (class ${c(b.failureClass, 20)})${b.detail === "" ? "" : ` (${c(b.detail)})`}${commandsLine(b.taskId)}`, s.blockedTotal));
   lines.push("", `Active kill switches: ${s.switches.length}`, ...listed(s.switches, (k) => `  ${c(k.name, 80)} set by ${c(k.source, 80)}${k.at === "" ? "" : ` at ${c(k.at, 40)}`}`));
   lines.push("", `Cost today (${s.costToday.date}, ${c(s.costToday.tz, 64)}): ${usd(s.costToday.usd)}`);
   if (s.malformed.length > 0) lines.push("", `Malformed records: ${s.malformed.length} (not used in any number above)`, ...malformedLines(s.malformed, (x) => c(x, 80)).map((l) => `  ${l}`));
