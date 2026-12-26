@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { acceptDossier } from "../checkpoint/index.ts";
+import { DossierError, heaviestEvidence } from "../dossier/index.ts";
 import type { Io } from "../entry.ts";
 import { redactorOf } from "../run/clean.ts";
 import { openRuntime } from "../run/runtime.ts";
@@ -28,7 +29,15 @@ export async function resumeTaskCommand(args: string[], io: Io, ctx: { env: Read
   const home = values.home ?? ctx.env["KILN_HOME"] ?? join(homedir(), ".kiln");
   const rt = await (ctx.open ?? openRuntime)({ taskFile, repo: values.repo ?? ctx.cwd, baseBranch: values.base ?? "main", home, env: ctx.env, clock: ctx.clock, notify: io.stderr });
   try {
-    const a = await acceptDossier(rt.deps.store, rt.deps.dossier, redactorOf(rt.deps.agentEnv));
+    let a;
+    try {
+      a = await acceptDossier(rt.deps.store, rt.deps.dossier, redactorOf(rt.deps.agentEnv));
+    } catch (e) {
+      if (!(e instanceof DossierError) || e.code !== "too_large") throw e;
+      const heavy = heaviestEvidence(rt.deps.dossier).map((w) => `${w.path} (${w.entries} paths, ${Math.ceil(w.bytes / 1024)} KiB)`);
+      io.stderr(`kiln resume: ${e.message}. The dossier is over the bound of a snapshot, so it cannot be accepted as it is. Remove old evidence that nobody needs (one folder of evidence/ per run, in ${rt.deps.dossier.root}), then run this command again.${heavy.length === 0 ? "" : ` Heaviest: ${heavy.join(", ")}.`}\n`);
+      return 1;
+    }
     if (!a.pending) {
       io.stdout("kiln: nothing to accept: no difference of the dossier waits for a person\n");
       return 0;

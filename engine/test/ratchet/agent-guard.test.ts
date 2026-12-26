@@ -6,13 +6,23 @@ import { SyntaxKind } from "typescript/unstable/ast";
 import type { Node } from "typescript/unstable/ast";
 import { descendants, withParsed } from "./parse.ts";
 
-// Ratchet (#189, lesson AJ): every start of an agent goes through `aroundAgentRun` (run/dossier-guard.ts), which looks at the dossier
-// before and after it. A call of `agent.run`, `port.evaluate` or `port.reviewContract` that is not inside the function given to
-// `aroundAgentRun` is a way round the check. No exceptions: a new kind of run wraps its call the same way. The dossier snapshot in run/
-// and checkpoint/ must be the asynchronous one: a synchronous read of a large dossier stops the renewal of the lease and the lock (AM).
-// Test files are not scanned.
+// Ratchet (#189, lessons AJ and AM): every start of an agent goes through `aroundAgentRun` (run/dossier-guard.ts), which looks at the
+// dossier before and after it. This is held by TYPES, not by names: `GuardedAgent.run`, `EvaluatorPort.evaluate` and
+// `EvaluatorPort.reviewContract` (run/types.ts) take a `Proof` (run/dossier-proof.ts) as a required argument, and only `makeProof`
+// makes one. So a call by any spelling (`const { run } = agent`, `d.agent["run"]()`) without the guard does not compile. What is left to
+// scan is whatever could make a proof or reach the adapters round the types: the name `makeProof`, a cast to `Proof`, a use of the adapter
+// factories in run/, `acceptDossier` (only `kiln resume` may accept a difference), and a synchronous dossier snapshot in run/ and
+// checkpoint/ (it stops the renewal of the lease and the lock). Test files are not scanned.
 const ROOT = new URL("../../../", import.meta.url).pathname;
-const SPAWNERS: Readonly<Record<string, readonly string[]>> = { agent: ["run"], port: ["evaluate", "reviewContract"] };
+
+/** name -> the files that may use it (a file of the list may also be named by any other file only in a test). */
+const ONLY_IN: Readonly<Record<string, readonly string[]>> = {
+  makeProof: ["engine/src/run/dossier-proof.ts", "engine/src/run/dossier-guard.ts"],
+  acceptDossier: ["engine/src/cli/resume-task.ts", "engine/src/checkpoint/dossier-expected.ts", "engine/src/checkpoint/index.ts"],
+};
+// The adapters are built in one place of run/; the child process of the docker kill test builds one too.
+const ADAPTER_FACTORIES = ["createClaudeRunner", "createCodexRunner"];
+const ADAPTER_USERS = ["engine/src/run/runtime.ts", "engine/src/run/kill-child.ts"];
 const SYNC_SNAPSHOT_DIRS = ["engine/src/run/", "engine/src/checkpoint/"];
 
 function sources(dir: string): string[] {
@@ -24,61 +34,88 @@ function sources(dir: string): string[] {
 }
 
 const textOf = (n: Node): string => (n as { text?: string }).text ?? "";
-const parentOf = (n: Node): Node | undefined => (n as { parent?: Node }).parent;
-const FUNCTIONS = new Set<SyntaxKind>([SyntaxKind.ArrowFunction, SyntaxKind.FunctionExpression]);
+const NAMES = new Set<SyntaxKind>([SyntaxKind.Identifier, SyntaxKind.StringLiteral, SyntaxKind.NoSubstitutionTemplateLiteral]);
 
-/** The files with a spawn call outside `aroundAgentRun`, and the files with a call of the synchronous snapshot where it is not allowed. */
-export function offenders(list: readonly string[], text: (rel: string) => string): { unguarded: string[]; sync: string[] } {
+export type Offenders = { names: string[]; proofCast: string[]; adapter: string[]; sync: string[] };
+
+/** Every way round the proof that the scan can see, per file. */
+export function offenders(list: readonly string[], text: (rel: string) => string): Offenders {
   const found = withParsed(list.map(text), (parsed) => {
-    let unguarded = false;
+    const names = new Set<string>();
+    let proofCast = false;
+    let adapter = false;
     let sync = false;
     for (const n of descendants(parsed.file)) {
-      if (n.kind !== SyntaxKind.CallExpression) continue;
-      const callee = (n as unknown as { expression: Node }).expression;
-      if (callee.kind === SyntaxKind.Identifier && textOf(callee) === "snapshotDossier") sync = true;
-      if (callee.kind === SyntaxKind.PropertyAccessExpression && textOf((callee as unknown as { name: Node }).name) === "snapshotDossier") sync = true;
-      if (callee.kind !== SyntaxKind.PropertyAccessExpression) continue;
-      const recv = (callee as unknown as { expression: Node }).expression;
-      const name = textOf((callee as unknown as { name: Node }).name);
-      if (recv.kind !== SyntaxKind.Identifier || !(SPAWNERS[textOf(recv)] ?? []).includes(name)) continue;
-      let guarded = false;
-      for (let p = parentOf(n); p !== undefined && !guarded; p = parentOf(p)) {
-        const outer = parentOf(p);
-        guarded = FUNCTIONS.has(p.kind) && outer !== undefined && outer.kind === SyntaxKind.CallExpression && textOf((outer as unknown as { expression: Node }).expression) === "aroundAgentRun";
+      if (NAMES.has(n.kind)) {
+        const t = textOf(n);
+        if (Object.hasOwn(ONLY_IN, t)) names.add(t);
+        if (ADAPTER_FACTORIES.includes(t)) adapter = true;
+        if (t === "snapshotDossier" && n.kind === SyntaxKind.Identifier) sync = true;
       }
-      if (!guarded) unguarded = true;
+      if (n.kind === SyntaxKind.AsExpression || n.kind === SyntaxKind.TypeAssertionExpression || n.kind === SyntaxKind.SatisfiesExpression) {
+        const type = (n as unknown as { type?: Node }).type;
+        if (type !== undefined && /\b(Proof|GuardedAgent)\b/.test(parsed.file.text.slice(type.pos, type.end))) proofCast = true;
+      }
     }
-    return { unguarded, sync };
+    return { names: [...names], proofCast, adapter, sync };
   });
-  return {
-    unguarded: list.filter((_r, i) => found[i]?.unguarded === true),
-    sync: list.filter((r, i) => found[i]?.sync === true && SYNC_SNAPSHOT_DIRS.some((d) => r.startsWith(d))),
-  };
+  const out: Offenders = { names: [], proofCast: [], adapter: [], sync: [] };
+  list.forEach((rel, i) => {
+    const f = found[i]!;
+    for (const name of f.names) if (!(ONLY_IN[name] ?? []).includes(rel)) out.names.push(`${rel}: ${name}`);
+    if (f.proofCast) out.proofCast.push(rel);
+    if (f.adapter && rel.startsWith("engine/src/run/") && !ADAPTER_USERS.includes(rel)) out.adapter.push(rel);
+    if (f.sync && SYNC_SNAPSHOT_DIRS.some((d) => rel.startsWith(d))) out.sync.push(rel);
+  });
+  return out;
 }
 
 const files = sources(join(ROOT, "engine/src")).map((p) => relative(ROOT, p));
+const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
+const NONE: Offenders = { names: [], proofCast: [], adapter: [], sync: [] };
 
-test("every agent, evaluator and contract review call is inside aroundAgentRun, and run/ and checkpoint/ read the dossier asynchronously", () => {
-  assert.deepEqual(offenders(files, (rel) => readFileSync(join(ROOT, rel), "utf8")), { unguarded: [], sync: [] });
+test("nothing makes a proof but the guard, nothing casts to one, only `kiln resume` accepts a difference, the adapters are built in one place, and run/ reads the dossier asynchronously", () => {
+  assert.deepEqual(offenders(files, read), NONE);
 });
 
-test("the scan sees the real calls (an empty scan would pass)", () => {
-  const guarded = readFileSync(join(ROOT, "engine/src/run/agent.ts"), "utf8");
-  assert.match(guarded, /aroundAgentRun\(d, \{[^}]*\}, \(\) => agent\.run\(input\)\)/);
-  assert.equal(files.includes("engine/src/run/evaluate-step.ts") && files.includes("engine/src/run/contract-review.ts"), true);
+test("the three calls that start an agent take the proof as a required argument (the types do the rest)", () => {
+  const types = read("engine/src/run/types.ts");
+  assert.match(types, /\n\s*evaluate\(req: \{[^\n]*\}, proof: Proof\): Promise</);
+  assert.match(types, /\n\s*reviewContract\(req: \{[^\n]*\}, proof: Proof\): Promise</);
+  assert.match(types, /type GuardedAgent = Omit<AgentRunner, "run"> & \{ run\(input: RunInput, proof: Proof\): Promise<RunResult> \}/);
+  assert.match(types, /makeAgent: \(exec: ExecFn\) => GuardedAgent;/);
+  assert.match(read("engine/src/run/dossier-proof.ts"), /#guarded/, "the proof type is nominal (a private field), so no other object has it");
 });
 
-test("a planted call outside the guard is found, a wrapped one and a lookalike are not", () => {
+test("the three callers pass the proof they were given, and the guard is the one that makes it", () => {
+  assert.match(read("engine/src/run/agent.ts"), /aroundAgentRun\(d, \{[^}]*\}, \(proof\) => agent\.run\(input, proof\)\)/);
+  assert.match(read("engine/src/run/evaluate-step.ts"), /aroundAgentRun\(d, \{[^}]*\}, \(proof\) => port\.evaluate\(/);
+  assert.match(read("engine/src/run/contract-review.ts"), /aroundAgentRun\(d, \{[^}]*\}, \(proof\) => port\.reviewContract\(/);
+  assert.match(read("engine/src/run/dossier-guard.ts"), /fn\(makeProof\(\)\)/);
+});
+
+test("planted ways round the proof are found, lookalikes and the owners are not", () => {
   const planted: Record<string, string> = {
-    "engine/src/run/a.ts": "const r = await agent.run(input);",
-    "engine/src/run/b.ts": "const r = await aroundAgentRun(d, x, () => agent.run(input));",
-    "engine/src/run/c.ts": "await abortable(d, port.evaluate(req), 5);",
-    "engine/src/run/d.ts": "await aroundAgentRun(d, x, async () => { const k = 1; return port.reviewContract(req); });",
-    "engine/src/run/e.ts": "await api.reviewContract(req); await other.run(1); await agent.runner(2);",
-    "engine/src/run/f.ts": "const f = () => port.evaluate(req); await aroundAgentRun(d, x, g);",
-    "engine/src/run/g.ts": "const s = snapshotDossier(d);",
-    "engine/src/run/i.ts": "const s = (await import('x')).snapshotDossier(d);",
-    "engine/src/dossier/h.ts": "const s = snapshotDossier(d);",
+    "engine/src/run/a.ts": "const p = makeProof(); agent.run(input, p);",
+    "engine/src/run/b.ts": 'import { makeProof as m } from "./dossier-proof.ts";',
+    "engine/src/run/c.ts": 'const p = proofs["makeProof"]();',
+    "engine/src/run/d.ts": "const p = {} as Proof;",
+    "engine/src/run/e.ts": "const p = <Proof>{};",
+    "engine/src/run/f.ts": "const a = x as unknown as GuardedAgent;",
+    "engine/src/run/g.ts": "await acceptDossier(store, d, r);",
+    "engine/src/run/h.ts": "const r = createClaudeRunner(o);",
+    "engine/src/run/runtime.ts": "const r = createClaudeRunner(o); const q = createCodexRunner(o);",
+    "engine/src/run/i.ts": "const s = snapshotDossier(d);",
+    "engine/src/dossier/j.ts": "const s = snapshotDossier(d);",
+    "engine/src/run/dossier-guard.ts": "fn(makeProof());",
+    "engine/src/cli/resume-task.ts": "await acceptDossier(a, b, c);",
+    "engine/src/run/k.ts": "const ok = 'proof' + makeProofs() + myacceptDossier; // makeProof acceptDossier",
+    "engine/src/run/l.ts": "const n = x as Promise<number>; const t = (y as RunInput);",
   };
-  assert.deepEqual(offenders(Object.keys(planted), (rel) => planted[rel]!), { unguarded: ["engine/src/run/a.ts", "engine/src/run/c.ts", "engine/src/run/f.ts"], sync: ["engine/src/run/g.ts", "engine/src/run/i.ts"] });
+  assert.deepEqual(offenders(Object.keys(planted), (rel) => planted[rel]!), {
+    names: ["engine/src/run/a.ts: makeProof", "engine/src/run/b.ts: makeProof", "engine/src/run/c.ts: makeProof", "engine/src/run/g.ts: acceptDossier"],
+    proofCast: ["engine/src/run/d.ts", "engine/src/run/e.ts", "engine/src/run/f.ts"],
+    adapter: ["engine/src/run/h.ts"],
+    sync: ["engine/src/run/i.ts"],
+  });
 });

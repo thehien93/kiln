@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -110,5 +110,32 @@ describe("a person ends a block of the dossier with `kiln resume <task.yaml>`", 
     const none = await resume(r);
     assert.equal(none.code, 0, none.out);
     assert.match(none.out, /nothing to accept/);
+  });
+
+  test("over the bound resume refuses and names the way out; removing old evidence makes it work (and the task goes on)", async () => {
+    const r1 = await start();
+    const bulk = join(r1.dossierRoot, "evidence", "r-0000");
+    mkdirSync(bulk, { recursive: true });
+    for (let i = 0; i < 5100; i++) writeFileSync(join(bulk, `f${i}`), "");
+    assert.equal(readdirSync(bulk).length, 5100, "the input is over the bound of 5000 paths");
+    const end = await runTask(r1.rt.deps);
+    assert.deepEqual([end.status, end.reason], ["blocked", "policy"], end.detail);
+    assert.match(end.detail, /too_large[\s\S]*Remove old evidence[\s\S]*kiln resume/);
+    assert.equal(r1.calls.length, 0);
+
+    const refused = await resume(r1);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, /Remove old evidence/);
+    assert.match(refused.out, /evidence\/r-0000 \(5100 paths/, "the heaviest folder is named");
+
+    for (const f of readdirSync(bulk)) unlinkSync(join(bulk, f));
+    rmdirSync(bulk);
+    const accepted = await resume(r1);
+    assert.equal(accepted.code, 0, accepted.out);
+    assert.match(accepted.out, /accepted the dossier/);
+    const r2 = await r1.reopen();
+    open.push(r2);
+    await runTask(r2.rt.deps);
+    assert.equal(r2.calls.length > 0, true, "the task went on");
   });
 });
