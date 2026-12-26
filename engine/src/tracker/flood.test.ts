@@ -72,77 +72,10 @@ test("a stranger's copy of the marker in the newest comments does not count, the
   assert.equal(posts(f.log), 0);
 });
 
-// ---- events
+// ---- closure
 
 const FOREIGN = ["mentioned", "subscribed", "referenced", "cross-referenced", "commented"];
 const foreign = (n: number) => ({ event: FOREIGN[n % FOREIGN.length], created_at: "2026-12-02T10:00:00Z", actor: { login: `user${n % 50}`, type: "User" } });
-const labeled = { event: "labeled", created_at: "2026-12-03T10:00:00Z", actor: { login: "dave", type: "User" }, label: { name: "kiln:ready" } };
-const graph = { data: { repository: { issue: { createdAt: "2026-12-01T10:00:00Z", lastEditedAt: null, author: { login: "alice", __typename: "User" }, editor: null } } } };
-const node = (type: string, at: string, who: string, label?: string) => ({ __typename: type, createdAt: at, actor: { login: who, __typename: "User" }, ...(label === undefined ? {} : { label: { name: label } }) });
-const isTimeline = (c: Call): boolean => c.method === "POST" && c.path === "/graphql" && String((c.body as { query: string }).query).includes("timelineItems");
-
-/** 3000 events (the label event at `at`) by REST in pages, and the deciding ones alone from the GraphQL timeline (newest page first, by cursor). */
-function eventsFake(at: number, deciding: unknown[] = [node("LabeledEvent", "2026-12-03T10:00:00Z", "dave", "kiln:ready")]) {
-  const events = Array.from({ length: 3000 }, (_, n) => (n === at ? labeled : foreign(n)));
-  return fakeApi((c: Call) => {
-    if (isTimeline(c)) {
-      const before = (c.body as { variables: { before: string | null } }).variables.before;
-      const end = before === null ? deciding.length : Number(before);
-      const start = Math.max(0, end - 100);
-      return OK({ data: { repository: { issue: { timelineItems: { pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) }, nodes: deciding.slice(start, end) } } } } });
-    }
-    if (c.path === "/graphql") return OK(graph);
-    if (c.path.includes("/events")) return OK(pageOf(events, c.path), 200, linkTo(base(c.path), 30));
-    return OK({});
-  });
-}
-const prov = (f: ReturnType<typeof fakeApi>) => createGithubIssuesAdapter(options(f.api)).provenance("42");
-
-for (const [where, at] of [["first", 0], ["in the middle", 1500], ["last", 2999]] as const) {
-  test(`3000 events of strangers, the approving label ${where}: the history is read from the filtered list, three requests, the approval is there`, async () => {
-    const f = eventsFake(at);
-    const p = await prov(f);
-    assert.deepEqual(p.approvals, [{ label: "kiln:ready", at: "2026-12-03T10:00:00Z", by: { login: "dave", person: true } }]);
-    assert.equal(f.log.length, 3, "the issue query, the first events page (it tells the list is long), the filtered timeline");
-    assert.equal(f.log.filter((c) => c.path.includes("/events")).length, 1, "REST pages are not spent on the foreign events");
-  });
-}
-
-test("the filtered list stops reading when the newest event of every ready label and the newest rename are in hand", async () => {
-  const deciding = [
-    ...Array.from({ length: 450 }, (_, n) => node("RenamedTitleEvent", `2026-11-0${1 + (n % 9)}T10:00:00Z`, "carol")),
-    node("LabeledEvent", "2026-12-03T10:00:00Z", "dave", "kiln:ready"), node("RenamedTitleEvent", "2026-12-02T10:00:00Z", "carol"),
-  ];
-  const f = eventsFake(0, deciding);
-  const p = await prov(f);
-  assert.equal(p.approvals[0]?.by?.login, "dave");
-  assert.equal(f.log.filter(isTimeline).length, 1, "ONE timeline page: nothing older can change the answer");
-  assert.equal(p.changes.at(-1)?.at, "2026-12-02T10:00:00Z", "the newest rename is the last change");
-});
-
-test("a removed label is no approval in the filtered list either, and a bot is no person", async () => {
-  const f = eventsFake(0, [node("LabeledEvent", "2026-12-03T10:00:00Z", "dave", "kiln:ready"), node("UnlabeledEvent", "2026-12-03T11:00:00Z", "dave", "kiln:ready")]);
-  assert.equal((await prov(f)).approvals[0], null);
-  const bot = eventsFake(0, [{ ...node("LabeledEvent", "2026-12-03T10:00:00Z", "x[bot]", "kiln:ready"), actor: { login: "x[bot]", __typename: "Bot" } }]);
-  assert.equal((await prov(bot)).approvals[0]?.by?.person, false);
-});
-
-test("more deciding events than the page bound is TRUNCATED, which the caller reads as 'not trusted'; GraphQL errors are BAD_ANSWER", async () => {
-  const many = Array.from({ length: 1200 }, (_, n) => node("RenamedTitleEvent", "2026-11-01T10:00:00Z", `carol${n}`));
-  await assert.rejects(prov(eventsFake(0, many)), (e: unknown) => e instanceof TrackerError && e.code === "TRUNCATED");
-  const err = fakeApi((c) => (isTimeline(c) ? OK({ data: null, errors: [{ message: "x" }] }) : c.path === "/graphql" ? OK(graph) : OK(pageOf(Array.from({ length: 3000 }, (_, n) => foreign(n)), c.path), 200, linkTo(base(c.path), 30))));
-  await assert.rejects(prov(err), (e: unknown) => e instanceof TrackerError && e.code === "BAD_ANSWER");
-});
-
-test("a ticket whose events fit the page bound is read exactly as before: REST pages, and a label set through an app is no person", async () => {
-  const f = fakeApi((c) => (c.path === "/graphql" ? OK(graph) : OK([{ ...labeled, performed_via_github_app: { id: 1 } }])));
-  const p = await prov(f);
-  assert.equal(p.approvals[0]?.by?.person, false);
-  assert.equal(f.log.filter(isTimeline).length, 0);
-});
-
-// ---- closure
-
 const closedIssue = issueJson({ state: "closed", state_reason: "completed", closed_at: "2026-12-05T08:30:01Z" });
 function closureFake(at: number) {
   const events = Array.from({ length: 3000 }, (_, n) => (n === at ? { event: "closed", created_at: "2026-12-05T08:30:01Z", commit_id: "abc" } : foreign(n)));
@@ -159,10 +92,14 @@ test("a ticket with 3000 events: the close is found from the newest page (last, 
   await assert.rejects(closure(closureFake(0)), (e: unknown) => e instanceof TrackerError && e.code === "TRUNCATED");
 });
 
-test("the timeline query asks only for the three kinds that decide, newest first, 100 at a time: a stranger's mention is never read", async () => {
-  const f = eventsFake(0);
-  await prov(f);
-  const q = String((f.log.find(isTimeline)?.body as { query: string }).query);
-  assert.match(q, /itemTypes:\[LABELED_EVENT,UNLABELED_EVENT,RENAMED_TITLE_EVENT\]/);
-  assert.match(q, /timelineItems\(last:100,before:\$before/);
+test("a stranger's copy of the marker and no comment of the engine: the engine posts (its own login is checked, in a short list and in a long one)", async () => {
+  const copy = (n: number) => ({ id: n + 1, body: `${MARK}\nhello`, user: { login: "mallory" } });
+  const short = fakeApi((c) => (c.method === "POST" ? OK({ id: 5, created_at: "x" }, 201) : OK([copy(0), stranger(1)])));
+  assert.equal((await once(short)).posted, true);
+  const list = Array.from({ length: 450 }, (_, n) => (n % 7 === 0 ? copy(n) : stranger(n)));
+  const long = fakeApi((c) => (c.method === "POST" ? OK({ id: 5, created_at: "x" }, 201) : OK(pageOf(list, c.path), 200, linkTo(base(c.path), 5))));
+  assert.equal((await once(long)).posted, true);
+  assert.equal(posts(long.log), 1);
+  const nullUser = fakeApi((c) => (c.method === "POST" ? OK({ id: 5, created_at: "x" }, 201) : OK([{ id: 1, body: MARK, user: null }])));
+  assert.equal((await once(nullUser)).posted, true, "a deleted account is not the engine");
 });

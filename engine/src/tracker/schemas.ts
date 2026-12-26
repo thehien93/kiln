@@ -52,6 +52,7 @@ const closedEvents = {
     required: ["event"],
     properties: {
       event: { type: "string", maxLength: 64 },
+      node_id: { type: "string", maxLength: 200 },
       created_at: { type: "string", maxLength: GITHUB_LIMITS.time },
       commit_id: { type: ["string", "null"], maxLength: 64 },
       actor,
@@ -111,8 +112,9 @@ const graphIssue = {
 /** The answer of the query for the events that decide trust (labeled, unlabeled, renamed), newest page first. */
 const timelineNode = {
   type: "object",
-  required: ["__typename", "createdAt", "actor"],
+  required: ["__typename", "id", "createdAt", "actor"],
   properties: {
+    id: { type: "string", minLength: 1, maxLength: 200 },
     __typename: { enum: ["LabeledEvent", "UnlabeledEvent", "RenamedTitleEvent"] },
     createdAt: { type: "string", maxLength: GITHUB_LIMITS.time },
     actor: graphActor,
@@ -173,6 +175,7 @@ export type GithubIssue = {
 export type GithubActor = { login: string; type: string } | null;
 export type GithubEvent = {
   event: string;
+  node_id?: string;
   created_at?: string;
   commit_id?: string | null;
   actor?: GithubActor;
@@ -184,7 +187,7 @@ export type GraphIssue = {
   errors?: unknown;
   data: { repository?: { issue?: { createdAt: string; lastEditedAt: string | null; author: GraphActor; editor: GraphActor } | null } | null } | null;
 };
-export type TimelineNode = { __typename: "LabeledEvent" | "UnlabeledEvent" | "RenamedTitleEvent"; createdAt: string; actor: GraphActor; label?: { name: string } };
+export type TimelineNode = { __typename: "LabeledEvent" | "UnlabeledEvent" | "RenamedTitleEvent"; id: string; createdAt: string; actor: GraphActor; label?: { name: string } };
 export type GraphTimeline = {
   errors?: unknown;
   data: { repository?: { issue?: { timelineItems: { pageInfo: { hasPreviousPage: boolean; startCursor: string | null }; nodes: TimelineNode[] } } | null } | null } | null;
