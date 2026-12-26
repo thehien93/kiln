@@ -9,6 +9,7 @@ export type FakePull = { number: number; branch: string; sha: string; title: str
 export type PersonAct =
   | { do: "close"; issue: number; reason: "completed" | "not_planned"; by?: string; commit?: boolean }
   | { do: "merge"; pr: number; sha: string; by?: string; closes?: number }
+  | { do: "reopen"; issue: number }
   | { do: "unlabel" | "label"; issue: number; label: string };
 export type NetState = { issues: FakeIssue[]; nextId: number; pulls?: FakePull[] };
 export type NetOptions = {
@@ -159,6 +160,13 @@ function applyPerson(dir: string, st: NetState): void {
       if (pr !== undefined) pr.merged = { sha: a.sha, by: a.by ?? "maint", at: stamp(st) };
       const i = a.closes === undefined ? undefined : st.issues.find((x) => x.number === a.closes);
       if (i !== undefined) closeIssue(st, i, a.by ?? "maint", "completed", true);
+    } else if (a.do === "reopen") {
+      const i = st.issues.find((x) => x.number === a.issue);
+      if (i === undefined) continue;
+      Object.assign(i, { state: "open", stateReason: null });
+      delete i.closedAt;
+      delete i.closedBy;
+      i.events.push({ event: "reopened", at: stamp(st) });
     } else {
       const i = st.issues.find((x) => x.number === a.issue);
       if (i === undefined) continue;

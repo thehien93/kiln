@@ -120,3 +120,32 @@ test("a death between the close and its record: the receipt is recorded once on 
   assert.deepEqual(markers(r, "proj#1"), ["done"]);
   r.cleanup();
 });
+
+test("a tracker that is down gives one finding when it goes down and one when it is back, and one request per tick, not one per task", async () => {
+  const r = rig();
+  for (let n = 1; n <= 5; n++) { r.task(`proj#${n}`, "RUNNING", { claimed: true }); r.state.reads.set(String(n), openRead()); }
+  let tries = 0;
+  const move = r.deps.phases.move;
+  r.deps.phases.move = async (ref, to) => { tries++; return await move(ref, to); };
+  r.state.phaseFails = new Error("tracker down");
+  for (let i = 0; i < 3; i++) await reconcileTick(r.deps);
+  assert.equal(tries, 3, "one try per tick");
+  assert.equal(r.findings.filter((f) => f.code === "tracker-down").length, 1);
+  r.state.phaseFails = undefined;
+  await reconcileTick(r.deps);
+  assert.equal(r.findings.filter((f) => f.code === "tracker-up").length, 1);
+  assert.equal(r.findings.filter((f) => f.code === "tracker-down").length, 1);
+  assert.deepEqual(r.store.listEvents("proj#5").filter((e) => e.type === "ticket.phase").length, 1);
+  r.cleanup();
+});
+
+test("50 live tickets: one write each at the first tick and none at the next ones", async () => {
+  const r = rig();
+  for (let n = 1; n <= 50; n++) { r.task(`proj#${n}`, "RUNNING", { claimed: true }); r.state.reads.set(String(n), openRead()); }
+  await reconcileTick(r.deps);
+  assert.equal(calls(r).length, 50);
+  await reconcileTick(r.deps);
+  await reconcileTick(r.deps);
+  assert.equal(calls(r).length, 50, "the next ticks send nothing");
+  r.cleanup();
+});

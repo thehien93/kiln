@@ -35,6 +35,15 @@ function lastWritten(facts: TaskFacts): string | undefined {
 }
 
 /**
+ * Whether the tracker answered the last write. A tracker that is down is reported once when it goes down and once when it is back,
+ * not once per task and tick (those findings would push the older events of the engine out of its log); while it is down the
+ * rest of the tick writes nothing, so a dead tracker costs one request per tick, not one per task.
+ */
+const down = new WeakMap<object, boolean>();
+/** The ticks in which a write already failed: the rest of that tick writes nothing. */
+const failedThisTick = new WeakSet<TickReport>();
+
+/**
  * The duty that brings the ticket to the phase of its task: once per CHANGE of phase, never per tick, and never against a person.
  * What it compares is the phase it wrote last (its own marker, written after the tracker call), not the labels on the ticket:
  * a person who removes or adds a label by hand changes nothing until the task moves to another phase. A failed write leaves no
@@ -45,6 +54,7 @@ export async function phaseDuty(d: ReconcilerDeps, task: Task, facts: TaskFacts,
   const want = wantedPhase(task.status, facts.everClaimed);
   if (want === undefined || lastWritten(facts) === want) return;
   if (all.some((t) => baseOf(t.id) === baseOf(task.id) && versionOf(t.id) > versionOf(task.id))) return;
+  if (failedThisTick.has(report)) return;
   const ref = ticketRefOf(task);
   try {
     if (want === "done") {
@@ -56,8 +66,14 @@ export async function phaseDuty(d: ReconcilerDeps, task: Task, facts: TaskFacts,
       await d.phases.move(ref, want);
     }
   } catch (e) {
-    emit(d, report, { taskId: task.id, phase: "phase", code: "unknown-evidence", detail: `${want}: ${e instanceof Error ? e.name : "error"}` });
+    failedThisTick.add(report);
+    if (down.get(d) !== true) emit(d, report, { taskId: task.id, phase: "phase", code: "tracker-down", detail: `${want}: ${e instanceof Error ? e.name : "error"}` });
+    down.set(d, true);
     return;
+  }
+  if (down.get(d) === true) {
+    down.set(d, false);
+    emit(d, report, { taskId: task.id, phase: "phase", code: "tracker-up", detail: "the tracker answers again" });
   }
   d.store.appendEvent({ taskId: task.id, type: T_TICKET_PHASE, payload: { phase: want } });
 }

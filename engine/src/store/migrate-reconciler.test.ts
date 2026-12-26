@@ -66,6 +66,7 @@ test("EVERY migration that dies halfway leaves the database at the version befor
     assert.deepEqual(tables(path).sort(), before.sort(), `migration ${m.version}: none of its tables is left`);
     Store.open(path, { clock, migrations: MIGRATIONS.slice(0, i + 1) }).close();
     assert.equal(version(path), m.version, `migration ${m.version}: the next open finishes it`);
-    assert.notEqual(shape(path), beforeShape, `migration ${m.version}: its change is there`);
+    // A migration that only writes rows (version 9) has no table to show; the test of its rows is phase-migration.test.ts.
+    if (/\b(CREATE|ALTER)\b/.test(m.sql)) assert.notEqual(shape(path), beforeShape, `migration ${m.version}: its change is there`);
   }
 });

@@ -7,6 +7,7 @@ import { createProjectRepos, taskBranch } from "../git/index.ts";
 import { KIT_DIR } from "../guardrails/kit.ts";
 import { finalizeOnly, unfinalizedTasks } from "../run/finalize-pass.ts";
 import type { FinalizePort } from "../run/finalize.ts";
+import { findingKind } from "../reconciler/finding-kind.ts";
 import { ticketRefOf } from "../reconciler/facts.ts";
 import type { Task } from "../store/index.ts";
 import { taskFileOf } from "./task-runner.ts";
@@ -17,7 +18,7 @@ import { DEFAULT_RISK_POLICY, intakePass } from "../intake/index.ts";
 import type { ReadinessModel } from "../intake/index.ts";
 import type { PrClient } from "../pr/index.ts";
 import { gitPatchIds, gitRevertSource, githubPhasesPort, githubTicketsPort, humanNotifier, newSlotMemory, reconcileTick, sqliteQuarantine } from "../reconciler/index.ts";
-import type { ReconcilerDeps, Signal } from "../reconciler/index.ts";
+import type { Finding, ReconcilerDeps, Signal } from "../reconciler/index.ts";
 import { activeSwitch } from "../run/switches.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
 import type { TrackerAdapter } from "../tracker/types.ts";
@@ -71,6 +72,20 @@ export function redactorOf(secrets: readonly string[]): (text: string) => string
 }
 
 type Say = (kind: string, text: string, taskId?: string) => void;
+
+/**
+ * A finding of the reconciler is an engine event of the kind of its code (`findingKind`). One that cannot be recorded is itself an engine event of a
+ * fixed kind: it is never only a line in a log, and it never stops the tick.
+ */
+export function findingReporter(say: Say): (f: Finding) => void {
+  return (f) => {
+    try {
+      say(findingKind(f.code), `${f.phase}: ${f.detail}`, f.taskId ?? undefined);
+    } catch (e) {
+      say("finding.unrecorded", `a finding could not be recorded (${f.phase}, code ${String(f.code).slice(0, 40)}): ${e instanceof Error ? e.name : "error"}`, f.taskId ?? undefined);
+    }
+  };
+}
 type Limits = ReturnType<typeof resolveLimits>;
 
 function reconcilerDeps(i: PartsInput, x: Externals, limits: Limits, redact: ReturnType<typeof redactorOf>, notifier: ReturnType<typeof humanNotifier>, say: Say): ReconcilerDeps {
@@ -85,7 +100,7 @@ function reconcilerDeps(i: PartsInput, x: Externals, limits: Limits, redact: Ret
     slots: { pool: i.pool, quarantine: sqliteQuarantine(i.store, i.project.id), notifyHuman: notifier.notifyHuman },
     patchIds: gitPatchIds({ store: i.store, gitDir: x.gitDir, fetch: x.fetchBase }),
     signal: (s) => say(`signal.${s.kind}`, describe(s), "taskId" in s ? s.taskId : undefined),
-    report: (f) => say(`finding.${f.code}`, `${f.phase}: ${f.detail}`, f.taskId ?? undefined),
+    report: findingReporter(say),
   };
 }
 

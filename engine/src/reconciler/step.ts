@@ -2,13 +2,13 @@ import { StoreError } from "../store/index.ts";
 import type { Store, Task } from "../store/index.ts";
 import type { Finding, TickReport } from "./types.ts";
 import { applyTransition, baseContext, decide, lastBlock, taskView } from "../state/index.ts";
-import type { DecideContext, Limits, Transition } from "../state/index.ts";
+import type { DecideContext, Limits, RefusalCode, Transition } from "../state/index.ts";
 import { tableEvent } from "./events.ts";
 import type { TaskFacts } from "./facts.ts";
 
 export type StepResult =
   | { kind: "applied"; task: Task; transition: Transition }
-  | { kind: "refused"; code: string; message: string }
+  | { kind: "refused"; code: RefusalCode; message: string }
   /** The task changed since it was read (another writer): nothing was written, the next tick decides again. */
   | { kind: "stale" };
 
