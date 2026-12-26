@@ -24,12 +24,14 @@ import { fakeSlot } from "./testkit.ts";
 
 type Scenario = {
   /** SIGKILL this process once, at this point (a marker file makes it once). */
-  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link";
+  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link" | "before-close" | "after-close" | "after-review-label";
+  /** The agent of each task says it is blocked, once (a person resumes it). */
+  blockOnce?: boolean;
   /** The branches GitHub holds (name to sha). */
   branches?: Record<string, string>;
   rejectOnce?: string[];
   /** These tasks are blocked (the table's `policy-violation`) at their first run, once: a person resumes or abandons them. */
-  blockOnce?: string[];
+  blockTasks?: string[];
   /** Renew the project lock this often (ms). */
   lockRenewMs?: number;
   hold?: boolean;
@@ -73,7 +75,7 @@ async function run(deps: RunDeps): Promise<void> {
       for (const o of deps.store.listRuns(id)) if (o.endedAt === null) deps.store.finishRun(o.id, "crashed");
       const r = reserveWithBudget({ store: deps.store, limits, project: t.project, taskId: id, now: new Date(), activeSwitch: () => undefined, role: "implementer" });
       if (!r.allowed) throw new Error(`the budget gate refused: ${r.reason}`);
-      if ((sc.blockOnce ?? []).includes(id) && !existsSync(file(`blocked-${id.replace(/\W/g, "_")}`))) {
+      if ((sc.blockTasks ?? []).includes(id) && !existsSync(file(`blocked-${id.replace(/\W/g, "_")}`))) {
         writeFileSync(file(`blocked-${id.replace(/\W/g, "_")}`), "1");
         log("agent.log", `blocked ${id}`);
         deps.store.finishRun(r.run.id, "failed");
@@ -91,6 +93,12 @@ async function run(deps: RunDeps): Promise<void> {
         } catch (e) {
           log("fence.log", `result fence ${t.fence} ${(e as { code?: string }).code ?? "error"}`);
         }
+        return;
+      }
+      if (sc.blockOnce && !existsSync(file("blocked-once"))) {
+        writeFileSync(file("blocked-once"), id);
+        deps.store.finishRun(r.run.id, "done");
+        move(deps, "blocked");
         return;
       }
       if (sc.hold) await new Promise<void>((res) => signal.addEventListener("abort", () => res(), { once: true }));
@@ -120,8 +128,11 @@ const net = fakeNet({
     if (/^GET \/repos\/acme\/site\/collaborators\//.test(line)) maybeKill("in-intake");
     if (line === "POST /repos/acme/site/pulls") maybeKill("before-pr-post");
     if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("before-link");
+    if (line === "PATCH /repos/acme/site/issues/1") maybeKill("before-close");
   },
-  afterRoute: (line) => {
+  afterRoute: (line, body) => {
+    if (line === "PATCH /repos/acme/site/issues/1") maybeKill("after-close");
+    if (line === "POST /repos/acme/site/issues/1/labels" && Array.isArray(body?.["labels"]) && body["labels"].includes("kiln:review")) maybeKill("after-review-label");
     if (line === "POST /repos/acme/site/pulls") maybeKill("after-pr-post");
     if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("after-link");
   },

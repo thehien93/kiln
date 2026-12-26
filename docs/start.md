@@ -39,3 +39,11 @@ Exit code: 0 dừng sạch; 1 không khởi động được (thông báo nói l
 - Ngân sách ngày và breaker cũng dừng dispatch theo cách đó. Breaker mở thì: `kiln breaker reset --project <id>`.
 - `kiln slots` liệt kê slot bị cách ly (kèm lý do, thời gian); `kiln slots clear <slot> --project <id>` xoá slot theo đúng tên và nhãn, và chỉ bỏ nó khỏi danh sách khi Docker xác nhận không còn gì. Dừng engine của project trước.
 - `kiln reverts` và `kiln reverts clear <commit>` cho các revert chờ đã đầy giới hạn. Đối số không phải sha là lỗi.
+
+## Ticket hiện giai đoạn của task (#200)
+
+Engine ghi giai đoạn lên ticket (`claimed`, `review`, `blocked`) và đóng ticket khi PR được merge. Nó chỉ ghi khi giai đoạn đổi, không bao giờ chống lại nhãn mà người đã sửa tay.
+
+- **Nâng cấp từ bản trước #200.** Task đã MERGED trước khi nâng cấp được đánh dấu `done`: engine không động vào ticket của chúng (người có thể đã mở lại). Tick đầu tiên sau khi nâng cấp ghi **một** sự kiện `finding.ticket-phase-before-upgrade` (xem bằng `kiln status`) với danh sách các task đó, lấy từ store, không gọi tracker. Việc của người: mở từng ticket trong danh sách; ticket nào còn mở thì tự đóng. Sự kiện này chỉ ghi một lần.
+- **Tracker sập.** `finding.tracker-down` ghi một lần khi ghi lên tracker thất bại (lỗi mạng, 5xx, rate limit, 401), `finding.tracker-up` một lần khi nó trở lại. Trong lúc sập engine chỉ thử một ghi mỗi tick, và tick sau bắt đầu từ sau ticket đã lỗi. Khởi động lại engine lúc tracker còn sập không mất gì: không có dấu `ticket.phase` cho ghi chưa thành công, nên nó thử lại.
+- **Một ticket từ chối.** Ticket bị xoá, bị khoá, 403 hay 422 chỉ ảnh hưởng chính nó: `finding.ticket-refused` một lần, rồi engine thử lại thưa dần (2, 4, 8 ... tối đa 64 tick). Các ticket khác không bị chậm. Người sửa ticket (hoặc quyền của App) là đủ, engine tự ghi lại.

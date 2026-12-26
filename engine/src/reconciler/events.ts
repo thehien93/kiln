@@ -35,6 +35,9 @@ export const T_TICKET_SEEN = "ticket.seen";
 /** `{ number }`: the engine is about to close this PR itself (cancel). Its own close is not a person's. */
 export const T_PR_CLOSE_REQUESTED = "pr.close_requested";
 export const T_PR_CLOSED_BY_ENGINE = "pr.closed_by_engine";
+/** `{ phase }`: the phase the engine last brought the ticket to (claimed, review, blocked, done). Written AFTER the tracker call; a person's label change is never compared with it. */
+export const T_TICKET_PHASE = "ticket.phase";
+export const T_PHASE_NOTICED = "ticket.phase_noticed";
 /** `{ key }`: a comment and a signal for a ticket edit or close that nobody trusted, or for edited-after-merge. */
 export const T_NOTED = "reconciler.noted";
 /** `{ dep, kind, trigger }`: the dependent was told that a prerequisite is gone (spec 3). */

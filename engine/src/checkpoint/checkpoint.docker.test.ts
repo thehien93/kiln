@@ -88,7 +88,7 @@ async function begin(role = "implement"): Promise<Scn> {
 }
 
 const ctx = (extra: object = {}) => ({
-  project, store, runner: slot.runner, clock: () => NOW, tmpDir: join(t.dir, "private"), ...extra,
+  project, store, runner: slot.runner, clock: () => NOW, tmpDir: join(t.dir, "private"), outputPaths: [], ...extra,
 });
 const req = (s: Scn) => ({
   project: "proj", taskId: TASK, runId: s.label, storeRunId: s.runDbId, role: s.a.role, assignedSha: base, ref: s.ref, handoff: null,

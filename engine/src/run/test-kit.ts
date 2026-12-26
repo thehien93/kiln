@@ -216,7 +216,7 @@ export function fakeWorkspace(e: Env, git: ProjectGit, env: { files: Record<stri
         : e.pushStatus === "missing" ? { status: "missing" as const, state }
         : e.pushStatus === "lease_failed" ? { status: "lease_failed" as const, remoteHead: null, state }
         : { status: "foreign" as const, remoteHead: null, state };
-      return { head, assignedSha: req.assignedSha, reused: false, steps, restores: e.restores, changed: [`f-${req.runId}`], push };
+      return { head, assignedSha: req.assignedSha, reused: false, steps, restores: e.restores, changed: [`f-${req.runId}`], omitted: { count: 0, paths: [] }, push };
     },
     async push(req, head) {
       e.calls.pushes.push(head);

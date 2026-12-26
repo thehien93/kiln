@@ -4,7 +4,7 @@ import type { PrErrorCode } from "../pr/errors.ts";
 import type { RefusalCode } from "../state/types.ts";
 import type { Limits } from "../state/index.ts";
 import type { RiskPolicy } from "../intake/index.ts";
-import type { TicketClosure, TrackerTicket } from "../tracker/types.ts";
+import type { EngineClosure, TicketClosure, TrackerTicket } from "../tracker/types.ts";
 
 /**
  * A ticket as the tick reads it. `editTrusted` and `closeTrusted` come from the tracker snapshot (#30, decided 21:00):
@@ -25,6 +25,16 @@ export interface TicketsPort {
    * so a crash between the comment and the engine's own record repeats nothing. A throw is unknown, nothing is assumed.
    */
   commentOnce(ref: string, marker: string, text: string): Promise<{ posted: boolean }>;
+}
+
+/** What the engine writes to the ticket: its phase label, and the close at the merge. A throw is a failed write: the duty tries again next tick. */
+export interface PhasesPort {
+  move(ref: string, to: "claimed" | "review" | "blocked"): Promise<void>;
+  /**
+   * Takes the phase labels off and closes the ticket as completed unless it is closed already. `engineClosure` is set when the
+   * ENGINE's own login closed it, by this call or by an earlier one whose record was lost (a death between the close and the record).
+   */
+  finish(ref: string): Promise<{ engineClosure?: EngineClosure }>;
 }
 
 export interface BaseCommit {
@@ -67,7 +77,7 @@ export type Signal =
  */
 export type FindingCode =
   | PrErrorCode | RefusalCode
-  | "stale" | "error" | "pending-full" | "retry-failed" | "revert-target-not-in-history" | "truncated" | "unknown-evidence" | "unmatched-revert" | "waiting";
+  | "stale" | "error" | "pending-full" | "retry-failed" | "revert-target-not-in-history" | "truncated" | "unknown-evidence" | "unmatched-revert" | "waiting" | "tracker-down" | "tracker-up" | "ticket-refused" | "ticket-phase-before-upgrade";
 
 export type Finding = {
   taskId: string | null;
@@ -125,6 +135,7 @@ export interface ReconcilerDeps {
   maxRuns: number;
   prs: PrClient;
   tickets: TicketsPort;
+  phases: PhasesPort;
   risk: RiskPolicy;
   /** The task ids this task depends on (from its task.yaml), without versions. */
   dependsOn: (task: Task) => readonly string[];

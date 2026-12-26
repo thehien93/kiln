@@ -38,7 +38,7 @@ const events = (r: Rig, id: string, type: string) => { const s = reader(r); try 
 const transitions = (r: Rig, id: string, event: string) => events(r, id, "task.transition").filter((e) => (e.payload as { event: string }).event === event);
 
 async function blockedRig(sc: Parameters<typeof rig>[1] = {}, issues: number[] = [1]): Promise<{ r: Rig; c: Child }> {
-  const r = await rig(issues, { blockOnce: ["site#1"], ...sc });
+  const r = await rig(issues, { blockTasks: ["site#1"], ...sc });
   const c = start(r);
   await wait("the task is BLOCKED", () => status(r, "site#1") === "BLOCKED", c, 30_000);
   await wait("the engine commented the block on the ticket", () => issueComments(r).some((x) => x.body.includes("kiln resume 'site#1'")), c, 30_000);
@@ -134,7 +134,7 @@ test("criterion 5 and 7: `kiln abandon` beside `kiln start` ends the task CANCEL
     const out = await abandon(r);
     assert.equal(out.code, 0, `${out.out}${out.err}`);
     assert.match(out.out, /abandoned site#1: the task is CANCELLED/);
-    await wait("the PR is closed by the engine", () => (readNet(r.net).pulls ?? []).find((p) => p.number === 700)?.state === "closed", c, 30_000);
+    await wait("the PR is closed by the engine", () => (readNet(r.net).pulls ?? []).find((p) => p.number === 700)?.closed === true, c, 30_000);
     const pr = readNet(r.net).pulls!.find((p) => p.number === 700)!;
     assert.ok((pr.comments ?? []).some((x) => /a person abandoned the task \(kiln abandon\)\. The branch stays\./.test(x.body)), "the reason is on the PR");
     assert.equal(transitions(r, "site#1", "abandon").length, 1);

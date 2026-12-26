@@ -127,10 +127,13 @@ export const TRACKER_ERROR_CLASS: Readonly<Record<TrackerErrorCode, TrackerError
 /** The only error this module throws. Messages are fixed text: no answer body, no header, no token. */
 export class TrackerError extends Error {
   readonly code: TrackerErrorCode;
-  constructor(code: TrackerErrorCode, message: string) {
+  /** The HTTP status GitHub answered with, when there was one: callers tell a refusal for one ticket from an outage by it. */
+  readonly status: number | undefined;
+  constructor(code: TrackerErrorCode, message: string, status?: number) {
     super(message);
     this.name = "TrackerError";
     this.code = code;
+    this.status = status;
   }
   get errorClass(): TrackerErrorClass {
     return TRACKER_ERROR_CLASS[this.code];

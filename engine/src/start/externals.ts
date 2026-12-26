@@ -69,7 +69,7 @@ export function githubFromEnv(i: GithubInput): { tracker: ReturnType<typeof crea
 
 /** Everything `kiln start` takes from outside: GitHub (two tokens, two purposes), the engine repository, the readiness model. Needs a GitHub remote. */
 export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR): Promise<Externals> {
-  const { tracker, prs, providers } = githubFromEnv(i);
+  const { tracker, prs, providers, login } = githubFromEnv(i);
   const git = await createProjectRepos(join(i.home, "projects", i.project.id, "repos"));
   const base = i.project.repo.base_branch;
   const fetch = async (): Promise<void> => { await fetchBase(git, { url: i.repo, base }); };
@@ -80,7 +80,7 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const evaluate = i.project.agents.evaluate;
   return {
     tracker, prs, gitDir: git.engineGit, fetchBase: fetch, baseSha: async () => await fetchBase(git, { url: i.repo, base }), secrets,
-    readiness: readinessFromConfig(evaluate, i.env, i.fetch), modelName: evaluate?.model ?? "",
+    readiness: readinessFromConfig(evaluate, i.env, i.fetch), modelName: evaluate?.model ?? "", engineLogin: login,
     startup: async (lock) => {
       const baseSha = await fetchBase(git, { url: i.repo, base });
       const scanner = await scannerFor(kitDir, await gitBaseReader(git.engineGit, baseSha));
