@@ -11,7 +11,7 @@ class Guarded {
   }
   /** The narrow function that starts an agent for run `runId` calls this: a proof kept from another run (or task) is refused, and an object that only has the type by a cast has no such method. */
   assertFor(runId: number): void {
-    if (this.#runId !== runId) throw new Error(`the proof of the dossier check is for run ${this.#runId}, not run ${runId}`);
+    if (this.#runId !== runId) throw new RangeError(`the proof of the dossier check is for run ${this.#runId}, not run ${runId}`);
   }
 }
 

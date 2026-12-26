@@ -19,6 +19,7 @@ let n = 0;
 
 const TO_RUNNING: [string, object?][] = [["readiness-ok"], ["claim", { depsSatisfied: true }], ["setup-ok", { skipsPlan: true }]];
 const TO_PR: [string, object?][] = [...TO_RUNNING, ["done"], ["verify-pass"], ["accept"]];
+const TO_AWAIT: [string, object?][] = [...TO_PR, ["needs-human"]];
 const TO_MERGE: [string, object?][] = [...TO_PR, ["needs-human"], ["review-allows"]];
 
 /** A store with one task that went along `path` and is then blocked by `block` (the engine's own events, never a raw write). */
@@ -42,6 +43,7 @@ const REASONS: [string, [string, object?][], [string, object?], string][] = [
   ["a policy violation of the run", TO_RUNNING, ["policy-violation"], "QUEUED"],
   ["the tests failed too often", [...TO_RUNNING, ["done"]], ["limit-check", { budgetExhausted: true }], "QUEUED"],
   ["a dependency left unsatisfiable after the PR", TO_PR, ["deps-unsatisfied"], "PR_OPEN"],
+  ["a dependency left unsatisfiable while the PR waits for a person (#216)", TO_AWAIT, ["deps-unsatisfied"], "PR_OPEN"],
   ["a dependency left unsatisfiable in the merge queue", TO_MERGE, ["deps-unsatisfied"], "PR_OPEN"],
 ];
 for (const [name, path, block, to] of REASONS) {
