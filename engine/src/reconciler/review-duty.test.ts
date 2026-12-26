@@ -334,3 +334,80 @@ describe("the lock of the task (AN)", () => {
     assert.equal(batches(r).length, 1);
   });
 });
+
+describe("the request budget for permissions", () => {
+  const asks = (r: Rig): number => r.github.log.filter((l) => /collaborators\/.+\/permission/.test(l)).length;
+
+  test("200 strangers and one maintainer: the maintainer is taken in in the first tick, and the requests over 100 ticks stay bounded", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    for (let i = 0; i < 200; i++) {
+      r.github.roles.set(`stranger${i}`, "read");
+      review(r, `stranger${i}`, "CHANGES_REQUESTED", { submittedAt: `2026-12-01T10:${String(i % 60).padStart(2, "0")}:00Z` });
+    }
+    review(r, "maint", "CHANGES_REQUESTED", { association: "COLLABORATOR", submittedAt: "2026-12-03T10:00:00Z" });
+    await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 1, "the maintainer is taken in in the first tick");
+    assert.deepEqual((batches(r)[0]!.payload as { reviews: { login: string }[] }).reviews.map((x) => x.login), ["maint"]);
+    assert.ok(asks(r) <= 8, `first tick: ${asks(r)} requests`);
+    for (let i = 0; i < 100; i++) await reconcileTick(r.deps);
+    assert.ok(asks(r) <= 8 + 200, `a stranger is asked once, not every tick: ${asks(r)}`);
+  });
+
+  test("a maintainer without a close association is not pushed out for good by older strangers", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    for (let i = 0; i < 60; i++) {
+      r.github.roles.set(`s${i}`, "read");
+      review(r, `s${i}`, "CHANGES_REQUESTED", { submittedAt: `2026-12-01T10:${String(i).padStart(2, "0")}:00Z` });
+    }
+    review(r, "maint", "CHANGES_REQUESTED", { association: "NONE", submittedAt: "2026-12-03T10:00:00Z" });
+    for (let i = 0; i < 20 && batches(r).length === 0; i++) await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 1);
+    assert.ok(asks(r) <= 61);
+  });
+
+  test("a no is remembered per review id and asked again after the memory; a new review of the same person is asked at once", async () => {
+    const r = waiting();
+    r.github.roles.set("late", "read");
+    review(r, "late", "CHANGES_REQUESTED");
+    await reconcileTick(r.deps);
+    await reconcileTick(r.deps);
+    assert.equal(asks(r), 1);
+    r.github.roles.set("late", "write");
+    review(r, "late", "CHANGES_REQUESTED");
+    await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 1, "the new review is asked again");
+  });
+
+  test("after the memory (6 hours) a no is asked again, because access can be given later", async () => {
+    const r = waiting();
+    r.github.roles.set("late", "read");
+    review(r, "late", "CHANGES_REQUESTED");
+    await reconcileTick(r.deps);
+    r.github.roles.set("late", "write");
+    await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 0, "remembered");
+    r.clock.advance(7 * 3_600_000);
+    await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 1, "asked again");
+  });
+
+  test("the tick's budget is shared by all PRs", async () => {
+    const r = waiting();
+    for (let i = 0; i < 30; i++) { r.github.roles.set(`x${i}`, "read"); review(r, `x${i}`, "CHANGES_REQUESTED"); }
+    await reconcileTick(r.deps);
+    assert.ok(asks(r) <= 8);
+  });
+
+  test("a task that is cancelled while the reviews are read gets no reply", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    review(r, "maint", "CHANGES_REQUESTED");
+    const real = r.deps.prs;
+    r.deps.prs = new Proxy(real, { get(t, p) { const v = t[p as keyof typeof t]; return typeof v === "function" && p === "canWrite" ? async (l: string) => { const ok = await (v as (x: string) => Promise<boolean>).call(t, l); step(r.store, ID, "cancel"); return ok; } : v; } });
+    await reconcileTick(r.deps);
+    assert.deepEqual(replies(r), []);
+    assert.equal(moves(r).includes("changes-requested"), false);
+  });
+});

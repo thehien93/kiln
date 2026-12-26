@@ -7,7 +7,7 @@ import { fencedStore, lockedWrite } from "./fenced-store.ts";
 import { FINALIZE_SCOPE, INFRA_EVENT, NEEDS_PERSON_EVENT, STUCK_EVENT, finalizeStep, rec, str } from "./finalize.ts";
 import type { FinalizeDeps, FinalizePort } from "./finalize.ts";
 import { limitEnd } from "./limits.ts";
-import { TASK_COMPLETED } from "./state.ts";
+import { cycleFinished } from "./state.ts";
 import type { RunDeps, TaskEnd } from "./types.ts";
 
 /** A project with more tasks waiting for Finalize than this is not walked past it: the rest waits for a later pass, and the list says so. */
@@ -24,7 +24,7 @@ const PERSON_WAIT_MS = backoffMs(20);
  */
 export function unfinalizedTasks(store: Store, project: string): { tasks: Task[]; truncated: boolean } {
   const open = listTasks(store).filter((t) => t.project === project && t.status === "PR_OPEN");
-  const waiting = open.filter((t) => !store.listEvents(t.id).some((e) => e.type === TASK_COMPLETED));
+  const waiting = open.filter((t) => !cycleFinished(store.listEvents(t.id)));
   return { tasks: waiting.slice(0, MAX_UNFINALIZED), truncated: waiting.length > MAX_UNFINALIZED };
 }
 
@@ -82,7 +82,7 @@ export async function finalizeOnly(c: FinalizeOnlyInput): Promise<FinalizeOutcom
     const task = c.store.getTask(id);
     if (task === undefined || task.status !== "PR_OPEN") return { kind: "skipped", reason: "not-pr-open" };
     const events = c.store.listEvents(id);
-    if (events.some((e) => e.type === TASK_COMPLETED)) return { kind: "skipped", reason: "finished" };
+    if (cycleFinished(events)) return { kind: "skipped", reason: "finished" };
     const now = c.clock();
     if (task.leaseOwner !== null && task.leaseUntil !== null && task.leaseUntil >= now.toISOString()) return { kind: "skipped", reason: "leased" };
     const wait = finalizeWaitMs(events);

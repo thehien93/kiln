@@ -5,7 +5,7 @@ import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
 import { factsOf } from "./facts.ts";
 import { prPhase } from "./pr-duty.ts";
-import { reviewPhase } from "./review-duty.ts";
+import { MAX_ASKS_PER_TICK, reviewPhase } from "./review-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
 import { SLOT_STATES, newSlotMemory, slotDuty } from "./slots-duty.ts";
@@ -22,6 +22,7 @@ function load(d: ReconcilerDeps): TickShared {
     tasks: listTasks(d.store).filter((t) => t.project === d.project),
     mergeEvents: events.filter((e) => e.type !== T_PR_OPENED),
     prEvents: events.filter((e) => e.type === T_PR_OPENED),
+    askBudget: { left: MAX_ASKS_PER_TICK },
   };
 }
 
@@ -47,7 +48,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, lock: TaskLock, shar
     await d.control.stop(task.id);
     return;
   }
-  if (pr.kind === "ok" && (await reviewPhase(d, task, facts, lock, report))) return;
+  if (pr.kind === "ok" && (await reviewPhase(d, task, facts, lock, shared.askBudget, report))) return;
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
   await closePrDuty(d, task, facts, after, report);

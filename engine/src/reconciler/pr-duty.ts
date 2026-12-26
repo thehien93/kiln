@@ -24,6 +24,8 @@ export interface TickShared {
   /** `pr.opened` events of every task: a revert PR names a PR number. */
   prEvents: readonly DepEvent[];
   tasks: readonly Task[];
+  /** How many permission requests the review duty may still send in this tick, over all PRs (a stranger cannot use up the request budget). */
+  askBudget: { left: number };
 }
 
 /** Merge SHAs of older versions of the same task that are in effect on base (spec 3, `built_on`). */

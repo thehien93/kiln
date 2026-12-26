@@ -6,6 +6,8 @@ import type { ReconcilerDeps, TickReport } from "../reconciler/types.ts";
 import { FakeGithub } from "../pr/test-fixtures.ts";
 import { BRANCH, clientOf, closeAll } from "./finalize-kit.ts";
 import { refTip } from "./facts.ts";
+import { finalizeOnly, unfinalizedTasks } from "./finalize-pass.ts";
+import { passInput } from "./finalize-kit.ts";
 import { runTask } from "./loop.ts";
 import { move } from "./transition.ts";
 import { TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
@@ -39,9 +41,9 @@ async function reconcile(e: Env, gh: FakeGithub): Promise<boolean> {
   const task = e.store.getTask(TASK_ID)!;
   const lock = e.store.acquireTaskLock(TASK_ID);
   const report: TickReport = { applied: [], skipped: [], findings: [] };
-  const deps = { store: e.store, project: "proj", prs: gh.client(), limits: { maxAttempts: 3, maxInfra: 3, maxMergeLaps: 3 }, redact: (t: string) => t, report: () => undefined } as unknown as ReconcilerDeps;
+  const deps = { store: e.store, project: "proj", clock: () => new Date(), prs: gh.client(), limits: { maxAttempts: 3, maxInfra: 3, maxMergeLaps: 3 }, redact: (t: string) => t, report: () => undefined } as unknown as ReconcilerDeps;
   try {
-    return await reviewPhase(deps, task, factsOf(e.store.listEvents(TASK_ID)), lock, report);
+    return await reviewPhase(deps, task, factsOf(e.store.listEvents(TASK_ID)), lock, { left: 20 }, report);
   } finally {
     e.store.releaseTaskLock(lock);
   }
@@ -86,4 +88,42 @@ test("a request for changes: the next run gets the review as data, the new head 
 
   // The brief of a later run does not carry the answered review any more, and the same review is not taken in again.
   assert.equal(await reconcile(e, gh), false);
+});
+
+test("the engine dies after the second accept: the next Finalize pass finishes that cycle (the first cycle's task.completed is not its end), once", async () => {
+  const { e, gh, sync } = await toPrOpen();
+  gh.roles.set("maint", "write");
+  gh.reviews.push({ id: 7, pr: gh.prs[0]!.number, user: "maint", state: "CHANGES_REQUESTED", body: "Fix it.", submittedAt: "2026-12-02T10:00:00Z", comments: [] });
+  assert.equal(await reconcile(e, gh), true);
+  move(e.deps, "claim", { depsSatisfied: true });
+  move(e.deps, "setup-ok", { skipsPlan: true });
+  e.script = (i) => { e.files["form.ts"] = "export const trim = (s: string) => s.trim();\n"; return resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) }); };
+  const real = e.deps.finalize!.client;
+  const died = async (): Promise<never> => { throw new TypeError("the engine died here"); };
+  e.deps.finalize = { client: { ...real, listByBranch: died, branchHead: died, createDraft: died }, knownSecrets: [] };
+  await assert.rejects(runTask(e.deps), TypeError);
+  assert.equal(e.store.getTask(TASK_ID)!.status, "PR_OPEN");
+  await sync();
+  const p = passInput(e, gh);
+  assert.deepEqual(unfinalizedTasks(p.store, "proj").tasks.map((t) => t.id), [TASK_ID], "the second cycle is not finished");
+  const out = await finalizeOnly(p);
+  assert.equal(out.kind === "ran" ? out.end?.status : out.kind, "done", JSON.stringify(out));
+  assert.equal(gh.comments.filter((c) => c.body.includes("kiln:fixed")).length, 1);
+  assert.deepEqual(unfinalizedTasks(p.store, "proj").tasks, []);
+  assert.deepEqual(await finalizeOnly(p), { kind: "skipped", reason: "finished" });
+});
+
+test("a PR whose head is not the accepted head is not 'fixed' and not finalized against the old head", async () => {
+  const { e, gh } = await toPrOpen();
+  gh.roles.set("maint", "write");
+  gh.reviews.push({ id: 7, pr: gh.prs[0]!.number, user: "maint", state: "CHANGES_REQUESTED", body: "Fix it.", submittedAt: "2026-12-02T10:00:00Z", comments: [] });
+  assert.equal(await reconcile(e, gh), true);
+  move(e.deps, "claim", { depsSatisfied: true });
+  move(e.deps, "setup-ok", { skipsPlan: true });
+  e.script = (i) => { e.files["form.ts"] = "x\n"; return resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) }); };
+  e.deps.finalize = { client: clientOf(e, gh), knownSecrets: [] };
+  // GitHub still holds the old head: somebody else's push, or a push that did not land.
+  const end = await runTask(e.deps);
+  assert.notEqual(end.status, "done", end.detail);
+  assert.equal(gh.comments.filter((c) => c.body.includes("kiln:fixed")).length, 0);
 });

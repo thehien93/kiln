@@ -24,7 +24,7 @@ export type FakePr = {
 };
 
 export type FakeReview = {
-  id: number; pr: number; user: string | null; type?: "User" | "Bot"; state: string; body: string; submittedAt: string;
+  id: number; pr: number; user: string | null; type?: "User" | "Bot"; association?: string; state: string; body: string; submittedAt: string;
   comments: { id: number; user: string; path: string; line: number | null; body: string }[];
 };
 
@@ -102,7 +102,7 @@ export class FakeGithub {
     if (rev !== null && method === "GET") {
       const page = Number(u.searchParams.get("page") ?? "1");
       const all = this.reviews.filter((r) => r.pr === Number(rev[1])).map((r) => ({
-        id: r.id, ...(r.user === null ? {} : { user: { login: r.user, type: r.type ?? "User" } }), state: r.state, body: r.body, submitted_at: r.submittedAt,
+        id: r.id, ...(r.user === null ? {} : { user: { login: r.user, type: r.type ?? "User" } }), author_association: r.association ?? "NONE", state: r.state, body: r.body, submitted_at: r.submittedAt,
       }));
       return this.json(all.slice((page - 1) * 100, page * 100));
     }

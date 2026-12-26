@@ -19,6 +19,8 @@ export type GhReview = {
   state: string;
   body: string;
   submittedAt: string | null;
+  /** `author_association`: only the ORDER in which permissions are asked, never a decision. */
+  association: string;
 };
 
 /** A line comment of one review, checked and not yet cleaned. */
@@ -48,7 +50,7 @@ export function parseReviews(raw: unknown): GhReview[] {
     if (typeof body !== "string" || body.length > 200_000) throw bad("a review body is not text");
     const at = r["submitted_at"];
     if (at !== undefined && at !== null && (typeof at !== "string" || at.length > 40)) throw bad("a review has a bad time");
-    return { id, ...login(r["user"], "review.user"), state: r["state"], body, submittedAt: typeof at === "string" ? at : null };
+    return { id, ...login(r["user"], "review.user"), state: r["state"], body, submittedAt: typeof at === "string" ? at : null, association: typeof r["author_association"] === "string" ? r["author_association"].slice(0, 40) : "" };
   });
 }
 
@@ -92,6 +94,16 @@ export function candidates(reviews: readonly GhReview[], engineLogins: readonly 
   }
   return [...newest.values()].filter((r) => r.state === "CHANGES_REQUESTED" && !taken.has(r.id)).sort((a, b) => a.id - b.id);
 }
+
+const CLOSE = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+/**
+ * The order in which permissions are asked when there is a cap: people GitHub calls OWNER, MEMBER or COLLABORATOR first, then the oldest
+ * review first (so a flood of newer reviews cannot push an older one out). The association is only this order: whether somebody counts is
+ * decided by the permission request alone.
+ */
+export const askOrder = (rs: readonly GhReview[]): GhReview[] =>
+  [...rs].sort((a, b) => Number(CLOSE.has(b.association)) - Number(CLOSE.has(a.association)) || byOrder(a, b));
 
 /** One key for a set of review ids: the marker of the reply and the name of the batch. */
 export const reviewKey = (ids: readonly number[]): string => createHash("sha256").update([...ids].sort((a, b) => a - b).join(",")).digest("hex").slice(0, 24);

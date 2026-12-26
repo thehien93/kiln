@@ -20,8 +20,10 @@ const POINTS = ["before-review-reply", "after-review-reply", "in-review-run", "a
 const git = (dir: string, ...args: string[]): string => execFileSync("git", ["--git-dir", dir, ...args], { encoding: "utf8" }).trim();
 
 async function waiting(point?: (typeof POINTS)[number]): Promise<Rig> {
-  const e = await crashedAfterAccept(new FakeGithub());
+  const e = await crashedAfterAccept(new FakeGithub(), undefined, { baseFiles: { ".kiln/project.yaml": PROJECT.replace("id: site", "id: proj") } });
   const base = await rig([], point === undefined ? {} : { killOnce: point }, PROJECT.replace("id: site", "id: proj"));
+  // The claim of the scheduler is an event the loop kit does not write; the reconciler needs it to move the task (spec 4.2).
+  e.store.appendEvent({ taskId: TASK_ID, type: "task.claimed", payload: { worker: "w", leaseUntil: "x" } });
   e.store.close();
   e.close = () => undefined;
   mkdirSync(base.home, { recursive: true });
@@ -47,7 +49,8 @@ const fresh = (r: Rig) => { const s = reader(r); try { return s.getTask(TASK_ID)
 
 /** The review is taken in, the task ran again and came back to PR_OPEN. */
 async function cycleDone(r: Rig, c: Child): Promise<void> {
-  await wait("the second cycle ended in PR_OPEN", () => moves(r, "changes-requested") === 1 && events(r, "task.transition").filter((x) => (x.payload as { to?: string }).to === "PR_OPEN").length >= 2 && fresh(r).status === "PR_OPEN", c, 60_000);
+  const trail = (): string => { const s = reader(r); try { return s.listEvents(TASK_ID).slice(-14).map((x) => `${x.type}:${JSON.stringify(x.payload).slice(0, 80)}`).join(" ; "); } finally { s.close(); } };
+  await wait("the second cycle ended in PR_OPEN", () => moves(r, "changes-requested") === 1 && events(r, "task.transition").filter((x) => (x.payload as { to?: string }).to === "PR_OPEN").length >= 2 && fresh(r).status === "PR_OPEN", c, 40_000).catch((e: unknown) => { throw new Error(`${String(e)} events: ${trail()}`); });
 }
 
 function assertTakenOnce(r: Rig, runsBefore: number): void {
@@ -90,6 +93,8 @@ for (const point of POINTS) {
       assert.equal(died.signal, "SIGKILL");
       assert.equal(replies(r).length, point === "before-review-reply" ? 0 : 1, "the reply exists exactly when the process died after it");
       assert.equal(moves(r, "changes-requested"), point === "before-review-reply" || point === "after-review-reply" ? 0 : 1);
+      // The dead process held the lease of the task: time passes while no engine runs, as in the other kill tests.
+      writeFileSync(join(r.net, "skew"), String(3_600_000));
       const second = start(r);
       try {
         await cycleDone(r, second);

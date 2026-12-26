@@ -1,5 +1,5 @@
-import { REVIEW_DETAIL_PREFIX, REVIEW_TAKEN_EVENT, candidates, reviewKey } from "../pr/index.ts";
-import type { GhReview, OwnedPr, TakenBatch, TakenReview } from "../pr/index.ts";
+import { REVIEW_DETAIL_PREFIX, REVIEW_TAKEN_EVENT, askOrder, candidates, reviewKey } from "../pr/index.ts";
+import type { GhReview, OwnedPr, PrClient, TakenBatch, TakenReview } from "../pr/index.ts";
 import { openBatch, takenIds } from "../pr/review-events.ts";
 import { taskBranch } from "../git/index.ts";
 import { StoreError } from "../store/index.ts";
@@ -13,6 +13,40 @@ const MAX_BODY = 4000;
 const MAX_COMMENTS = 40;
 const MAX_COMMENT = 1500;
 const MAX_PATH = 300;
+
+/** The request budget for permissions (spec 4.6 asks one request per person; GitHub's budget is shared with everything else). */
+export const MAX_ASKS_PER_PR = 8;
+export const MAX_ASKS_PER_TICK = 20;
+/** A "no write access" is remembered per review id this long; access can be given later, so it is asked again after it. */
+export const DENIED_MEMORY_MS = 6 * 3_600_000;
+/** Per PR client of the process: review id to the time of the answer "no write access". A restart asks once more, which is the cap's job to bound. */
+const denied = new WeakMap<PrClient, Map<number, number>>();
+const memoryOf = (prs: PrClient): Map<number, number> => {
+  const m = denied.get(prs) ?? new Map<number, number>();
+  denied.set(prs, m);
+  return m;
+};
+
+/** Who of the candidates has write access: only the ones not remembered as "no", at most `perPr` and what is left of the tick's budget, close people first. */
+async function writersOf(d: ReconcilerDeps, cands: readonly GhReview[], budget: { left: number }): Promise<{ writers: GhReview[]; unknown: boolean }> {
+  const memory = memoryOf(d.prs);
+  const now = d.clock().getTime();
+  const writers: GhReview[] = [];
+  let asked = 0;
+  let unknown = false;
+  for (const r of askOrder(cands)) {
+    const no = memory.get(r.id);
+    if (no !== undefined && now - no < DENIED_MEMORY_MS) continue;
+    if (asked >= MAX_ASKS_PER_PR || budget.left <= 0) { unknown = true; break; }
+    asked++;
+    budget.left--;
+    try {
+      if (await d.prs.canWrite(r.login ?? "")) writers.push(r);
+      else memory.set(r.id, now);
+    } catch { unknown = true; }
+  }
+  return { writers: writers.sort((a, b) => a.id - b.id), unknown };
+}
 
 /** Spec 4.2: a person with write access or more asks for changes while the task waits for a person. MERGE_QUEUED is the merge stage's. */
 const WAITING = ["PR_OPEN", "AWAIT_HUMAN"];
@@ -43,7 +77,7 @@ const reply = (key: string, logins: readonly string[]): { marker: string; text: 
  * Every write checks the task lock in its own transaction (a lost lock stops the work). A permission or a page that cannot be read is
  * "not known": nothing happens this tick and it is asked again.
  */
-export async function reviewPhase(d: ReconcilerDeps, task: Task, facts: TaskFacts, lock: TaskLock, report: TickReport): Promise<boolean> {
+export async function reviewPhase(d: ReconcilerDeps, task: Task, facts: TaskFacts, lock: TaskLock, budget: { left: number }, report: TickReport): Promise<boolean> {
   const number = facts.prNumbers.at(-1);
   if (!WAITING.includes(task.status) || number === undefined) return false;
   const branch = taskBranch(task.id);
@@ -54,9 +88,9 @@ export async function reviewPhase(d: ReconcilerDeps, task: Task, facts: TaskFact
     if (pr.state !== "open") return false;
     const owned = d.prs.own(pr, branch);
     const candidate = candidates(await d.prs.reviews(owned), d.prs.engineLogins, takenIds(facts.events));
-    const writers: GhReview[] = [];
-    for (const r of candidate) if (r.login !== null && (await d.prs.canWrite(r.login))) writers.push(r);
-    if (writers.length === 0) return false;
+    const found = await writersOf(d, candidate, budget);
+    const writers = found.writers;
+    if (writers.length === 0) return found.unknown ? unknown("a permission is not known yet") : false;
     const pushed = d.store.getPushState(d.project, `refs/heads/${branch}`).lastPushedSha;
     if (pushed === null || pushed !== owned.headSha) return unknown("the head of the PR is not the head the engine pushed");
     const key = reviewKey(writers.map((r) => r.id));
@@ -67,7 +101,8 @@ export async function reviewPhase(d: ReconcilerDeps, task: Task, facts: TaskFact
       batch = made;
     }
     const say = reply(key, batch.reviews.map((r) => r.login));
-    guarded(() => undefined); // the lock is still ours before the reply goes out
+    // The lock is still ours and the task is still waiting for a person right before the reply: a cancelled task gets no "working on it".
+    if (!guarded(() => WAITING.includes(d.store.getTask(task.id)?.status ?? ""))) return false;
     await d.prs.commentOnce(owned, say.marker, say.text);
     const r = guarded(() => step(d.store, task, "changes-requested", { limits: d.limits, redact: d.redact, facts, hasOpenPr: true }, `${REVIEW_DETAIL_PREFIX}${key}`));
     if (r.kind === "applied") report.applied.push({ taskId: task.id, event: "changes-requested", to: r.task.status });
