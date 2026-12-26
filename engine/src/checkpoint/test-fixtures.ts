@@ -83,7 +83,7 @@ export async function makeFx(files: Parameters<typeof commitFiles>[1] = BASE_FIL
   await mkdir(join(dir, "home"), { recursive: true });
   const killed: number[] = [];
   const ctx: CheckpointContext = {
-    project, store, runner, clock: () => NOW, tmpDir: join(dir, "private"),
+    project, store, runner, clock: () => NOW, tmpDir: join(dir, "private"), outputPaths: [],
     kill: async () => { killed.push(runner.calls.length); },
     paths: { workDir: work, scratchDir: join(dir, "scratch"), mirrorDir: project.engineGit },
   };
