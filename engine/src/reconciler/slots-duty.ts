@@ -67,25 +67,3 @@ export async function slotDuty(d: ReconcilerDeps, _tasks: readonly Task[], memor
   }
   await retries(d, report);
 }
-
-export type AcquireOutcome<S> = { kind: "acquired"; slot: S } | { kind: "waiting"; size: number; quarantined: number };
-
-/**
- * What the caller of `pool.acquire` does with the answer (spec 4.2, 4.4). A full pool is a wait: nothing is written, no
- * counter moves, `max_infra_retries` is not touched. A create that FAILED is an infrastructure error: `infra` + 1 through
- * the state module (row `infra-error`), and the error is returned for the backoff.
- */
-export async function acquireOrWait<S>(
-  store: Store, task: Task, limits: Limits, redact: (t: string) => string,
-  acquire: () => Promise<{ kind: "acquired"; slot: S } | { kind: "full"; size: number; quarantined: number }>,
-): Promise<AcquireOutcome<S>> {
-  try {
-    const r = await acquire();
-    return r.kind === "acquired" ? r : { kind: "waiting", size: r.size, quarantined: r.quarantined };
-  } catch (e) {
-    const view = taskView(task);
-    const d = decide(view, { name: "infra-error" }, baseContext(limits, redact));
-    if (d.kind === "transition") applyTransition(store, task.id, view, d);
-    throw e;
-  }
-}

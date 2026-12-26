@@ -13,7 +13,7 @@ import type { TestEnv } from "../workspace/docker-helpers.ts";
 import type { DockerWorkspace } from "../../src/run/docker-workspace.ts";
 import { recoverEngine } from "../../src/run/recovery.ts";
 import { openRuntime } from "../../src/run/runtime.ts";
-import type { RuntimeOptions } from "../../src/run/runtime.ts";
+import type { RuntimeBase } from "../../src/run/runtime.ts";
 import { verdictOf } from "../../src/run/test-kit.ts";
 import type { EvaluatorPort } from "../../src/run/types.ts";
 import type { Workspace } from "../../src/run/types.ts";
@@ -74,7 +74,7 @@ export type CaseOptions = {
   /** The V3 command of the checks. */
   v3?: string;
   /** Extra options of `openRuntime` (the seams, the evaluator hooks). */
-  open?: Partial<RuntimeOptions>;
+  open?: Partial<RuntimeBase>;
   /** Changes the project.yaml before it is committed (writable paths, rebuild, limits). */
   tune?: (yaml: string) => string;
   /** Appended to the Makefile (START_CMD, HEALTHCHECK_CMD). */
