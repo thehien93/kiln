@@ -32,7 +32,7 @@ test("workflow has read-only contents permission and jobs test, docker-shard and
     "pnpm test",
     "node --test engine/test/test-split.test.ts",
   ]);
-  assert.ok(runs("docker-shard").some((r) => r?.startsWith("node --test --test-shard=")));
+  assert.ok(runs("docker-shard").some((r) => r?.startsWith("node --test --test-concurrency=2 --test-shard=")));
 });
 
 test("third-party actions are pinned by full commit SHA; node and pnpm are pinned", async () => {
