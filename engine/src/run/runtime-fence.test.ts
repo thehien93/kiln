@@ -1,3 +1,4 @@
+import type { Slot } from "../workspace/index.ts";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,7 +33,7 @@ async function open() {
   const rt = await openRuntime({
     taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" },
     codexPricing: { inputPerMTok: 1, cachedInputPerMTok: 0.1, outputPerMTok: 2 },
-    store: raw, write: (fn) => { if (!right) throw new StoreError("LEASE_LOST", "the lease is gone"); return fn(); },
+    store: raw, slot: { projectId: "demo", slotId: "s1", ports: { app: 3000 }, runner: { name: "r" }, key: "demo.s1" } as unknown as Slot, write: (fn) => { if (!right) throw new StoreError("LEASE_LOST", "the lease is gone"); return fn(); },
     recoverSlots: { list: async () => [], destroy: async () => undefined },
   });
   const reserved = reserveWithBudget({ store: raw, limits: rt.deps.cfg.limits, project: "demo", taskId: "demo#1", role: "implement", now: new Date(), activeSwitch: () => undefined });

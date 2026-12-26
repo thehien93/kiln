@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Io } from "../entry.ts";
 import { loadGuardrailPaths } from "../guardrails/kit.ts";
+import { APP_LOGIN_ENV } from "./app-login.ts";
 import { runDoctor } from "./doctor.ts";
 import { createGithubClient } from "./github.ts";
 import { installKit } from "./install.ts";
@@ -57,6 +58,8 @@ async function check(dir: string, tokenEnv: string | undefined, requireToken: bo
     projectYaml: await readProject(dir),
     guardrailGlobs: await loadGuardrailPaths(),
     token, client, requireToken, env: ctx.env,
+    // The login only matters once the App is in the environment (kiln start); a doctor run before that stays as it was.
+    ...(ctx.env["KILN_GITHUB_APP_ID"] === undefined ? {} : { app: { login: ctx.env[APP_LOGIN_ENV], appId: ctx.env["KILN_GITHUB_APP_ID"] } }),
     localWorkflows: await localWorkflowSource(dir),
     // install reads the files it just wrote (nothing is committed yet); doctor reads the base commit.
     localRepo: (base) => localRepoSource(dir, base, install),
