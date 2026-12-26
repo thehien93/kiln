@@ -4,6 +4,8 @@ import { closePrDuty, versionDuty } from "./cancel-duty.ts";
 import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
 import { factsOf } from "./facts.ts";
+import { phaseDuty } from "./phase-duty.ts";
+import { preUpgradeNotice } from "./phase-notice.ts";
 import { prPhase } from "./pr-duty.ts";
 import { newAskBudget } from "./review-access.ts";
 import { reviewPhase } from "./review-duty.ts";
@@ -50,6 +52,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, lock: TaskLock, shar
     await d.control.stop(task.id);
     return;
   }
+  await phaseDuty(d, task, facts, shared.tasks, report);
   if (pr.kind === "ok" && (await reviewPhase(d, task, facts, lock, shared.askBudget, report))) return;
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
@@ -69,6 +72,11 @@ export async function reconcileTick(d: ReconcilerDeps, memory: SlotMemory = newS
     emit(d, report, { taskId: null, phase: "revert", code: "error", detail: e instanceof Error ? e.name : "error" });
   }
   const shared = load(d);
+  try {
+    preUpgradeNotice(d, shared.tasks, report);
+  } catch (e) {
+    emit(d, report, { taskId: null, phase: "phase", code: "error", detail: e instanceof Error ? e.name : "error" });
+  }
   const running = new Set(d.store.listOpenRuns().map((r) => r.taskId));
   for (const t of shared.tasks) {
     let lock;

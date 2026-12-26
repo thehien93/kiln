@@ -11,3 +11,5 @@ export { githubTicketsPort, TicketUnsettledError } from "./tickets-port.ts";
 export { gitPatchIds, verifiedPatchId } from "./patch-ids.ts";
 export { humanNotifier } from "./notify.ts";
 export type { HumanNotifier, NoticeInput } from "./notify.ts";
+export { githubPhasesPort } from "./phases-port.ts";
+export { phaseDuty, wantedPhase } from "./phase-duty.ts";

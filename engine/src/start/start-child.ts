@@ -24,7 +24,9 @@ import { fakeSlot } from "./testkit.ts";
 
 type Scenario = {
   /** SIGKILL this process once, at this point (a marker file makes it once). */
-  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link" | "before-review-reply" | "after-review-reply" | "in-review-run";
+  killOnce?: "after-reserve" | "after-accept" | "in-intake" | "before-pr-post" | "after-pr-post" | "before-link" | "after-link" | "before-close" | "after-close" | "after-review-label" | "before-review-reply" | "after-review-reply" | "in-review-run";
+  /** The agent of each task says it is blocked, once (a person resumes it). */
+  blockOnce?: boolean;
   /** The branches GitHub holds (name to sha). */
   branches?: Record<string, string>;
   rejectOnce?: string[];
@@ -84,6 +86,12 @@ async function run(deps: RunDeps): Promise<void> {
         }
         return;
       }
+      if (sc.blockOnce && !existsSync(file("blocked-once"))) {
+        writeFileSync(file("blocked-once"), id);
+        deps.store.finishRun(r.run.id, "done");
+        move(deps, "blocked");
+        return;
+      }
       if (sc.hold) await new Promise<void>((res) => signal.addEventListener("abort", () => res(), { once: true }));
       if (signal.aborted) { log("agent.log", `stopped ${id}`); return; }
       deps.store.finishRun(r.run.id, "done");
@@ -112,8 +120,11 @@ const net = fakeNet({
     if (line === "POST /repos/acme/site/pulls") maybeKill("before-pr-post");
     if (/^POST \/repos\/acme\/site\/issues\/\d{3,}\/comments$/.test(line)) maybeKill("before-review-reply");
     if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("before-link");
+    if (line === "PATCH /repos/acme/site/issues/1") maybeKill("before-close");
   },
-  afterRoute: (line) => {
+  afterRoute: (line, body) => {
+    if (line === "PATCH /repos/acme/site/issues/1") maybeKill("after-close");
+    if (line === "POST /repos/acme/site/issues/1/labels" && Array.isArray(body?.["labels"]) && body["labels"].includes("kiln:review")) maybeKill("after-review-label");
     if (line === "POST /repos/acme/site/pulls") maybeKill("after-pr-post");
     if (/^POST \/repos\/acme\/site\/issues\/\d{3,}\/comments$/.test(line)) maybeKill("after-review-reply");
     if (line === "POST /repos/acme/site/issues/1/comments") maybeKill("after-link");
