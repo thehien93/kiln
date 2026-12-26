@@ -26,6 +26,9 @@ export const LOCK_WAIT_MS = 200;
 /** A message for the person: sanitized, redacted, cut at a length that holds a reason with two commit ids, and folded to one line. */
 export const shown = (text: string, redact: (t: string) => string, max = 1500): string => cleanText(text, redact, max).replaceAll("\n", " ");
 
+/** The doer of an act, named in `human.intervention` the way `kiln breaker reset` names it. */
+export const doerOf = (env: Readonly<Record<string, string | undefined>>): string => oneLine(env["KILN_USER"] ?? env["USER"] ?? "unknown");
+
 export const projectIdOf = (taskId: string): string => taskId.split("#")[0]!;
 
 /** The limits the table is asked with. Counters are reset by a resume, so these only matter to the rows that compare against them; without a project the defaults of the engine. */

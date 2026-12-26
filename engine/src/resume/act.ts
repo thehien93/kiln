@@ -53,6 +53,8 @@ export type ResumeInput = {
   lock: TaskLock;
   limits: Limits;
   redact: (text: string) => string;
+  /** Who did it (for `human.intervention`, written by the transition itself); unknown when the caller cannot say. */
+  by?: string;
   adoption?: Adoption | undefined;
   answers?: AnswerBatch | undefined;
 };
@@ -71,7 +73,7 @@ export function resumeTask(i: ResumeInput): Resumed | Refused {
     const adopts = adoptsHead(t);
     if (adopts && i.adoption === undefined) return refuse("head-needed", "the task is blocked because its branch was moved by someone else: the head must be fetched and checked first");
     if (!adopts && i.adoption !== undefined) return refuse("head-unexpected", "this block is not about the branch: no head is taken in");
-    applyTransition(i.store, i.taskId, taskView(b.task), t);
+    applyTransition(i.store, i.taskId, taskView(b.task), t, i.by);
     const events = i.store.listEvents(i.taskId);
     if (t.actions.includes("refill-budget")) {
       const afterRunId = i.store.listRuns(i.taskId).reduce((m, r) => Math.max(m, r.id), 0);
@@ -88,7 +90,7 @@ export function resumeTask(i: ResumeInput): Resumed | Refused {
   });
 }
 
-export type AbandonInput = Pick<ResumeInput, "store" | "taskId" | "lock" | "limits" | "redact">;
+export type AbandonInput = Pick<ResumeInput, "store" | "taskId" | "lock" | "limits" | "redact" | "by">;
 
 /** `kiln abandon`: the transition CANCELLED and nothing else. The PR is closed with the reason, and the slot is released, by the duties that exist (`closePrDuty`, the slots duty): they look at the state, so a kill here loses nothing. */
 export function abandonTask(i: AbandonInput): Abandoned | Refused {
@@ -98,7 +100,7 @@ export function abandonTask(i: AbandonInput): Abandoned | Refused {
     if ("kind" in b) return b;
     const d = decideFor("abandon", b, i.limits, i.redact);
     if (d.kind === "refused") return refuse("table", d.message);
-    applyTransition(i.store, i.taskId, taskView(b.task), d);
+    applyTransition(i.store, i.taskId, taskView(b.task), d, i.by);
     return { kind: "abandoned", rowId: d.rowId, to: d.to };
   });
 }

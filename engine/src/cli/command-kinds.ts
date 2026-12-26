@@ -13,10 +13,11 @@ export const COMMAND_EFFECT: Readonly<Record<string, CommandEffect>> = Object.fr
   install: { none: "installs files; no task changes" },
   doctor: { none: "reads and checks" },
   pause: { none: "a flag of the whole project (NOT_INTERVENTIONS.project_switch)" },
-  resume: { none: "removes the pause flags of the project; a BLOCKED task is resumed by the state table's `resume` event, which writes its own kind" },
+  resume: { none: "with no task: removes the pause flags of the project. With a task (`kiln resume <task>`): the state table's `resume` event writes the kind `resume` in the transition's own transaction" },
   status: { none: "a read (NOT_INTERVENTIONS.status_read)" },
   report: { none: "a read (NOT_INTERVENTIONS.status_read)" },
   slots: { none: "clears a quarantined slot of the pool; no task changes its way" },
+  abandon: { kind: "abandon" },
   breaker: { kind: "breaker_reset" },
   reverts: { kind: "reverts_cleared" },
 });

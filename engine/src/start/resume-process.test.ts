@@ -8,10 +8,11 @@ import { blockedMarker } from "../reconciler/blocked-duty.ts";
 import { fakeNet, readNet, save } from "./fake-net.ts";
 import { PROJECT, lines, reader, rig, start, status, stopAndExpect, wait } from "./process-kit.ts";
 import type { Child, Rig } from "./process-kit.ts";
+import { Store } from "../store/index.ts";
 import { until } from "./testkit.ts";
 
 // `kiln resume` and `kiln abandon` through the real `runCli`, in this process, against the home of a REAL `kiln start` process, with the fake GitHub at HTTP level (fake-net.ts).
-const env = (r: Rig): Record<string, string> => ({ ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_GITHUB_INSTALLATION_ID: "9", KILN_GITHUB_APP_KEY_FILE: r.scenario.keyFile, KILN_GITHUB_APP_LOGIN: "kiln-app[bot]" });
+const env = (r: Rig): Record<string, string> => ({ ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_GITHUB_INSTALLATION_ID: "9", KILN_GITHUB_APP_KEY_FILE: r.scenario.keyFile, KILN_GITHUB_APP_LOGIN: "kiln-app[bot]", KILN_USER: "alice" });
 
 async function cli(r: Rig, args: string[]): Promise<{ code: number; out: string; err: string }> {
   const out: string[] = [];
@@ -169,4 +170,40 @@ test("criterion 1: `kiln resume --project <id>` without a task is still the kill
     assert.match(blockedMarker("site#1", 7), /^<!-- kiln:note [0-9a-f]{24} -->$/);
     assert.ok(PROJECT.length > 0);
   } finally { await r.cleanup(); }
+});
+
+const interventions = (r: Rig, id = "site#1") => events(r, id, "human.intervention").map((e) => e.payload as { kind: string; by: string; from: string; to: string });
+const reportOf = async (r: Rig): Promise<string> => {
+  const res = await cli(r, ["report", "--home", r.home, "--date", new Date().toISOString().slice(0, 10)]);
+  assert.equal(res.code, 0, res.out + res.err);
+  return res.out;
+};
+
+test("a resume of a blocked task through kiln resume beside kiln start: one intervention of kind resume by the doer, once, and the report counts it", async () => {
+  const { r, c } = await blockedRig();
+  try {
+    assert.deepEqual(interventions(r), []);
+    assert.equal((await cli(r, ["resume", "site#1", "--home", r.home, "--project", r.project])).code, 0);
+    assert.deepEqual(interventions(r).map((p) => [p.kind, p.by, p.from, p.to]), [["resume", "alice", "BLOCKED", "QUEUED"]]);
+    await wait("the task goes on", () => status(r, "site#1") === "PR_OPEN", c, 30_000);
+    assert.equal((await cli(r, ["resume", "site#1", "--home", r.home, "--project", r.project])).code, 1);
+    assert.equal(interventions(r).length, 1, "a second call counts nothing");
+    await stopAndExpect(c);
+    // The PR of this scripted worker is not on the fake GitHub: the merge is recorded by hand, as the report's own test does (metrics/test-db.ts), to see the metric of the report.
+    const s = Store.open(join(r.home, "kiln.sqlite"), { clock: () => new Date() });
+    try { s.appendEvent({ taskId: "site#1", type: "task.merged", payload: { mergeSha: "m", prHeadSha: "h", builtOn: [], by: "engine" } }); } finally { s.close(); }
+    assert.match((await reportOf(r)).split("\n").find((l) => l.startsWith("| Human interventions per task |")) ?? "", /1\.00 \(1\/1\)/, "the report counts the resume");
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+});
+
+test("an abandon of a blocked task through kiln abandon beside kiln start: one intervention of kind abandon by the doer, once", async () => {
+  const { r, c } = await blockedRig();
+  try {
+    assert.equal((await cli(r, ["abandon", "site#1", "--home", r.home])).code, 0);
+    assert.deepEqual(interventions(r).map((p) => [p.kind, p.by, p.from, p.to]), [["abandon", "alice", "BLOCKED", "CANCELLED"]]);
+    assert.equal((await cli(r, ["abandon", "site#1", "--home", r.home])).code, 1);
+    assert.equal(interventions(r).length, 1, "a second call counts nothing");
+    assert.match(await reportOf(r), /Human interventions/, "the report names the metric");
+    await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
 });

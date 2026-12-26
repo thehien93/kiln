@@ -24,7 +24,7 @@ import { remoteUrlOf, scannerFor } from "../run/runtime.ts";
 import { githubFromEnv } from "../start/externals.ts";
 import type { Store } from "../store/index.ts";
 import type { CliContext } from "./commands.ts";
-import { homeOf, limitsOf, openStore, projectIdOf, shown, taskIdOf, withActLock } from "./task-act.ts";
+import { doerOf, homeOf, limitsOf, openStore, projectIdOf, shown, taskIdOf, withActLock } from "./task-act.ts";
 
 export const RESUME_TASK_USAGE = `  resume <task> [--project <dir>] [--head <sha>] [--home <dir>]   The act of a person on a BLOCKED task, by its id as \`kiln status\` prints it or by its task.yaml.
                             Works beside a running \`kiln start\`, which takes the task again. Refused, with the reason and no change, for a task that is not
@@ -153,7 +153,7 @@ export async function resumeTaskCommand(args: string[], io: Io, ctx: CliContext)
       }
       if (typeof answers === "string") io.stdout(`kiln: ${answers}\n`);
       else io.stdout(`kiln: ${describeAnswers(answers)}\n`);
-      return resumeTask({ store, taskId: id, lock, limits, redact, adoption, ...(typeof answers === "string" ? {} : { answers }) });
+      return resumeTask({ store, taskId: id, lock, limits, redact, adoption, by: doerOf(ctx.env), ...(typeof answers === "string" ? {} : { answers }) });
     });
     if ("locked" in out) {
       io.stderr(`kiln resume: ${out.locked}\n`);
