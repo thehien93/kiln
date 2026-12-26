@@ -268,6 +268,18 @@ function dyingAt(r: Rig, n: number): { disarm: () => void } {
   return { disarm: () => { armed = false; r.deps.store = real; } };
 }
 
+test("a push lands between the PR phase and the review read: the PR head is not the head the engine pushed, the guard stops it and says so", async () => {
+  const r = waiting();
+  r.github.roles.set("maint", "write");
+  review(r, "maint", "CHANGES_REQUESTED");
+  let reads = 0;
+  r.state.fetchFault = (url) => { if (/\/pulls\/101$/.test(url) && ++reads === 1) r.github.prs[0]!.headSha = sha(7); return undefined; };
+  const rep = await reconcileTick(r.deps);
+  assert.equal(reads >= 1, true);
+  quiet(r);
+  assert.ok(rep.findings.some((f) => f.phase === "review" && /not the head the engine pushed/.test(f.detail)), JSON.stringify(rep.findings));
+});
+
 describe("a death between any two steps neither loses the review nor takes it in twice", () => {
   const STEPS = [
     { n: 1, after: "nothing", batch: 0, reply: 0 },
@@ -398,6 +410,19 @@ describe("the request budget for permissions", () => {
     for (let i = 0; i < 30; i++) { r.github.roles.set(`x${i}`, "read"); review(r, `x${i}`, "CHANGES_REQUESTED"); }
     await reconcileTick(r.deps);
     assert.ok(asks(r) <= 8);
+  });
+
+  test("the tick's budget is shared by all PRs: three PRs with many strangers each send at most 20 requests", async () => {
+    const r = waiting();
+    for (const n of [2, 3]) {
+      r.task(`proj#${n}`, "PR_OPEN", { claimed: true, pr: 100 + n });
+      r.store.beginPush(PROJECT, `refs/heads/kiln/proj-${n}`, sha(2));
+      r.store.promotePush(PROJECT, `refs/heads/kiln/proj-${n}`);
+      r.github.addPr({ headRef: `kiln/proj-${n}`, headSha: sha(2) });
+    }
+    for (const pr of [101, 102, 103]) for (let i = 0; i < 20; i++) { r.github.roles.set(`p${pr}s${i}`, "read"); review(r, `p${pr}s${i}`, "CHANGES_REQUESTED", { pr }); }
+    await reconcileTick(r.deps);
+    assert.equal(asks(r), 20);
   });
 
   test("a task that is cancelled while the reviews are read gets no reply", async () => {
