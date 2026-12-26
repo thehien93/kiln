@@ -7,10 +7,12 @@ import { promisify } from "node:util";
 import { docker } from "../../src/workspace/docker-cli.ts";
 import { ensureRunnerImage } from "../../src/workspace/image.ts";
 import { destroySlot, listSlots } from "../../src/workspace/slot.ts";
+import { watchDaemon } from "./docker-canary.ts";
 import { watchDockerCalls } from "./docker-evidence.ts";
 
 // On when any docker test imports this module, not only when it calls setupTestEnv: calls over 5 s are named on stderr (#98).
 watchDockerCalls();
+watchDaemon();
 
 const run = promisify(execFile);
 const GIT_ENV = { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" };
