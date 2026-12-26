@@ -127,7 +127,7 @@ test("the checks see a wrong title, a skipped test, a test of the store only, an
   assert.equal(whyNot("resume", ok, good), undefined);
   assert.match(whyNot("resume", { ...ok, test: "another title" }, good) ?? "", /no test with exactly/);
   assert.match(whyNot("resume", ok, good.replace('"a title", async', '"a title", { skip: true }, async')) ?? "", /skipped/);
-  assert.match(whyNot("resume", ok, src('"a title"', `  s.createTask(x);\n  assert.equal(kinds(s), ["resume"]);`)) ?? "", /does not go through/);
+  assert.match(whyNot("resume", ok, src('"a title"', `  s.getTask(x);\n  assert.equal(kinds(s), ["resume"]);`)) ?? "", /does not go through/);
   assert.match(whyNot("resume", ok, src('"a title"', `  await kiln(dir, "x");\n  assert.ok(true);`)) ?? "", /names resume/);
   assert.match(whyNot("resume", ok, `test("other", () => { kiln(); });\ntest("a title", () => { assert.ok("resume"); });\n`) ?? "", /does not go through/, "the body of this very test, not the file");
 });
