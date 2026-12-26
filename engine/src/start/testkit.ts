@@ -16,7 +16,7 @@ export async function bounded<T>(p: Promise<T>, what: string, ms = 5000): Promis
   try { return await Promise.race([p, t]); } finally { clearTimeout(timer); }
 }
 
-export const fakeSlot = (o: SlotOptions): Promise<Slot> => Promise.resolve({ projectId: o.projectId, slotId: o.slotId, key: `${o.projectId}.${o.slotId}` } as unknown as Slot);
+export const fakeSlot = (o: SlotOptions): Promise<Slot> => Promise.resolve({ projectId: o.projectId, slotId: o.slotId, key: `${o.projectId}.${o.slotId}`, ports: o.ports ?? {} } as unknown as Slot);
 
 export type Kit = {
   dir: string; store: Store; pool: SlotPool; log: string[]; lines: string[]; ctl: AbortController;

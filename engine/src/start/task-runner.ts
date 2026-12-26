@@ -59,7 +59,7 @@ export function taskRunner(o: TaskRunnerOptions): (ctx: RunContext) => Promise<v
     if (ctx.slot === undefined) throw new Error(`task ${ctx.task.id} has no slot from the pool: it is not run`);
     const rt = await (o.open ?? openRuntime)({
       ...o.runtime, taskFile: taskFileOf(o.home, ctx.task.project, ctx.task.id), repo: o.repo, baseBranch: o.baseBranch, home: o.home, env: o.env, clock: o.clock, notify: o.notify,
-      store: o.store, write: ctx.write, slotId: ctx.slot.slotId, slotIndex: slotIndexOf(ctx.slot.slotId),
+      store: o.store, write: ctx.write, slot: ctx.slot, slotId: ctx.slot.slotId, slotIndex: slotIndexOf(ctx.slot.slotId),
     });
     const tracked = o.registry.track(ctx.task.id, ctx.signal);
     try {
