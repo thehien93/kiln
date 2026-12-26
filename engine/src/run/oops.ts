@@ -1,4 +1,5 @@
 import { RunAborted } from "./abort.ts";
+import { DossierTampered } from "./dossier-tampered.ts";
 import { parseTrailers, readCommit, recordAssignment, readAssignment } from "../checkpoint/index.ts";
 import type { Assignment, CheckpointRequest } from "../checkpoint/index.ts";
 import { loadSkill } from "../context/index.ts";
@@ -187,6 +188,7 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
     const f = classifyFor(d, e);
     closeRun(d.store, run.id, `error-${f.kind}`);
     if (f.kind === "bug") throw e;
+    if (e instanceof DossierTampered) return { status: "blocked", reason: "policy", detail: f.message }; // not an environment failure: no hint about the setup
     // The failure may have come after the check passed (the push): the commit is then on the branch and the loop pushes it as any head.
     if ((await settleRun(d, run.id)).phase === "adopted") return undefined;
     return blockedEnd(d, c, say`The repair run could not finish (${word(f.kind)}): ${f.message}`);

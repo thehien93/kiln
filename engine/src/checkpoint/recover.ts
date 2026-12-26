@@ -8,6 +8,7 @@ import { readAssignment, readCheckpointRecord } from "./assignment.ts";
 import type { Assignment } from "./assignment.ts";
 import { checkpointRun, pushHead, readCommit } from "./checkpoint.ts";
 import type { CheckpointContext, CheckpointRequest, CheckpointResult } from "./checkpoint.ts";
+import { compareStoredExpectation } from "./dossier-expected.ts";
 import { buildCrashHandoff, diffStat, eventTail, journalTail, storeCrashHandoff } from "./crash-handoff.ts";
 import { parseTrailers } from "./message.ts";
 import { outputPathsAt } from "./output-paths.ts";
@@ -209,6 +210,7 @@ async function pushExisting(ctx: RecoverContext, req: CheckpointRequest, a: Assi
 
 async function handoff(ctx: RecoverContext, task: Task, run: Run, a: Assignment, result: CheckpointResult | undefined): Promise<void> {
   const d = openDossier(ctx.home, task.project, task.id);
+  await compareStoredExpectation(ctx.store, d, ctx.redact); // before the first write of the engine into this dossier
   const stat = result ? await diffStat(ctx.project.engineGit, a.assignedSha, result.head) : "";
   const facts = {
     taskId: task.id, assignment: a,
