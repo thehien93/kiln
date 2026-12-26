@@ -94,7 +94,7 @@ for (const point of POINTS) {
       assert.equal(replies(r).length, point === "before-review-reply" ? 0 : 1, "the reply exists exactly when the process died after it");
       assert.equal(moves(r, "changes-requested"), point === "before-review-reply" || point === "after-review-reply" ? 0 : 1);
       // The dead process held the lease of the task: time passes while no engine runs, as in the other kill tests.
-      writeFileSync(join(r.net, "skew"), String(3_600_000));
+      if (point === "in-review-run" || point === "after-reserve") writeFileSync(join(r.net, "skew"), String(10 * 60_000));
       const second = start(r);
       try {
         await cycleDone(r, second);

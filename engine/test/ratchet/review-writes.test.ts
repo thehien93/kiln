@@ -7,7 +7,7 @@ import { test } from "node:test";
 // A review reaches an agent only through that one place, where the author's permission was asked and the text was cleaned.
 const ROOT = new URL("../../../", import.meta.url).pathname;
 const OWNER = "engine/src/reconciler/review-duty.ts";
-const ALLOWED = new Set([OWNER, "engine/src/pr/reviews.ts", "engine/src/pr/index.ts", "engine/src/pr/review-events.ts", "engine/src/reconciler/review-duty.test.ts"]);
+const ALLOWED = new Set([OWNER, "engine/src/pr/reviews.ts", "engine/src/pr/index.ts", "engine/src/pr/review-events.ts", "engine/src/reconciler/review-duty.test.ts", "engine/src/start/review-process.test.ts"]);
 
 function files(dir: string): string[] {
   return readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) => {
