@@ -35,17 +35,6 @@ export function matchGuardrail(set: GlobSet, path: string): string | undefined {
   return undefined;
 }
 
-/** Each path that is guarded, with the glob that guards it, in input order. */
-export function findGuardedPaths(paths: readonly string[], globs: readonly string[] | GlobSet): { path: string; glob: string }[] {
-  const set = Array.isArray(globs) ? compileGlobSet(globs as readonly string[]) : (globs as GlobSet);
-  const out: { path: string; glob: string }[] = [];
-  for (const path of paths) {
-    const glob = matchGuardrail(set, path);
-    if (glob !== undefined) out.push({ path, glob });
-  }
-  return out;
-}
-
 const forms = (s: string): string[] => [...new Set([s, s.normalize("NFC"), s.normalize("NFD")])];
 
 /** The set the grader uses (spec 7.3, L41): every glob in its raw, NFC and NFD form, so `guardedInAnyForm` sees a path as the grader does. */

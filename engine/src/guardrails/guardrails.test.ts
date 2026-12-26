@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ContractError, loadProject } from "../contract/index.ts";
 import {
-  AGENT_INSTRUCTION_GLOBS, compileGlobSet, findGuardedPaths, loadGuardrailPaths, loadManifestFields, matchGuardrail,
+  AGENT_INSTRUCTION_GLOBS, compileGlobSet, loadGuardrailPaths, loadManifestFields, matchGuardrail,
 } from "./index.ts";
 
 const all = await loadGuardrailPaths();
@@ -197,9 +197,10 @@ test("a writable path inside a guarded location is still rejected at registratio
   assert.throws(() => loadProject(yaml, { guardrailGlobs: [...all] }), ContractError);
 });
 
-test("findGuardedPaths reports each guarded path with its glob and rejects unsafe paths", () => {
-  const r = findGuardedPaths(["src/a.ts", "GNUmakefile", "pkg/CLAUDE.local.md"], all);
-  assert.deepEqual(r, [{ path: "GNUmakefile", glob: "GNUmakefile" }, { path: "pkg/CLAUDE.local.md", glob: "**/CLAUDE*.md" }]);
+test("matchGuardrail names the guarding glob and rejects unsafe paths", () => {
+  assert.equal(matchGuardrail(set, "src/a.ts"), undefined);
+  assert.equal(matchGuardrail(set, "GNUmakefile"), "GNUmakefile");
+  assert.equal(matchGuardrail(set, "pkg/CLAUDE.local.md"), "**/CLAUDE*.md");
   assert.throws(() => matchGuardrail(set, "../x"), ContractError);
   assert.throws(() => matchGuardrail(set, "/etc/passwd"), ContractError);
   assert.throws(() => compileGlobSet(["!x"]), ContractError);
