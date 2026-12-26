@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, glob, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +10,7 @@ import { test } from "node:test";
 import { cleanupCtx, makeContainer } from "../../src/verify/docker-run.ts";
 import type { RunCtx } from "../../src/verify/docker-run.ts";
 import { DockerTimeoutError, startContainer } from "../../src/workspace/index.ts";
-import { describeCall, docker, observeDockerCalls, runDocker } from "../../src/workspace/docker-cli.ts";
+import { describeCall, docker, isObservingDockerCalls, observeDockerCalls, runDocker } from "../../src/workspace/docker-cli.ts";
 import { summarise, watchDockerCalls } from "./docker-evidence.ts";
 
 // #98: the evidence for the next red docker run, and the proof that a `docker start` that answers after our limit leaves nothing unowned.
@@ -18,32 +21,74 @@ async function script(body: string): Promise<{ bin: string; dir: string }> {
   return { bin: join(dir, "docker"), dir };
 }
 
-test("describeCall names the verb and the container or volume, never the value of a flag", () => {
+test("describeCall names the verb and the kiln object", () => {
   assert.equal(describeCall(["start", "kiln.p.s.runner"]), "start kiln.p.s.runner");
-  assert.equal(describeCall(["network", "create", "--label", "k=SECRETVALUE", "kiln.net"]), "network create kiln.net");
-  assert.equal(describeCall(["create", "--name", "c1", "--env-file", "/dev/fd/3", "--label", "a=SECRETVALUE", "img"]), "create img");
-  assert.equal(describeCall(["rm", "-f", "--volumes", "abc"]), "rm abc");
-  assert.equal(describeCall(["volume", "rm", "--force", "v1"]), "volume rm v1");
-  assert.ok(describeCall(["start", "x".repeat(500)]).length < 100);
+  assert.equal(describeCall(["network", "create", "--label", "k=v", "kiln.net"]), "network create kiln.net");
+  assert.equal(describeCall(["rm", "-f", "--volumes", "0123456789abcdef"]), "rm 0123456789abcdef");
+  assert.equal(describeCall(["rm", "-f", "kiln.p.s.runner"]), "rm kiln.p.s.runner");
+  assert.equal(describeCall(["volume", "rm", "--force", "kiln.v1"]), "volume rm kiln.v1");
+  assert.equal(describeCall(["inspect", "--format", "{{.State.Running}}", "kiln.p.s.runner"]), "inspect kiln.p.s.runner");
+  assert.equal(describeCall(["secret-verb", "kiln.x"]), "(other)");
+  assert.ok(describeCall(["start", "kiln." + "x".repeat(500)]).length < 20, "a name past the limit is not printed");
+});
+
+// The value of a flag never shows, known flag or not: only the subcommand and a kiln name or a container id are on the list (an unknown
+// flag such as --ulimit or -v is not on it either). Each shape is checked with a value that appears nowhere else.
+test("describeCall never prints the value of a flag: -e, -eK=V, --env, --env=K=V, --env-file, -v, --ulimit and an unknown flag", () => {
+  const V = "TOPSECRETVALUE";
+  const shapes: string[][] = [
+    ["create", "-e", `K=${V}`, "--name", "kiln.p.s.c", "img"],
+    ["create", `-eK=${V}`, "img"],
+    ["create", "--env", `K=${V}`, "img"],
+    ["create", `--env=K=${V}`, "img"],
+    ["create", "--env", V, "img"],
+    ["create", "-e", `kiln.${V}`, "img"],
+    ["create", "--env-file", `/run/${V}`, "img"],
+    ["create", "-v", `kiln.vol-${V}:/data`, "img"],
+    ["create", "-v", `kiln-${V}`, "img"],
+    ["create", "--ulimit", `nofile=${V}`, "img"],
+    ["create", "--ulimit", `kiln-${V}`, "img"],
+    ["create", "--unknown-flag", `kiln.${V}`, "img"],
+    ["create", "--unknown-flag", V, "img"],
+    ["exec", "kiln.p.s.runner", "sh", "-c", `echo ${V}`],
+    ["exec", "-e", `K=${V}`, "kiln.p.s.runner", "sh"],
+    ["run", "-d", "--label", `kiln.test=${V}`, V],
+  ];
+  for (const args of shapes) assert.ok(!describeCall(args).includes(V), `${JSON.stringify(args)} printed ${describeCall(args)}`);
+  assert.equal(describeCall(["exec", "kiln.p.s.runner", "sh", "-c", `echo ${V}`]), "exec kiln.p.s.runner");
+});
+
+test("the hook is off without the test setup: a fresh process never observes, nothing in the engine sources switches it on, and the test setup does", async () => {
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `import { isObservingDockerCalls } from ${JSON.stringify(new URL("../../src/workspace/docker-cli.ts", import.meta.url).href)}; process.stdout.write(String(isObservingDockerCalls()));`]);
+  assert.equal(stdout, "false");
+  const users: string[] = [];
+  for await (const f of glob("engine/src/**/*.ts", { cwd: fileURLToPath(new URL("../../../", import.meta.url)) })) {
+    const text = await readFile(fileURLToPath(new URL(`../../../${f}`, import.meta.url)), "utf8");
+    if (/observeDockerCalls\(|docker-evidence/.test(text) && f !== "engine/src/workspace/docker-cli.ts") users.push(f);
+  }
+  assert.deepEqual(users, [], "production sources never switch the hook on");
+  const w = watchDockerCalls(() => {});
+  try { assert.equal(isObservingDockerCalls(), true); } finally { w.stop(); }
+  assert.equal(isObservingDockerCalls(), false);
 });
 
 test("a call over the limit is named with its command and time; a quick one is not; the summary has one line per verb; without an observer nothing is measured", async () => {
-  const f = await script('case "$1" in slow) sleep 0.7;; esac\nprintf ok');
+  const f = await script('case "$1" in logs) sleep 0.7;; esac\nprintf ok');
   const lines: string[] = [];
   const w = watchDockerCalls((l) => lines.push(l), 300);
   try {
-    await docker(["start", "quick"], { bin: f.bin, timeoutMs: 5000 });
-    await docker(["slow", "kiln.slow"], { bin: f.bin, timeoutMs: 5000 });
+    await docker(["start", "kiln.quick"], { bin: f.bin, timeoutMs: 5000 });
+    await docker(["logs", "kiln.slow"], { bin: f.bin, timeoutMs: 5000 });
     assert.equal(lines.length, 1, lines.join("\n"));
-    assert.match(lines[0]!, /^\[docker-slow\] slow kiln\.slow took 0\.[789]s$/);
-    const sum = summarise(w.calls.filter((c) => c.call.includes("quick") || c.call.includes("slow")));
+    assert.match(lines[0]!, /^\[docker-slow\] logs kiln\.slow took 0\.[789]s$/);
+    const sum = summarise(w.calls.filter((c) => c.call.includes("kiln.quick") || c.call.includes("kiln.slow")));
     assert.equal(sum.length, 2);
-    assert.match(sum.find((l) => l.includes("slow:"))!, /n=1 median=0\.[789]s p95=0\.[789]s max=0\.[789]s/);
+    assert.match(sum.find((l) => l.includes("logs:"))!, /n=1 median=0\.[789]s p95=0\.[789]s max=0\.[789]s/);
   } finally {
     w.stop();
   }
   const before = w.calls.length;
-  await runDocker(["start", "after"], { bin: f.bin, timeoutMs: 5000 });
+  await runDocker(["start", "kiln.after"], { bin: f.bin, timeoutMs: 5000 });
   assert.equal(w.calls.length, before, "switched off: nothing is recorded");
   observeDockerCalls(() => { throw new Error("an observer must not change a call"); });
   try { assert.equal((await runDocker(["start", "x"], { bin: f.bin, timeoutMs: 5000 })).exitCode, 0); } finally { observeDockerCalls(undefined); }

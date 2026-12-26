@@ -72,18 +72,32 @@ export function observeDockerCalls(f: Observer | undefined): void {
   observer = f;
 }
 
-const GROUPS = new Set(["network", "volume", "container", "image", "system", "builder"]);
-/** The call as a person reads it: the verb, the group's sub-verb, and the first name that is not a flag. Never an argument value after `--env`/`--label`/`-e`. */
+export const isObservingDockerCalls = (): boolean => observer !== undefined;
+
+/** What may be printed of a docker call: the subcommand, the sub-subcommand of a group, and the kiln name or id of the object. Nothing else of the arguments. */
+const VERBS = new Set(["create", "start", "stop", "kill", "rm", "inspect", "exec", "run", "cp", "ps", "logs", "wait", "events", "pull", "build", "network", "volume", "container", "image", "info", "version", "restart", "pause", "unpause", "top", "port"]);
+const GROUPS = new Set(["network", "volume", "container", "image"]);
+const SUBVERBS = new Set(["create", "rm", "ls", "inspect", "connect", "disconnect", "start", "stop", "kill", "prune", "pull", "rename"]);
+/** A flag that takes no value, so the word after it is not its value: the object of `rm -f <name>`. Every other flag may take a value. */
+const NO_VALUE_FLAGS = new Set(["-f", "--force", "--volumes", "-a", "--all", "-q", "--quiet", "--no-trunc", "-s", "--size"]);
+const KILN_NAME = /^kiln[.-][A-Za-z0-9_.-]{0,100}$/;
+const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
+
+/**
+ * The call as a person reads it, from an ALLOWLIST: the subcommand, the group's sub-subcommand, and the first argument that is a kiln name or a container
+ * id and does not follow a flag that may take a value. An unknown flag, its value, an `-e K=V` or a `--env-file` can never be printed: they are not on the list.
+ */
 export function describeCall(args: readonly string[]): string {
   const verb = args[0] ?? "";
-  const words = [verb, ...(GROUPS.has(verb) && args[1] !== undefined ? [args[1]] : [])];
-  const skip = new Set(["--env", "-e", "--env-file", "--label", "-l", "--mount", "--tmpfs", "--entrypoint", "--workdir", "-w", "--user", "-u", "--format", "--filter", "--name", "--network", "--network-alias", "--memory", "--memory-swap", "--pids-limit", "--cpus", "--restart", "--security-opt", "--cap-drop", "--signal", "-s", "--opt"]);
+  if (!VERBS.has(verb)) return "(other)";
+  const words = [verb];
+  const sub = args[1];
+  if (GROUPS.has(verb) && sub !== undefined && SUBVERBS.has(sub)) words.push(sub);
   for (let i = words.length; i < args.length; i++) {
     const a = args[i]!;
-    if (skip.has(a)) { i++; continue; }
-    if (a.startsWith("-")) continue;
-    words.push(a.slice(0, 80));
-    break;
+    const after = args[i - 1];
+    if (after !== undefined && after.startsWith("-") && !NO_VALUE_FLAGS.has(after)) continue;
+    if (KILN_NAME.test(a) || CONTAINER_ID.test(a)) { words.push(a); break; }
   }
   return words.join(" ");
 }
