@@ -138,6 +138,37 @@ test("BLOCKED shows the blocked label; a resume by a person brings back claimed 
   } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
 });
 
+test("a ticket a person reopens after the engine closed it is not closed again, and its task stays MERGED", async () => {
+  const { r, c } = await toReview();
+  try {
+    act(r, { do: "merge", pr: pull(r)!.number, sha: SHA });
+    await wait("closed by the engine", () => events(r, "ticket.closed_by_engine").length === 1, c);
+    act(r, { do: "reopen", issue: 1 });
+    await wait("reopened", () => issue(r).state === "open", c);
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.equal(issue(r).state, "open", "the engine does not close it again");
+    assert.equal(issueWrites(r).filter((l) => l.startsWith("PATCH")).length, 1);
+    assert.notEqual(status(r, ID), "CANCELLED");
+    await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+});
+
+for (const reason of ["completed", "not_planned"] as const) {
+  test(`a person merges and closes the ticket as ${reason} at the same moment: the engine closes nothing, records nothing, and the task is MERGED, not cancelled`, async () => {
+    const { r, c } = await toReview();
+    try {
+      personActs(r.net, [{ do: "merge", pr: pull(r)!.number, sha: SHA }, { do: "close", issue: 1, reason }]);
+      await wait("the done phase", () => phases(r).at(-1) === "done", c);
+      await new Promise((res) => setTimeout(res, 1000));
+      assert.equal(status(r, ID), "MERGED");
+      assert.deepEqual(events(r, "ticket.closed_by_engine"), []);
+      assert.equal(issueWrites(r).filter((l) => l.startsWith("PATCH")).length, 0);
+      assert.equal(issue(r).stateReason, reason);
+      await stopAndExpect(c);
+    } finally { c.proc.kill("SIGKILL"); await r.cleanup(); }
+  });
+}
+
 for (const point of ["after-review-label", "before-close", "after-close"] as const) {
   test(`SIGKILL ${point}, then a new start through the real recovery: one phase write, one close, one record, and no CANCELLED`, async () => {
     const r = await withDraftPr({ killOnce: point });
