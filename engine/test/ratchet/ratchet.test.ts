@@ -240,6 +240,9 @@ const PINNED_LESSONS: Readonly<Record<string, string>> = {
   L178: "f06c651650abcf5e6b1fa6ea8482dee4d9adc1d90c4c9cd83429448cdc48b93e",
   L179: "8bcab89792066509c0959954fc6ad161222ff611e511cf28ff74322da6577335",
   L180: "e98a252a317ea9df13da4a16c45988f5510c1ed4354d86b983230c92e5788ed5",
+  L181: "b9abac40eadb1b1409c051695356030cd44bf9dd297d944f1c683b64cee4e52c",
+  L182: "782cf251b188fbe9178ee28951cc5c06cb51906d4964d6a8b8d186134784de21",
+  L183: "aa2290658a09b6bb4113d4df674c9cf27fe079036dd5dfd335f0a2bbecefda00",
 };
 
 /** A lesson's text: the bold G rule line, or the rule cell of an L row. */
