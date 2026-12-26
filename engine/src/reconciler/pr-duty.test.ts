@@ -95,6 +95,7 @@ test("a push by hand: BLOCKED as head-diverged (policy) once; the same head is n
   assert.equal(t?.status, "BLOCKED");
   const last = r.store.listEvents("proj#1").filter((e) => e.type === "task.transition").at(-1)?.payload as Record<string, unknown>;
   assert.deepEqual({ event: last["event"], reason: last["reason"], fc: last["failure_class"], detail: last["detail"] }, { event: "head-diverged", reason: "head-diverged", fc: "policy", detail: sha(5) });
+  await reconcileTick(r.deps); // the engine tells the ticket about the block once (blocked-duty.test.ts)
   const before = r.snapshot();
   await reconcileTick(r.deps);
   assert.equal(r.snapshot(), before, "the same foreign head is not reported twice");

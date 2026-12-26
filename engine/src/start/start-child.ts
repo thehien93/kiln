@@ -30,6 +30,8 @@ type Scenario = {
   /** The branches GitHub holds (name to sha). */
   branches?: Record<string, string>;
   rejectOnce?: string[];
+  /** These tasks are blocked (the table's `policy-violation`) at their first run, once: a person resumes or abandons them. */
+  blockTasks?: string[];
   /** Renew the project lock this often (ms). */
   lockRenewMs?: number;
   hold?: boolean;
@@ -73,6 +75,13 @@ async function run(deps: RunDeps): Promise<void> {
       for (const o of deps.store.listRuns(id)) if (o.endedAt === null) deps.store.finishRun(o.id, "crashed");
       const r = reserveWithBudget({ store: deps.store, limits, project: t.project, taskId: id, now: new Date(), activeSwitch: () => undefined, role: "implementer" });
       if (!r.allowed) throw new Error(`the budget gate refused: ${r.reason}`);
+      if ((sc.blockTasks ?? []).includes(id) && !existsSync(file(`blocked-${id.replace(/\W/g, "_")}`))) {
+        writeFileSync(file(`blocked-${id.replace(/\W/g, "_")}`), "1");
+        log("agent.log", `blocked ${id}`);
+        deps.store.finishRun(r.run.id, "failed");
+        move(deps, "policy-violation");
+        return;
+      }
       maybeKill("after-reserve");
       log("agent.log", `spawn ${id} run ${r.run.id}`);
       if (sc.fence) {

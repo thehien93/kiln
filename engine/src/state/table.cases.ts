@@ -16,6 +16,7 @@ export const CASES: readonly Case[] = [
   { row: "intake-fail", from: task("INTAKE"), event: "readiness-fail", to: "NEEDS_CLARIFICATION", actions: ["comment-tracker"] },
   ...each(["INTAKE", "NEEDS_CLARIFICATION", "QUEUED"], (s): Case => ({ row: "ticket-edited-unclaimed", from: task(s), event: "ticket-edited", to: "INTAKE" })),
   { row: "claim", from: task("QUEUED"), event: "claim", ctx: { depsSatisfied: true }, to: "PREPARING" },
+  ...(["plan", "implement", "rebase", "verify"] as const).map((r): Case => ({ row: "claim", from: task("QUEUED", { resumeStage: r }), event: "claim", ctx: { depsSatisfied: true }, to: "PREPARING", resume: r })),
   { row: "setup-ok-verify", from: task("PREPARING", { resumeStage: "verify" }), event: "setup-ok", to: "VERIFYING" },
   { row: "setup-ok-verify", from: task("PREPARING", { resumeStage: "verify" }), event: "setup-ok", ctx: { skipsPlan: true }, to: "VERIFYING" },
   ...STAGES.map((st): Case => ({ row: "setup-ok-resume", from: task("PREPARING", { resumeStage: st }), event: "setup-ok", to: "RUNNING", stage: st })),

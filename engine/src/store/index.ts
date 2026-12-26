@@ -11,6 +11,7 @@ export type {
   SpendScope,
   SpendTotal,
 } from "./types.ts";
+export { BUDGET_REFILL_EVENT } from "./spend.ts";
 export { StoreError } from "./errors.ts";
 export type { StoreErrorCode } from "./errors.ts";
 export { MIGRATIONS } from "./migrations.ts";

@@ -69,7 +69,7 @@ test("kiln status shows tasks per state, runs in progress, blocked tasks with re
     "kiln status at 2026-12-06T12:00:00.000Z", "",
     "Tasks per state:", "  BLOCKED: 1", "  INTAKE: 1", "  MERGED: 1", "  RUNNING: 1", "",
     "Runs in progress: 1", "  T-1 implementer since 2026-12-06T01:00:00.000Z", "",
-    "Blocked tasks: 1", "  T-2 [alpha]: agent-blocked (class spec) (spent 5 of 5 USD)", "",
+    "Blocked tasks: 1", "  T-2 [alpha]: agent-blocked (class spec) (spent 5 of 5 USD): kiln resume 'T-2' or kiln abandon 'T-2'", "",
     "Active kill switches: 1", "  pause.alpha set by kiln pause at 2026-12-06T04:00:00.000Z", "",
     "Cost today (2026-12-06, UTC): $1.7500", "",
     "Daily budget:",

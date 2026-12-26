@@ -20,7 +20,9 @@ import type { StartSeams } from "./start.ts";
 import { BREAKER_USAGE, breakerCommand } from "./breaker.ts";
 import { SLOTS_USAGE, slotsCommand } from "./slots.ts";
 import type { ClearSlot } from "./slots.ts";
+import { ABANDON_USAGE, abandonCommand } from "./abandon.ts";
 import { RESUME_TASK_USAGE, resumeTaskCommand } from "./resume-task.ts";
+import type { ActSeams } from "./task-act.ts";
 import { statusCommand } from "./status.ts";
 import type { EndStatus } from "../run/types.ts";
 
@@ -41,6 +43,8 @@ export type CliContext = {
   installHooks?: InstallHooks;
   /** Test seams of `kiln start`. */
   start?: StartSeams;
+  /** Test seams of `kiln resume` and `kiln abandon`. */
+  act?: ActSeams;
   /** Test seam: what `kiln slots clear` calls to remove a slot. It asks for the project lock proof, like the real one. */
   clearSlot?: ClearSlot;
 };
@@ -58,6 +62,7 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
   status [--home <dir>] [--tz <zone>]   Tasks per state, runs, blocked tasks, kill switches, cost today (read only)
   report --date YYYY-MM-DD [--tz <zone>] [--home <dir>]   Daily metrics report in markdown (zone default: UTC)
 ${RESUME_TASK_USAGE}
+${ABANDON_USAGE}
 ${REVERTS_USAGE}
 ${START_USAGE}
 ${SLOTS_USAGE}
@@ -124,6 +129,17 @@ function switchCommand(kind: "pause" | "resume", args: string[], io: Io, ctx: Cl
   return 0;
 }
 
+/** `kiln resume <task>` has a positional argument; `kiln resume [--project <id>]` (the kill switch) has none. Flags that take a value are skipped. */
+function hasTarget(args: readonly string[]): boolean {
+  const withValue = new Set(["--project", "--home", "--head", "--repo", "--base"]);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (withValue.has(a)) { i++; continue; }
+    if (!a.startsWith("-")) return true;
+  }
+  return false;
+}
+
 /** The CLI. Commands that start no process fall through to the help and unknown-command handling of entry.ts. */
 export async function runCli(args: readonly string[], io: Io, ctx: CliContext): Promise<number> {
   const [cmd, ...rest] = args;
@@ -132,7 +148,8 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
     if (cmd === "start") return await startCommand(rest, io, ctx);
     if (cmd === "install") return await installCommand(rest, io, ctx);
     if (cmd === "doctor") return await doctorCommand(rest, io, ctx);
-    if (cmd === "resume" && rest.some((a) => /\.ya?ml$/.test(a))) return await resumeTaskCommand(rest, io, ctx);
+    if (cmd === "resume" && hasTarget(rest)) return await resumeTaskCommand(rest, io, ctx);
+    if (cmd === "abandon") return await abandonCommand(rest, io, ctx);
     if (cmd === "pause" || cmd === "resume") return switchCommand(cmd, rest, io, ctx);
     if (cmd === "status") return statusCommand(rest, io, ctx, join(homedir(), ".kiln"));
     if (cmd === "report") return reportCommand(rest, io, ctx, join(homedir(), ".kiln"));

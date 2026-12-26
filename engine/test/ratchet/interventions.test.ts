@@ -65,8 +65,8 @@ export const PROOF: Readonly<Record<InterventionKind, Proof>> = {
   reverts_cleared: { file: "engine/src/cli/reverts.test.ts", test: "1001 commits with one real sha each reach the cap; the claim waits; `kiln reverts clear` lifts it; the dependent is claimed next tick" },
   merged_by_person: { file: "engine/src/start/interventions-process.test.ts", test: "a merge by a person on GitHub: one intervention naming the person, and the report counts it" },
   new_version_after_claim: { file: "engine/src/start/interventions-process.test.ts", test: "a ticket a person edits after the first claim: the task ends, a new version starts, one intervention, once" },
-  resume: { waiting: "#210" },
-  abandon: { waiting: "#210" },
+  resume: { file: "engine/src/start/resume-process.test.ts", test: "a resume of a blocked task through kiln resume beside kiln start: one intervention of kind resume by the doer, once, and the report counts it" },
+  abandon: { file: "engine/src/start/resume-process.test.ts", test: "an abandon of a blocked task through kiln abandon beside kiln start: one intervention of kind abandon by the doer, once" },
   changes_requested: { waiting: "#204" },
 };
 

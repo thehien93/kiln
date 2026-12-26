@@ -1,4 +1,5 @@
 import type { StoreEvent, Task } from "../store/index.ts";
+import { fieldOf } from "./in-force.ts";
 import { STATES, TRANSITION_EVENT, type DecideContext, type Limits, type State, type TaskView, type TransitionPayload } from "./types.ts";
 
 /** The position and counters of a stored task, as decide() takes them. */
@@ -13,6 +14,15 @@ export function baseContext(limits: Limits, redact: (text: string) => string): D
     oopsUsed: false, contractObjectedBefore: false, hasOpenPr: false, closedByEngine: false, hasMergedEvent: false,
     blockedFrom: null, blockedReason: null,
   };
+}
+
+/** The sequence number of the event that put the task into BLOCKED (its newest entry from another state), or undefined when it has none: the identity of one block. */
+export function lastBlockSeq(events: readonly Pick<StoreEvent, "type" | "payload" | "seq">[]): number | undefined {
+  let seq: number | undefined;
+  for (const e of events) {
+    if (e.type === TRANSITION_EVENT && fieldOf(e.payload, "to") === "BLOCKED" && fieldOf(e.payload, "from") !== "BLOCKED") seq = e.seq;
+  }
+  return seq;
 }
 
 /**

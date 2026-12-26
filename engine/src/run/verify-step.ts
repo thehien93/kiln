@@ -2,6 +2,7 @@ import { refTip, verifiedBySha } from "./facts.ts";
 import { cleanPlain, say } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { ensurePushed, headPushed } from "./pushed.ts";
+import { adoptedHead } from "../state/index.ts";
 import { classifyFor, recordEnd, writeEvent } from "./state.ts";
 import { countInfra, isComplete, noteBlocked, progressAt, verifyCommit } from "./steps.ts";
 import { move } from "./transition.ts";
@@ -43,7 +44,9 @@ export async function verifyStep(d: RunDeps): Promise<TaskEnd | undefined> {
     v = verifiedBySha(d.store, d.cfg.task.task_id, d.cfg.baseSha).get(head);
   }
   const prog = await progressAt(d, head);
-  if (v?.passed === true && isComplete(prog, head)) return noteBlocked(d, move(d, "verify-pass"));
+  // A head a person took in (`kiln resume`, spec 4.2 line 320) goes to the evaluator when verify passed: it has no checkpoint trailers, so the plan steps cannot be read from it; the evaluator judges it against the contract.
+  const theirs = adoptedHead(d.store.listEvents(d.cfg.task.task_id)) === head;
+  if (v?.passed === true && (theirs || isComplete(prog, head))) return noteBlocked(d, move(d, "verify-pass"));
   if (v?.timedOut === true) {
     noteFixOwed(d, head, say`verify timed out`);
     return noteBlocked(d, move(d, "verify-timeout", {}, say`timeout: verify ran past the stage timeout and was killed`));

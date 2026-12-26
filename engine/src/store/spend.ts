@@ -7,6 +7,23 @@ import type { SpendScope, SpendTotal } from "./types.ts";
 const AMOUNT = `CASE WHEN json_valid(e.payload) THEN (CASE WHEN json_type(e.payload, '$.usd') IN ('integer', 'real') THEN json_extract(e.payload, '$.usd') END) END`;
 const MAX_USD = 1e9;
 
+/** A person resumed a blocked task (spec 4.2, line 326): its budget is filled up once. Payload `{ afterRunId }`: runs up to that id, and the costs written before the event, no longer count for the TASK. */
+export const BUDGET_REFILL_EVENT = "task.budget_refill";
+
+/**
+ * Where the spend of a task starts counting again: after its newest refill. By run id and event sequence, never by time (one instant can hold
+ * many writes). A refill that is not well formed refills nothing: the whole spend counts (fail closed).
+ */
+function refillBaseline(db: DatabaseSync, taskId: string): { afterRunId: number; afterSeq: number } {
+  const row = db.prepare("SELECT seq, payload FROM events WHERE task_id = ? AND type = ? ORDER BY seq DESC LIMIT 1").get(taskId, BUDGET_REFILL_EVENT) as { seq: number; payload: string } | undefined;
+  if (row === undefined) return { afterRunId: 0, afterSeq: 0 };
+  try {
+    const after = (JSON.parse(row.payload) as { afterRunId?: unknown } | null)?.afterRunId;
+    if (typeof after === "number" && Number.isSafeInteger(after) && after >= 0) return { afterRunId: after, afterSeq: Number(row.seq) };
+  } catch { /* a payload that is not JSON refills nothing */ }
+  return { afterRunId: 0, afterSeq: 0 };
+}
+
 const COST = `(SELECT sum(v) FROM (SELECT ${AMOUNT} AS v FROM events e WHERE e.task_id = p.task_id AND e.run_id = p.id AND e.type = 'run.cost') WHERE v BETWEEN 0 AND ${MAX_USD})`;
 const RESERVED = `(SELECT v FROM (SELECT ${AMOUNT} AS v, e.seq AS seq FROM events e WHERE e.task_id = p.task_id AND e.run_id = p.id AND e.type = 'run.reserved') WHERE v BETWEEN 0 AND ${MAX_USD} ORDER BY seq DESC LIMIT 1)`;
 
@@ -20,19 +37,21 @@ export function spendWithin(db: DatabaseSync, scope: SpendScope): SpendTotal {
   const task = scope.taskId ?? null;
   const start = scope.startIso ?? null;
   const end = scope.endIso ?? null;
+  // Only the spend of ONE task is refilled; the day and the project count everything.
+  const from = task === null ? { afterRunId: 0, afterSeq: 0 } : refillBaseline(db, task);
   const runs = db.prepare(
     `WITH p AS (
        SELECT r.id AS id, r.task_id AS task_id FROM runs r JOIN tasks t ON t.id = r.task_id
-       WHERE t.project = ? AND (? IS NULL OR t.id = ?) AND (? IS NULL OR r.reserved_at < ?) AND (? IS NULL OR r.ended_at IS NULL OR r.ended_at >= ?)
+       WHERE t.project = ? AND (? IS NULL OR t.id = ?) AND r.id > ? AND (? IS NULL OR r.reserved_at < ?) AND (? IS NULL OR r.ended_at IS NULL OR r.ended_at >= ?)
        ORDER BY r.id LIMIT ?)
      SELECT count(*) AS n, coalesce(sum(coalesce(c, rs, ?)), 0) AS usd FROM (SELECT ${COST} AS c, ${RESERVED} AS rs FROM p)`,
-  ).get(scope.project, task, task, end, end, start, start, scope.limit + 1, scope.fallbackUsd) as { n: number; usd: number };
+  ).get(scope.project, task, task, from.afterRunId, end, end, start, start, scope.limit + 1, scope.fallbackUsd) as { n: number; usd: number };
   const stray = db.prepare(
     `SELECT count(*) AS n, coalesce(sum(CASE WHEN v BETWEEN 0 AND ${MAX_USD} THEN v END), 0) AS usd FROM (
        SELECT ${AMOUNT} AS v FROM events e JOIN tasks t ON t.id = e.task_id
-       WHERE e.run_id IS NULL AND e.type = 'run.cost' AND t.project = ? AND (? IS NULL OR t.id = ?) AND (? IS NULL OR e.at >= ?) AND (? IS NULL OR e.at < ?)
+       WHERE e.run_id IS NULL AND e.type = 'run.cost' AND t.project = ? AND (? IS NULL OR t.id = ?) AND e.seq > ? AND (? IS NULL OR e.at >= ?) AND (? IS NULL OR e.at < ?)
        ORDER BY e.seq LIMIT ?)`,
-  ).get(scope.project, task, task, start, start, end, end, scope.limit + 1) as { n: number; usd: number };
+  ).get(scope.project, task, task, from.afterSeq, start, start, end, end, scope.limit + 1) as { n: number; usd: number };
   return { usd: runs.usd + stray.usd, runs: Math.min(runs.n, scope.limit) + Math.min(stray.n, scope.limit), truncated: runs.n > scope.limit || stray.n > scope.limit };
 }
 

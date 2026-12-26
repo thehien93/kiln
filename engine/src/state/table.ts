@@ -81,7 +81,8 @@ export const TABLE: readonly Row[] = Object.freeze([
   row("intake-ready", ["INTAKE"], "readiness-ok", "QUEUED"),
   row("intake-fail", ["INTAKE"], "readiness-fail", "NEEDS_CLARIFICATION", { actions: ["comment-tracker"] }),
   row("ticket-edited-unclaimed", ["INTAKE", "NEEDS_CLARIFICATION", "QUEUED"], "ticket-edited", "INTAKE", { when: [ctx("everClaimed", false)] }),
-  row("claim", ["QUEUED"], "claim", "PREPARING", { when: [ctx("depsSatisfied", true)] }),
+  // The claim keeps `resume_stage`: spec 4.2 sends a resumed task QUEUED (resume_stage=...) -> claim -> PREPARING -> the stage, and PREPARING's `setup-ok` reads it.
+  row("claim", ["QUEUED"], "claim", "PREPARING", { when: [ctx("depsSatisfied", true)], resumeEffect: "keep" }),
   row("setup-ok-verify", ["PREPARING"], "setup-ok", "VERIFYING", { when: [task("resumeStage", "verify")] }),
   row("setup-ok-resume", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", ["plan", "implement", "rebase"])], stageEffect: "from-resume", spawns: true }),
   row("setup-ok-plan", ["PREPARING"], "setup-ok", "RUNNING", { when: [task("resumeStage", null), ctx("skipsPlan", false)], stageEffect: "plan", spawns: true }),

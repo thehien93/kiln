@@ -39,7 +39,7 @@ function renewing(provider: TokenProvider, gate: RateGate, net: typeof fetch): G
 /** The secrets of the process by name: the values of every variable whose name says it is one. */
 export const secretsOf = (env: PartsInput["env"]): string[] => Object.entries(env).filter(([k, v]) => /KEY|TOKEN|SECRET/i.test(k) && typeof v === "string" && v !== "").map(([, v]) => v as string);
 
-function trackerConfig(i: PartsInput): { readyLabels: readonly string[]; states: { claimed: string; review: string; blocked: string; done?: string } } {
+function trackerConfig(i: GithubInput): { readyLabels: readonly string[]; states: { claimed: string; review: string; blocked: string; done?: string } } {
   const t = i.project.tracker;
   const labels = t?.query?.["labels"];
   const s = t?.states;
@@ -48,10 +48,13 @@ function trackerConfig(i: PartsInput): { readyLabels: readonly string[]; states:
   return { readyLabels: labels as string[], states: { claimed: s["claimed"], review: s["review"], blocked: s["blocked"], ...(typeof s["done"] === "string" ? { done: s["done"] } : {}) } };
 }
 
-/** Everything `kiln start` takes from outside: GitHub (two tokens, two purposes), the engine repository, the readiness model. Needs a GitHub remote. */
-export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR): Promise<Externals> {
+/** What the GitHub clients are made from: the project, the environment of the process, the remote and the network. */
+export type GithubInput = Pick<PartsInput, "project" | "env" | "remoteUrl" | "clock" | "fetch">;
+
+/** The GitHub side of the engine, built once from the environment: the tracker, the pull request client and the two token providers. `kiln start` and `kiln resume` build it the same way. */
+export function githubFromEnv(i: GithubInput): { tracker: ReturnType<typeof createGithubIssuesAdapter>; prs: ReturnType<typeof createPrClient>; providers: ReturnType<typeof tokenProviders>; login: string } {
   const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(i.remoteUrl);
-  if (m === null) throw new Error("kiln start works on a GitHub repository: the project's repo.remote is not one");
+  if (m === null) throw new Error("kiln works on a GitHub repository: the project's repo.remote is not one");
   const app = appEnvOf(i.env);
   const login = i.env[APP_LOGIN_ENV];
   if (app === undefined || login === undefined || login === "") throw new Error(`set KILN_GITHUB_APP_ID, KILN_GITHUB_APP_KEY_FILE, KILN_GITHUB_INSTALLATION_ID and ${APP_LOGIN_ENV}`);
@@ -59,9 +62,14 @@ export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR):
   const gate = createRateGate(); // one for every GitHub client of this engine, the token requests too: a rate limit holds them all
   const providers = tokenProviders({ app, repository: `${owner}/${repo}`, clock: i.clock, fetch: i.fetch, gate });
   const cfg = trackerConfig(i);
-
   const tracker = createGithubIssuesAdapter({ api: renewing(providers.tracker, gate, i.fetch), owner, repo, engineLogin: login, ...cfg });
   const prs = createPrClient({ github: renewing(providers.publish, gate, i.fetch), repo: `${owner}/${repo}`, engineLogins: [login], baseBranch: i.project.repo.base_branch });
+  return { tracker, prs, providers, login };
+}
+
+/** Everything `kiln start` takes from outside: GitHub (two tokens, two purposes), the engine repository, the readiness model. Needs a GitHub remote. */
+export async function externalsFromEnv(i: PartsInput, kitDir: string = KIT_DIR): Promise<Externals> {
+  const { tracker, prs, providers, login } = githubFromEnv(i);
   const git = await createProjectRepos(join(i.home, "projects", i.project.id, "repos"));
   const base = i.project.repo.base_branch;
   const fetch = async (): Promise<void> => { await fetchBase(git, { url: i.repo, base }); };

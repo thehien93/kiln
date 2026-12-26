@@ -10,6 +10,7 @@ import { reviewContract } from "../evaluate/review.ts";
 import { ensureEvalImage } from "../evaluate/image.ts";
 import type { EvaluateHeadInput, EvaluateHeadResult } from "../evaluate/index.ts";
 import type { ProjectGit } from "../git/index.ts";
+import { eventsInForce } from "../state/index.ts";
 import type { Store } from "../store/index.ts";
 import type { DockerWorkspace } from "./docker-workspace.ts";
 import { gradingBase } from "./docker-workspace.ts";
@@ -60,7 +61,7 @@ async function systemPromptAt(base: BaseReader): Promise<string> {
  * evaluator is never started.
  */
 function verifyOf(store: Store, dossier: Dossier, taskId: string, base: string, head: string): VerifyResult {
-  const events = store.listEvents(taskId);
+  const events = eventsInForce(store.listEvents(taskId));
   const v = events.filter((e) => e.type === VERIFIED_EVENT && isGradedAt(e.payload, base) && (e.payload as VerifiedPayload).sha === head).at(-1);
   if (v === undefined) throw new EvaluateFailure("checkout_refused", `no verify result is recorded for ${head.slice(0, 8)}: the evaluator is not started on an unverified head`);
   const p = v.payload as VerifiedPayload;

@@ -276,3 +276,23 @@ test("every TrackerErrorCode is classified, and nothing else is", () => {
   assert.equal(new TrackerError("INVALID_REQUEST", "x").errorClass, "policy");
   assert.equal(new TrackerError("NOT_FOUND", "x").errorClass, "config");
 });
+
+test("listComments reads the comments with their ids and authors, marks only user accounts as persons, and says when it stopped at its bound", async () => {
+  const page = (n: number) => Array.from({ length: 100 }, (_, i) => ({ id: n * 100 + i + 1, body: "x", user: { login: "maint", type: "User" } }));
+  const one = fakeApi(() => OK([
+    { id: 5, body: "hello", user: { login: "maint", type: "User" } },
+    { id: 6, body: null, user: { login: "app[bot]", type: "Bot" } },
+    { id: 7, body: "gone", user: null },
+  ]));
+  const r = await createGithubIssuesAdapter(options(one.api)).listComments("42");
+  assert.deepEqual(r, { comments: [{ id: 5, login: "maint", person: true, body: "hello" }, { id: 6, login: "app[bot]", person: false, body: "" }, { id: 7, login: null, person: false, body: "gone" }], truncated: false });
+  assert.deepEqual(one.log, [{ method: "GET", path: "/repos/acme/site/issues/42/comments?per_page=100&page=1" }]);
+  let n = 0;
+  const flood = fakeApi(() => OK(page(n++)));
+  const f = await createGithubIssuesAdapter(options(flood.api)).listComments("42");
+  assert.equal(f.truncated, true);
+  assert.equal(f.comments.length, 1000);
+  assert.equal(flood.log.length, 10, "ten pages and no more");
+  await rejects(createGithubIssuesAdapter(options(fakeApi(() => OK([{ id: "x", body: "", user: null }])).api)).listComments("42"), "BAD_ANSWER");
+  await rejects(createGithubIssuesAdapter(options(fakeApi(() => OK([])).api)).listComments("4/2"), "INVALID_REQUEST");
+});

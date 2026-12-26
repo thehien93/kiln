@@ -6,7 +6,8 @@ import type { Rig } from "./testkit.ts";
 import { reconcileTick } from "./tick.ts";
 
 const status = (r: Rig, id: string) => r.store.getTask(id)?.status;
-const comments = (r: Rig) => r.log.filter((l) => l.startsWith("ticket.comment"));
+// The comment of the block itself (blocked-duty.test.ts) is not what these tests count: only the comments about the dependency.
+const comments = (r: Rig) => r.log.filter((l) => l.startsWith("ticket.comment") && !l.includes("Blocked:"));
 const revertPrereq = (r: Rig) => { r.state.commits = [{ sha: sha(500), message: `This reverts commit ${sha(9)}.` }]; };
 
 function dependent(r: Rig, id: string, state: Parameters<Rig["task"]>[1]): void {
