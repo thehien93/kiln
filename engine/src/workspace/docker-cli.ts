@@ -75,7 +75,7 @@ export function observeDockerCalls(f: Observer | undefined): void {
 export const isObservingDockerCalls = (): boolean => observer !== undefined;
 
 /** What may be printed of a docker call: the subcommand, the sub-subcommand of a group, and the kiln name or id of the object. Nothing else of the arguments. */
-const VERBS = new Set(["create", "start", "stop", "kill", "rm", "inspect", "exec", "run", "cp", "ps", "logs", "wait", "events", "pull", "build", "network", "volume", "container", "image", "info", "version", "restart", "pause", "unpause", "top", "port"]);
+const VERBS = new Set(["create", "start", "stop", "kill", "rm", "inspect", "exec", "run", "cp", "ps", "logs", "wait", "events", "pull", "network", "volume", "container", "image", "info", "version", "restart", "pause", "unpause", "top", "port"]);
 const GROUPS = new Set(["network", "volume", "container", "image"]);
 const SUBVERBS = new Set(["create", "rm", "ls", "inspect", "connect", "disconnect", "start", "stop", "kill", "prune", "pull", "rename"]);
 /** A flag that takes no value, so the word after it is not its value: the object of `rm -f <name>`. Every other flag may take a value. */
