@@ -242,6 +242,13 @@ INSERT INTO metric_epoch (name, since) VALUES ('human_intervention',
   CASE WHEN EXISTS (SELECT 1 FROM tasks) THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE '1970-01-01T00:00:00.000Z' END);
 `,
   },
+  {
+    version: 11,
+    // #213: the id of the comment the engine wrote (or found) for a marker. A marker with an id is certain: no list of comments is read for it again.
+    sql: `
+ALTER TABLE comment_intents ADD COLUMN comment_id INTEGER CHECK (comment_id IS NULL OR comment_id > 0);
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

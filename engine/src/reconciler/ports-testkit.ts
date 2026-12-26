@@ -55,11 +55,11 @@ export class FakeIssues {
         const f = this.fault?.(method, u.pathname + u.search);
         if (f !== undefined) { res.writeHead(f.status); res.end(f.body ?? ""); return; }
         const out = this.route(method, u, Buffer.concat(chunks).toString("utf8"));
-        const delay = method === "GET" && u.pathname.endsWith("/comments") && u.searchParams.get("per_page") === "30" ? this.listDelayMs : 0;
+        const delay = method === "GET" && u.pathname.endsWith("/comments") && u.searchParams.get("per_page") === "100" ? this.listDelayMs : 0;
         setTimeout(() => {
           if (this.dateHeader === "none") res.sendDate = false;
           else res.setHeader("Date", this.dateHeader ?? new Date(this.time()).toUTCString());
-          res.writeHead(out.status, { "content-type": "application/json" });
+          res.writeHead(out.status, { "content-type": "application/json", ...(out.link === undefined ? {} : { link: out.link }) });
           res.end(JSON.stringify(out.body));
         }, delay);
       });
@@ -79,7 +79,7 @@ export class FakeIssues {
 
   posts(): string[] { return this.log.filter((l) => l.startsWith("POST /repos/")); }
 
-  private route(method: string, u: URL, raw: string): { status: number; body: unknown } {
+  private route(method: string, u: URL, raw: string): { status: number; body: unknown; link?: string } {
     const p = u.pathname;
     const page = Number(u.searchParams.get("page") ?? "1");
     const per = Number(u.searchParams.get("per_page") ?? "30");
@@ -89,11 +89,17 @@ export class FakeIssues {
         closed_at: this.state === "closed" ? "2026-02-01T00:00:00Z" : null, closed_by: this.closedBy, updated_at: "2026-01-01T00:00:00Z", labels: [{ name: "kiln:ready" }],
       } };
     }
-    if (method === "GET" && p === "/repos/acme/app/issues/1/events") return { status: 200, body: this.events.slice((page - 1) * per, page * per) };
+    // Like GitHub: a list of more than one page says where it ends (`rel="last"`).
+    const linkOf = (total: number): string | undefined => (total > per ? `<${this.base}${p}?page=2>; rel="next", <${this.base}${p}?page=${Math.ceil(total / per)}>; rel="last"` : undefined);
+    if (method === "GET" && p === "/repos/acme/app/issues/1/events") {
+      const link = linkOf(this.events.length);
+      return { status: 200, body: this.events.slice((page - 1) * per, page * per), ...(link === undefined ? {} : { link }) };
+    }
     if (method === "GET" && p === "/repos/acme/app/issues/1/comments") {
       const since = u.searchParams.get("since");
       const list = since === null ? this.comments : this.comments.filter((c) => (c.at ?? "2020-01-01T00:00:00.000Z") >= since);
-      return { status: 200, body: list.slice((page - 1) * per, page * per).map((c) => ({ body: c.body, user: { login: c.user } })) };
+      const link = linkOf(list.length);
+      return { status: 200, body: list.slice((page - 1) * per, page * per).map((c) => ({ id: this.comments.indexOf(c) + 1, body: c.body, user: { login: c.user } })), ...(link === undefined ? {} : { link }) };
     }
     if (method === "POST" && p === "/repos/acme/app/issues/1/comments") {
       this.comments.push({ user: ENGINE_LOGIN, body: (JSON.parse(raw) as { body: string }).body, at: new Date(this.time()).toISOString() });

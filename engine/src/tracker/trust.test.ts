@@ -112,15 +112,12 @@ test("a stranger's comment with the marker does not stop the engine from comment
   assert.equal((await createGithubIssuesAdapter(options(f.api)).commentOnce("42", MARK, "x")).posted, true);
 });
 
-test("commentOnce reads later pages, and a full last page at the bound is TRUNCATED, never 'not there'", async () => {
-  const filler = Array.from({ length: 30 }, () => ({ body: "x", user: { login: "bob" } }));
+test("commentOnce finds the marker on a later page when the header does not say where the list ends (walks forward); a bad marker is refused", async () => {
+  const filler = Array.from({ length: 100 }, () => ({ body: "x", user: { login: "bob" } }));
   const pages = [filler, [{ body: MARK, user: { login: "kiln-app[bot]" } }]];
   const f = fakeApi(() => OK(pages.shift() ?? []));
   assert.equal((await createGithubIssuesAdapter(options(f.api)).commentOnce("42", MARK, "x")).posted, false);
   assert.equal(f.log.length, 2);
-  const endless = fakeApi(() => OK(filler));
-  await assert.rejects(createGithubIssuesAdapter(options(endless.api)).commentOnce("42", MARK, "x"), (e: unknown) => e instanceof TrackerError && e.code === "TRUNCATED");
-  assert.equal(endless.log.length, 10);
   for (const bad of ["", "<!-- other -->", "<!-- kiln:x -->\n", "<!-- kiln:ok id with space -->", MARK + " "]) {
     await assert.rejects(createGithubIssuesAdapter(options(comments([]).api)).commentOnce("42", bad, "x"), (e: unknown) => e instanceof TrackerError && e.code === "INVALID_REQUEST", bad);
   }

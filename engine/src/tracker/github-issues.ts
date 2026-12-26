@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { call, callWithDate, config, githubTime, guardRef } from "./http.ts";
 import type { GithubIssuesApi } from "./http.ts";
 import type { Ctx } from "./provenance.ts";
-import { canWriteOf, commentOnceOf, fetchEvents, provenanceOf } from "./provenance.ts";
+import { canWriteOf, commentOnceOf, lastClosedEvent, provenanceOf } from "./provenance.ts";
 import { checkComments, checkCreated, checkIssue, checkIssueList } from "./schemas.ts";
 import type { GithubIssue } from "./schemas.ts";
 import { TrackerError } from "./types.ts";
@@ -187,8 +187,7 @@ class GithubIssuesAdapter implements TrackerAdapter {
     if (issue.state === "open") return { open: true };
     if (typeof issue.closed_at !== "string") throw new TrackerError("BAD_ANSWER", "a closed issue came without a close time");
     const closedAt = issue.closed_at;
-    const events = await fetchEvents(this.ctx, ref);
-    const lastClosed = events.filter((e) => e.event === "closed").at(-1);
+    const lastClosed = await lastClosedEvent(this.ctx, ref);
     // The close is a commit's only when that event is the one that made `closed_at`. Anything unclear reads as a person's close.
     const viaCommit = lastClosed?.created_at === closedAt && typeof lastClosed.commit_id === "string" && lastClosed.commit_id !== "";
     const by = issue.closed_by;

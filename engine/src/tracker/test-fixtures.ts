@@ -24,7 +24,9 @@ export function fakeApi(handler: Handler): { api: GithubIssuesApi; log: Call[] }
   };
 }
 
-export const OK = (body: unknown, status = 200): GithubResponse => ({ status, body });
+export const OK = (body: unknown, status = 200, link?: string): GithubResponse => ({ status, body, ...(link === undefined ? {} : { link }) });
+/** The `Link` header GitHub sends for a list of `last` pages. */
+export const linkTo = (path: string, last: number): string => `<https://api.github.com${path}?page=2>; rel="next", <https://api.github.com${path}?page=${last}>; rel="last"`;
 
 export function issueJson(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {

@@ -1,7 +1,7 @@
 import { readTicketSnapshot } from "../intake/index.ts";
 import { MAX_COMMENT_CHARS, TrackerError } from "../tracker/index.ts";
 import type { TrackerAdapter } from "../tracker/index.ts";
-import { readCommentIntent, recordCommentIntent, replaceCommentIntent } from "../store/index.ts";
+import { postedCommentOf, readCommentIntent, recordCommentIntent, recordPostedComment, replaceCommentIntent } from "../store/index.ts";
 import type { Store } from "../store/index.ts";
 import { cleanForPerson } from "./clean.ts";
 import type { NoticeInput } from "./notify.ts";
@@ -49,6 +49,8 @@ export function githubTicketsPort(opts: GithubTicketsPortOptions): TicketsPort {
       return { ticket: s.ticket, closure: s.closure, editTrusted: s.editTrusted, closeTrusted: s.closeTrusted };
     },
     async commentOnce(ref, marker, text) {
+      // A marker whose comment id is stored is certain: no list is read, nothing is posted.
+      if (postedCommentOf(opts.store, opts.project, marker) !== undefined) return { posted: false };
       const intent = await intentOf(opts, ref, marker);
       const since = intent.since;
       // One process at a time searches and posts for a marker: the lock `comment:<project>:<marker>` in SQLite (a held lock throws
@@ -58,11 +60,8 @@ export function githubTicketsPort(opts: GithubTicketsPortOptions): TicketsPort {
         const r = await opts.adapter.commentOnce(ref, marker, cleanForPerson(text, opts.redact, COMMENT_TEXT_BYTES), since === undefined ? {} : { since });
         // The search above covered every page it may read; only now is the row that lay in the future replaced by GitHub's time.
         if (intent.replace !== undefined) replaceCommentIntent(opts.store, opts.project, marker, intent.replace.old, intent.replace.fresh);
+        if (r.id > 0) recordPostedComment(opts.store, opts.project, marker, r.id);
         return { posted: r.posted };
-      } catch (e) {
-        if (!(e instanceof TrackerError && e.code === "TRUNCATED")) throw e;
-        opts.notice({ kind: "comment-undecided", key: `comment-undecided:${marker}`, text: `Kiln could not tell whether it already commented on ticket ${ref}: more comments than it can read came after it meant to. It posted nothing. A person should look at the ticket.` });
-        return { posted: false };
       } finally {
         opts.store.releaseTaskLock(lock);
       }
