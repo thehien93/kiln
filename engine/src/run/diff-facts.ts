@@ -6,6 +6,7 @@ import { diffOrigin } from "../publish/index.ts";
 import { cleanFor } from "./clean.ts";
 import { writeEvent } from "./state.ts";
 import type { RunDeps } from "./types.ts";
+import { eventsInForce } from "../state/index.ts";
 import type { Store } from "../store/index.ts";
 
 /** What the diff check found for one head, bound to that head and to the base it was measured against (like the graded verdict). */
@@ -58,7 +59,7 @@ function asPayload(p: unknown): DiffFactsPayload | undefined {
 
 /** The recorded result for exactly this head and this base, or undefined. */
 export function diffFactsOf(store: Pick<Store, "listEvents">, taskId: string, base: string, head: string): DiffFactsPayload | undefined {
-  for (const e of store.listEvents(taskId).filter((x) => x.type === DIFF_CHECKED_EVENT).reverse()) {
+  for (const e of eventsInForce(store.listEvents(taskId)).filter((x) => x.type === DIFF_CHECKED_EVENT).reverse()) {
     const p = asPayload(e.payload);
     if (p !== undefined && p.sha === head && p.base === base) return p;
   }
@@ -151,6 +152,6 @@ export function diffClearance(store: Pick<Store, "listEvents">, taskId: string, 
   const p = diffFactsOf(store, taskId, base, head);
   if (p === undefined) return { ok: false, why: "no diff check is recorded for this head and base" };
   if (!hasFacts(p)) return { ok: true, facts: p };
-  const accepted = store.listEvents(taskId).filter((e) => e.type === DIFF_ACCEPTED_EVENT).map((e) => e.payload).filter(isRecord).some((a) => a["headSha"] === head && a["base"] === base && a["digest"] === factsDigest(p));
+  const accepted = eventsInForce(store.listEvents(taskId)).filter((e) => e.type === DIFF_ACCEPTED_EVENT).map((e) => e.payload).filter(isRecord).some((a) => a["headSha"] === head && a["base"] === base && a["digest"] === factsDigest(p));
   return accepted ? { ok: true, facts: p } : { ok: false, why: "the diff check of this head found facts, and no accepting evaluation names them" };
 }

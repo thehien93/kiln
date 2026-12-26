@@ -71,6 +71,12 @@ export type CommentOnceOptions = { since?: string };
 
 export type CommentOnceReceipt = CommentReceipt & { posted: boolean };
 
+/** A comment on a ticket as GitHub lists it. `person` is true only for a user account (a bot, an app and a deleted account are not). The body is untrusted text. */
+export type TrackerComment = { id: number; login: string | null; person: boolean; body: string };
+
+/** The comments of a ticket in the order GitHub lists them (oldest first). `truncated`: the page bound was reached with more left; the caller must say so. */
+export type ListCommentsResult = { comments: readonly TrackerComment[]; truncated: boolean };
+
 export interface TrackerAdapter {
   readonly kind: string;
   listReady(): Promise<ListReadyResult>;
@@ -89,6 +95,8 @@ export interface TrackerAdapter {
    * the post and the record never posts twice. Comments of other accounts never count: a stranger cannot plant the marker.
    */
   commentOnce(ref: string, marker: string, text: string, opts?: CommentOnceOptions): Promise<CommentOnceReceipt>;
+  /** Up to a bound of comments of the ticket, oldest first, each checked against the shape GitHub documents. */
+  listComments(ref: string): Promise<ListCommentsResult>;
   /** The time GitHub says it is (ISO, from the `Date` header of a real answer). Throws BAD_ANSWER without a usable header: the caller must not fall back to its own clock. */
   serverTime(ref: string): Promise<string>;
 }

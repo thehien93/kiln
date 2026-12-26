@@ -1,9 +1,9 @@
 import { call, guardRef } from "./http.ts";
 import type { GithubIssuesApi } from "./http.ts";
-import { checkComments, checkEvents, checkGraphIssue, checkPermission } from "./schemas.ts";
+import { checkCommentList, checkComments, checkEvents, checkGraphIssue, checkPermission } from "./schemas.ts";
 import type { GithubActor, GithubEvent, GraphActor } from "./schemas.ts";
 import { TrackerError } from "./types.ts";
-import type { Actor, Approval, Change, CommentOnceReceipt, CommentReceipt, TicketProvenance } from "./types.ts";
+import type { Actor, Approval, Change, CommentOnceReceipt, CommentReceipt, ListCommentsResult, TicketProvenance } from "./types.ts";
 
 export type Ctx = { api: GithubIssuesApi; owner: string; repo: string; base: string; maxEventPages: number; engineLogin: string };
 
@@ -98,4 +98,19 @@ export async function commentOnceOf(
     }
   }
   throw new TrackerError("TRUNCATED", "the ticket has more comments than the page bound: a marker cannot be ruled out");
+}
+
+const LIST_PER_PAGE = 100;
+const LIST_MAX_PAGES = 10;
+
+/** Up to 1000 comments of a ticket, oldest first. A full last page at the bound is `truncated`: never a silent cut. */
+export async function listCommentsOf(ctx: Ctx, ref: string): Promise<ListCommentsResult> {
+  guardRef(ref);
+  const comments: ListCommentsResult["comments"][number][] = [];
+  for (let page = 1; page <= LIST_MAX_PAGES; page++) {
+    const list = checkCommentList(await call(() => ctx.api.get(`${ctx.base}/issues/${ref}/comments?per_page=${LIST_PER_PAGE}&page=${page}`), [200]));
+    for (const c of list) comments.push({ id: c.id, login: c.user?.login ?? null, person: c.user?.type === "User", body: c.body ?? "" });
+    if (list.length < LIST_PER_PAGE) return { comments, truncated: false };
+  }
+  return { comments, truncated: true };
 }

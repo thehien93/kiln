@@ -26,6 +26,8 @@ function blockEvent(reason: string, status: string, stage: string | null): { eve
   if (reason === "handoff_blocked" && status === "RUNNING") return { event: "blocked", facts: {} };
   if (reason === "setup_failed" && (status === "PREPARING" || status === "EVALUATING" || stage === "implement")) return { event: "setup-fail-env", facts: { oopsUsed: true } };
   if (reason === "app_failed") return { event: "setup-fail-env", facts: { oopsUsed: true } };
+  // Someone else moved the branch (or deleted it): the block is about the head, so `kiln resume` takes the head in (state/table.ts, row resume-adopt-head).
+  if (reason === "push_foreign" || reason === "push_missing" || reason === "push_lease_failed") return { event: "head-diverged", facts: {} };
   if (reason === "evaluator_tampered") return { event: "evaluator-tampered", facts: {} };
   return { event: "policy-violation", facts: {} };
 }

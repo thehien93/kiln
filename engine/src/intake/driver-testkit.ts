@@ -5,7 +5,7 @@ import { resolveLimits } from "../contract/index.ts";
 import type { ResolvedLimits } from "../contract/index.ts";
 import { manualClock, tempDb } from "../scheduler/testkit.ts";
 import { Store } from "../store/index.ts";
-import type { CommentOnceReceipt, TicketClosure, TicketProvenance, TrackerAdapter, TrackerTicket, TransitionReceipt, TicketPhase, ListReadyResult } from "../tracker/types.ts";
+import type { CommentOnceReceipt, TicketClosure, TicketProvenance, TrackerAdapter, TrackerTicket, TransitionReceipt, TicketPhase, ListReadyResult, ListCommentsResult } from "../tracker/types.ts";
 import { ModelCallError } from "./anthropic.ts";
 import type { ModelAnswer, ReadinessModel } from "./anthropic.ts";
 import { intakePass } from "./driver.ts";
@@ -50,6 +50,7 @@ export class FakeTracker implements TrackerAdapter {
     return { changes: [{ at: "2026-12-01T10:00:00Z", by: { login: this.author.get(ref) ?? "maint", person: true } }], approvals: [null] };
   }
   async canWrite(login: string): Promise<boolean> { return login === "maint"; }
+  async listComments(): Promise<ListCommentsResult> { return { comments: [], truncated: false }; }
   async serverTime(): Promise<string> {
     return new Date().toISOString();
   }

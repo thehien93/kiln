@@ -2,6 +2,7 @@ import { parseTrailers, readCommit } from "../checkpoint/index.ts";
 import type { VerifyResult } from "../contract/index.ts";
 import type { CheckpointFacts } from "../dossier/index.ts";
 import { changedPaths, runGit } from "../git/index.ts";
+import { eventsInForce } from "../state/index.ts";
 import type { Store } from "../store/index.ts";
 import type { GradingPayload } from "./grading-payload.ts";
 
@@ -36,7 +37,8 @@ export const isGradedAt = (p: unknown, base: string): boolean => isGradedPayload
  */
 export function verifiedBySha(store: Pick<Store, "listEvents">, taskId: string, base: string | "any"): Map<string, VerifiedPayload> {
   const out = new Map<string, VerifiedPayload>();
-  for (const e of store.listEvents(taskId)) {
+  // A gate (`base` given) counts only what was recorded after a person's head was taken in; the progress of earlier checkpoints (`"any"`) is a fact about commits and stays.
+  for (const e of base === "any" ? store.listEvents(taskId) : eventsInForce(store.listEvents(taskId))) {
     if (e.type !== VERIFIED_EVENT || !isGradedPayload(e.payload)) continue;
     if (base === "any" || e.payload.grading.base === base) out.set(e.payload.sha, e.payload);
   }
@@ -45,7 +47,7 @@ export function verifiedBySha(store: Pick<Store, "listEvents">, taskId: string, 
 
 /** The newest recorded verify result that failed, for the brief (spec 5.3 item 5). Null when the last one passed. */
 export function lastFailedVerify(store: Pick<Store, "listEvents">, taskId: string): VerifyResult | null {
-  const all = store.listEvents(taskId).flatMap((e) => (e.type === VERIFIED_EVENT && isGradedPayload(e.payload) ? [e.payload] : []));
+  const all = eventsInForce(store.listEvents(taskId)).flatMap((e) => (e.type === VERIFIED_EVENT && isGradedPayload(e.payload) ? [e.payload] : []));
   const last = all.at(-1);
   return last !== undefined && !last.passed ? last.result : null;
 }
@@ -93,5 +95,5 @@ export function gradingOfHead(store: Pick<Store, "listEvents">, taskId: string, 
 
 /** The newest graded verdict of this task against `base`, whatever its head. */
 export function lastGraded(store: Pick<Store, "listEvents">, taskId: string, base: string): VerifiedPayload | undefined {
-  return store.listEvents(taskId).flatMap((e) => (e.type === VERIFIED_EVENT && isGradedPayload(e.payload) && e.payload.grading.base === base ? [e.payload] : [])).at(-1);
+  return eventsInForce(store.listEvents(taskId)).flatMap((e) => (e.type === VERIFIED_EVENT && isGradedPayload(e.payload) && e.payload.grading.base === base ? [e.payload] : [])).at(-1);
 }

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadVerdict } from "../contract/index.ts";
 import type { Verdict, VerifyResult } from "../contract/index.ts";
 import { runDirName } from "../dossier/index.ts";
+import { eventsInForce } from "../state/index.ts";
 import { buildPrFromDossier, ensureDraftPr } from "../pr/index.ts";
 import type { PrBodyInput, PrClient } from "../pr/index.ts";
 import { cleanPlain, say, word } from "./clean.ts";
@@ -58,7 +59,7 @@ type Unusable = { unusable: CleanText };
  */
 function acceptedHead(d: FinalizeDeps): Accepted | Unusable | undefined {
   const id = d.cfg.task.task_id;
-  const events = d.store.listEvents(id);
+  const events = eventsInForce(d.store.listEvents(id));
   const accepted = events.filter((e) => e.type === FINDINGS_EVENT).at(-1);
   if (accepted === undefined || str(rec(accepted.payload), "decision") !== "accept") return undefined;
   const head = str(rec(accepted.payload), "headSha");

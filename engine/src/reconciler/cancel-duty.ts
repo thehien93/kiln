@@ -42,6 +42,12 @@ export async function versionDuty(d: ReconcilerDeps, task: Task, facts: TaskFact
   }
 }
 
+/** The task was cancelled by a person's `kiln abandon`, not by the ticket: the newest transition into CANCELLED says so. */
+const abandoned = (facts: TaskFacts): boolean => {
+  const last = facts.events.filter((e) => e.type === "task.transition" && (e.payload as { to?: unknown } | null)?.to === "CANCELLED").at(-1);
+  return (last?.payload as { event?: unknown } | undefined)?.event === "abandon";
+};
+
 /**
  * Closing duty (spec 4.2): the PR of a cancelled task is closed at EVERY tick until GitHub says it is closed, whatever
  * happens to its next version or to the trust of the ticket (the two duties do not wait for each other). The comment goes
@@ -57,7 +63,7 @@ export async function closePrDuty(d: ReconcilerDeps, task: Task, facts: TaskFact
     const mark = (type: string): void => void d.store.appendEvent({ taskId: task.id, type, payload: { number: open.number } });
     if (!hasMarker(facts.events, T_PR_CLOSE_REQUESTED, "number", open.number)) mark(T_PR_CLOSE_REQUESTED);
     const next = nextOf(task, shared);
-    await d.prs.commentOnce(owned, markerOf("pr-close", task.id, String(open.number)), next === undefined ? "Kiln closed this pull request because the task was cancelled." : `Kiln closed this pull request: the ticket changed and the work continues as ${next.id}. Do not merge this one.`);
+    await d.prs.commentOnce(owned, markerOf("pr-close", task.id, String(open.number)), next === undefined ? (abandoned(facts) ? "Kiln closed this pull request because a person abandoned the task (kiln abandon). The branch stays." : "Kiln closed this pull request because the task was cancelled.") : `Kiln closed this pull request: the ticket changed and the work continues as ${next.id}. Do not merge this one.`);
     await d.prs.close(owned);
     mark(T_PR_CLOSED_BY_ENGINE);
     report.applied.push({ taskId: task.id, event: "pr-closed-by-engine", to: task.status });

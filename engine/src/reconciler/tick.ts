@@ -1,5 +1,6 @@
 import { StoreError, listEventsOfTypes, listTasks } from "../store/index.ts";
 import type { Task } from "../store/index.ts";
+import { blockedDuty } from "./blocked-duty.ts";
 import { closePrDuty, versionDuty } from "./cancel-duty.ts";
 import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
@@ -49,6 +50,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, 
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
   await closePrDuty(d, task, facts, after, report);
+  await blockedDuty(d, task, facts, report);
 }
 
 /**

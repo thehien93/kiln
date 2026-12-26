@@ -20,6 +20,26 @@ export interface TrustSource {
 
 const time = (at: string): number => Date.parse(at);
 
+export type WriterVerdict = "writer" | "not-writer" | "unchecked";
+
+/**
+ * The ONE rule for "a person with write access or more", asked NOW: an actor counts only when it is a person (a bot, an app, a template and a missing
+ * account never do) and `canWrite` says so; an API failure throws (unknown is never yes). Each login is asked once. With a `cap`, a login beyond the
+ * first `cap` distinct ones is `unchecked` (not trusted, and counted by the caller, so a flood of accounts cannot make the engine ask without end).
+ */
+export function writerCheck(src: Pick<TrustSource, "canWrite">, cap: number = Number.POSITIVE_INFINITY): (by: { login: string; person: boolean } | null) => Promise<WriterVerdict> {
+  const cache = new Map<string, Promise<boolean>>();
+  return async (by) => {
+    if (by === null || !by.person) return "not-writer";
+    const key = by.login.toLowerCase();
+    if (!cache.has(key)) {
+      if (cache.size >= cap) return "unchecked";
+      cache.set(key, src.canWrite(by.login));
+    }
+    return (await cache.get(key)) === true ? "writer" : "not-writer";
+  };
+}
+
 /**
  * A failure of the source (network, API, truncated history) THROWS: the caller must treat the ticket as not trusted, must not
  * run intake, and retries later without a comment, because the cause is not the ticket. Permission is read NOW, so a
@@ -27,13 +47,8 @@ const time = (at: string): number => Date.parse(at);
  */
 export async function assessTrust(src: TrustSource, ref: string): Promise<TrustVerdict> {
   const prov = await src.provenance(ref);
-  const cache = new Map<string, Promise<boolean>>();
-  const isWriter = async (by: { login: string; person: boolean } | null): Promise<boolean> => {
-    if (by === null || !by.person) return false;
-    const key = by.login.toLowerCase();
-    if (!cache.has(key)) cache.set(key, src.canWrite(by.login));
-    return (await cache.get(key)) === true;
-  };
+  const check = writerCheck(src);
+  const isWriter = async (by: { login: string; person: boolean } | null): Promise<boolean> => (await check(by)) === "writer";
   const times = prov.changes.map((c) => time(c.at));
   if (prov.changes.length === 0 || times.some(Number.isNaN)) return { trusted: false, reason: "history-unreadable" };
   const last = Math.max(...times);

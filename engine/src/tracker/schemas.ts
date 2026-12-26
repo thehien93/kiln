@@ -71,6 +71,20 @@ const comments = {
   },
 } as const;
 
+const commentList = {
+  type: "array",
+  maxItems: 100,
+  items: {
+    type: "object",
+    required: ["id", "body", "user"],
+    properties: {
+      id: { type: "integer", minimum: 1 },
+      body: { type: ["string", "null"], maxLength: GITHUB_LIMITS.body },
+      user: { type: ["object", "null"], required: ["login"], properties: { login: { type: "string", maxLength: 100 }, type: { type: "string", maxLength: 32 } } },
+    },
+  },
+} as const;
+
 const permission = { type: "object", required: ["permission"], properties: { permission: { type: "string", maxLength: 32 } } } as const;
 
 const graphActor = {
@@ -156,5 +170,7 @@ export const checkIssueList = checker<GithubIssue[]>(issueList, "a list of issue
 export const checkEvents = checker<GithubEvent[]>(closedEvents, "issue events");
 export const checkCreated = checker<GithubCreated>(created, "a created comment");
 export const checkComments = checker<{ body: string | null; user: { login: string } | null }[]>(comments, "comments");
+export type GithubComment = { id: number; body: string | null; user: { login: string; type?: string } | null };
+export const checkCommentList = checker<GithubComment[]>(commentList, "a list of comments");
 export const checkPermission = checker<{ permission: string }>(permission, "a permission");
 export const checkGraphIssue = checker<GraphIssue>(graphIssue, "the issue's edit history");

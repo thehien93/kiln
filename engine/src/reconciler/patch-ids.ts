@@ -1,4 +1,5 @@
 import { GitError, assertSha, hasCommit, patchId, runGit } from "../git/index.ts";
+import { eventsInForce } from "../state/index.ts";
 import type { Task } from "../store/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ReconcilerDeps } from "./types.ts";
@@ -24,8 +25,9 @@ export interface GitPatchIdsOptions {
  * with `decision: "accept"`. Missing, malformed or too many events: undefined, and `pr-duty` counts that as a mismatch.
  */
 export function verifiedPatchId(store: Store, task: Task): string | undefined {
-  const events = store.listEvents(task.id);
-  if (events.length > MAX_EVENTS_READ) return undefined;
+  const all = store.listEvents(task.id);
+  if (all.length > MAX_EVENTS_READ) return undefined;
+  const events = eventsInForce(all);
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (e.type !== "eval.verdict") continue;

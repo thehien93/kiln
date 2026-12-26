@@ -15,6 +15,16 @@ export function baseContext(limits: Limits, redact: (text: string) => string): D
   };
 }
 
+/** The sequence number of the event that put the task into BLOCKED (its newest entry from another state), or undefined when it has none: the identity of one block. */
+export function lastBlockSeq(events: readonly Pick<StoreEvent, "type" | "payload" | "seq">[]): number | undefined {
+  let seq: number | undefined;
+  for (const e of events) {
+    const p = e.type === TRANSITION_EVENT ? (e.payload as Partial<TransitionPayload> | null) : null;
+    if (p?.to === "BLOCKED" && p.from !== "BLOCKED") seq = e.seq;
+  }
+  return seq;
+}
+
 /**
  * Why and from where a task is blocked, read from its transition events (the last entry into BLOCKED; a later
  * `head-diverged` while already BLOCKED replaces only the reason; a deps-unsatisfied no-op changes nothing). A task blocked

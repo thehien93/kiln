@@ -24,7 +24,9 @@ export function replanPending(d: RunDeps): boolean {
 
 /** The last request for a re-plan: rejections and objections count from here (0 when there was none). */
 export function cycleStart(d: RunDeps): number {
-  return eventsOf(d, REPLAN_EVENT).at(-1)?.seq ?? 0;
+  // A person's resume starts a new cycle too: the objections and rejections that blocked the task must not block it again at once.
+  const resumed = d.store.listEvents(d.cfg.task.task_id).filter((e) => e.type === "task.transition" && (e.payload as { event?: unknown } | null)?.event === "resume").at(-1)?.seq ?? 0;
+  return Math.max(eventsOf(d, REPLAN_EVENT).at(-1)?.seq ?? 0, resumed);
 }
 
 export function lastBlocker(d: RunDeps): string | undefined {
