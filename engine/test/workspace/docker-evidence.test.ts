@@ -64,7 +64,7 @@ test("the hook is off without the test setup: a fresh process never observes, no
   const users: string[] = [];
   for await (const f of glob("engine/src/**/*.ts", { cwd: fileURLToPath(new URL("../../../", import.meta.url)) })) {
     const text = await readFile(fileURLToPath(new URL(`../../../${f}`, import.meta.url)), "utf8");
-    if (/observeDockerCalls\(|docker-evidence/.test(text) && f !== "engine/src/workspace/docker-cli.ts") users.push(f);
+    if (/observeDockerCalls\(|docker-evidence|docker-canary/.test(text) && f !== "engine/src/workspace/docker-cli.ts") users.push(f);
   }
   assert.deepEqual(users, [], "production sources never switch the hook on");
   const w = watchDockerCalls(() => {});
