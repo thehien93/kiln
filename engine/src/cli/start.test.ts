@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,7 @@ import type { FinalizePort } from "../run/finalize.ts";
 import type { SignalHost } from "../start/signals.ts";
 import { Store, StoreError, listEngineEvents } from "../store/index.ts";
 import { runCli } from "./commands.ts";
+import { UNSUPPORTED_REPO } from "../run/supported-repo.ts";
 import { startProblems } from "./start.ts";
 import type { StartSeams } from "./start.ts";
 import { taskFileOf } from "../start/task-runner.ts";
@@ -27,6 +28,7 @@ function fixture(yaml = YAML()) {
   const dir = mkdtempSync(join(tmpdir(), "kiln-start-cli-"));
   mkdirSync(join(dir, "project", ".kiln"), { recursive: true });
   writeFileSync(join(dir, "project", ".kiln", "project.yaml"), yaml);
+  writeFileSync(join(dir, "project", "package.json"), "{}\n");
   const handlers: Record<string, () => void> = {};
   const host: SignalHost = { on: (s, fn) => { handlers[s] = fn; }, off: () => undefined, exit: () => { throw new Error("exit"); } };
   const out: string[] = [];
@@ -51,6 +53,32 @@ test("kiln start composes the engine: parts are built with the process's own pie
   assert.equal(await done, 0, f.err.join(""));
   assert.match(f.out.join(""), /stopped project krun/);
 });
+
+const UNSUPPORTED: Record<string, (project: string) => void> = {
+  "no manifest": (p) => rmSync(join(p, "package.json")),
+  "a manifest only in a subfolder": (p) => { rmSync(join(p, "package.json")); mkdirSync(join(p, "packages", "app"), { recursive: true }); writeFileSync(join(p, "pnpm-workspace.yaml"), "packages: ['packages/*']\n"); writeFileSync(join(p, "packages", "app", "package.json"), "{}\n"); },
+  "a Python repo": (p) => { rmSync(join(p, "package.json")); writeFileSync(join(p, "pyproject.toml"), "[project]\nname='a'\n"); writeFileSync(join(p, "app.py"), "print(1)\n"); },
+  "an empty repo": (p) => rmSync(join(p, "package.json")),
+};
+for (const [name, make] of Object.entries(UNSUPPORTED)) {
+  test(`kiln start refuses ${name} with the sentence of doctor and run, before the home, the lock or the parts exist`, async () => {
+    const f = fixture();
+    make(join(f.dir, "project"));
+    let built = 0;
+    const done = f.run({ buildParts: async () => { built++; return { ...finalizing, tick: async () => undefined, recover: async () => undefined }; } });
+    // Without the refusal the engine runs on: the test ends at the first of "the command returned" and "the parts were built", and stops that engine itself.
+    const first = await Promise.race([done.then((code) => ({ code })), until(() => built > 0).then(() => ({ code: undefined })).catch(() => ({ code: undefined }))]);
+    try {
+      assert.equal(first.code, 1, "the start was not refused: the engine began");
+      assert.equal(f.err.join(""), `kiln start: ${UNSUPPORTED_REPO}\n`);
+      assert.equal(built, 0);
+      assert.equal(existsSync(f.home), false);
+    } finally {
+      f.handlers["SIGTERM"]?.();
+      await done;
+    }
+  });
+}
 
 test("without the key the start is refused with the name of the variable, before anything is built or locked", async () => {
   const f = fixture();

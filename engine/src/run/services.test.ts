@@ -27,8 +27,8 @@ async function open(yaml: string) {
   const root = await tmp();
   dirs.push(root);
   const source = await initBare(join(root, "source.git"));
-  const base = await commitFiles(source, { ".kiln": { "project.yaml": yaml } }, { branch: "main" });
-  const head = await commitFiles(source, { ".kiln": { "project.yaml": HEAD_YAML(yaml) } }, { parent: base, branch: "kiln/demo-1" });
+  const base = await commitFiles(source, { "package.json": "{}\n", ".kiln": { "project.yaml": yaml } }, { branch: "main" });
+  const head = await commitFiles(source, { "package.json": "{}\n", ".kiln": { "project.yaml": HEAD_YAML(yaml) } }, { parent: base, branch: "kiln/demo-1" });
   writeFileSync(join(root, "task.yaml"), TASK);
   const seen: Seen = { slotOptions: [], verifies: [], setups: [], apps: [] };
   const slot = { projectId: "demo", slotId: "s1", runner: { name: "r" }, key: "demo.s1" } as unknown as Slot;

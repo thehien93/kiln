@@ -37,7 +37,7 @@ export function clientOf(e: Env, gh: FakeGithub, hooks: { afterCreate?: () => vo
 
 /** The loop ran to the accept and the engine died before the PR: the task is PR_OPEN, nothing was written for Finalize. */
 export async function crashedAfterAccept(gh: FakeGithub, tweak?: (e: Env) => void): Promise<Env> {
-  const e = await makeEnv({ steps: 3 });
+  const e = await makeEnv({ steps: 3, baseFiles: { "package.json": "{}\n" } });
   open.push(e);
   const finishAll: Script = (i) => resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) });
   e.script = finishAll;

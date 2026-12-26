@@ -64,8 +64,8 @@ async function graded(baseYaml: string, headYaml: string): Promise<{ given: Veri
   const root = await tmp();
   dirs.push(root);
   const source = await initBare(join(root, "source.git"));
-  const base = await commitFiles(source, { ".kiln": { "project.yaml": baseYaml } }, { branch: "main" });
-  const head = await commitFiles(source, { ".kiln": { "project.yaml": headYaml } }, { parent: base, branch: "kiln/demo-1" });
+  const base = await commitFiles(source, { "package.json": "{}\n", ".kiln": { "project.yaml": baseYaml } }, { branch: "main" });
+  const head = await commitFiles(source, { "package.json": "{}\n", ".kiln": { "project.yaml": headYaml } }, { parent: base, branch: "kiln/demo-1" });
   writeFileSync(join(root, "task.yaml"), TASK);
   const rt = await openRuntime({
     taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" },
@@ -114,7 +114,7 @@ async function runtimeOf(yaml: string) {
   const root = await tmp();
   dirs.push(root);
   const source = await initBare(join(root, "source.git"));
-  await commitFiles(source, { ".kiln": { "project.yaml": yaml } }, { branch: "main" });
+  await commitFiles(source, { "package.json": "{}\n", ".kiln": { "project.yaml": yaml } }, { branch: "main" });
   writeFileSync(join(root, "task.yaml"), TASK);
   return await openRuntime({
     taskFile: join(root, "task.yaml"), repo: source, baseBranch: "main", home: join(root, "home"), env: { OPENAI_API_KEY: "k-0123456789", ANTHROPIC_API_KEY: "k-9876543210" },

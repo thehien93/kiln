@@ -3,6 +3,7 @@ export type Level = "error" | "warn" | "info";
 /** Every code a finding can have, with its class (L11, L38): `policy` the project breaks the contract, `config` the setup is wrong or incomplete, `infra` GitHub or the disk gave no usable answer. */
 export const FINDING_CLASS = {
   contract_invalid: "config",
+  repo_unsupported: "config",
   placeholder_left: "config",
   remote_invalid: "config",
   required_checks_empty: "config",
