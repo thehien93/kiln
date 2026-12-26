@@ -37,7 +37,7 @@ test("the production contexts of the checkpoint carry the writable_paths of the 
   assert.ok(!/outputPathsAt\([^)]*assignedSha/.test(recover), "the project file is never read at the clone point");
   for (const f of ["engine/src/run/perform.ts", "engine/src/run/oops.ts"]) assert.match(text(f), /baseSha:\s*d\.cfg\.baseSha/, `${f} must record the base of the task with the assignment`);
   assert.match(recover, /outputPaths:\s*out\.paths/);
-  assert.ok(!/outputPaths/.test(text("engine/src/run/runtime.ts")), "runtime.ts gives the recovery no paths: the recovery reads them at each base");
+  for (const f of ["engine/src/run/runtime.ts", "engine/src/start/externals.ts"]) assert.ok(!/outputPaths/.test(text(f)), `${f} gives the recovery no paths: the recovery reads them at each base`);
   const makers = prod.filter((f) => /(?<![\w$])(checkpointRun|recoverCrashed)\(/.test(text(f)) && !f.startsWith("engine/src/checkpoint/") && f !== "engine/src/run/recovery.ts");
-  assert.deepEqual(makers.sort(), ["engine/src/run/docker-workspace.ts", "engine/src/run/runtime.ts"], "a new place that calls checkpointRun or recoverCrashed must be added here, with its paths from the right base");
+  assert.deepEqual(makers.sort(), ["engine/src/run/docker-workspace.ts", "engine/src/run/runtime.ts", "engine/src/start/externals.ts"], "a new place that calls checkpointRun or recoverCrashed must be added here, with its paths from the right base");
 });
