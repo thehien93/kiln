@@ -3,7 +3,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { COMMAND_EFFECT } from "../../src/cli/command-kinds.ts";
-import { INTERVENTION_KINDS } from "../../src/store/intervention.ts";
+import { DUTIES } from "../../src/reconciler/duties.ts";
+import { INTERVENTION_KINDS, interventionPayload } from "../../src/store/intervention.ts";
+import type { InterventionKind } from "../../src/store/intervention.ts";
 
 // Ratchet (#201): an act of a person that counts in the metrics is written by ONE module (`store/intervention.ts`), so its kind is
 // checked and a transition's intervention is in the transaction of the effect; and every command of a person says what it does to the
@@ -54,58 +56,78 @@ test("the detector of commands sees a new one", () => {
   assert.deepEqual(commandsOf(`if (cmd === "run") x; if (cmd === "pause" || cmd === "resume") y; if (cmd === "abandon-task") z;`), ["run", "pause", "resume", "abandon-task"]);
 });
 
-// Kinds whose producer does not exist yet. Each one names the issue that adds it. The test below fails as soon as a producer of a listed kind
-// appears in the sources, so whoever adds it must take the kind off this list and write the test that goes through `runCli` or `kiln start`.
-const WAITING: Readonly<Record<string, string>> = Object.freeze({ resume: "#210", abandon: "#210", changes_requested: "#204" });
-/** The event of the state table each waiting kind is written for. */
-const EVENT_OF: Readonly<Record<string, string>> = Object.freeze({ resume: "resume", abandon: "abandon", changes_requested: "changes-requested" });
+// Every kind has ONE entry, typed so that a kind without one does not compile: either the test that proves it through the real path, or the
+// issue that adds its producer. No search for producers: a kind is "waiting" only while no command and no duty names it (second test).
+type Proof = { file: string; test: string } | { waiting: "#204" | "#210" };
+export const PROOF: Readonly<Record<InterventionKind, Proof>> = {
+  breaker_reset: { file: "engine/src/cli/interventions-report.test.ts", test: "`kiln breaker reset` is an intervention of kind breaker_reset on the first task, and the report counts it" },
+  base_cursor_reset: { file: "engine/src/reconciler/base-source.test.ts", test: "a cursor that is not in the repository: the whole history is read while it fits, a person is told; over the cap the read is cut, the cursor stays, and the named command ends it" },
+  reverts_cleared: { file: "engine/src/cli/reverts.test.ts", test: "1001 commits with one real sha each reach the cap; the claim waits; `kiln reverts clear` lifts it; the dependent is claimed next tick" },
+  merged_by_person: { file: "engine/src/start/interventions-process.test.ts", test: "a merge by a person on GitHub: one intervention naming the person, and the report counts it" },
+  new_version_after_claim: { file: "engine/src/start/interventions-process.test.ts", test: "a ticket a person edits after the first claim: the task ends, a new version starts, one intervention, once" },
+  resume: { waiting: "#210" },
+  abandon: { waiting: "#210" },
+  changes_requested: { waiting: "#204" },
+};
 
-/** The sources, outside the state table, that name the event as the one to apply: the producers of a kind. */
-export function producersOf(event: string, files: readonly string[], text: (rel: string) => string): string[] {
-  const named = new RegExp(`(?:\\b(?:name|event)\\s*:\\s*|\\b(?:step|decide|applyEvent)\\([^)]*)["']${event}["']`);
-  return files.filter((rel) => !rel.startsWith("engine/src/state/") && rel !== "engine/src/store/intervention.ts" && named.test(text(rel)));
+/** The text of the test with exactly this title (a `test(` at the start of a line), up to the next top-level statement; undefined when there is none. */
+export function testNamed(text: string, title: string): { header: string; body: string } | undefined {
+  for (const q of ['"', "`", "'"]) {
+    const head = `\ntest(${q}${title}${q}`;
+    const at = `\n${text}`.indexOf(head);
+    if (at < 0) continue;
+    const from = at;
+    const rest = `\n${text}`.slice(from + 1);
+    const end = rest.slice(1).search(/\n(?:test|describe|for|const|function|async function|export)\b/);
+    const whole = end < 0 ? rest : rest.slice(0, end + 1);
+    return { header: whole.split("\n", 1)[0]!, body: whole };
+  }
+  return undefined;
 }
-/** The kinds with a test that goes through the real CLI (`runCli`) or the real process (`kiln start`): a `test(` block that names the kind, in a file that runs one of them. */
-export function kindsThroughTheRealPath(tests: readonly string[]): Set<string> {
-  const out = new Set<string>();
-  for (const t of tests) {
-    if (!/\brunCli\(|from "\.\/process-kit\.ts"/.test(t)) continue;
-    for (const block of t.split(/^test\(/m).slice(1)) {
-      for (const k of INTERVENTION_KINDS) if (block.includes(`"${k}"`)) out.add(k);
+const SKIPPED = /\{[^}]*\b(?:skip|todo)\b|\b(?:t|ctx)\.(?:skip|todo)\(/;
+const REAL_CALL = /\b(?:runCli|kiln|kilnAt|cli)\(|\bstart\(r\)/;
+/** Why this proof does not hold, or undefined when it does. */
+export function whyNot(kind: string, p: { file: string; test: string }, text: string): string | undefined {
+  const t = testNamed(text, p.test);
+  if (t === undefined) return `no test with exactly this title in ${p.file}`;
+  if (SKIPPED.test(t.header) || SKIPPED.test(t.body)) return "the test is skipped or todo";
+  if (!REAL_CALL.test(t.body) || !(/\brunCli\(/.test(text) || /from "\.\/process-kit\.ts"/.test(text))) return "the body of this test does not go through runCli or kiln start";
+  if (!t.body.split("\n").some((l) => /\bassert(?:\.\w+)?\(/.test(l) && l.includes(kind))) return `no assertion of this test names ${kind}`;
+  return undefined;
+}
+
+test("every kind that is not waiting has a test with that exact title, not skipped, whose own body goes through runCli or kiln start and asserts the kind", () => {
+  assert.deepEqual(Object.keys(PROOF).sort(), [...INTERVENTION_KINDS].sort(), "one entry per kind, no other");
+  for (const [kind, p] of Object.entries(PROOF)) {
+    if ("waiting" in p) continue;
+    assert.equal(whyNot(kind, p, readFileSync(join(ROOT, p.file), "utf8")), undefined, `${kind}: ${p.file}`);
+  }
+});
+
+const SWITCH_NAMES = new Set(["resume"]); // `kiln resume` is the pause switch of the project, not the resume of a task
+const awaitedInTick = (): string[] => [...new Set([...readFileSync(join(ROOT, "engine/src/reconciler/tick.ts"), "utf8").matchAll(/await (\w+)\(/g)].map((m) => m[1]!))].filter((n) => n !== "reconcileTask").sort();
+
+test("a kind that waits for its issue has no command and no duty: the writer takes every kind, and the day one exists the entry is red", () => {
+  for (const k of INTERVENTION_KINDS) assert.equal(interventionPayload(k, "x").kind, k, "the writer takes the kind");
+  assert.deepEqual(awaitedInTick(), Object.keys(DUTIES).sort(), "the duties of tick.ts and DUTIES are the same set");
+  for (const [kind, p] of Object.entries(PROOF)) {
+    if (!("waiting" in p)) continue;
+    for (const [name, e] of Object.entries(COMMAND_EFFECT)) {
+      assert.ok(!("kind" in e && e.kind === kind), `${kind} waits for ${p.waiting} but the command ${name} writes it: give it its real test`);
+      assert.ok(name !== kind || SWITCH_NAMES.has(name), `${kind} waits for ${p.waiting} but a command named ${name} exists: give it its real test`);
     }
-  }
-  return out;
-}
-
-test("a kind that waits for its producer has none yet; the day one exists the list must change", () => {
-  const files = sources(join(ROOT, "engine/src")).map((p) => relative(ROOT, p));
-  for (const [kind, issue] of Object.entries(WAITING)) {
-    assert.ok((INTERVENTION_KINDS as readonly string[]).includes(kind), `${kind} is a kind`);
-    assert.deepEqual(producersOf(EVENT_OF[kind]!, files, (rel) => readFileSync(join(ROOT, rel), "utf8")), [], `${kind} (waits for ${issue}) has a producer now: take it off WAITING and test it through runCli or kiln start`);
+    for (const [duty, kinds] of Object.entries(DUTIES)) assert.ok(!kinds.includes(kind as InterventionKind), `${kind} waits for ${p.waiting} but the duty ${duty} writes it: give it its real test`);
   }
 });
 
-test("every kind that is not waiting has a test through runCli or kiln start", () => {
-  const tests = testFiles(join(ROOT, "engine/src")).map((p) => readFileSync(p, "utf8"));
-  const real = kindsThroughTheRealPath(tests);
-  for (const k of INTERVENTION_KINDS) {
-    if (Object.hasOwn(WAITING, k)) continue;
-    assert.ok(real.has(k), `${k} has no test that goes through runCli or kiln start`);
-  }
+test("the checks see a wrong title, a skipped test, a test of the store only, and a missing assertion", () => {
+  const ok = { file: "f.ts", test: "a title" };
+  const src = (header: string, body: string) => `const helper = () => runCli(a);\ntest(${header}, async () => {\n${body}\n});\n`;
+  const good = src('"a title"', `  await kiln(dir, "x");\n  assert.equal(kinds(s), ["resume"]);`);
+  assert.equal(whyNot("resume", ok, good), undefined);
+  assert.match(whyNot("resume", { ...ok, test: "another title" }, good) ?? "", /no test with exactly/);
+  assert.match(whyNot("resume", ok, good.replace('"a title", async', '"a title", { skip: true }, async')) ?? "", /skipped/);
+  assert.match(whyNot("resume", ok, src('"a title"', `  s.createTask(x);\n  assert.equal(kinds(s), ["resume"]);`)) ?? "", /does not go through/);
+  assert.match(whyNot("resume", ok, src('"a title"', `  await kiln(dir, "x");\n  assert.ok(true);`)) ?? "", /names resume/);
+  assert.match(whyNot("resume", ok, `test("other", () => { kiln(); });\ntest("a title", () => { assert.ok("resume"); });\n`) ?? "", /does not go through/, "the body of this very test, not the file");
 });
-
-test("the detectors see a producer and a real-path test, and miss a stray word", () => {
-  assert.deepEqual(producersOf("resume", ["a.ts"], () => `step(store, id, "resume")`), ["a.ts"]);
-  assert.deepEqual(producersOf("abandon", ["a.ts"], () => `decide(view, { name: "abandon" }, ctx)`), ["a.ts"]);
-  assert.deepEqual(producersOf("resume", ["engine/src/state/t.ts", "b.ts"], () => `if (cmd === "resume") return; // "resume"`), []);
-  assert.deepEqual([...kindsThroughTheRealPath([`await runCli(a);\ntest("a", async () => { assert.deepEqual(x, ["resume"]); });`])], ["resume"]);
-  assert.deepEqual([...kindsThroughTheRealPath([`test("c", () => { drive(s); assert.equal(k, "abandon"); });`])], [], "a file that runs neither the CLI nor the process");
-});
-
-function testFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) return e.name === "node_modules" ? [] : testFiles(p);
-    return /\.test\.ts$/.test(e.name) ? [p] : [];
-  });
-}
