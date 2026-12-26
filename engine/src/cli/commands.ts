@@ -15,6 +15,8 @@ import { oneLine, pause, resume } from "../run/switches.ts";
 import { budgetLine, projectKnown } from "./budget-line.ts";
 import { reportCommand } from "./report.ts";
 import { REVERTS_USAGE, revertsCommand } from "./reverts.ts";
+import { START_USAGE, startCommand } from "./start.ts";
+import type { StartSeams } from "./start.ts";
 import { BREAKER_USAGE, breakerCommand } from "./breaker.ts";
 import { SLOTS_USAGE, slotsCommand } from "./slots.ts";
 import type { ClearSlot } from "./slots.ts";
@@ -37,6 +39,8 @@ export type CliContext = {
   fetch?: typeof fetch;
   /** Test seam: the race window of `kiln install`. */
   installHooks?: InstallHooks;
+  /** Test seams of `kiln start`. */
+  start?: StartSeams;
   /** Test seam: what `kiln slots clear` calls to remove a slot. It asks for the project lock proof, like the real one. */
   clearSlot?: ClearSlot;
 };
@@ -55,6 +59,7 @@ export const COMMANDS_USAGE = `  run <task.yaml>   Run one task to done, blocked
   report --date YYYY-MM-DD [--tz <zone>] [--home <dir>]   Daily metrics report in markdown (zone default: UTC)
 ${RESUME_TASK_USAGE}
 ${REVERTS_USAGE}
+${START_USAGE}
 ${SLOTS_USAGE}
 ${BREAKER_USAGE}
 ${DOCTOR_USAGE}`;
@@ -124,6 +129,7 @@ export async function runCli(args: readonly string[], io: Io, ctx: CliContext): 
   const [cmd, ...rest] = args;
   try {
     if (cmd === "run") return await runCommand(rest, io, ctx);
+    if (cmd === "start") return await startCommand(rest, io, ctx);
     if (cmd === "install") return await installCommand(rest, io, ctx);
     if (cmd === "doctor") return await doctorCommand(rest, io, ctx);
     if (cmd === "resume" && rest.some((a) => /\.ya?ml$/.test(a))) return await resumeTaskCommand(rest, io, ctx);

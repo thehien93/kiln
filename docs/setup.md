@@ -4,7 +4,7 @@ Hướng dẫn này dành cho người vận hành. Nó gồm những việc ch�
 
 **Repo Kiln là repo công khai (public).** Ai cũng đọc được mọi file, issue, PR, comment và lịch sử commit của nó, kể cả bản đã xoá. Vì vậy: **key và file `.pem` không bao giờ vào một file của repo, một issue, một PR, một comment hay một cuộc chat.** Key chỉ nằm ở hai nơi: file `.pem` trong `~/.config/kiln/` (ngoài mọi repo) và biến môi trường của cửa sổ terminal đang mở. Nếu lỡ dán một key ở đâu đó, coi nó đã lộ: huỷ nó ở trang của nhà cung cấp và tạo key mới, đừng chỉ xoá bài viết.
 
-**Trạng thái:** `kiln install` và `kiln doctor` đã có (PR #131). Kiln chưa chạy ticket thật nào, và chưa tự mở PR (issue #33).
+**Trạng thái:** `kiln install` và `kiln doctor` đã có (PR #131). `kiln start` (issue #155) ghép các phần của engine vào một tiến trình, xem `docs/start.md`; nó chỉ chạy được khi intake (#167), các cổng của reconciler (#168) và bước mở PR (#169) đã vào main. Kiln chưa chạy ticket thật nào.
 
 ## Danh sách việc, theo thứ tự
 
@@ -73,7 +73,7 @@ GitHub App là tài khoản riêng của Kiln trên GitHub. Kiln không dùng t�
    **Không cấp quyền Workflows.** Kiln không được sửa CI, và code của Kiln từ chối yêu cầu token có quyền này. Tên quyền trong GitHub là **Commit statuses**, không phải "Statuses".
 
    Ba điều cần biết về quyền Issues:
-   - Tracker GitHub Issues (#30) đang được viết. Code hiện tại xin token chỉ với bốn quyền đầu (`DEFAULT_PERMISSIONS` trong `engine/src/publish/token.ts`). Thêm Issues vào App bây giờ không làm token hay `kiln doctor` bị từ chối: token vẫn chỉ có bốn quyền cho tới khi #30 xin thêm `issues`. Đăng ký sớm thì sau này không phải duyệt lại quyền (xem cuối mục này).
+   - `kiln start` xin hai token riêng cho mỗi lần cần, mỗi token chỉ có quyền nhỏ nhất (`engine/src/start/tokens.ts`). Token của tracker chỉ có **Issues (Read & write)**: đọc ticket, đổi label, comment, đóng ticket; việc hỏi quyền của một người dùng chỉ cần Metadata (Read-only), GitHub tự thêm vào mọi token. Token để push nhánh và mở PR có bốn quyền đầu (Contents, Pull requests, Checks, Commit statuses) và không có Issues. Không token nào giữ cả năm quyền. Vì App phải được cấp đủ năm quyền, đăng ký Issues ngay từ đầu để sau này không phải duyệt lại.
    - Nếu bạn chưa dùng tracker GitHub Issues thì bỏ dòng Issues; mọi thứ khác chạy như cũ.
    - Thiếu một quyền mà Kiln xin thì GitHub từ chối cấp token (`TOKEN_MALFORMED ... unexpected status 422`, xem bảng ở mục 4).
 5. **Where can this GitHub App be installed?**: chọn **Only on this account**.
@@ -128,8 +128,19 @@ Nếu sau khi chấm Kiln không dọn hết được tài nguyên docker của 
 | `KILN_GITHUB_APP_ID` | App ID |
 | `KILN_GITHUB_INSTALLATION_ID` | Installation ID |
 | `KILN_GITHUB_APP_KEY_FILE` | Đường dẫn tới file `.pem`, không phải nội dung của nó |
+| `KILN_GITHUB_APP_LOGIN` | Login của App, dạng `<slug>[bot]` (chỉ `kiln start` cần; xem dưới) |
 | `ANTHROPIC_API_KEY` (luôn cần, cho evaluator) và `OPENAI_API_KEY` (khi `implement` dùng `codex`) | Key của model |
 | `KILN_HOME` (tuỳ chọn) | Nơi Kiln giữ dữ liệu, mặc định `~/.kiln` |
+
+**`KILN_GITHUB_APP_LOGIN` là gì.** Mọi bình luận, lần đóng ticket và PR do Kiln làm trên GitHub đều mang tên của App: `<slug>[bot]`. `kiln start` dùng tên đó để phân biệt việc của chính nó với việc của người khác, nên sai tên thì engine đọc bình luận của chính mình như của người lạ. `<slug>` là tên App viết thường, bỏ dấu cách, nối bằng dấu gạch ngang; App có tên "My Kiln App" thì slug là `my-kiln-app`.
+
+Cách tìm: trang của App (Settings > Developer settings > GitHub Apps > **Edit** cạnh App) có ô **Public link** dạng `https://github.com/apps/<slug>`; phần cuối của địa chỉ đó là slug. Thêm `[bot]` vào sau. Ví dụ:
+
+```sh
+export KILN_GITHUB_APP_LOGIN='my-kiln-app[bot]'
+```
+
+Dấu nháy đơn là bắt buộc, vì `[bot]` có ký tự mà shell hiểu là mẫu tên file. `kiln start` từ chối chạy khi biến thiếu hoặc không đúng dạng. `kiln doctor` cũng kiểm khi `KILN_GITHUB_APP_ID` đã được đặt: `app_login_missing` (chưa đặt), `app_login_shape` (sai dạng), `app_login_mismatch` (slug không có App nào, hoặc App đó có ID khác `KILN_GITHUB_APP_ID`, tức khác App đã cấp token). Token cài đặt không cho biết tên App, nên `doctor` hỏi GitHub về App có slug đó (`GET /apps/<slug>`, công khai) và so ID.
 
 Cách nhập key mà không để lại trong lịch sử shell (dán key rồi Enter; màn hình không hiện gì):
 
