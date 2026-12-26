@@ -77,7 +77,7 @@ test("week-2: the rows of the report are exactly the pinned list", () => {
 });
 
 const WEEK_3_IDS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"];
-const WEEK_4_IDS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"];
+const WEEK_4_IDS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24"];
 test("week-3 and week-4: the rows of the reports are exactly the pinned lists, and the 'not met' and 'needs a person' rows name their issue", () => {
   const rows = (n: string) => reports.find((x) => x.name === n)!.rows;
   assert.deepEqual(rows("week-3").map((r) => r[1]).sort(), [...WEEK_3_IDS].sort());

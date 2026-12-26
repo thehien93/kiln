@@ -14,7 +14,7 @@ import { docker } from "../../src/workspace/docker-cli.ts";
 import { leftovers, setupTestEnv } from "../workspace/docker-helpers.ts";
 import type { TestEnv } from "../workspace/docker-helpers.ts";
 import { readNet } from "../../src/start/fake-net.ts";
-import { PROJECT, lines, rig, start, status, wait } from "../../src/start/process-kit.ts";
+import { PROJECT, lines, reader, rig, start, status, wait } from "../../src/start/process-kit.ts";
 import type { Rig } from "../../src/start/process-kit.ts";
 
 const sh = promisify(execFile);
@@ -28,7 +28,7 @@ const YAML = PROJECT.replace(/^commands:.*$/m, `commands: { setup: make -f Makef
 /** The fake GitHub rewrites its state file while the engine runs: a read in the middle of a write is not a state. */
 const pullsOf = (): NonNullable<ReturnType<typeof readNet>["pulls"]> => { try { return readNet(r.net).pulls ?? []; } catch { return []; } };
 
-const TICKETS = 10;
+const TICKETS = Number(process.env["KILN_TICKETS"] ?? 10);
 let t: TestEnv;
 let verifyImage: string;
 let evalImage: string;
@@ -47,7 +47,7 @@ before(async () => {
   // The runner's user must read the mirror under the home of the engine.
   await sh("mkdir", ["-p", r.home]);
   await sh("chmod", ["-R", "a+rX", dirname(r.home), remote]);
-}, { timeout: 30 * 60_000 });
+}, { timeout: 12 * 60_000 }); // under the job's 15 minutes: a hang of the image build ends here, not in a cancelled job
 
 after(async () => {
   await docker(["image", "rm", verifyImage], { timeoutMs: 120_000 }).catch(() => undefined);
@@ -57,10 +57,21 @@ after(async () => {
   assert.deepEqual(await leftovers(t.id), [], "nothing labelled for this test is left");
 }, { timeout: 5 * 60_000 });
 
-test("ten tickets go from the tracker to ten draft PRs: no prompt in between, one PR per branch and per ticket, one claim and one comment each, the pool is clean after the stop", { timeout: 40 * 60_000 }, async () => {
+test("ten tickets go from the tracker to ten draft PRs: no prompt in between, one PR per branch and per ticket, one claim and one comment each, the pool is clean after the stop", { timeout: 14 * 60_000 }, async () => {
   const c = start(r);
+  const t0 = Date.now();
+  const timeline: string[] = [];
+  let last = "";
+  /** What a person needs when this hangs: the state of each ticket, the PRs and the last lines the engine wrote (L144). */
+  const state = (): string => `${Array.from({ length: TICKETS }, (_, k) => `${k + 1}:${status(r, `site#${k + 1}`) ?? "-"}`).join(" ")} prs=${pullsOf().length}`;
+  const sampler = setInterval(() => { const now = state(); if (now !== last) { last = now; timeline.push(`+${Math.round((Date.now() - t0) / 1000)}s ${now}`); } }, 2000);
+  /** The last events of every task that is not at PR_OPEN: why it is where it is. */
+  const events = (): string => { const st = reader(r); try { return Array.from({ length: TICKETS }, (_, k) => `site#${k + 1}`).filter((id) => status(r, id) !== "PR_OPEN").map((id) => `${id}: ${st.listEvents(id).slice(-4).map((e) => `${e.type} ${JSON.stringify(e.payload).slice(0, 220)}`).join(" / ")}`).join(" || "); } finally { st.close(); } };
+  const describe = (): string => `${events()}; ` + `${timeline.slice(-12).join(" | ")}; engine: ${c.err.join("").split("\n").slice(-12).join(" | ").slice(-1500)}`;
   try {
-    await wait("ten draft PRs", () => pullsOf().length >= TICKETS, c, 35 * 60_000);
+    // A healthy run alone on a warm machine needs about nine minutes (527 s measured: three runs of about 100 s each, three at a time, four rounds); the job's limit is fifteen: a hang ends here, with the state of every ticket.
+    await wait("ten draft PRs", () => { if (c.err.join("").includes("dispatch.stopped")) throw new Error("the engine stopped its own dispatch"); return pullsOf().length >= TICKETS; }, c, 12 * 60_000).catch((e: unknown) => { throw new Error(`${String(e)}; ${describe()}`); });
+    if (process.env["KILN_TIMELINE"] !== undefined) console.log(timeline.join("\n"));
     await new Promise((res) => setTimeout(res, 5000)); // a duplicate would show here
     const pulls = pullsOf();
     assert.equal(pulls.length, TICKETS, "no more than one PR per ticket");
@@ -81,6 +92,7 @@ test("ten tickets go from the tracker to ten draft PRs: no prompt in between, on
     assert.deepEqual(end, { code: 0, signal: null }, c.err.join("").slice(-900));
     assert.deepEqual(await leftovers(t.id), [], "no slot of the pool is left after the stop");
   } finally {
+    clearInterval(sampler);
     c.proc.kill("SIGKILL");
   }
 });

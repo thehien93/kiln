@@ -149,3 +149,44 @@ test("a write to a PR that GitHub does not take is a finding a person sees in ki
     assert.match(out.join(""), /finding\.pr-github-/);
   } finally { await r.cleanup(); }
 });
+
+test("three tasks in a row that fail with the same class open the breaker: the next ticket is not dispatched, the notice names the tasks, and a person's reset lets it go on", async () => {
+  const r = await rig([1, 2, 3], { blockInfra: true });
+  const ask = async (...a: string[]): Promise<{ code: number; out: string }> => {
+    const out: string[] = [];
+    const code = await runCli([...a, "--home", r.home], { stdout: (x) => out.push(x), stderr: (x) => out.push(x) }, { env: {}, cwd: r.project, clock: () => new Date() });
+    return { code, out: out.join("") };
+  };
+  const c = start(r);
+  try {
+    await wait("three tasks are BLOCKED", () => ["site#1", "site#2", "site#3"].every((id) => status(r, id) === "BLOCKED"), c, 60_000);
+    asPerson(r, (st) => { for (const n of [4, 5]) st.issues.push(ticket(n, `Task number ${n}`)); });
+    await wait("the engine says why it stops", () => c.err.join("").includes("breaker-open"), c, 30_000).catch((e: unknown) => { throw new Error(`${String(e)} STATUS ${[1, 2, 3, 4, 5].map((n) => status(r, `site#${n}`)).join(",")} OUT ${c.out.join("").slice(-300)}`); });
+    await new Promise((res) => setTimeout(res, 4000));
+    for (const id of ["site#4", "site#5"]) assert.equal(["RUNNING", "PREPARING", "BLOCKED"].includes(status(r, id) ?? ""), false, `${id} was not dispatched: ${status(r, id)}`);
+    assert.match((await ask("breaker", "--project", "site")).out, /open|stopped/i);
+    await stopAndExpect(c);
+  } finally { c.proc.kill("SIGKILL"); }
+  try {
+    assert.equal((await ask("breaker", "reset", "--project", "site")).code, 0);
+    r.scenario.blockInfra = false;
+    const c2 = start(r);
+    try {
+      await wait("the next tickets are dispatched after the reset", () => ["site#4", "site#5"].every((id) => status(r, id) === "PR_OPEN"), c2, 60_000);
+      await stopAndExpect(c2);
+    } finally { c2.proc.kill("SIGKILL"); }
+  } finally { await r.cleanup(); }
+});
+
+test("the engine dies between the push and the record of it in SQLite: the next start finds the new head on the PR, takes it as its own and does not BLOCK", async () => {
+  const r = await withOpenPr();
+  const ref = "refs/heads/kiln/proj-1";
+  try {
+    const s = reader(r);
+    try { s.beginPush("proj", ref, OTHER); } finally { s.close(); } // what the engine writes before it pushes: the row of a push that has not been recorded
+    asPerson(r, (st) => { pullOf(st).sha = OTHER; }); // the push reached GitHub
+    await runUntil(r, "the push is recorded as the engine's own", () => { const st = reader(r); try { return st.getPushState("proj", ref).lastPushedSha === OTHER; } finally { st.close(); } });
+    assert.equal(task(r, TASK_ID)?.status, "PR_OPEN", "not BLOCKED");
+    assert.ok(!eventsOf(r, TASK_ID).some((e) => e.type === "task.blocked"), "no block record");
+  } finally { await r.cleanup(); }
+});

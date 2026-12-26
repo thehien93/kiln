@@ -31,6 +31,8 @@ type Scenario = {
   /** Renew the project lock this often (ms). */
   lockRenewMs?: number;
   hold?: boolean;
+  /** Every task ends BLOCKED by the agent (failure class spec), as three tasks that fail alike in a row would. */
+  blockInfra?: boolean;
   fence?: boolean;
   /** The real loop in the real docker pool (an acceptance test): the labels and images of the test, the plan, the bare repository the branches go to, the scripted agent CLI inside the runner. */
   docker?: { labels: Record<string, string>; image: string; verifyImage: string; evalImage: string; remote: string; agentBinary: string };
@@ -72,6 +74,10 @@ async function run(deps: RunDeps): Promise<void> {
       const r = reserveWithBudget({ store: deps.store, limits, project: t.project, taskId: id, now: new Date(), activeSwitch: () => undefined, role: "implementer" });
       if (!r.allowed) throw new Error(`the budget gate refused: ${r.reason}`);
       maybeKill("after-reserve");
+      if (sc.blockInfra === true) {
+        move(deps, "blocked");
+        return;
+      }
       log("agent.log", `spawn ${id} run ${r.run.id}`);
       if (sc.fence) {
         log("fence.log", "waiting");
@@ -120,7 +126,6 @@ const net = fakeNet({
 const env = { ANTHROPIC_API_KEY: "k-0123456789", KILN_GITHUB_APP_ID: "7", KILN_GITHUB_INSTALLATION_ID: "9", KILN_GITHUB_APP_KEY_FILE: sc.keyFile, KILN_GITHUB_APP_LOGIN: "kiln-app[bot]", ...(sc.env ?? {}) };
 /** The model CLI inside the evaluator container: it prints the line the test put in its HOME, like `claude -p` would. */
 const FAKE_CLI = `import { readFileSync } from "node:fs";\nreadFileSync(0, "utf8");\nconsole.log(readFileSync("/home/kiln/fake-result.json", "utf8"));\n`;
-let evalCalls = 0;
 
 /** The seams of a start: scripted agent and fake docker, or (an acceptance test) the real loop in the real pool with only the agent CLI inside the runner scripted. */
 function seams(): Record<string, unknown> {
@@ -133,6 +138,7 @@ function seams(): Record<string, unknown> {
     runtime: { labels: d.labels, image: d.image, verifyImage: d.verifyImage, pushUrl: d.remote },
     open: async (o: RuntimeOptions) => {
       let rt: Runtime | undefined;
+      let evalCalls = 0; // per task: each task's first evaluator call is its own contract review
       const rt0 = await openRuntime({
         ...o, evaluatorApi: { ensureEvalImage: async () => d.evalImage },
         // The real evaluator port, eval container, app, checkout and verdict parser: only the model CLI inside the container is scripted. The first call is the contract review, the others judge the head.
