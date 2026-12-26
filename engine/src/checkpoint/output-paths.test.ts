@@ -5,7 +5,7 @@ import { after, describe, test } from "node:test";
 import { cleanup } from "../git/test-helpers.ts";
 import { readCheckpointRecord } from "./assignment.ts";
 import { CheckpointError, checkpointRun } from "./index.ts";
-import { MAX_OMITTED_LISTED, summariseOmitted } from "./output-paths.ts";
+import { MAX_OMITTED_LISTED, outputPathsAt, summariseOmitted } from "./output-paths.ts";
 import { listTree, makeFx, put, show } from "./test-fixtures.ts";
 import type { Fx } from "./test-fixtures.ts";
 
@@ -125,5 +125,64 @@ describe("the listed paths are one line each, and two names never look the same"
     const bytes = summariseOmitted(["coverage/\xff", "coverage/\xfe", "coverage/\u00e2\u0082", "coverage/ok"]);
     assert.equal(new Set(bytes.paths).size, 4);
     assert.ok(bytes.paths.every((p) => !p.includes("\ufffd") && !p.includes("\xff")), JSON.stringify(bytes.paths));
+  });
+});
+
+// outputPathsAt: whatever the project file at the base is, a file that cannot be used gives NO paths (nothing is left out, nothing is lost) and the reason.
+describe("outputPathsAt", () => {
+  const PROJECT = (writable: string): string => `kiln: 1
+id: proj
+repo: { path: /x, remote: github.com/acme/app, base_branch: main }
+commands:
+  setup_install: make -f Makefile setup-install
+  setup_generate: make -f Makefile setup-generate
+  start: make -f Makefile start
+  healthcheck: make -f Makefile healthcheck
+  verify: scripts/verify
+workspace:
+  ports: { app: 3000 }
+  writable_paths: [${writable}]
+agents:
+  implement: { runtime: claude, model: claude-sonnet-4-5 }
+  evaluate: { runtime: claude, model: claude-opus-4-5 }
+  plan: { runtime: claude, model: claude-sonnet-4-5 }
+limits: { max_attempts: 3, max_runs: 12, max_infra_retries: 2, stage_timeout_min: 5, run_budget_usd: 1, task_budget_usd: 20 }
+knowledge: { index: AGENTS.md }
+`;
+  const at = async (files: Parameters<typeof makeFx>[0]): Promise<{ f: Fx; sha: string }> => {
+    const f = await makeFx(files);
+    dirs.push(f.dir);
+    stores.push(f.store);
+    return { f, sha: f.base };
+  };
+
+  test("a valid project file gives its writable_paths", async () => {
+    const { f, sha } = await at({ ".kiln": { "project.yaml": PROJECT("src, out") } });
+    const r = await outputPathsAt(f.project.engineGit, sha);
+    assert.equal(r.unread, undefined);
+    assert.deepEqual([...r.paths].sort(), ["out", "src"]);
+  });
+
+  const unusable: Array<[string, Parameters<typeof makeFx>[0], RegExp]> = [
+    ["YAML that does not parse", { ".kiln": { "project.yaml": "kiln: 1\nthis: [is not a project\n" } }, /project\.yaml at [0-9a-f]{12} cannot be read: \w+/],
+    ["YAML that the schema refuses", { ".kiln": { "project.yaml": "kiln: 1\nid: proj\nworkspace: { writable_paths: [src] }\n" } }, /project\.yaml at [0-9a-f]{12} cannot be read: \w+/],
+    ["a project file that is a directory, not a file", { ".kiln": { "project.yaml": { "x": "y\n" } } }, /project\.yaml does not exist at [0-9a-f]{12}/],
+    ["a project file that is far too big", { ".kiln": { "project.yaml": `${"# c\n".repeat(400_000)}${PROJECT("src")}` } }, /project\.yaml at [0-9a-f]{12} cannot be read: \w+/],
+    ["no project file", { "README.md": "r\n" }, /project\.yaml does not exist at [0-9a-f]{12}/],
+  ];
+  for (const [name, files, why] of unusable) {
+    test(`${name}: no paths, and the reason is named`, async () => {
+      const { f, sha } = await at(files);
+      const r = await outputPathsAt(f.project.engineGit, sha);
+      assert.deepEqual(r.paths, []);
+      assert.match(r.unread ?? "", why);
+    });
+  }
+
+  test("a commit that git does not have: no paths, and the reason is named", async () => {
+    const { f } = await at({ ".kiln": { "project.yaml": PROJECT("src") } });
+    const r = await outputPathsAt(f.project.engineGit, "a".repeat(40));
+    assert.deepEqual(r.paths, []);
+    assert.match(r.unread ?? "", /project\.yaml at a{12} cannot be read: \w+/);
   });
 });

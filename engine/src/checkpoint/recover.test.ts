@@ -259,6 +259,6 @@ knowledge: { index: AGENTS.md }
     const lone = await commitFiles(r.fx.project.engineGit, withProject("out"), { date: "2026-01-03T00:00:00Z" });
     const out = await recovered({ ...r, ctx: { ...r.ctx, pushFor: () => ({ remoteUrl: r.fx.remote, base: lone, scanner: CLEAN }) } });
     assert.ok(out.tree.includes("out/report.txt"), "nothing is lost");
-    assert.match(out.omitted?.unread ?? "", /base of the task is not known/);
+    assert.equal(out.omitted?.unread, "the base of the task is not known (no merge base with the base branch)");
   });
 });
