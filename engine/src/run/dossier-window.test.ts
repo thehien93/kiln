@@ -81,8 +81,10 @@ describe("two tasks at once", () => {
     const b = await start();
     let release = (): void => undefined;
     const bStarted = new Promise<void>((res) => { release = res; });
-    a.agent.run = async (input) => { await bStarted; return resultOf({ handoff: handoffOf(input) }); };
-    b.agent.run = (input) => { writeFileSync(join(a.dossierRoot, "from-b.txt"), "x"); release(); return resultOf({ handoff: handoffOf(input) }); };
+    let aIsRunning = (): void => undefined;
+    const aStarted = new Promise<void>((res) => { aIsRunning = res; });
+    a.agent.run = async (input) => { aIsRunning(); await bStarted; return resultOf({ handoff: handoffOf(input) }); };
+    b.agent.run = async (input) => { await aStarted; writeFileSync(join(a.dossierRoot, "from-b.txt"), "x"); release(); return resultOf({ handoff: handoffOf(input) }); }; // after the snapshot of A, however slow the machine
     const [ea, eb] = await Promise.all([runTask(a.rt.deps), runTask(b.rt.deps)]);
     assert.deepEqual([ea.status, ea.reason], ["blocked", "policy"], ea.detail);
     assert.match(ea.detail, /added: from-b\.txt/);

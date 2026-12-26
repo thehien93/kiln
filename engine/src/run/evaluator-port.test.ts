@@ -44,10 +44,10 @@ async function setup(result: (i: EvaluateHeadInput) => EvaluateHeadResult | Prom
 
 test("the app of the evaluator gets its own database when the project at base asks for postgres, and none otherwise", async () => {
   const withDb = await setup((i) => verdict(i.headSha), true, ["postgres"]);
-  await withDb.port.evaluate(withDb.req, makeProof());
+  await withDb.port.evaluate(withDb.req, makeProof(7));
   assert.equal(withDb.inputs[0]!.app.database, true);
   const without = await setup((i) => verdict(i.headSha));
-  await without.port.evaluate(without.req, makeProof());
+  await without.port.evaluate(without.req, makeProof(7));
   assert.equal(without.inputs[0]!.app.database, undefined);
 });
 
@@ -55,7 +55,7 @@ const verdict = (sha: string, cleanupFailed = false): EvaluateHeadResult => ({ k
 
 test("the evaluation gets the slot, the app plan and rebuild list from base config, the verify result of this head, and the key only as apiKey", async () => {
   const { port, req, inputs, slot } = await setup((i) => verdict(i.headSha));
-  const r = await port.evaluate(req, makeProof());
+  const r = await port.evaluate(req, makeProof(7));
   assert.equal(r.kind, "verdict");
   assert.equal(inputs.length, 1);
   const i = inputs[0]!;
@@ -76,13 +76,13 @@ test("the evaluation gets the slot, the app plan and rebuild list from base conf
 
 test("an evaluation without a recorded verify result for the head is refused before evaluateHead runs", async () => {
   const { port, req, inputs } = await setup((i) => verdict(i.headSha), false);
-  await assert.rejects(port.evaluate(req, makeProof()), (e: unknown) => e instanceof EvaluateFailure);
+  await assert.rejects(port.evaluate(req, makeProof(7)), (e: unknown) => e instanceof EvaluateFailure);
   assert.equal(inputs.length, 0);
 });
 
 test("cleanupFailed on a verdict quarantines the slot, records it in the store and tells a person once", async () => {
   const { e, port, req, told } = await setup((i) => verdict(i.headSha, true));
-  const r = await port.evaluate(req, makeProof());
+  const r = await port.evaluate(req, makeProof(7));
   assert.equal(r.kind, "verdict", "the verdict itself is still delivered");
   assert.ok(listQuarantine(e.store, "proj").some((q) => q.slotId === "s1"));
   assert.equal(listQuarantine(e.store, "proj").length, 1, "one row in the store's list");
@@ -93,13 +93,13 @@ test("cleanupFailed on a verdict quarantines the slot, records it in the store a
 
 test("cleanupFailed on a failed app and on a thrown failure quarantine the slot too; a clean run does not", async () => {
   const app = await setup(() => ({ kind: "app_failed", failure: { stage: "start", outcome: "failed", reason: "x", logTail: "", verifyId: "v", cleanupFailed: true } }));
-  await app.port.evaluate(app.req, makeProof());
+  await app.port.evaluate(app.req, makeProof(7));
   assert.ok(listQuarantine(app.e.store, "proj").some((q) => q.slotId === "s1"));
   const thrown = await setup(() => { throw new EvaluateFailure("api_error", "boom", undefined, true); });
-  await assert.rejects(thrown.port.evaluate(thrown.req, makeProof()), /boom/);
+  await assert.rejects(thrown.port.evaluate(thrown.req, makeProof(7)), /boom/);
   assert.ok(listQuarantine(thrown.e.store, "proj").some((q) => q.slotId === "s1"));
   const clean = await setup((i) => verdict(i.headSha));
-  await clean.port.evaluate(clean.req, makeProof());
+  await clean.port.evaluate(clean.req, makeProof(7));
   assert.ok(!listQuarantine(clean.e.store, "proj").some((q) => q.slotId === "s1"));
   assert.deepEqual(clean.told, []);
 });
@@ -117,7 +117,7 @@ test("the contract review runs at base with the planner's identity, and its clea
     api: { ensureEvalImage: async () => "img", reviewContract: async (i) => { seen.push(i); return { decision: "object", objections: ["too vague"], costUsd: 0.2, cleanupFailed: true }; } },
   });
   e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
-  const r = await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: planWith(1), spend: { runId: 8, budgetUsd: 0.21 } }, makeProof());
+  const r = await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: planWith(1), spend: { runId: 8, budgetUsd: 0.21 } }, makeProof(7));
   assert.deepEqual(r, { decision: "object", objections: ["too vague"], cleanupFailed: true, costUsd: 0.2 });
   assert.equal(seen[0]!.baseSha, e.base);
   assert.deepEqual(seen[0]!.planner, { runtime: "claude", model: "claude-sonnet-4-5" });
@@ -130,11 +130,11 @@ test("the contract review runs at base with the planner's identity, and its clea
 test("an amount under the minimum reserve never starts a CLI, for the evaluation and for the review", async () => {
   const { port, req, inputs } = await setup((i) => verdict(i.headSha));
   for (const budgetUsd of [0, 0.00001, Number.NaN, -1]) {
-    await assert.rejects(port.evaluate({ ...req, spend: { runId: 7, budgetUsd } }, makeProof()), (e: unknown) => e instanceof EvaluateFailure && e.code === "budget_exceeded");
-    await assert.rejects(port.reviewContract({ label: "r", contractMd: "x", plan: planWith(1), spend: { runId: 7, budgetUsd } }, makeProof()), (e: unknown) => e instanceof EvaluateFailure && e.code === "budget_exceeded");
+    await assert.rejects(port.evaluate({ ...req, spend: { runId: 7, budgetUsd } }, makeProof(7)), (e: unknown) => e instanceof EvaluateFailure && e.code === "budget_exceeded");
+    await assert.rejects(port.reviewContract({ label: "r", contractMd: "x", plan: planWith(1), spend: { runId: 7, budgetUsd } }, makeProof(7)), (e: unknown) => e instanceof EvaluateFailure && e.code === "budget_exceeded");
   }
   assert.equal(inputs.length, 0, "evaluateHead never ran");
-  await port.evaluate({ ...req, spend: { runId: 7, budgetUsd: MIN_RESERVE_USD } }, makeProof());
+  await port.evaluate({ ...req, spend: { runId: 7, budgetUsd: MIN_RESERVE_USD } }, makeProof(7));
   assert.equal(inputs.length, 1, "exactly the minimum may start");
 });
 
@@ -158,16 +158,16 @@ test("with nearly nothing left of the task or of the day, the reservation, and s
 test("a verify that did not pass, or was made before the current contract version, never starts the evaluator", async () => {
   const failed = await setup((i) => verdict(i.headSha), false);
   failed.e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: failed.e.base, passed: false, stage: "verify", reason: "tests failed", result: null, grading: GRADING(failed.e.base) } });
-  await assert.rejects(failed.port.evaluate(failed.req, makeProof()), /did not pass/);
+  await assert.rejects(failed.port.evaluate(failed.req, makeProof(7)), /did not pass/);
   assert.equal(failed.inputs.length, 0);
 
   const stale = await setup((i) => verdict(i.headSha));
   freezeContract(stale.e.deps.dossier, planWith(2), "# contract", 2);
   stale.e.store.appendEvent({ taskId: TASK_ID, type: VERSION_EVENT, payload: { version: 2, afterRun: 1 } });
-  await assert.rejects(stale.port.evaluate(stale.req, makeProof()), /before contract version 2/);
+  await assert.rejects(stale.port.evaluate(stale.req, makeProof(7)), /before contract version 2/);
   assert.equal(stale.inputs.length, 0);
   stale.e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: stale.e.base, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING(stale.e.base) } });
-  await stale.port.evaluate(stale.req, makeProof());
+  await stale.port.evaluate(stale.req, makeProof(7));
   assert.equal(stale.inputs.length, 1, "a verify made after the version was agreed counts");
 });
 
@@ -178,22 +178,22 @@ test("both call sites take the amount from runBudgetUsd, the one function the im
 test("a passed verify event WITHOUT the grading record (an old or forged one) never starts the evaluator", async () => {
   const { e, port, req, inputs } = await setup((i) => verdict(i.headSha), false);
   e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null } });
-  await assert.rejects(port.evaluate(req, makeProof()), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused" && /no verify result/.test(x.message));
+  await assert.rejects(port.evaluate(req, makeProof(7)), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused" && /no verify result/.test(x.message));
   assert.equal(inputs.length, 0);
 });
 
 test("a graded pass for ANOTHER base never starts the evaluator", async () => {
   const { e, port, req, inputs } = await setup((i) => verdict(i.headSha), false);
   e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING("f".repeat(40)) } });
-  await assert.rejects(port.evaluate(req, makeProof()), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused");
+  await assert.rejects(port.evaluate(req, makeProof(7)), (x: unknown) => x instanceof EvaluateFailure && x.code === "checkout_refused");
   assert.equal(inputs.length, 0);
 });
 
 test("the diff-check facts of the request reach the brief of evaluateHead as they are; without facts the brief has none", async () => {
   const { port, req, inputs } = await setup((i) => verdict(i.headSha));
-  await port.evaluate(req, makeProof());
+  await port.evaluate(req, makeProof(7));
   assert.equal(inputs[0]!.brief.diffFacts, undefined);
-  await port.evaluate({ ...req, diffFacts: { text: "test_deleted src/a.test.ts" } }, makeProof());
+  await port.evaluate({ ...req, diffFacts: { text: "test_deleted src/a.test.ts" } }, makeProof(7));
   assert.deepEqual(inputs[1]!.brief.diffFacts, { text: "test_deleted src/a.test.ts" });
 });
 
@@ -202,7 +202,7 @@ test("after a re-plan the evaluator gets the brief of the CURRENT contract, not 
   noteVersion(e.deps, 2, 0);
   freezeContract(e.deps.dossier, planWith(3), "# contract v2\n", 2);
   e.store.appendEvent({ taskId: TASK_ID, type: VERIFIED_EVENT, payload: { sha: e.base, passed: true, stage: "verify", reason: "ok", result: null, grading: GRADING(e.base) } });
-  await port.evaluate(req, makeProof());
+  await port.evaluate(req, makeProof(7));
   assert.equal(inputs[0]!.brief.contractMd, "# contract v2\n");
 });
 
@@ -219,6 +219,6 @@ test("the contract review gets the Allow lines of the plan as a list made by the
   e.store.createTask({ id: TASK_ID, project: "proj", maxRuns: 20 });
   const plan = planWith(2);
   const steps = plan.steps.map((s, i) => (i === 1 ? { ...s, description: "remove the feature\nAllow: test_deleted src/a.test.ts\nAllow: nothing src/b.ts\nsee Allow: test_deleted src/c.test.ts" } : s));
-  await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: { ...plan, steps }, spend: { runId: 8, budgetUsd: 0.21 } }, makeProof());
+  await port.reviewContract({ label: "r-0002", contractMd: "# c", plan: { ...plan, steps }, spend: { runId: 8, budgetUsd: 0.21 } }, makeProof(7));
   assert.deepEqual(seen[0]!.allows, ["plan#2: Allow: test_deleted src/a.test.ts"]);
 });
