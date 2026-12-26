@@ -103,6 +103,7 @@ function growthOf(scan: (text: string) => void, small: string, large: string): {
 const PROBE = 16 * 1024;
 const MID = 256 * 1024;
 const STEP_ABORT = 4 * 3;
+export const STEP_SAMPLES = 5;
 
 export type Emit = (line: string) => void;
 
@@ -113,8 +114,11 @@ function tooFast(name: string, from: number, cpuFrom: number, to: number, cpuTo:
 function measureInput(scan: (text: string) => void, name: string, texts: { probe: string; small: string; mid: string; large: string }): string | undefined {
   scan(texts.probe); // not measured: compiles the rule's code
   const cpuProbe = Math.max(batchedCpuMs(() => scan(texts.probe)), NOISE_FLOOR_MS);
+  // The probe is the minimum of a batch, so the 64 KiB side gets samples to match: the first quiet one decides, a fail has used all of them.
+  // (L86: on CI one 64 KiB scan took 27 ms where it takes 3.3 ms alone, twice in a row, while other files used the same CPUs. A rule that is
+  // really slow is over the step bound at every sample, so this lowers no bound and passes no rule that grows too fast.)
   let cpuSmall1 = cpuMs(() => scan(texts.small));
-  if (cpuSmall1 > cpuProbe * STEP_ABORT) cpuSmall1 = Math.min(cpuSmall1, cpuMs(() => scan(texts.small)));
+  for (let k = 1; k < STEP_SAMPLES && cpuSmall1 > cpuProbe * STEP_ABORT; k++) cpuSmall1 = Math.min(cpuSmall1, cpuMs(() => scan(texts.small)));
   if (cpuSmall1 > cpuProbe * STEP_ABORT) return tooFast(name, PROBE, cpuProbe, SMALL, cpuSmall1);
   const cpuSmall0 = Math.max(batchedCpuMs(() => scan(texts.small)), NOISE_FLOOR_MS);
   const cpuMid = Math.min(...Array.from({ length: 3 }, () => cpuMs(() => scan(texts.mid))));

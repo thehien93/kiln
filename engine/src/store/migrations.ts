@@ -231,6 +231,17 @@ INSERT INTO events (task_id, run_id, type, payload, at)
   FROM tasks WHERE status IN ('MERGED', 'LEARNING', 'DONE');
 `,
   },
+  {
+    version: 10,
+    // #201: every act of a person is a `human.intervention` with its kind from this version on. Before it only two commands wrote one, so a
+    // report for a window that starts before this moment would count too few. The row says since when they are counted; a store that had
+    // no task yet counts from the beginning. Read by the metrics (`loadWindow`), never written again.
+    sql: `
+CREATE TABLE metric_epoch (name TEXT PRIMARY KEY, since TEXT NOT NULL) STRICT;
+INSERT INTO metric_epoch (name, since) VALUES ('human_intervention',
+  CASE WHEN EXISTS (SELECT 1 FROM tasks) THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE '1970-01-01T00:00:00.000Z' END);
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {

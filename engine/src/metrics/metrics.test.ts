@@ -121,9 +121,9 @@ test("an empty window gives no data, never 0 or 100 percent", () => {
   assert.deepEqual(empty.map((m) => m.status), ["no_data", "no_data", "no_data", "no_data", "no_data", "no_data", "no_data", "no_data"]);
 });
 
-test("a real zero stays a value: merged tasks that all needed a person give 0 percent", () => {
+test("a real zero stays a value: once the engine has merged (on another day), merged tasks that all needed a person give 0 percent", () => {
   seq = 0;
-  const raw: RawRows = { tasks: [task("H", "2026-12-06T01:00:00Z")], runs: [], truncated: [], events: [merged("H", "2026-12-06T02:00:00Z", "human")] };
+  const raw: RawRows = { tasks: [task("E", "2026-12-05T01:00:00Z"), task("H", "2026-12-06T01:00:00Z")], runs: [], truncated: [], events: [merged("E", "2026-12-05T02:00:00Z"), merged("H", "2026-12-06T02:00:00Z", "human")] };
   const ms = computeMetrics(buildInput(raw), dayWindow("2026-12-06", "UTC"));
   assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0, numerator: 0, denominator: 1 });
   assert.deepEqual(value(ms, "revert_rate"), { value: 0, numerator: 0, denominator: 1 });
@@ -221,4 +221,111 @@ test("cost per merged task is a lower bound, and says how many runs have no run.
   assert.deepEqual(m.status === "value" ? m.lowerBound : null, { unpricedRuns: 2, runs: 3 });
   const full = computeMetrics(buildInput({ ...raw, runs: [run(1, "A")] }), dayWindow("2026-12-06", "UTC")).find((x) => x.name === "cost_per_merged_task")!;
   assert.equal(full.status === "value" ? full.lowerBound : "x", undefined);
+});
+
+test("while no merge by the engine was ever recorded the rate has no value and says why, not a 0 percent", () => {
+  seq = 0;
+  const raw: RawRows = { tasks: [task("H", "2026-12-06T01:00:00Z")], runs: [], truncated: [], events: [merged("H", "2026-12-06T02:00:00Z", "human")] };
+  const m = computeMetrics(buildInput(raw), dayWindow("2026-12-06", "UTC")).find((x) => x.name === "autonomous_completion_rate");
+  assert.equal(m?.status, "no_source");
+  assert.match(m?.note ?? "", /does not merge by itself/);
+});
+
+// ---- the unit is the task with all its versions, the cohort is every task that ended (#201) ----
+const transition = (id: string, at: string, to: string) => ev(id, "task.transition", at, { from: "RUNNING", event: "x", to, attempts: 0, infra: 0, ...(to === "BLOCKED" ? { reason: "r", failure_class: "spec" } : {}) });
+const interv = (id: string, at: string, kind: string, by = "alice") => ev(id, "human.intervention", at, { kind, by });
+const claimed = (id: string, at = "2026-12-05T01:00:00Z") => ev(id, "task.claimed", at, { worker: "w", leaseUntil: "x" });
+const day = () => dayWindow("2026-12-06", "UTC");
+const at = (ms: readonly Metric[], name: MetricName): Metric => ms.find((m) => m.name === name)!;
+const rowsOf = (events: RawEvent[], tasks: { id: string; status: string }[]): RawRows => ({ tasks: tasks.map((t) => ({ ...task(t.id, "2026-12-05T01:00:00Z"), status: t.status })), runs: [], truncated: [], events });
+
+test("a task that was cancelled counts in the cohort, and the intervention that cancelled it counts", () => {
+  seq = 0;
+  const raw = rowsOf([
+    merged("E", "2026-12-05T01:00:00Z"), // the engine has merged before: the rate has a meaning
+    merged("A", "2026-12-06T02:00:00Z"),
+    claimed("B"), transition("B", "2026-12-06T03:00:00Z", "CANCELLED"), interv("B", "2026-12-06T03:00:00Z", "new_version_after_claim"),
+  ], [{ id: "A", status: "MERGED" }, { id: "B", status: "CANCELLED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0.5, numerator: 1, denominator: 2 });
+  assert.deepEqual(value(ms, "human_interventions_per_task"), { value: 0.5, numerator: 1, denominator: 2 });
+});
+
+test("all versions of a ticket are one task: an intervention on v1 counts for v2's merge, and a replaced v1 is not a task of its own", () => {
+  seq = 0;
+  const raw = rowsOf([
+    merged("E", "2026-12-05T01:00:00Z"),
+    claimed("T@v1"), transition("T@v1", "2026-12-06T01:00:00Z", "CANCELLED"), interv("T@v1", "2026-12-06T01:00:00Z", "new_version_after_claim"),
+    merged("T@v2", "2026-12-06T05:00:00Z"),
+  ], [{ id: "T@v1", status: "CANCELLED" }, { id: "T@v2", status: "MERGED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "human_interventions_per_task"), { value: 1, numerator: 1, denominator: 1 });
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0, numerator: 0, denominator: 1 });
+});
+
+test("a cancelled version whose next version is still alive is not an ended task", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), transition("T@v1", "2026-12-06T01:00:00Z", "CANCELLED")], [{ id: "T@v1", status: "CANCELLED" }, { id: "T@v2", status: "RUNNING" }]);
+  assert.equal(at(computeMetrics(buildInput(raw), day()), "human_interventions_per_task").status, "no_data");
+});
+
+test("an act whose doer is unknown counts as a person's", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), interv("A", "2026-12-06T01:00:00Z", "resume", "unknown"), merged("A", "2026-12-06T02:00:00Z")], [{ id: "A", status: "MERGED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0, numerator: 0, denominator: 1 });
+});
+
+test("a window that starts before the interventions were counted has no value and says why, never a plain 0 or a flattering rate", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), merged("A", "2026-12-06T02:00:00Z")], [{ id: "A", status: "MERGED" }]);
+  for (const [since, status] of [[new Date("2026-12-06T12:00:00Z"), "no_source"], [new Date("2026-12-06T00:00:00Z"), "value"], [null, "no_source"]] as const) {
+    const ms = computeMetrics(buildInput(raw, [], since), day());
+    assert.equal(at(ms, "autonomous_completion_rate").status, status, String(since));
+    assert.equal(at(ms, "human_interventions_per_task").status, status, String(since));
+  }
+  assert.match(at(computeMetrics(buildInput(raw, [], new Date("2026-12-06T12:00:00Z")), day()), "human_interventions_per_task").note, /counted only since 2026-12-06T12:00:00.000Z/);
+});
+
+test("a ticket cancelled before its first claim is no finished task of the engine: it is not in the denominator, a claimed one is", () => {
+  seq = 0;
+  const raw = rowsOf([
+    merged("E", "2026-12-05T01:00:00Z"), merged("A", "2026-12-06T02:00:00Z"),
+    transition("U", "2026-12-06T03:00:00Z", "CANCELLED"), // a person closed a ticket nobody had claimed
+    claimed("B"), transition("B", "2026-12-06T04:00:00Z", "CANCELLED"),
+  ], [{ id: "A", status: "MERGED" }, { id: "U", status: "CANCELLED" }, { id: "B", status: "CANCELLED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0.5, numerator: 1, denominator: 2 }, "A and B, not U");
+});
+
+test("acts on the project count in the window they happened in, on whatever task they hang on, and are not part of any task's own count", () => {
+  seq = 0;
+  const raw = rowsOf([
+    merged("E", "2026-12-05T01:00:00Z"),
+    claimed("A"), interv("A", "2026-12-06T01:00:00Z", "resume"), merged("A", "2026-12-06T02:00:00Z"),
+    interv("E", "2026-12-06T06:00:00Z", "breaker_reset"), // hangs on E, which ended the day before
+    interv("E", "2026-12-05T06:00:00Z", "reverts_cleared"), // the day before: not in this window
+  ], [{ id: "A", status: "MERGED" }, { id: "E", status: "MERGED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "human_interventions_per_task"), { value: 2, numerator: 2, denominator: 1 }, "A's own resume plus the reset of the breaker made that day");
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0, numerator: 0, denominator: 1 }, "A had a resume; the reset of the project does not touch A");
+  const raw2 = rowsOf([merged("E", "2026-12-05T01:00:00Z"), claimed("A"), merged("A", "2026-12-06T02:00:00Z"), interv("E", "2026-12-06T06:00:00Z", "base_cursor_reset")], [{ id: "A", status: "MERGED" }, { id: "E", status: "MERGED" }]);
+  assert.deepEqual(value(computeMetrics(buildInput(raw2), day()), "autonomous_completion_rate"), { value: 1, numerator: 1, denominator: 1 }, "an act on the project is not an intervention on the task A");
+});
+
+test("acts on the project and no task that ended: the count is shown with no rate, never 'no data' and never a division by zero", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), interv("E", "2026-12-06T06:00:00Z", "breaker_reset")], [{ id: "E", status: "MERGED" }]);
+  const m = at(computeMetrics(buildInput(raw), day()), "human_interventions_per_task");
+  assert.equal(m.status, "count_only");
+  if (m.status === "count_only") assert.equal(m.value, 1);
+  assert.equal(at(computeMetrics(buildInput(rowsOf([], [])), day()), "human_interventions_per_task").status, "no_data", "nothing at all stays no data");
+});
+
+test("an act on the project that hangs on a task which ended in the window is counted once, on the project line, and does not make that task non-autonomous", () => {
+  seq = 0;
+  const raw = rowsOf([merged("E", "2026-12-05T01:00:00Z"), claimed("A"), interv("A", "2026-12-06T01:00:00Z", "reverts_cleared"), merged("A", "2026-12-06T02:00:00Z")], [{ id: "A", status: "MERGED" }, { id: "E", status: "MERGED" }]);
+  const ms = computeMetrics(buildInput(raw), day());
+  assert.deepEqual(value(ms, "human_interventions_per_task"), { value: 1, numerator: 1, denominator: 1 }, "once, not twice");
+  assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 1, numerator: 1, denominator: 1 });
 });

@@ -1,4 +1,5 @@
 import type { Row } from "./types.ts";
+import { insertIntervention, interventionPayload } from "./intervention.ts";
 import { requireText } from "./types.ts";
 import type { Store } from "./store.ts";
 
@@ -96,7 +97,7 @@ export function clearPendingReverts(store: Store, project: string, which: "all" 
     const capLifted = remaining < MAX_PENDING_REVERTS && db.prepare("DELETE FROM revert_pending WHERE project = ? AND target = ?").run(project, META_CAP).changes > 0;
     const task = db.prepare("SELECT id FROM tasks WHERE project = ? ORDER BY created_at, id LIMIT 1").get(project) as { id: string } | undefined;
     if (chosen.length > 0 && task !== undefined) {
-      db.prepare("INSERT INTO events (task_id, run_id, type, payload, at) VALUES (?, NULL, 'human.intervention', ?, ?)").run(task.id, JSON.stringify({ kind: "reverts_cleared", by, at: now, cleared: chosen.length, remaining }), now);
+      insertIntervention(db, task.id, now, interventionPayload("reverts_cleared", by, { at: now, cleared: chosen.length, remaining }));
     }
     return { cleared: chosen.length, remaining, capLifted };
   });
