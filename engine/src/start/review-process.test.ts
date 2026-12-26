@@ -53,6 +53,9 @@ async function cycleDone(r: Rig, c: Child): Promise<void> {
   await wait("the second cycle ended in PR_OPEN", () => moves(r, "changes-requested") === 1 && events(r, "task.transition").filter((x) => (x.payload as { to?: string }).to === "PR_OPEN").length >= 2 && fresh(r).status === "PR_OPEN", c, 40_000).catch((e: unknown) => { throw new Error(`${String(e)} events: ${trail()}`); });
 }
 
+/** Time for many ticks (40 ms each) after the cycle ended: a review taken in again would show now. */
+const settle = (): Promise<void> => new Promise((res) => setTimeout(res, 2000));
+
 function assertTakenOnce(r: Rig, runsBefore: number): void {
   const batches = events(r, "review.taken");
   assert.equal(batches.length, 1, "one batch");
@@ -74,6 +77,7 @@ test("kiln start: a request for changes is taken in once, answered once, and the
   const c = start(r);
   try {
     await cycleDone(r, c);
+    await settle();
     assertTakenOnce(r, runsBefore);
     assert.equal(fresh(r).attempts, 0);
     assert.equal((readNet(r.net).pulls ?? []).length, 1, "the same pull request");
@@ -98,6 +102,7 @@ for (const point of POINTS) {
       const second = start(r);
       try {
         await cycleDone(r, second);
+        await settle();
         assertTakenOnce(r, runsBefore);
         assert.equal(fresh(r).attempts, 0);
         await stopAndExpect(second);
