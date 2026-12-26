@@ -18,6 +18,8 @@ export function drive(store: Store, taskId: string, steps: readonly (string | St
     const d = decide(taskView(task), { name: step.event, ...(step.detail === undefined ? {} : { detail: step.detail }) }, ctx);
     if (d.kind === "refused") throw new Error(`${taskId}: ${step.event} refused in ${task.status}: ${d.message}`);
     applyTransition(store, taskId, taskView(task), d);
+    // The scheduler's claim writes this event next to the transition; the state table alone does not.
+    if (step.event === "claim") store.appendEvent({ taskId, type: "task.claimed", payload: { worker: "test", leaseUntil: "x" } });
   }
 }
 

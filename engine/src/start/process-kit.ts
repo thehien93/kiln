@@ -80,3 +80,10 @@ export async function stopAndExpect(c: Child, signal: "SIGTERM" | "SIGINT" = "SI
 }
 export const wait = (what: string, cond: () => boolean, c: Child, ms = T): Promise<void> =>
   until(cond, what, ms).catch((e: unknown) => { throw new Error(`${String(e)}; err: ${c.err.join("").slice(-700)}`); });
+
+/** The draft PR the engine opened for the task, as GitHub holds it. (The way to it through the real Finalize is `finalize-process.test.ts`, which also checks the review phase.) */
+export async function withDraftPr(sc: Scenario = {}): Promise<Rig> {
+  const r = await rig([1], sc);
+  seedNet(r.net, [ticket(1, "Task number 1")], [{ number: 7, branch: "kiln/site-1", sha: "a".repeat(40), title: "Task number 1", draft: true, author: "kiln-app[bot]" }]);
+  return r;
+}

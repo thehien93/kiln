@@ -13,6 +13,7 @@ export type PersonAct =
   /** A person turns a PR into a draft, or marks it ready for review. */
   | { do: "draft"; pr: number }
   | { do: "ready"; pr: number }
+  | { do: "edit"; issue: number; title: string }
   | { do: "unlabel" | "label"; issue: number; label: string };
 export type NetState = { issues: FakeIssue[]; nextId: number; pulls?: FakePull[] };
 export type NetOptions = {
@@ -174,6 +175,9 @@ function applyPerson(dir: string, st: NetState): void {
     } else if (a.do === "draft" || a.do === "ready") {
       const pr = (st.pulls ?? []).find((x) => x.number === a.pr);
       if (pr !== undefined) pr.draft = a.do === "draft";
+    } else if (a.do === "edit") {
+      const i = st.issues.find((x) => x.number === a.issue);
+      if (i !== undefined) i.title = a.title;
     } else if (a.do === "reopen") {
       const i = st.issues.find((x) => x.number === a.issue);
       if (i === undefined) continue;

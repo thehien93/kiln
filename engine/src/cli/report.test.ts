@@ -61,8 +61,8 @@ test("kiln report writes the daily markdown from a sample database", async () =>
     "Time zone: UTC. Window: 2026-12-06T00:00:00.000Z to 2026-12-07T00:00:00.000Z (end excluded).", "",
     "## Metrics", "",
     "| Metric | Result | Basis |", "|---|---|---|",
-    "| Autonomous completion rate | 50.0% (1/2) | merged by the engine with no human.intervention before the merge |",
-    "| Human interventions per task | 0.50 (1/2) | human.intervention events before the merge, per merged task |",
+    "| Autonomous completion rate | 50.0% (1/2) | tasks that ended merged by the engine with no human.intervention, out of every task that ended (merged or cancelled) |",
+    "| Human interventions per task | 0.50 (1/2) | human.intervention events, per task that ended (merged or cancelled) |",
     "| First-pass verify rate | 50.0% (1/2) | tasks whose first run.verified passed |",
     "| Evaluator catch rate | no data | 0 evaluator rejects in the window, none confirmed by a person (the event that carries the confirmation does not exist yet) |",
     "| Revert rate | 0.0% (0/2) | merged tasks with a later task.reverted event; escaped defects that were not reverted have no source yet |",
@@ -73,8 +73,10 @@ test("kiln report writes the daily markdown from a sample database", async () =>
     "- Tasks created: 2", "- Tasks merged: 2", "- Cost of runs in the window: $1.7500", "- Tasks blocked: 1", "  - T-3: agent-blocked", "",
     "## Data quality", "",
     "- Blocks with no failure_class: 0",
+    "- Acts on the project in the window: 0",
+    "- Interventions whose doer is unknown (counted as a person's): 0",
     "- Malformed records: 1 (not used in any number above)",
-    "  - event 22 (run.cost): usd must be a finite number \\>= 0", "",
+    "  - event 24 (run.cost): usd must be a finite number \\>= 0", "",
   ].join("\n"));
 });
 
