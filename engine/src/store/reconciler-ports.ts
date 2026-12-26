@@ -151,6 +151,23 @@ export function readCommentIntent(store: Store, project: string, marker: string)
   return store.transaction((db) => (db.prepare("SELECT at FROM comment_intents WHERE project = ? AND marker = ?").get(project, marker) as { at: string } | undefined)?.at);
 }
 
+/**
+ * The id of the comment of the engine for a marker, once it is known (written by the engine, or found in the list). From then on the
+ * marker is certain and nothing is read from the tracker for it. The first id stays: a later call changes nothing.
+ */
+export function recordPostedComment(store: Store, project: string, marker: string, commentId: number): void {
+  requireText("project", project);
+  if (!MARKER.test(marker)) throw new StoreError("INVALID_ARGUMENT", "the marker is not of the form `<!-- kiln:name id -->`");
+  if (!Number.isSafeInteger(commentId) || commentId <= 0) throw new StoreError("INVALID_ARGUMENT", "the comment id must be a positive integer");
+  store.transaction((db) => { db.prepare("UPDATE comment_intents SET comment_id = ? WHERE project = ? AND marker = ? AND comment_id IS NULL").run(commentId, project, marker); });
+}
+
+export function postedCommentOf(store: Store, project: string, marker: string): number | undefined {
+  requireText("project", project);
+  const row = store.transaction((db) => db.prepare("SELECT comment_id FROM comment_intents WHERE project = ? AND marker = ?").get(project, marker) as { comment_id: number | null } | undefined);
+  return row?.comment_id ?? undefined;
+}
+
 /** Replaces a stored intent time that was found to lie in the future. Only the row still holding `old` changes (compare-and-set). */
 export function replaceCommentIntent(store: Store, project: string, marker: string, old: string, fresh: string): void {
   requireText("project", project);

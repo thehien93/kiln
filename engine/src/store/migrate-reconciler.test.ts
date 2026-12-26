@@ -76,6 +76,23 @@ const WITNESS: Record<number, { rowsOnly: boolean; seed?: (path: string) => void
       for (const r of rows) assert.deepEqual(JSON.parse(r.payload), { phase: "done", migrated: true });
     },
   },
+  10: {
+    rowsOnly: false,
+    seed: (path) => {
+      const s = Store.open(path, { clock, migrations: MIGRATIONS.slice(0, 9) });
+      s.close();
+      const raw = new DatabaseSync(path);
+      raw.prepare("INSERT INTO comment_intents (project, marker, at) VALUES ('p', '<!-- kiln:note a -->', '2026-01-01T00:00:00.000Z')").run();
+      raw.close();
+    },
+    witness: (path) => {
+      const raw = new DatabaseSync(path);
+      const row = raw.prepare("SELECT at, comment_id FROM comment_intents WHERE marker = '<!-- kiln:note a -->'").get() as { at: string; comment_id: number | null };
+      assert.deepEqual({ ...row }, { at: "2026-01-01T00:00:00.000Z", comment_id: null }, "the intent that existed keeps its time and has no comment id");
+      assert.throws(() => raw.prepare("UPDATE comment_intents SET comment_id = 0").run(), "an id is positive");
+      raw.close();
+    },
+  },
 };
 
 test("EVERY migration that dies halfway leaves the database at the version before it, with none of its tables; the next open finishes it", () => {

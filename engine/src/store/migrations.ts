@@ -231,6 +231,13 @@ INSERT INTO events (task_id, run_id, type, payload, at)
   FROM tasks WHERE status IN ('MERGED', 'LEARNING', 'DONE');
 `,
   },
+  {
+    version: 10,
+    // #213: the id of the comment the engine wrote (or found) for a marker. A marker with an id is certain: no list of comments is read for it again.
+    sql: `
+ALTER TABLE comment_intents ADD COLUMN comment_id INTEGER CHECK (comment_id IS NULL OR comment_id > 0);
+`,
+  },
 ];
 
 export function latestVersion(migrations: readonly Migration[]): number {
