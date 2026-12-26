@@ -73,9 +73,10 @@ test("kiln report writes the daily markdown from a sample database", async () =>
     "- Tasks created: 2", "- Tasks merged: 2", "- Cost of runs in the window: $1.7500", "- Tasks blocked: 1", "  - T-3: agent-blocked", "",
     "## Data quality", "",
     "- Blocks with no failure_class: 0",
+    "- Acts on the project in the window: 0",
     "- Interventions whose doer is unknown (counted as a person's): 0",
     "- Malformed records: 1 (not used in any number above)",
-    "  - event 22 (run.cost): usd must be a finite number \\>= 0", "",
+    "  - event 24 (run.cost): usd must be a finite number \\>= 0", "",
   ].join("\n"));
 });
 

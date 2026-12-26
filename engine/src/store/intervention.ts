@@ -28,6 +28,12 @@ export const INTERVENTION_KINDS = [
 export type InterventionKind = (typeof INTERVENTION_KINDS)[number];
 
 /**
+ * The kinds that are acts on a PROJECT, not on a task: the event is stored on a task of the project (the breaker reads its reset there),
+ * but the metrics count it in the window in which it happened, on a line of its own, never as part of the task it hangs on.
+ */
+export const PROJECT_KINDS: readonly InterventionKind[] = Object.freeze(["breaker_reset", "base_cursor_reset", "reverts_cleared"] as InterventionKind[]);
+
+/**
  * What is NOT an intervention, so nobody adds it later by accident. A person doing these is the way the engine is meant to be used.
  */
 export const NOT_INTERVENTIONS = Object.freeze({

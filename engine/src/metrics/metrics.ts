@@ -1,5 +1,6 @@
 import type { ParsedEvent } from "./events.ts";
 import type { MetricInput, TaskRow } from "./input.ts";
+import { PROJECT_KINDS } from "../store/index.ts";
 import { asBlock } from "./blocks.ts";
 import { inWindow } from "./window.ts";
 import type { Window } from "./window.ts";
@@ -11,6 +12,8 @@ export type MetricName =
 export type Unit = "ratio" | "count" | "usd" | "ms";
 export type Metric =
   | { name: MetricName; status: "value"; value: number; numerator: number; denominator: number; unit: Unit; note: string; lowerBound?: { unpricedRuns: number; runs: number } }
+  /** A count with no rate: the acts are there and the cohort that would divide them is empty. */
+  | { name: MetricName; status: "count_only"; value: number; unit: "count"; note: string }
   | { name: MetricName; status: "no_data"; note: string }
   | { name: MetricName; status: "no_source"; note: string };
 
@@ -57,13 +60,22 @@ function endedIn(input: MetricInput, w: Window): Ended[] {
   for (const e of input.events) {
     if (e.type === "task.transition" && e.to === "CANCELLED") cancelled.set(baseOf(e.taskId), { base: baseOf(e.taskId), how: "cancelled", at: e.at, seq: e.seq, by: undefined });
   }
-  for (const [b, c] of cancelled) if (!out.has(b) && !alive.has(b)) out.set(b, c);
+  // A ticket cancelled before its first claim is no task the engine took: leaving it out keeps a person's edit of a fresh ticket from lowering the rate.
+  const claimed = new Set(input.events.filter((e) => e.type === "task.claimed").map((e) => baseOf(e.taskId)));
+  for (const [b, c] of cancelled) if (!out.has(b) && !alive.has(b) && claimed.has(b)) out.set(b, c);
   return [...out.values()].filter((u) => inWindow(u.at, w));
 }
 
 /** The interventions that belong to an ended task: before its merge (a merge by a person is itself one, written just after the record), or any of a cancelled one. */
 function interventionsOf(input: MetricInput, u: Ended): Of<"human.intervention">[] {
-  return ofType(input, "human.intervention").filter((h) => baseOf(h.taskId) === u.base && (u.how === "cancelled" || h.seq < u.seq || h.kind === "merged_by_person"));
+  return ofType(input, "human.intervention").filter((h) => !isProjectAct(h) && baseOf(h.taskId) === u.base && (u.how === "cancelled" || h.seq < u.seq || h.kind === "merged_by_person"));
+}
+
+const isProjectAct = (h: Of<"human.intervention">): boolean => (PROJECT_KINDS as readonly string[]).includes(h.kind);
+
+/** The acts on the project (breaker reset, base cursor reset, reverts cleared) that happened in the window, whichever task each one hangs on. */
+export function projectActsIn(input: MetricInput, w: Window): Of<"human.intervention">[] {
+  return ofType(input, "human.intervention").filter((h) => isProjectAct(h) && inWindow(h.at, w));
 }
 
 /** Before migration 10 only two commands wrote an intervention: a window that starts before that has too few of them to count. */
@@ -96,15 +108,23 @@ export function autonomousCompletionRate(input: MetricInput, w: Window): Metric 
 
 /**
  * Human interventions per task. Cohort (denominator): every task that ended in the window, merged or cancelled, all versions of it as one.
- * Numerator: their `human.intervention` events. An act whose doer the engine could not name (`by: "unknown"`) counts like any other, as a person's.
+ * Numerator: their `human.intervention` events, plus the acts on the project made in the window (they belong to no task). An act whose doer the engine could not name (`by: "unknown"`) counts like any other, as a person's.
  */
 export function humanInterventionsPerTask(input: MetricInput, w: Window): Metric {
   const guard = sinceGuard("human_interventions_per_task", input, w);
   if (guard !== undefined) return guard;
   const ended = endedIn(input, w);
-  if (ended.length === 0) return { name: "human_interventions_per_task", status: "no_data", note: NO_END };
-  const n = ended.reduce((s, u) => s + interventionsOf(input, u).length, 0);
-  return { name: "human_interventions_per_task", status: "value", value: n / ended.length, numerator: n, denominator: ended.length, unit: "count", note: "human.intervention events, per task that ended (merged or cancelled)" };
+  const acts = projectActsIn(input, w).length;
+  if (ended.length === 0) {
+    return acts === 0
+      ? { name: "human_interventions_per_task", status: "no_data", note: NO_END }
+      : { name: "human_interventions_per_task", status: "count_only", value: acts, unit: "count", note: `${acts} act(s) on the project and no task ended in the window: the count is there, a rate per task is not` };
+  }
+  const n = ended.reduce((s, u) => s + interventionsOf(input, u).length, 0) + acts;
+  return {
+    name: "human_interventions_per_task", status: "value", value: n / ended.length, numerator: n, denominator: ended.length, unit: "count",
+    note: `human.intervention events, per task that ended (merged or cancelled)${acts === 0 ? "" : `; includes ${acts} act(s) on the project (breaker, base cursor, reverts), counted in the window they happened`}`,
+  };
 }
 
 /**

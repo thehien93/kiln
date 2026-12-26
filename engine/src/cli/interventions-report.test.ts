@@ -28,9 +28,13 @@ const kinds = (s: Store, id: string): string[] => s.listEvents(id).filter((e) =>
 
 /** `kiln` with the real dispatcher, over the database of `dir`. */
 async function kiln(dir: string, ...args: string[]): Promise<{ code: number; out: string; err: string }> {
+  return await kilnAt(new Date("2030-01-01T00:00:00Z"), dir, ...args);
+}
+/** The same, at a time of the test's choosing: an act of a person is counted in the window it happened in. */
+async function kilnAt(now: Date, dir: string, ...args: string[]): Promise<{ code: number; out: string; err: string }> {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli([...args, "--home", dir], { stdout: (x) => void out.push(x), stderr: (x) => void err.push(x) }, { env: { KILN_USER: "alice" }, cwd: dir, clock: () => new Date("2030-01-01T00:00:00Z") });
+  const code = await runCli([...args, "--home", dir], { stdout: (x) => void out.push(x), stderr: (x) => void err.push(x) }, { env: { KILN_USER: "alice" }, cwd: dir, clock: () => now });
   return { code, out: out.join(""), err: err.join("") };
 }
 const epoch = (dir: string): string => {
@@ -114,12 +118,26 @@ test("`kiln breaker reset` is an intervention of kind breaker_reset on the first
     s.createTask({ id, project: "p", maxRuns: 9 });
     s.appendEvent({ taskId: id, type: "task.blocked", payload: { reason: "env_error", failure_class: "env" } });
   }
-  const r = await kiln(dir, "breaker", "reset", "--project", "p");
+  const r = await kilnAt(new Date(`${DAY}T04:00:00Z`), dir, "breaker", "reset", "--project", "p");
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(kinds(s, "p#a"), ["breaker_reset"]);
   drive(s, "p#a", TO_MERGED);
   s.appendEvent({ taskId: "p#a", type: "task.merged", payload: merged("engine") });
-  assert.match(row(await reportOf(dir), "Human interventions per task"), /1\.00 \(1\/1\)/);
+  const rep = await reportOf(dir);
+  assert.match(row(rep, "Human interventions per task"), /1\.00 \(1\/1\)/);
+  assert.match(rep, /- Acts on the project in the window: 1 breaker_reset 1/, "a line of its own");
+});
+
+test("an act on the project in a window where no task ended: the count is shown with no rate", async () => {
+  const { dir, s } = home();
+  for (const id of ["p#a", "p#b", "p#c"]) {
+    s.createTask({ id, project: "p", maxRuns: 9 });
+    s.appendEvent({ taskId: id, type: "task.blocked", payload: { reason: "env_error", failure_class: "env" } });
+  }
+  assert.equal((await kilnAt(new Date(`${DAY}T04:00:00Z`), dir, "breaker", "reset", "--project", "p")).code, 0);
+  const rep = await reportOf(dir);
+  assert.match(row(rep, "Human interventions per task"), /\| 1 \(no rate: no task ended\) \|/);
+  assert.doesNotMatch(row(rep, "Human interventions per task"), /no data/);
 });
 
 test("a reset of the base cursor is an intervention of kind base_cursor_reset, once", () => {
@@ -177,4 +195,25 @@ test("a window before the interventions were counted says so: a database that ha
   assert.match(row(r, "Human interventions per task"), /counted only since/);
   assert.match(row(r, "Autonomous completion rate"), /no source yet/);
   assert.doesNotMatch(row(r, "Autonomous completion rate"), /100\.0%|0\.0%/);
+});
+
+test("the versions of one task lie on different days: v1 was cancelled by an edit on day 1, v2 merged on day 6; the report of day 6 counts the intervention of v1", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiln-interv-ver-"));
+  let now = new Date("2026-12-01T03:00:00Z");
+  const s = Store.open(join(dir, "kiln.sqlite"), { clock: () => now });
+  cleanup.push(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  s.createTask({ id: "p#0", project: "p", maxRuns: 9 });
+  s.createTask({ id: "p#1", project: "p", maxRuns: 9 });
+  drive(s, "p#1", [...TO_RUNNING, { event: "ticket-edited", ctx: { everClaimed: true } }]);
+  assert.deepEqual(kinds(s, "p#1"), ["new_version_after_claim"]);
+  now = new Date("2026-12-05T03:00:00Z");
+  drive(s, "p#0", TO_MERGED);
+  s.appendEvent({ taskId: "p#0", type: "task.merged", payload: merged("engine") });
+  now = new Date(`${DAY}T01:00:00Z`);
+  s.createTask({ id: "p#1@v2", project: "p", maxRuns: 9 });
+  drive(s, "p#1@v2", TO_MERGED);
+  s.appendEvent({ taskId: "p#1@v2", type: "task.merged", payload: merged("engine") });
+  const r = await reportOf(dir);
+  assert.match(row(r, "Human interventions per task"), /1\.00 \(1\/1\)/, "the edit of day 1 is an act on the task that merged on day 6");
+  assert.match(row(r, "Autonomous completion rate"), /0\.0% \(0\/1\)/, "and the merge was not autonomous");
 });
