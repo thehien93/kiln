@@ -17,7 +17,7 @@ import { listTasks } from "../store/index.ts";
 import { DEFAULT_RISK_POLICY, intakePass } from "../intake/index.ts";
 import type { ReadinessModel } from "../intake/index.ts";
 import type { PrClient } from "../pr/index.ts";
-import { gitPatchIds, gitRevertSource, githubTicketsPort, humanNotifier, newSlotMemory, reconcileTick, sqliteQuarantine } from "../reconciler/index.ts";
+import { gitPatchIds, gitRevertSource, githubPhasesPort, githubTicketsPort, humanNotifier, newSlotMemory, reconcileTick, sqliteQuarantine } from "../reconciler/index.ts";
 import type { Finding, ReconcilerDeps, Signal } from "../reconciler/index.ts";
 import { activeSwitch } from "../run/switches.ts";
 import type { ProjectSlotsLock } from "../scheduler/index.ts";
@@ -40,6 +40,8 @@ export type Externals = {
   startup: (lock: ProjectSlotsLock) => Promise<unknown>;
   readiness: ReadinessModel;
   modelName: string;
+  /** The login the tracker token acts as: a close by it is the engine's own (spec 7.2). */
+  engineLogin: string;
   /** Every secret the engine holds: none reaches a comment, an event or the report. */
   secrets: readonly string[];
 };
@@ -73,6 +75,7 @@ function reconcilerDeps(i: PartsInput, x: Externals, limits: Limits, redact: Ret
     store: i.store, clock: i.clock, project: i.project.id, limits: { maxAttempts: limits.max_attempts, maxInfra: limits.max_infra_retries, maxMergeLaps: limits.max_merge_laps },
     redact, maxRuns: limits.max_runs, prs: x.prs, risk: DEFAULT_RISK_POLICY,
     tickets: githubTicketsPort({ adapter: x.tracker, redact, store: i.store, project: i.project.id, clock: i.clock, notice: notifier.notice }),
+    phases: githubPhasesPort({ adapter: x.tracker, engineLogin: x.engineLogin }),
     dependsOn: dependsOnFile(i.home, i.rep),
     base: gitRevertSource({ store: i.store, project: i.project.id, gitDir: x.gitDir, baseBranch: i.project.repo.base_branch, notify: notifier.notice, refresh: x.fetchBase }),
     control: i.control,

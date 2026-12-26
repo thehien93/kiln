@@ -20,7 +20,7 @@ async function setup(gh: FakeGithub, hooks: { afterCreate?: () => void } = {}) {
   const store = Store.open(join(e.dir, "kiln.sqlite"), { clock: () => new Date(T0) });
   const comments: { ref: string; marker: string; text: string }[] = [];
   const tracker = { commentOnce: async (ref: string, marker: string, text: string) => { if (!comments.some((c) => c.marker === marker)) comments.push({ ref, marker, text }); return { posted: true }; } } as unknown as TrackerAdapter;
-  const x: Externals = { tracker, prs: clientOf(e, gh, hooks), gitDir: e.git.engineGit, fetchBase: async () => undefined, baseSha: async () => e.deps.cfg.baseSha, startup: async () => undefined, readiness: {} as Externals["readiness"], modelName: "m", secrets: [] };
+  const x: Externals = { tracker, prs: clientOf(e, gh, hooks), gitDir: e.git.engineGit, fetchBase: async () => undefined, baseSha: async () => e.deps.cfg.baseSha, startup: async () => undefined, readiness: {} as Externals["readiness"], modelName: "m", engineLogin: "kiln-app[bot]", secrets: [] };
   const lines: string[] = [];
   const rep = makeReporter({ store, project: "proj", redact: (t) => t, line: (l) => lines.push(l) });
   const kit = makeKit("proj");
