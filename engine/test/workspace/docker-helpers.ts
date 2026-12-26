@@ -9,6 +9,9 @@ import { ensureRunnerImage } from "../../src/workspace/image.ts";
 import { destroySlot, listSlots } from "../../src/workspace/slot.ts";
 import { watchDockerCalls } from "./docker-evidence.ts";
 
+// On when any docker test imports this module, not only when it calls setupTestEnv: calls over 5 s are named on stderr (#98).
+watchDockerCalls();
+
 const run = promisify(execFile);
 const GIT_ENV = { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" };
 const IDENT = ["-c", "user.name=kiln-test", "-c", "user.email=kiln-test@example.invalid"];
@@ -32,7 +35,6 @@ async function git(args: string[], cwd?: string): Promise<string> {
 
 /** Image (own tag, removed at the end), a bare mirror.git with one commit, and bookkeeping for cleanup. */
 export async function setupTestEnv(): Promise<TestEnv> {
-  watchDockerCalls();
   const id = randomBytes(5).toString("hex");
   const labels = { "kiln.test": id };
   const tag = `kiln-runner-test:${id}`;
