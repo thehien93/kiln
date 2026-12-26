@@ -6,6 +6,7 @@ import type { FakeReview } from "../pr/test-fixtures.ts";
 import { step } from "../scheduler/testkit.ts";
 import type { Store } from "../store/index.ts";
 import { StoreError } from "../store/index.ts";
+import { MAX_MEMORY, remember } from "./review-access.ts";
 import { ENGINE, PROJECT, rig, sha } from "./testkit.ts";
 import type { Rig } from "./testkit.ts";
 import { reconcileTick } from "./tick.ts";
@@ -412,7 +413,7 @@ describe("the request budget for permissions", () => {
     assert.ok(asks(r) <= 8);
   });
 
-  test("the tick's budget is shared by all PRs: three PRs with many strangers each send at most 20 requests", async () => {
+  test("the tick's budget is shared by all PRs: three PRs with many strangers each send 6 each (18 of 20)", async () => {
     const r = waiting();
     for (const n of [2, 3]) {
       r.task(`proj#${n}`, "PR_OPEN", { claimed: true, pr: 100 + n });
@@ -422,7 +423,7 @@ describe("the request budget for permissions", () => {
     }
     for (const pr of [101, 102, 103]) for (let i = 0; i < 20; i++) { r.github.roles.set(`p${pr}s${i}`, "read"); review(r, `p${pr}s${i}`, "CHANGES_REQUESTED", { pr }); }
     await reconcileTick(r.deps);
-    assert.equal(asks(r), 20);
+    assert.equal(asks(r), 18, "6 per PR: the tick budget 20 shared fairly");
   });
 
   test("a task that is cancelled while the reviews are read gets no reply", async () => {
@@ -435,4 +436,146 @@ describe("the request budget for permissions", () => {
     assert.deepEqual(replies(r), []);
     assert.equal(moves(r).includes("changes-requested"), false);
   });
+});
+
+describe("a list of reviews that a stranger made as long as they like", () => {
+  const listCalls = (r: Rig): number => r.github.log.filter((l) => /\/pulls\/101\/reviews\?/.test(l)).length;
+  const fill = (r: Rig, at: "before" | "middle" | "after"): FakeReview => {
+    const maint = (): FakeReview => review(r, "maint", "CHANGES_REQUESTED", { body: "the maintainer asks", submittedAt: "2026-12-05T10:00:00Z" });
+    let found: FakeReview | undefined;
+    for (let i = 0; i < 2100; i++) {
+      if (i === (at === "before" ? 0 : at === "middle" ? 1000 : 2099)) found = maint();
+      review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
+    }
+    return found!;
+  };
+
+  for (const at of ["before", "middle", "after"] as const) {
+    test(`2100 reviews of a stranger, the maintainer's request ${at} them: taken in, within a bound of ticks, and 1 list request per tick once caught up`, async () => {
+      const r = waiting();
+      r.github.roles.set("maint", "write");
+      r.github.roles.set("spammer", "read");
+      fill(r, at);
+      let ticks = 0;
+      const perTick: number[] = [];
+      while (batches(r).length === 0 && ticks < 12) {
+        const before = listCalls(r);
+        await reconcileTick(r.deps);
+        perTick.push(listCalls(r) - before);
+        ticks++;
+      }
+      assert.equal(batches(r).length, 1, `taken in after ${ticks} ticks`);
+      assert.ok(ticks <= (at === "after" ? 1 : 9), `${at}: ${ticks} ticks`);
+      assert.ok(Math.max(...perTick) <= 5, `at most 5 list requests in a tick: ${perTick.join(",")}`);
+      assert.equal(replies(r).length, 1);
+      assert.equal(batches(r).length, 1);
+    });
+  }
+
+  test("after the backlog is read, a tick costs one list request, however long the stranger's list is", async () => {
+    const r = waiting();
+    r.github.roles.set("spammer", "read");
+    for (let i = 0; i < 2100; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
+    for (let i = 0; i < 9; i++) await reconcileTick(r.deps);
+    const before = listCalls(r);
+    for (let i = 0; i < 6; i++) await reconcileTick(r.deps);
+    assert.equal(listCalls(r) - before, 6);
+    quiet(r);
+  });
+
+  test("the backlog is said once as a finding, not in every tick", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    fill(r, "after");
+    let said = 0;
+    for (let i = 0; i < 8; i++) said += (await reconcileTick(r.deps)).findings.filter((f) => f.code === "truncated").length;
+    assert.equal(said, 1);
+  });
+
+  test("GitHub fails between two pages of the backlog: nothing is lost, the next tick goes on", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    fill(r, "middle");
+    r.state.fetchFault = (url) => (/reviews\?.*page=2$/.test(url) ? new Response("{}", { status: 500 }) : undefined);
+    await reconcileTick(r.deps);
+    quiet(r);
+    r.state.fetchFault = undefined;
+    for (let i = 0; i < 9 && batches(r).length === 0; i++) await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 1);
+    assert.equal(replies(r).length, 1);
+  });
+
+  test("the engine dies between two pages of the backlog (the scan state is written, the lock is lost): the next tick goes on from it", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    fill(r, "before");
+    const kill = dyingAt(r, 1);
+    await reconcileTick(r.deps);
+    kill.disarm();
+    for (let i = 0; i < 9 && batches(r).length === 0; i++) await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 1);
+    assert.equal(moves(r).filter((m) => m === "changes-requested").length, 1);
+  });
+
+  test("a request that was dismissed after the scan left its page does not count; one that was edited counts with its text now", async () => {
+    for (const edit of ["dismissed", "edited"] as const) {
+      const r = waiting();
+      r.github.roles.set("maint", "write");
+      const x = fill(r, "before");
+      await reconcileTick(r.deps);
+      assert.equal(batches(r).length, 0, "the backlog is not read yet");
+      if (edit === "dismissed") x.state = "DISMISSED"; else x.body = "edited words";
+      for (let i = 0; i < 9; i++) await reconcileTick(r.deps);
+      if (edit === "dismissed") quiet(r);
+      else assert.match(JSON.stringify(batches(r)[0]?.payload), /edited words/);
+    }
+  });
+
+  test("a person who approved after asking for changes does not count, whichever page the two are on", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    review(r, "maint", "CHANGES_REQUESTED", { submittedAt: "2026-12-05T10:00:00Z" });
+    for (let i = 0; i < 2100; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
+    review(r, "maint", "APPROVED", { submittedAt: "2026-12-06T10:00:00Z" });
+    for (let i = 0; i < 12; i++) await reconcileTick(r.deps);
+    quiet(r);
+  });
+
+  test("a person with write access whose association is NONE, across 20 PRs: asked within 2 ticks, not 25 or never", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    for (let n = 2; n <= 20; n++) {
+      r.task(`proj#${n}`, "PR_OPEN", { claimed: true, pr: 100 + n });
+      r.store.beginPush(PROJECT, `refs/heads/kiln/proj-${n}`, sha(2));
+      r.store.promotePush(PROJECT, `refs/heads/kiln/proj-${n}`);
+      r.github.addPr({ headRef: `kiln/proj-${n}`, headSha: sha(2) });
+    }
+    for (let pr = 101; pr <= 120; pr++) for (let i = 0; i < 60; i++) { r.github.roles.set(`p${pr}s${i}`, "read"); review(r, `p${pr}s${i}`, "CHANGES_REQUESTED", { pr, submittedAt: `2026-12-01T10:${String(i).padStart(2, "0")}:00Z` }); }
+    review(r, "maint", "CHANGES_REQUESTED", { pr: 117, association: "NONE", submittedAt: "2026-12-03T10:00:00Z" });
+    let ticks = 0;
+    while (r.store.getTask("proj#17")!.status !== "QUEUED" && ticks < 10) { await reconcileTick(r.deps); ticks++; }
+    assert.ok(ticks <= 2, `${ticks} ticks`);
+  });
+});
+
+test("the memory of denied reviews is bounded: the oldest entry goes first", () => {
+  const m = new Map<number, number>();
+  for (let i = 0; i < MAX_MEMORY + 50; i++) remember(m, i, i);
+  assert.equal(m.size, MAX_MEMORY);
+  assert.equal(m.has(0), false);
+  assert.equal(m.has(MAX_MEMORY + 49), true);
+});
+
+test("a stranger fills the PR with 2500 comments: the reply is still posted, once, also after a death before the move", async () => {
+  const r = waiting();
+  r.github.roles.set("maint", "write");
+  for (let i = 0; i < 2500; i++) r.github.comments.push({ number: 101, body: `spam ${i}`, author: "stranger" });
+  review(r, "maint", "CHANGES_REQUESTED");
+  const kill = dyingAt(r, 3);
+  await reconcileTick(r.deps);
+  kill.disarm();
+  assert.equal(replies(r).length, 1, "the reply went out before the death");
+  await reconcileTick(r.deps);
+  assert.equal(replies(r).length, 1, "the marker is found among the newest comments: no second reply");
+  assert.equal(r.store.getTask(ID)!.status, "QUEUED");
 });

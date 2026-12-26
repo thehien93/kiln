@@ -43,7 +43,7 @@ async function reconcile(e: Env, gh: FakeGithub): Promise<boolean> {
   const report: TickReport = { applied: [], skipped: [], findings: [] };
   const deps = { store: e.store, project: "proj", clock: () => new Date(), prs: gh.client(), limits: { maxAttempts: 3, maxInfra: 3, maxMergeLaps: 3 }, redact: (t: string) => t, report: () => undefined } as unknown as ReconcilerDeps;
   try {
-    return await reviewPhase(deps, task, factsOf(e.store.listEvents(TASK_ID)), lock, { left: 20 }, report);
+    return await reviewPhase(deps, task, factsOf(e.store.listEvents(TASK_ID)), lock, { left: 20, share: 8, newestFirst: false }, report);
   } finally {
     e.store.releaseTaskLock(lock);
   }

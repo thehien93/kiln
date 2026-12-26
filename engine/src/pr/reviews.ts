@@ -3,10 +3,14 @@ import { PrError } from "./errors.ts";
 
 /** A person's request for changes, taken in: `{ key, headSha, reviews: TakenReview[] }`. Written before the reply and before the move. */
 export const REVIEW_TAKEN_EVENT = "review.taken";
+/** Where the scan of the review list stopped, so that a long list is read over several ticks: `{ g, pending, lagged }`. */
+export const REVIEW_SCAN_EVENT = "review.scan";
 /** The detail of the `changes-requested` transition: the batch it took in. The batch counts as taken only with this transition after it. */
 export const REVIEW_DETAIL_PREFIX = "review ";
 
-export const MAX_REVIEW_PAGES = 20;
+export const MAX_PAGE_NUMBER = 100_000;
+/** The newest this many pages of comments are searched for a marker. */
+export const COMMENT_PAGE_BOUND = 20;
 export const REVIEWS_PER_PAGE = 100;
 
 /** A review as GitHub lists it, checked: nothing here is trusted yet. */
@@ -69,41 +73,20 @@ export function parseReviewComments(raw: unknown): GhReviewComment[] {
   });
 }
 
-/** What the engine does with the reviews of one PR. */
-export type ReviewPlan = {
-  /** The reviews to take in, in id order: the newest decisive review of a person who may block, which asks for changes and was not taken in before. */
-  pending: GhReview[];
-  /** The logins whose permission must be known before `pending` can be decided (each one has a candidate review). */
-  ask: string[];
-};
-
-const DECISIVE = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
-const byOrder = (a: GhReview, b: GhReview): number => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? "") || a.id - b.id;
-
-/**
- * Spec 4.6, "Trạng thái review": per person (`COMMENTED` skipped) the newest of APPROVED, CHANGES_REQUESTED and DISMISSED decides. The
- * engine's own account and every bot never count. Only a person whose newest decisive review is a CHANGES_REQUESTED that was not
- * taken in yet is a candidate; `writers` tells who of them has write access or more.
- */
-export function candidates(reviews: readonly GhReview[], engineLogins: readonly string[], taken: ReadonlySet<number>): GhReview[] {
-  const mine = new Set(engineLogins.map((l) => l.toLowerCase()));
-  const newest = new Map<string, GhReview>();
-  for (const r of [...reviews].sort(byOrder)) {
-    if (r.login === null || r.bot || mine.has(r.login.toLowerCase()) || !DECISIVE.has(r.state)) continue;
-    newest.set(r.login.toLowerCase(), r);
-  }
-  return [...newest.values()].filter((r) => r.state === "CHANGES_REQUESTED" && !taken.has(r.id)).sort((a, b) => a.id - b.id);
-}
+export const byOrder = (a: { id: number; submittedAt: string | null }, b: { id: number; submittedAt: string | null }): number => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? "") || a.id - b.id;
 
 const CLOSE = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /**
- * The order in which permissions are asked when there is a cap: people GitHub calls OWNER, MEMBER or COLLABORATOR first, then the oldest
- * review first (so a flood of newer reviews cannot push an older one out). The association is only this order: whether somebody counts is
- * decided by the permission request alone.
+ * The order in which permissions are asked when there is a cap: people GitHub calls OWNER, MEMBER or COLLABORATOR first; then people never
+ * asked before; then the rest. Inside a group the newest first on one tick and the oldest first on the next, so that a flood of new
+ * reviews cannot keep an old one waiting for good, and an old flood cannot hide a new one. The association is only this order: whether
+ * somebody counts is decided by the permission request alone.
  */
-export const askOrder = (rs: readonly GhReview[]): GhReview[] =>
-  [...rs].sort((a, b) => Number(CLOSE.has(b.association)) - Number(CLOSE.has(a.association)) || byOrder(a, b));
+export function askOrder(rs: readonly GhReview[], o: { asked: ReadonlySet<string>; newestFirst: boolean }): GhReview[] {
+  const rank = (r: GhReview): number => (CLOSE.has(r.association) ? 0 : o.asked.has((r.login ?? "").toLowerCase()) ? 2 : 1);
+  return [...rs].sort((a, b) => rank(a) - rank(b) || (o.newestFirst ? byOrder(b, a) : byOrder(a, b)));
+}
 
 /** One key for a set of review ids: the marker of the reply and the name of the batch. */
 export const reviewKey = (ids: readonly number[]): string => createHash("sha256").update([...ids].sort((a, b) => a - b).join(",")).digest("hex").slice(0, 24);
@@ -111,3 +94,15 @@ export const reviewKey = (ids: readonly number[]): string => createHash("sha256"
 /** A review that was taken in, as stored: every text cleaned and cut when it was written. */
 export type TakenReview = { id: number; login: string; submittedAt: string | null; body: string; comments: { path: string; line: number | null; text: string }[] };
 export type TakenBatch = { key: string; headSha: string; reviews: TakenReview[] };
+
+/** The number of the last page in a `Link` header (`rel="last"`); `page` when the header is absent or says nothing. Never trusts a number that is not a sane page. */
+export function lastPageOf(link: string | undefined, page: number): number {
+  if (link === undefined) return page;
+  for (const part of link.split(",")) {
+    if (!/;\s*rel="last"/.test(part)) continue;
+    const m = /[?&]page=(\d{1,6})(?:[&>]|$)/.exec(part);
+    const n = m === null ? NaN : Number(m[1]);
+    if (Number.isSafeInteger(n) && n >= 1 && n <= MAX_PAGE_NUMBER) return Math.max(n, page);
+  }
+  return page;
+}

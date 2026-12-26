@@ -61,8 +61,20 @@ export class FakeGithub {
     return pr;
   }
 
-  private json(o: unknown, status = 200): Response {
-    return new Response(JSON.stringify(o), { status });
+  private json(o: unknown, status = 200, headers: Record<string, string> = {}): Response {
+    return new Response(JSON.stringify(o), { status, headers });
+  }
+
+  /** A page of a list, with the `Link` header GitHub adds when there is more than one page. */
+  private paged<T>(all: T[], u: URL): Response {
+    const page = Number(u.searchParams.get("page") ?? "1");
+    const last = Math.max(1, Math.ceil(all.length / 100));
+    const link: Record<string, string> = last > 1 ? { link: `<https://api.github.com${u.pathname}?per_page=100&page=2>; rel="next", <https://api.github.com${u.pathname}?per_page=100&page=${last}>; rel="last"` } : {};
+    return this.json(all.slice((page - 1) * 100, page * 100), 200, link);
+  }
+
+  private wireReview(r: FakeReview): unknown {
+    return { id: r.id, ...(r.user === null ? {} : { user: { login: r.user, type: r.type ?? "User" } }), author_association: r.association ?? "NONE", state: r.state, body: r.body, submitted_at: r.submittedAt };
   }
 
   private wire(p: FakePr): unknown {
@@ -100,11 +112,12 @@ export class FakeGithub {
     }
     const rev = /^\/repos\/acme\/app\/pulls\/(\d+)\/reviews$/.exec(path);
     if (rev !== null && method === "GET") {
-      const page = Number(u.searchParams.get("page") ?? "1");
-      const all = this.reviews.filter((r) => r.pr === Number(rev[1])).map((r) => ({
-        id: r.id, ...(r.user === null ? {} : { user: { login: r.user, type: r.type ?? "User" } }), author_association: r.association ?? "NONE", state: r.state, body: r.body, submitted_at: r.submittedAt,
-      }));
-      return this.json(all.slice((page - 1) * 100, page * 100));
+      return this.paged(this.reviews.filter((r) => r.pr === Number(rev[1])).map((r) => this.wireReview(r)), u);
+    }
+    const one1 = /^\/repos\/acme\/app\/pulls\/(\d+)\/reviews\/(\d+)$/.exec(path);
+    if (one1 !== null && method === "GET") {
+      const r = this.reviews.find((x) => x.pr === Number(one1[1]) && x.id === Number(one1[2]));
+      return r === undefined ? this.json({}, 404) : this.json(this.wireReview(r));
     }
     const rc = /^\/repos\/acme\/app\/pulls\/(\d+)\/reviews\/(\d+)\/comments$/.exec(path);
     if (rc !== null && method === "GET") {
@@ -123,9 +136,8 @@ export class FakeGithub {
     const com = /^\/repos\/acme\/app\/issues\/(\d+)\/comments$/.exec(path);
     const list = /^\/repos\/acme\/app\/issues\/(\d+)\/comments$/.exec(path);
     if (list !== null && method === "GET") {
-      const page = Number(u.searchParams.get("page") ?? "1");
       const all = this.comments.filter((c) => c.number === Number(list[1])).map((c) => ({ user: { login: c.author ?? ENGINE }, body: c.body }));
-      return this.json(all.slice((page - 1) * 100, page * 100));
+      return this.paged(all, u);
     }
     if (com !== null && method === "POST") {
       this.comments.push({ number: Number(com[1]), body: (JSON.parse(String(init?.body)) as { body: string }).body });

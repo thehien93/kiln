@@ -5,7 +5,8 @@ import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
 import { factsOf } from "./facts.ts";
 import { prPhase } from "./pr-duty.ts";
-import { MAX_ASKS_PER_TICK, reviewPhase } from "./review-duty.ts";
+import { newAskBudget } from "./review-access.ts";
+import { reviewPhase } from "./review-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
 import { SLOT_STATES, newSlotMemory, slotDuty } from "./slots-duty.ts";
@@ -18,11 +19,12 @@ const NO_PR_CHECK = ["MERGED", "LEARNING", "DONE", "REVERTED"];
 
 function load(d: ReconcilerDeps): TickShared {
   const events = listEventsOfTypes(d.store, [T_MERGED, T_REVERTED, T_PR_OPENED]);
+  const tasks = listTasks(d.store).filter((t) => t.project === d.project);
   return {
-    tasks: listTasks(d.store).filter((t) => t.project === d.project),
+    tasks,
     mergeEvents: events.filter((e) => e.type !== T_PR_OPENED),
     prEvents: events.filter((e) => e.type === T_PR_OPENED),
-    askBudget: { left: MAX_ASKS_PER_TICK },
+    askBudget: newAskBudget(d, tasks.filter((t) => t.status === "PR_OPEN" || t.status === "AWAIT_HUMAN").length),
   };
 }
 

@@ -7,7 +7,7 @@ import { test } from "node:test";
 // A review reaches an agent only through that one place, where the author's permission was asked and the text was cleaned.
 const ROOT = new URL("../../../", import.meta.url).pathname;
 const OWNER = "engine/src/reconciler/review-duty.ts";
-const ALLOWED = new Set([OWNER, "engine/src/pr/reviews.ts", "engine/src/pr/index.ts", "engine/src/pr/review-events.ts", "engine/src/reconciler/review-duty.test.ts", "engine/src/start/review-process.test.ts"]);
+const ALLOWED = new Set([OWNER, "engine/src/reconciler/review-access.ts", "engine/src/pr/reviews.ts", "engine/src/pr/index.ts", "engine/src/pr/review-events.ts", "engine/src/reconciler/review-duty.test.ts", "engine/src/start/review-process.test.ts"]);
 
 function files(dir: string): string[] {
   return readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) => {
@@ -17,7 +17,7 @@ function files(dir: string): string[] {
 }
 
 test("the review.taken event is named only by the review duty and the pr module that defines it", () => {
-  const bad = files("engine/src").filter((f) => !ALLOWED.has(relative("", f)) && /REVIEW_TAKEN_EVENT|["'`]review\.taken["'`]/.test(readFileSync(join(ROOT, f), "utf8")));
+  const bad = files("engine/src").filter((f) => !ALLOWED.has(relative("", f)) && /REVIEW_TAKEN_EVENT|REVIEW_SCAN_EVENT|["'`]review\.(taken|scan)["'`]/.test(readFileSync(join(ROOT, f), "utf8")));
   assert.deepEqual(bad, []);
 });
 

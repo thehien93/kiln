@@ -8,5 +8,7 @@ export { ensureDraftPr } from "./ensure.ts";
 export type { EnsureInput, EnsureResult } from "./ensure.ts";
 export { syncPr } from "./sync.ts";
 export type { ForeignPush, SyncDecision, SyncInput, SyncTask, TaskMergedEvent } from "./sync.ts";
-export { REVIEW_DETAIL_PREFIX, REVIEW_TAKEN_EVENT, askOrder, candidates, reviewKey } from "./reviews.ts";
+export { REVIEW_DETAIL_PREFIX, REVIEW_SCAN_EVENT, REVIEW_TAKEN_EVENT, askOrder, reviewKey } from "./reviews.ts";
+export { EMPTY_SCAN, scanReviews } from "./review-scan.ts";
+export type { Pending, ScanState } from "./review-scan.ts";
 export type { GhReview, GhReviewComment, TakenBatch, TakenReview } from "./reviews.ts";
