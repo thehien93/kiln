@@ -4,6 +4,8 @@ import type { GithubMethod, GithubResponse, GithubWriteClient } from "../doctor/
 import { PrError } from "./errors.ts";
 import { MAX_LIST, assertRepo, isSha, parsePull, parsePullList } from "./shapes.ts";
 import type { PullRequest } from "./shapes.ts";
+import { COMMENT_PAGE_BOUND, MAX_PAGE_NUMBER, REVIEWS_PER_PAGE, lastPageOf, parseReviewComments, parseReviews } from "./reviews.ts";
+import type { GhReview, GhReviewComment } from "./reviews.ts";
 
 export type { PullRequest } from "./shapes.ts";
 
@@ -56,6 +58,15 @@ export interface PrClient {
   read(number: number): Promise<PullRequest>;
   /** The head SHA of `branch` on GitHub, or undefined when the branch does not exist. */
   branchHead(branch: string): Promise<string | undefined>;
+  /** Every review of the PR over REST (all pages, never `reviewDecision`). More pages than the bound: BAD_ANSWER, no review is guessed. */
+  /** One page (oldest first) of the reviews, and the number of the last page (from the `Link` header; `page` when there is none). */
+  reviewPage(pr: OwnedPr, page: number): Promise<{ reviews: GhReview[]; last: number }>;
+  /** One review as it is now (a dismissed or edited one differs from the list the engine read earlier); undefined when it is gone. */
+  review(pr: OwnedPr, reviewId: number): Promise<GhReview | undefined>;
+  /** The line comments that belong to one review, all pages. A reply of somebody else lives in that person's own review, not here. */
+  reviewComments(pr: OwnedPr, reviewId: number): Promise<GhReviewComment[]>;
+  /** Write, maintain or admin access NOW. A login that is not a collaborator is false; any other failure throws: "not known". */
+  canWrite(login: string): Promise<boolean>;
 }
 
 /** What each status means. 401 and 403 stay infrastructure: the answer carries no header here to tell a rate limit from a refusal, so they get the bounded retry. */
@@ -164,17 +175,21 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string; 
       requireOwned(pr);
       const number = pr.number;
       if (!/^<!-- kiln:[a-z-]+ [A-Za-z0-9._#@:-]{1,80} -->$/.test(marker)) throw new PrError("BAD_ARGUMENT", "the comment marker is not of the form `<!-- kiln:name id -->`");
-      for (let page = 1; page <= 10; page++) {
+      // Newest first: the marker of a reply is among the newest comments, and a stranger who fills the PR with comments cannot stop the reply.
+      // Beyond COMMENT_PAGE_BOUND pages the marker is not looked for any more (a duplicate reply is harmless; a missing one is not).
+      let page = 1;
+      let last = 1;
+      for (let n = 0; n < COMMENT_PAGE_BOUND; n++) {
         const res = await read(`/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`);
         if (res.status !== 200 || !Array.isArray(res.body)) throw failure(res, false);
+        if (n === 0) { last = lastPageOf(res.link, 1); if (last > 1) { page = last; continue; } }
         const list = res.body as { user?: { login?: unknown } | null; body?: unknown }[];
         if (list.some((c) => typeof c.user?.login === "string" && engineLogins.includes(c.user.login) && typeof c.body === "string" && c.body.includes(marker))) return { posted: false };
-        if (list.length < 100) {
-          await this.comment(pr, text.includes(marker) ? text : `${marker}\n${text}`);
-          return { posted: true };
-        }
+        if (page <= 1) break;
+        page--;
       }
-      throw new PrError("BAD_ANSWER", "more comments than the page bound: a marker cannot be ruled out");
+      await this.comment(pr, text.includes(marker) ? text : `${marker}\n${text}`);
+      return { posted: true };
     },
     async close(pr) {
       requireOwned(pr);
@@ -187,6 +202,40 @@ export function createPrClient(opts: { github: GithubWriteClient; repo: string; 
       const res = await read(`/repos/${repo}/pulls/${number}`);
       if (res.status !== 200) throw failure(res, false);
       return parsePull(res.body);
+    },
+    async reviewPage(pr, page) {
+      requireOwned(pr);
+      if (!Number.isSafeInteger(page) || page < 1 || page > MAX_PAGE_NUMBER) throw new PrError("BAD_ARGUMENT", "bad page");
+      const res = await read(`/repos/${repo}/pulls/${pr.number}/reviews?per_page=${REVIEWS_PER_PAGE}&page=${page}`);
+      if (res.status !== 200) throw failure(res, false);
+      return { reviews: parseReviews(res.body), last: lastPageOf(res.link, page) };
+    },
+    async review(pr, reviewId) {
+      requireOwned(pr);
+      if (!Number.isSafeInteger(reviewId) || reviewId <= 0) throw new PrError("BAD_ARGUMENT", "bad review id");
+      const res = await read(`/repos/${repo}/pulls/${pr.number}/reviews/${reviewId}`);
+      if (res.status === 404) return undefined;
+      if (res.status !== 200) throw failure(res, false);
+      const [one] = parseReviews([res.body]);
+      return one;
+    },
+    async reviewComments(pr, reviewId) {
+      requireOwned(pr);
+      if (!Number.isSafeInteger(reviewId) || reviewId <= 0) throw new PrError("BAD_ARGUMENT", "bad review id");
+      // One page: the agent gets at most MAX_COMMENTS of them anyway, so a long list is cut here and never an error that stops the duty.
+      const res = await read(`/repos/${repo}/pulls/${pr.number}/reviews/${reviewId}/comments?per_page=${REVIEWS_PER_PAGE}&page=1`);
+      if (res.status !== 200) throw failure(res, false);
+      return parseReviewComments(res.body);
+    },
+    async canWrite(login) {
+      if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]){0,38}$/.test(login)) return false;
+      const res = await read(`/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`);
+      if (res.status === 404) return false;
+      if (res.status !== 200) throw failure(res, false);
+      const b = res.body as { permission?: unknown; role_name?: unknown } | null;
+      if (typeof b?.permission !== "string") throw new PrError("BAD_ANSWER", "GitHub answer: no permission");
+      // `permission` is the legacy field (maintain reads as write, triage as read); `role_name` is the exact role.
+      return ["admin", "write"].includes(b.permission) || (typeof b.role_name === "string" && ["admin", "maintain", "write"].includes(b.role_name));
     },
     async branchHead(branch) {
       assertTaskBranch(branch);

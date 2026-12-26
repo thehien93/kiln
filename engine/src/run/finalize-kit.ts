@@ -7,7 +7,7 @@ import { refTip } from "./facts.ts";
 import { runTask } from "./loop.ts";
 import type { FinalizeOnlyInput } from "./finalize-pass.ts";
 import { REF, TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
-import type { Env, Script } from "./test-kit.ts";
+import type { Env, Options, Script } from "./test-kit.ts";
 
 export const BRANCH = REF.replace("refs/heads/", "");
 export const T0 = Date.parse("2026-12-06T10:00:00Z");
@@ -36,8 +36,8 @@ export function clientOf(e: Env, gh: FakeGithub, hooks: { afterCreate?: () => vo
 }
 
 /** The loop ran to the accept and the engine died before the PR: the task is PR_OPEN, nothing was written for Finalize. */
-export async function crashedAfterAccept(gh: FakeGithub, tweak?: (e: Env) => void): Promise<Env> {
-  const e = await makeEnv({ steps: 3 });
+export async function crashedAfterAccept(gh: FakeGithub, tweak?: (e: Env) => void, options: Options = {}): Promise<Env> {
+  const e = await makeEnv({ steps: 3, ...options });
   open.push(e);
   const finishAll: Script = (i) => resultOf({ handoff: handoffOf(i, { completed_steps: ["plan#1", "plan#2", "plan#3"], status: "done" }) });
   e.script = finishAll;

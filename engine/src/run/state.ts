@@ -1,3 +1,4 @@
+import { lastAccept } from "../pr/review-events.ts";
 import { AgentInputError } from "../adapters/agent/index.ts";
 import { RunAborted } from "./abort.ts";
 import { DossierTampered } from "./dossier-tampered.ts";
@@ -8,7 +9,7 @@ import { spentUsd } from "./limits.ts";
 import { cleanFor, cleanPlain, redactorOf, say, word } from "./clean.ts";
 import type { CleanText } from "./clean.ts";
 import { isConfigError, isPolicyError } from "../checkpoint/index.ts";
-import type { Store } from "../store/index.ts";
+import type { Store, StoreEvent } from "../store/index.ts";
 import { PrError } from "../pr/index.ts";
 import { StoreError } from "../store/index.ts";
 import { assertKnownReason } from "./failure-class.ts";
@@ -62,13 +63,21 @@ export function recordEnd(d: TaskDeps, end: TaskEnd): TaskEnd {
   return end;
 }
 
+/** The ONE answer to "is this cycle of the task finished" for every reader of `task.completed`: a completion counts only after the last time the task came to PR_OPEN (spec 4.2: a request for changes starts a new cycle). */
+export const cycleFinished = (events: readonly StoreEvent[]): boolean => {
+  const since = lastAccept(events);
+  return events.some((x) => x.seq > since && x.type === TASK_COMPLETED);
+};
+
 /** The end a task already has in the store, so running it again does not spawn anything. Reads the transition event when `task.blocked` was not written (a crash between the two). */
 export function storedEnd(store: Pick<Store, "getTask" | "listEvents">, taskId: string): TaskEnd | undefined {
   const status = store.getTask(taskId)?.status;
   const done = status === "PR_OPEN" || status === "AWAIT_HUMAN";
   if (status !== "BLOCKED" && !done) return undefined;
   const events = store.listEvents(taskId);
-  const e = events.filter((x) => x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
+  // A `task.completed` of an earlier cycle is not the end of this one: after a request for changes (spec 4.2) the task comes to PR_OPEN again with a new head.
+  const since = done ? lastAccept(events) : 0;
+  const e = events.filter((x) => x.seq > since && x.type === (done ? TASK_COMPLETED : TASK_BLOCKED)).at(-1);
   // PR_OPEN without `task.completed`: the evaluator accepted, Finalize has not finished (a crash, or the next turn): not an end yet.
   if (e === undefined && status === "PR_OPEN") return undefined;
   if (e === undefined && !done) {

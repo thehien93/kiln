@@ -5,7 +5,8 @@ import { loadVerdict } from "../contract/index.ts";
 import type { Verdict, VerifyResult } from "../contract/index.ts";
 import { runDirName } from "../dossier/index.ts";
 import { buildPrFromDossier, ensureDraftPr } from "../pr/index.ts";
-import type { PrBodyInput, PrClient } from "../pr/index.ts";
+import type { PrBodyInput, PrClient, PullRequest } from "../pr/index.ts";
+import { takenBatches } from "../pr/review-events.ts";
 import { cleanPlain, say, word } from "./clean.ts";
 import { diffClearance } from "./diff-facts.ts";
 import type { CleanText } from "./clean.ts";
@@ -114,6 +115,15 @@ async function retryLater(d: FinalizeDeps, why: CleanText): Promise<TaskEnd> {
   return { status: "paused", reason: "finalize_infra", detail: say`the pull request could not be opened (try ${n}): ${why}` };
 }
 
+/** After a request for changes was taken in, the PR hears once per new accepted head that it is ready to be looked at again. The engine never dismisses a review. */
+async function sayFixed(d: FinalizeDeps, port: FinalizePort, pr: PullRequest, head: string): Promise<void> {
+  const taken = takenBatches(d.store.listEvents(d.cfg.task.task_id)).at(-1);
+  if (taken === undefined || taken.batch.headSha === head) return;
+  const marker = `<!-- kiln:fixed ${head.slice(0, 12)} -->`;
+  const text = `${marker}\nFixed in \`${head.slice(0, 12)}\`, please look again. Kiln does not dismiss reviews: ${taken.batch.reviews.map((r) => `\`${r.login}\``).join(", ")} can approve again or dismiss the request.`;
+  await port.client.commentOnce(port.client.own(pr, d.cfg.ref.replace(/^refs\/heads\//, "")), marker, text);
+}
+
 const has = (d: FinalizeDeps, type: string, n: number): boolean => d.store.listEvents(d.cfg.task.task_id).some((e) => e.type === type && rec(e.payload).number === n);
 
 /**
@@ -142,6 +152,7 @@ export async function finalizeStep(d: FinalizeDeps): Promise<TaskEnd | undefined
         // reconciler closes the PR of a cancelled task from it (spec 4.2); but a task that is not PR_OPEN any more is not completed and the ticket is not told.
         const now = d.store.getTask(d.cfg.task.task_id)?.status;
         if (now !== "PR_OPEN") return { status: "paused", reason: "task_changed", detail: say`the task is ${word(String(now))} now; pull request #${n} is left to the reconciler` };
+        await sayFixed(d, port, res.pr, accepted.head);
         if (port.linkTracker !== undefined && !has(d, PR_LINKED_EVENT, n)) {
           await port.linkTracker({ number: n, url: res.pr.url });
           writeEvent(d, { type: PR_LINKED_EVENT, payload: { number: n } });

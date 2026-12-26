@@ -8,6 +8,7 @@ import { appendMergeByPerson } from "../store/index.ts";
 import { T_MERGED } from "./events.ts";
 import { noteOnce } from "./ticket-duty.ts";
 import { baseOf } from "./facts.ts";
+import type { AskBudget } from "./review-access.ts";
 import type { TaskFacts } from "./facts.ts";
 import { emit, step } from "./step.ts";
 import type { ReconcilerDeps, TickReport } from "./types.ts";
@@ -25,6 +26,8 @@ export interface TickShared {
   /** `pr.opened` events of every task: a revert PR names a PR number. */
   prEvents: readonly DepEvent[];
   tasks: readonly Task[];
+  /** How many permission requests the review duty may still send in this tick, over all PRs (a stranger cannot use up the request budget). */
+  askBudget: AskBudget;
 }
 
 /** Merge SHAs of older versions of the same task that are in effect on base (spec 3, `built_on`). */

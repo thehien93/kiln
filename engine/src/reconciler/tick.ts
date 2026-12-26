@@ -1,5 +1,5 @@
 import { StoreError, listEventsOfTypes, listTasks } from "../store/index.ts";
-import type { Task } from "../store/index.ts";
+import type { Task, TaskLock } from "../store/index.ts";
 import { closePrDuty, versionDuty } from "./cancel-duty.ts";
 import { depsPhase } from "./deps-duty.ts";
 import { T_MERGED, T_REVERTED, T_PR_OPENED } from "./events.ts";
@@ -7,6 +7,8 @@ import { factsOf } from "./facts.ts";
 import { phaseDuty } from "./phase-duty.ts";
 import { preUpgradeNotice } from "./phase-notice.ts";
 import { prPhase } from "./pr-duty.ts";
+import { newAskBudget } from "./review-access.ts";
+import { reviewPhase } from "./review-duty.ts";
 import type { TickShared } from "./pr-duty.ts";
 import { matchPendingReverts, revertPhase, revertScan } from "./revert-duty.ts";
 import { SLOT_STATES, newSlotMemory, slotDuty } from "./slots-duty.ts";
@@ -19,15 +21,17 @@ const NO_PR_CHECK = ["MERGED", "LEARNING", "DONE", "REVERTED"];
 
 function load(d: ReconcilerDeps): TickShared {
   const events = listEventsOfTypes(d.store, [T_MERGED, T_REVERTED, T_PR_OPENED]);
+  const tasks = listTasks(d.store).filter((t) => t.project === d.project);
   return {
-    tasks: listTasks(d.store).filter((t) => t.project === d.project),
+    tasks,
     mergeEvents: events.filter((e) => e.type !== T_PR_OPENED),
     prEvents: events.filter((e) => e.type === T_PR_OPENED),
+    askBudget: newAskBudget(d, tasks.filter((t) => t.status === "PR_OPEN" || t.status === "AWAIT_HUMAN").length),
   };
 }
 
 /** One task, under its lock. At most one state change per tick: the rest is derived again next tick from the store. */
-async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, running: ReadonlySet<string>, report: TickReport): Promise<void> {
+async function reconcileTask(d: ReconcilerDeps, id: string, lock: TaskLock, shared: TickShared, running: ReadonlySet<string>, report: TickReport): Promise<void> {
   const task = d.store.getTask(id) as Task | undefined;
   if (task === undefined) return;
   let facts;
@@ -49,6 +53,7 @@ async function reconcileTask(d: ReconcilerDeps, id: string, shared: TickShared, 
     return;
   }
   await phaseDuty(d, task, facts, shared.tasks, report);
+  if (pr.kind === "ok" && (await reviewPhase(d, task, facts, lock, shared.askBudget, report))) return;
   if (await depsPhase(d, task, facts, shared, report)) return;
   const after = (await versionDuty(d, task, facts, shared, report)) ? load(d) : shared;
   await closePrDuty(d, task, facts, after, report);
@@ -83,7 +88,7 @@ export async function reconcileTick(d: ReconcilerDeps, memory: SlotMemory = newS
       continue;
     }
     try {
-      await reconcileTask(d, t.id, shared, running, report);
+      await reconcileTask(d, t.id, lock, shared, running, report);
     } catch (e) {
       // One task's failure must not stop the others, and it is never silent.
       emit(d, report, { taskId: t.id, phase: "task", code: "error", detail: e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 200) : "error" });
