@@ -11,6 +11,7 @@ import { parse } from "yaml";
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const SHARD_ID = "docker-shard";
+const SHARDS = 4;
 
 interface Step {
   run?: string;
@@ -41,8 +42,9 @@ function shardCommand(jobs: Record<string, Job>): { step: string; total: number 
   const steps = jobs[SHARD_ID]!.steps.filter((s) => s.run?.includes("--test-shard"));
   assert.equal(steps.length, 1, "exactly one step runs the sharded docker tests");
   const step = steps[0]!.run!.trim();
-  const m = /^node --test --test-shard=\$\{\{ matrix\.shard \}\}\/(\d+) "(.+)"$/.exec(step);
+  const m = /^node --test --test-concurrency=2 --test-shard=\$\{\{ matrix\.shard \}\}\/(\d+) "(.+)"$/.exec(step);
   assert.ok(m, `shard step has an unexpected shape: ${step}`);
+  assert.equal(Number(m[1]), SHARDS, "four shards: no shard near its limit of 15 minutes");
   return { step, total: Number(m[1]) };
 }
 
@@ -57,7 +59,7 @@ async function runShards(files: string[], total: number, flagsFor: (i: number) =
     }
     const out: string[][] = [];
     for (let i = 1; i <= total; i++) {
-      const args = ["--test", "--test-reporter=tap", ...flagsFor(i), pattern];
+      const args = ["--test", "--test-reporter=tap", "--test-concurrency=2", ...flagsFor(i), pattern];
       const { stdout } = await run(process.execPath, args, { cwd: dir, env: { PATH: process.env.PATH ?? "" } });
       out.push([...stdout.matchAll(/^ok \d+ - (.+)$/gm)].map((m) => m[1]!).sort());
     }
@@ -83,6 +85,7 @@ test("the shard job is a 15 minute matrix whose command is the test:docker glob,
   assert.ok(job, `job ${SHARD_ID} missing`);
   const { total, step } = shardCommand(jobs);
   assert.equal(job["timeout-minutes"], 15);
+  assert.equal(job.name, `docker shard ${"${{ matrix.shard }}"}/${total}`);
   assert.equal(job.strategy?.["fail-fast"], false);
   assert.deepEqual(job.strategy?.matrix?.shard, Array.from({ length: total }, (_, i) => i + 1));
   assert.ok(step.endsWith(`"${await dockerGlob()}"`), "shard glob differs from package.json test:docker");
@@ -98,7 +101,7 @@ test("the shards of a real node run cover a tree of docker files exactly once", 
 });
 
 test("an empty docker file list fails", async () => {
-  await assert.rejects(runShards([], 3, (i) => [`--test-shard=${i}/3`], await dockerGlob()), /empty/);
+  await assert.rejects(runShards([], 4, (i) => [`--test-shard=${i}/4`], await dockerGlob()), /empty/);
 });
 
 test("the real repo has at least one docker file per shard", async () => {
