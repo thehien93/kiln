@@ -22,6 +22,12 @@ export interface Assignment {
   agent: { runtime: "claude" | "codex"; model: string };
   /** The SHA the workspace was cloned at, and the parent of the checkpoint. */
   assignedSha: string;
+  /**
+   * The base of the task (`cfg.baseSha`): the commit the project file is read from for the output paths. From run 2 on `assignedSha` is a
+   * checkpoint of an agent, whose project file the agent can have changed. Absent in assignments of before #199: the recovery then takes the
+   * merge base of `assignedSha` with the base branch.
+   */
+  baseSha?: string;
   /** Task branch in engine.git, `refs/heads/kiln/...`. */
   ref: string;
 }
@@ -42,6 +48,7 @@ export function recordAssignment(store: EventStore, taskId: string, runId: numbe
 
 function check(a: Assignment): void {
   assertSha(a.assignedSha, "assignedSha");
+  if (a.baseSha !== undefined) assertSha(a.baseSha, "baseSha");
   assertRefName(a.ref, "ref");
   if (!a.ref.startsWith("refs/heads/kiln/")) throw new CheckpointError("BAD_REQUEST", "ref must be under refs/heads/kiln/");
   for (const k of ["projectId", "slotId", "runLabel", "role"] as const) {

@@ -166,7 +166,7 @@ async function recoverOne(
   let action: RecoveryAction = "checkpointed";
   if (slot) {
     const runner = ctx.runnerFor?.(a) ?? openSlot(a.projectId, a.slotId, { ...(ctx.slotBin ? { bin: ctx.slotBin } : {}) }).runner;
-    const out = await outputPathsAt(ctx.project.engineGit, a.assignedSha);
+    const out = await outputPathsOfRun(ctx, req.push.base, a);
     result = await checkpointRun({ ...ctx, runner, outputPaths: out.paths, ...(out.unread === undefined ? {} : { outputPathsUnread: out.unread }) }, req);
   } else {
     result = await pushExisting(ctx, req, a);
@@ -175,6 +175,20 @@ async function recoverOne(
   await handoff(ctx, task, run, a, result);
   const closed = await finish(api, ctx, a, run, slot, result === undefined ? "crashed-lost" : "crashed");
   return closed ? { ...base, action, ...(result ? { result } : {}) } : leasedOutcome(run);
+}
+
+/**
+ * The output paths of a run come from the project file at the BASE of its task, never at `assignedSha` (a checkpoint of the agent from run 2 on).
+ * The base is the one recorded with the assignment; for an older assignment it is the merge base of `assignedSha` with the base branch tip.
+ * No base found: nothing is left out, and the event says why.
+ */
+async function outputPathsOfRun(ctx: RecoverContext, baseTip: string, a: Assignment): Promise<{ paths: string[]; unread?: string }> {
+  const gitDir = ctx.project.engineGit;
+  if (a.baseSha !== undefined) return await outputPathsAt(gitDir, a.baseSha);
+  const r = await runGit(["merge-base", a.assignedSha, baseTip], { gitDir, okExitCodes: [1] });
+  const sha = r.stdout.toString("utf8").trim();
+  if (r.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(sha)) return { paths: [], unread: "the base of the task is not known (no merge base with the base branch)" };
+  return await outputPathsAt(gitDir, sha);
 }
 
 /** The slot is gone: if engine.git already holds this run's checkpoint on the branch, push it again (the push reconciles). */

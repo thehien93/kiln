@@ -176,7 +176,7 @@ async function oneRun(d: RunDeps, c: OopsCase): Promise<TaskEnd | undefined> {
   const taskId = d.cfg.task.task_id;
   const a: Assignment = {
     projectId: d.workspace.slot.projectId, slotId: d.workspace.slot.slotId, runLabel, role: OOPS_ROLE, attempt: d.store.getTask(taskId)!.attempts + 1,
-    agent: project.agents.implement, assignedSha: c.head, ref: d.cfg.ref,
+    agent: project.agents.implement, assignedSha: c.head, baseSha: d.cfg.baseSha, ref: d.cfg.ref,
   };
   recordAssignment(d.store, taskId, run.id, a);
   let outcome: Outcome;

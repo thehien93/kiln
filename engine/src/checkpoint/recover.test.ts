@@ -5,7 +5,7 @@ import { after, describe, test } from "node:test";
 import { makeRedactor } from "../adapters/agent/index.ts";
 import { initDossier, readAllHandoffs } from "../dossier/index.ts";
 import { runGit } from "../git/index.ts";
-import { cleanup } from "../git/test-helpers.ts";
+import { cleanup, commitFiles } from "../git/test-helpers.ts";
 import { CLEAN, MARKER } from "../publish/fixtures/refs.ts";
 import type { SlotInfo } from "../workspace/index.ts";
 import { AGENT_EVENT, recordAssignment, recoverCrashedRuns } from "./index.ts";
@@ -32,7 +32,7 @@ readiness: ready
 
 interface Rec { fx: Fx; ctx: RecoverContext; destroyed: string[]; slot: SlotInfo; home: string }
 
-async function setup(role = "implement", files?: Parameters<typeof makeFx>[0]): Promise<Rec> {
+async function setup(role = "implement", files?: Parameters<typeof makeFx>[0], assign?: (fx: Fx) => Promise<Partial<Assignment>>): Promise<Rec> {
   const fx = await makeFx(files);
   dirs.push(fx.dir);
   stores.push(fx.store);
@@ -40,7 +40,7 @@ async function setup(role = "implement", files?: Parameters<typeof makeFx>[0]): 
   mkdirSync(home, { recursive: true });
   initDossier(home, "proj", TASK_YAML);
   const run = fx.store.reserveRun(TASK, role);
-  const a: Assignment = { projectId: "proj", slotId: "s1", runLabel: "r-0001", role, attempt: 1, agent: { runtime: "claude", model: "m" }, assignedSha: fx.base, ref: REF };
+  const a: Assignment = { projectId: "proj", slotId: "s1", runLabel: "r-0001", role, attempt: 1, agent: { runtime: "claude", model: "m" }, assignedSha: fx.base, ref: REF, ...(assign ? await assign(fx) : {}) };
   recordAssignment(fx.store, TASK, run.id, a);
   for (const t of ["one", "two"]) fx.store.appendEvent({ taskId: TASK, runId: run.id, type: AGENT_EVENT, payload: t });
   const slot: SlotInfo = { projectId: "proj", slotId: "s1", containers: [], networks: [], volumes: [] };
@@ -226,5 +226,39 @@ knowledge: { index: AGENTS.md }
       assert.equal(out.omitted?.count, 0);
       assert.match(out.omitted?.unread ?? "", /project\.yaml/);
     }
+  });
+
+  // Run 2 and later: `assignedSha` is a checkpoint of the agent, which can have changed `.kiln/project.yaml`. The base of the task decides.
+  const run2 = (agentFile: string | undefined, record: boolean) => async (fx: Fx): Promise<Partial<Assignment>> => {
+    const files = agentFile === undefined ? withProject("out") : { ...withProject("out"), ".kiln": { "project.yaml": agentFile } };
+    const c2 = await commitFiles(fx.project.engineGit, files, { parent: fx.base, branch: "kiln/proj-1", date: "2026-01-02T00:00:00Z" });
+    await wgit(fx.work, ["fetch", "--quiet", fx.project.engineGit, "kiln/proj-1"]);
+    await wgit(fx.work, ["reset", "--quiet", "--hard", c2]);
+    return { assignedSha: c2, ...(record ? { baseSha: fx.base } : {}) };
+  };
+
+  for (const record of [true, false]) {
+    test(`run 2: the checkpoint of the agent added a path and removed one in the project file: the list of the base counts (${record ? "base recorded" : "merge base with the base branch"})`, async () => {
+      const agent = PROJECT("data");
+      const out = await recovered(await setup("implement", withProject("out"), run2(agent, record)));
+      assert.ok(out.tree.includes("data/new.txt") && !out.tree.includes("out/report.txt"), "out is output at the base; data is source there");
+      assert.deepEqual(out.omitted, { count: 1, paths: ["out/report.txt"] });
+    });
+  }
+
+  test("run 2: the project file at the base cannot be read, the agent's checkpoint holds a valid one: nothing is left out", async () => {
+    const bad = { "README.md": "r\n", ".kiln": { "project.yaml": "kiln: 1\nthis: [is not a project\n" } };
+    const out = await recovered(await setup("implement", bad, run2(PROJECT("out"), true)));
+    assert.ok(out.tree.includes("data/new.txt") && out.tree.includes("out/report.txt"), "nothing is lost");
+    assert.equal(out.omitted?.count, 0);
+    assert.match(out.omitted?.unread ?? "", /project\.yaml/);
+  });
+
+  test("run 2 without a recorded base and without a merge base: nothing is left out and the event says the base is not known", async () => {
+    const r = await setup("implement", withProject("out"), run2(PROJECT("out"), false));
+    const lone = await commitFiles(r.fx.project.engineGit, withProject("out"), { date: "2026-01-03T00:00:00Z" });
+    const out = await recovered({ ...r, ctx: { ...r.ctx, pushFor: () => ({ remoteUrl: r.fx.remote, base: lone, scanner: CLEAN }) } });
+    assert.ok(out.tree.includes("out/report.txt"), "nothing is lost");
+    assert.match(out.omitted?.unread ?? "", /base of the task is not known/);
   });
 });
