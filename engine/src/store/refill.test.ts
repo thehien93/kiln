@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { reserveWithBudget } from "../budget/index.ts";
+import { resolveLimits } from "../contract/index.ts";
 import { BUDGET_REFILL_EVENT, Store } from "./index.ts";
 
 // The refill of a task budget (spec 4.2 line 326) is counted by the ONE reader of task spend, `spendWithin`: runs and costs after it count, the daily budget does not move.
@@ -15,10 +17,12 @@ beforeEach(() => { store = Store.open(join(dir, `db-${n++}.sqlite`), { clock: ()
 const scope = { project: "p", fallbackUsd: 5, limit: 100 } as const;
 const spendOf = (taskId?: string) => store.spendWithin({ ...scope, ...(taskId === undefined ? {} : { taskId }) });
 function run(usd: number): number {
-  const r = store.reserveRun("T1", "implementer");
-  store.appendEvent({ taskId: "T1", runId: r.id, type: "run.cost", payload: { usd } });
-  store.finishRun(r.id, "done");
-  return r.id;
+  const r = reserveWithBudget({ store, limits: resolveLimits({}), project: "p", taskId: "T1", now: new Date(), activeSwitch: () => undefined, role: "implementer" });
+  assert.equal(r.allowed, true);
+  const run = (r as { run: { id: number } }).run;
+  store.appendEvent({ taskId: "T1", runId: run.id, type: "run.cost", payload: { usd } });
+  store.finishRun(run.id, "done");
+  return run.id;
 }
 const refill = (afterRunId: number): void => void store.appendEvent({ taskId: "T1", type: BUDGET_REFILL_EVENT, payload: { afterRunId } });
 

@@ -1,4 +1,5 @@
 import type { StoreEvent, Task } from "../store/index.ts";
+import { fieldOf } from "./in-force.ts";
 import { STATES, TRANSITION_EVENT, type DecideContext, type Limits, type State, type TaskView, type TransitionPayload } from "./types.ts";
 
 /** The position and counters of a stored task, as decide() takes them. */
@@ -19,8 +20,7 @@ export function baseContext(limits: Limits, redact: (text: string) => string): D
 export function lastBlockSeq(events: readonly Pick<StoreEvent, "type" | "payload" | "seq">[]): number | undefined {
   let seq: number | undefined;
   for (const e of events) {
-    const p = e.type === TRANSITION_EVENT ? (e.payload as Partial<TransitionPayload> | null) : null;
-    if (p?.to === "BLOCKED" && p.from !== "BLOCKED") seq = e.seq;
+    if (e.type === TRANSITION_EVENT && fieldOf(e.payload, "to") === "BLOCKED" && fieldOf(e.payload, "from") !== "BLOCKED") seq = e.seq;
   }
   return seq;
 }

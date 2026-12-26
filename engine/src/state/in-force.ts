@@ -19,6 +19,12 @@ export function eventsInForce<E extends Seq>(events: readonly E[]): E[] {
 export function adoptedHead(events: readonly Seq[]): string | undefined {
   let best: Seq | undefined;
   for (const e of events) if (e.type === HEAD_ADOPTED_EVENT && (best === undefined || e.seq > best.seq)) best = e;
-  const sha = (best?.payload as { sha?: unknown } | null | undefined)?.sha;
+  const sha = fieldOf(best?.payload, "sha");
   return typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
+}
+
+/** One field of an event payload that nobody has checked: the value, or undefined when the payload is not an object or lacks the field. Never a cast. */
+export function fieldOf(payload: unknown, key: string): unknown {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  return Object.entries(payload).find(([k]) => k === key)?.[1];
 }
