@@ -533,6 +533,54 @@ describe("a list of reviews that a stranger made as long as they like", () => {
     }
   });
 
+  const scans = (r: Rig) => r.store.listEvents(ID).filter((e) => e.type === "review.scan").map((e) => e.payload as { g: number; pr: number });
+
+  test("a page that is not full is not final: a page read as final that grows later still gets its requests judged", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    for (let i = 0; i < 300; i++) review(r, i === 70 ? "maint" : "spammer", i === 70 ? "CHANGES_REQUESTED" : "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
+    let lied = false;
+    r.state.fetchFault = (url) => {
+      if (lied || !/pulls\/101\/reviews\?.*page=1$/.test(url)) return undefined;
+      lied = true;
+      // The first answer for page 1 holds only 50 reviews, as a list that is still growing, and says there are 3 pages.
+      const first = r.github.reviews.slice(0, 50).map((x) => ({ id: x.id, user: { login: x.user, type: "User" }, state: x.state, body: x.body, submitted_at: x.submittedAt, author_association: "NONE" }));
+      return new Response(JSON.stringify(first), { status: 200, headers: { link: '<https://api.github.com/repos/acme/app/pulls/101/reviews?per_page=100&page=3>; rel="last"' } });
+    };
+    for (let i = 0; i < 9 && batches(r).length === 0; i++) await reconcileTick(r.deps);
+    assert.equal(lied, true);
+    assert.equal(batches(r).length, 1, "the request on the page that grew is judged");
+  });
+
+  test("the list got shorter than the position: the scan starts again from the beginning, and finds the request on page 1", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    for (let i = 0; i < 2100; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
+    await reconcileTick(r.deps);
+    assert.ok(scans(r).at(-1)!.g >= 3, "the position moved on");
+    r.github.reviews.length = 150;
+    review(r, "maint", "CHANGES_REQUESTED", { submittedAt: "2026-12-05T10:00:00Z" });
+    r.github.reviews.splice(5, 0, r.github.reviews.pop()!);
+    for (let i = 0; i < 6 && batches(r).length === 0; i++) await reconcileTick(r.deps);
+    assert.equal(scans(r).some((x, i) => i > 0 && x.g === 0), true, "the position was reset");
+    assert.equal(batches(r).length, 1);
+  });
+
+  test("the position belongs to a PR: a second PR of the same task starts at zero", async () => {
+    const r = waiting();
+    r.github.roles.set("maint", "write");
+    for (let i = 0; i < 2100; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
+    await reconcileTick(r.deps);
+    assert.deepEqual([scans(r).at(-1)!.pr, scans(r).at(-1)!.g >= 3], [101, true]);
+    r.github.prs.length = 0; // the first PR is gone; a new one is opened on the same branch
+    r.github.addPr({ headRef: BRANCH, headSha: sha(2) });
+    r.store.appendEvent({ taskId: ID, type: "pr.opened", payload: { number: 102, url: "u", headSha: sha(2) } });
+    for (let i = 0; i < 600; i++) review(r, i === 5 ? "maint" : "spammer", i === 5 ? "CHANGES_REQUESTED" : "COMMENTED", { pr: 102, submittedAt: "2026-12-04T10:00:00Z" });
+    for (let i = 0; i < 12 && batches(r).length === 0; i++) await reconcileTick(r.deps);
+    assert.equal(batches(r).length, 1, `taken in from PR 102: ${JSON.stringify(scans(r))} ${r.store.getTask(ID)!.status} ${JSON.stringify(r.findings)}`);
+    assert.equal(scans(r).some((x) => x.pr === 102), true);
+  });
+
   test("a person who approved after asking for changes does not count, whichever page the two are on", async () => {
     const r = waiting();
     r.github.roles.set("maint", "write");

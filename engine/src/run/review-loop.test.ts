@@ -8,6 +8,8 @@ import { BRANCH, clientOf, closeAll } from "./finalize-kit.ts";
 import { refTip } from "./facts.ts";
 import { finalizeOnly, unfinalizedTasks } from "./finalize-pass.ts";
 import { passInput } from "./finalize-kit.ts";
+import { step } from "../scheduler/testkit.ts";
+import { commitFiles } from "../git/test-helpers.ts";
 import { runTask } from "./loop.ts";
 import { move } from "./transition.ts";
 import { TASK_ID, handoffOf, makeEnv, resultOf } from "./test-kit.ts";
@@ -125,5 +127,23 @@ test("a PR whose head is not the accepted head is not 'fixed' and not finalized 
   // GitHub still holds the old head: somebody else's push, or a push that did not land.
   const end = await runTask(e.deps);
   assert.notEqual(end.status, "done", end.detail);
+  assert.equal(gh.comments.filter((c) => c.body.includes("kiln:fixed")).length, 0);
+});
+
+test("resume-post-pr: a person resumes a blocked task and the PR head is another head than the accepted one: Finalize does not complete against the old accepted head", async () => {
+  const { e, gh } = await toPrOpen();
+  const old = gh.prs[0]!.headSha;
+  move(e.deps, "deps-unsatisfied");
+  assert.equal(e.store.getTask(TASK_ID)!.status, "BLOCKED");
+  // Somebody pushed to the branch while it was blocked: GitHub and the engine's git hold another head than the accepted one.
+  const other = await commitFiles(e.git.engineGit, { "other.txt": "x\n" }, { parent: old, branch: BRANCH, message: "other" });
+  gh.branches.set(BRANCH, other);
+  gh.prs[0]!.headSha = other;
+  step(e.store, TASK_ID, "resume", { blockedFrom: "PR_OPEN" });
+  assert.equal(e.store.getTask(TASK_ID)!.status, "PR_OPEN");
+  e.deps.finalize = { client: clientOf(e, gh), knownSecrets: [] };
+  const end = await runTask(e.deps);
+  assert.notEqual(end.status, "done", end.detail);
+  assert.equal(e.store.getTask(TASK_ID)!.status, "BLOCKED", "the old accepted head is not finalized");
   assert.equal(gh.comments.filter((c) => c.body.includes("kiln:fixed")).length, 0);
 });

@@ -67,9 +67,9 @@ export async function scanReviews(state: ScanState, read: PageReader, engineLogi
   let g = state.g;
   let pending = state.pending;
   const first = await get(g + 1);
-  let last = first.last;
-  if (last < g + 1) {
-    // The list became shorter than what was processed (reviews deleted): start again; the next tick reads it from the beginning.
+  const last = first.last;
+  if (g > 0 && first.reviews.length === 0) {
+    // Page g+1 is empty although g full pages were processed: the list became shorter than the position (reviews deleted, or the list is not the one the position was made for). Start again; the next tick reads it from the beginning.
     return { state: EMPTY_SCAN, fresh: [], pending: [], backlog: true };
   }
   for (let n = 0; n < PAGES_PER_TICK && g + 1 < last; n++) {

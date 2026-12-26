@@ -55,7 +55,7 @@ export async function reviewPhase(d: ReconcilerDeps, task: Task, facts: TaskFact
     const pr = await d.prs.read(number);
     if (pr.state !== "open") return false;
     const owned = d.prs.own(pr, branch);
-    const candidate = await gatherRequests(d, owned, task.id, facts, (state) => guarded(() => d.store.appendEvent({ taskId: task.id, type: REVIEW_SCAN_EVENT, payload: state })), report);
+    const candidate = await gatherRequests(d, owned, task.id, facts, (state, pr) => guarded(() => d.store.appendEvent({ taskId: task.id, type: REVIEW_SCAN_EVENT, payload: { ...state, pr } })), report);
     const found = await writersOf(d, candidate, budget);
     const writers = found.writers;
     if (writers.length === 0) return found.failed ? unknown("a permission is not known yet") : false;

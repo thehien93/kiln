@@ -39,8 +39,9 @@ export function newAskBudget(d: ReconcilerDeps, waiting: number): AskBudget {
   return { left: MAX_ASKS_PER_TICK, share: Math.max(1, Math.min(MAX_ASKS_PER_PR, Math.floor(MAX_ASKS_PER_TICK / Math.max(1, waiting)))), newestFirst: m.ticks % 2 === 0 };
 }
 
-function lastScan(events: readonly StoreEvent[]): ScanState {
-  const p = events.filter((e) => e.type === REVIEW_SCAN_EVENT).at(-1)?.payload;
+/** The position belongs to one PR of the task: a second PR (the first was closed, a new one opened) starts at zero. */
+function lastScan(events: readonly StoreEvent[], pr: number): ScanState {
+  const p = events.filter((e) => e.type === REVIEW_SCAN_EVENT && typeof e.payload === "object" && e.payload !== null && (e.payload as { pr?: unknown }).pr === pr).at(-1)?.payload;
   if (typeof p !== "object" || p === null) return EMPTY_SCAN;
   const o = p as Record<string, unknown>;
   const ok = (x: unknown): x is Pending => typeof x === "object" && x !== null && typeof (x as Pending).id === "number" && typeof (x as Pending).login === "string" && typeof (x as Pending).association === "string";
@@ -56,8 +57,8 @@ const sameScan = (a: ScanState, b: ScanState): boolean => a.g === b.g && a.lagge
  * earlier pages read again one by one (a review that was dismissed or edited since does not count: only a review that is a request for
  * changes NOW does). The scan state is written when it changed (never on a short list).
  */
-export async function gatherRequests(d: ReconcilerDeps, owned: OwnedPr, taskId: string, facts: TaskFacts, write: (state: ScanState) => void, report: TickReport): Promise<GhReview[]> {
-  const prev = lastScan(facts.events);
+export async function gatherRequests(d: ReconcilerDeps, owned: OwnedPr, taskId: string, facts: TaskFacts, write: (state: ScanState, pr: number) => void, report: TickReport): Promise<GhReview[]> {
+  const prev = lastScan(facts.events, owned.number);
   const res = await scanReviews(prev, (p) => d.prs.reviewPage(owned, p), d.prs.engineLogins);
   const taken = takenIds(facts.events);
   const out = new Map<number, GhReview>(res.fresh.filter((r) => !taken.has(r.id)).map((r) => [r.id, r]));
@@ -68,7 +69,7 @@ export async function gatherRequests(d: ReconcilerDeps, owned: OwnedPr, taskId: 
     else gone.add(p.id);
   }
   const next: ScanState = { ...res.state, pending: res.state.pending.filter((p) => !gone.has(p.id)) };
-  if (!sameScan(prev, next)) write(next);
+  if (!sameScan(prev, next)) write(next, owned.number);
   if (res.backlog && !prev.lagged) emit(d, report, { taskId, phase: "review", code: "truncated", detail: "the reviews of this PR are more than a tick reads: the rest is read over the next ticks" });
   return [...out.values()];
 }
