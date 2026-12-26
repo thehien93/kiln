@@ -74,6 +74,7 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
   const m = new RegExp(`^${base}/issues/(\\d+)(/[a-z/%:.A-Z0-9_-]*)?$`).exec(p);
   const onPull = m === null ? undefined : (st.pulls ?? []).find((q) => String(q.number) === m[1]);
   if (m !== null && onPull !== undefined && issueAt(m[1]!) === undefined && m[2] === "/comments") {
+    if (method === "POST" && existsSync(join(o.dir, "refuse-pr-comments"))) return json(403, { message: "Resource not accessible by integration" });
     const list = (onPull.comments ??= []);
     if (method === "GET") return json(200, list.map((c) => ({ id: c.id, body: c.body, user: { login: c.user }, created_at: c.at })));
     const c = { id: st.nextId++, user: "kiln-app[bot]", body: String(body?.["body"] ?? ""), at: new Date().toISOString() };

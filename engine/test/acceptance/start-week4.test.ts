@@ -3,6 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { listEngineEvents } from "../../src/store/engine-events.ts";
 import { runCli } from "../../src/cli/commands.ts";
 import { readNet, ticket } from "../../src/start/fake-net.ts";
 import { PROJECT, lines, reader, rig, start, status, stopAndExpect, wait } from "../../src/start/process-kit.ts";
@@ -129,5 +132,20 @@ test("a person closes the PR without merging: the task is CANCELLED", async () =
     asPerson(r, (s) => { pullOf(s).state = "closed"; });
     await runUntil(r, "CANCELLED", () => task(r, TASK_ID)?.status === "CANCELLED");
     assert.equal(task(r, `${TASK_ID}@v2`), undefined, "a closed PR is not an edit: no new version");
+  } finally { await r.cleanup(); }
+});
+
+test("a write to a PR that GitHub does not take is a finding a person sees in kiln status, not a lost one", async () => {
+  const r = await withOpenPr();
+  try {
+    writeFileSync(join(r.net, "refuse-pr-comments"), "1");
+    asPerson(r, (s) => { Object.assign(issueOf(s), { body: `${issueOf(s).body}\n- another rule`, editedAt: "2026-12-02T10:00:00Z", editor: "maint" }); });
+    const out: string[] = [];
+    await runUntil(r, "the finding is recorded", () => {
+      const st = reader(r);
+      try { return listEngineEvents(st, "proj", 50).events.some((e) => e.kind.startsWith("finding.pr-github-")); } finally { st.close(); }
+    });
+    assert.equal(await runCli(["status", "--home", r.home], { stdout: (x) => out.push(x), stderr: () => undefined }, { env: {}, cwd: r.project, clock: () => new Date() }), 0);
+    assert.match(out.join(""), /finding\.pr-github-/);
   } finally { await r.cleanup(); }
 });
