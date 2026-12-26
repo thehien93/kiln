@@ -32,6 +32,16 @@ esac
 }
 const handle = (bin: string, quickMs: number): ContainerHandle => ({ name: "kiln.p.s.runner", bin, quickMs, secrets: [] });
 const isTimeout = (e: unknown): boolean => e instanceof DockerTimeoutError && e.code === "DOCKER_TIMEOUT";
+/** `seen` is `expected` with calls left out (a killed client may not have logged), in the same order, and nothing else. */
+const inOrder = (seen: readonly (string | undefined)[], expected: readonly string[]): boolean => {
+  let at = 0;
+  for (const v of seen) {
+    const k = expected.indexOf(v ?? "", at);
+    if (k < 0) return false;
+    at = k + 1;
+  }
+  return true;
+};
 const within = async (ms: number, f: () => Promise<unknown>): Promise<unknown> => {
   const t = Date.now();
   const r = await f().then(() => "ok", (e: unknown) => e);
@@ -82,7 +92,22 @@ test("execInContainer: a command past its limit is killed, and when the cleanup 
   const e = await within(5000, () => execInContainer(handle(f.bin, 600), { args: ["sleep", "100"], timeoutMs: 300 }));
   assert.ok(isTimeout(e), String(e));
   const verbs = (await f.log()).map((l) => l.split(" ")[0]);
-  assert.ok(verbs.length <= 2 && verbs.every((v, i) => v === ["exec", "inspect"][i]), JSON.stringify(verbs));
+  assert.ok(inOrder(verbs, ["exec", "inspect"]), JSON.stringify(verbs));
+});
+
+// L10: a client that is killed before its shell wrote the log line leaves no line (the machine was busy at its start). The calls that are
+// logged are still a part of [exec, inspect] in this order. The old check read the first line as `exec` and failed once in about ten loaded runs.
+test("execInContainer: when the exec client is killed before it logged (slow start), the log holds only the cleanup call and that is still the expected order", async () => {
+  const f = await fake(["inspect"]);
+  const slow = join(f.dir, "docker-slow");
+  await writeFile(slow, `#!/bin/sh\ncase "$1" in exec) exec sleep 5 ;; esac\nexec '${f.bin}' "$@"\n`);
+  await chmod(slow, 0o755);
+  const e = await within(5000, () => execInContainer(handle(slow, 600), { args: ["sleep", "100"], timeoutMs: 300 }));
+  assert.ok(isTimeout(e), String(e));
+  const verbs = (await f.log()).map((l) => l.split(" ")[0]);
+  assert.deepEqual(verbs, ["inspect"], "the exec line is missing: it never ran far enough to log");
+  assert.ok(inOrder(verbs, ["exec", "inspect"]), JSON.stringify(verbs));
+  assert.ok(!inOrder(["inspect", "exec"], ["exec", "inspect"]) && !inOrder(["exec", "ps"], ["exec", "inspect"]) && !inOrder(["exec", "inspect", "inspect"], ["exec", "inspect"]), "other calls, a wrong order and a third call are refused");
 });
 
 test("createSlot: a create that never answers is an infra timeout and is not read as 'created' (the network), and one that times out after the network exists is cleaned by label", async () => {
