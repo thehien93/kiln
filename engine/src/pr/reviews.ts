@@ -78,13 +78,13 @@ export const byOrder = (a: { id: number; submittedAt: string | null }, b: { id: 
 const CLOSE = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /**
- * The order in which permissions are asked when there is a cap: people GitHub calls OWNER, MEMBER or COLLABORATOR first; then people never
- * asked before; then the rest. Inside a group the newest first on one tick and the oldest first on the next, so that a flood of new
+ * The order in which permissions are asked when there is a cap: people GitHub calls OWNER, MEMBER or COLLABORATOR first, then the rest.
+ * Inside a group the newest first on one tick and the oldest first on the next, so that a flood of new
  * reviews cannot keep an old one waiting for good, and an old flood cannot hide a new one. The association is only this order: whether
  * somebody counts is decided by the permission request alone.
  */
-export function askOrder(rs: readonly GhReview[], o: { asked: ReadonlySet<string>; newestFirst: boolean }): GhReview[] {
-  const rank = (r: GhReview): number => (CLOSE.has(r.association) ? 0 : o.asked.has((r.login ?? "").toLowerCase()) ? 2 : 1);
+export function askOrder(rs: readonly GhReview[], o: { newestFirst: boolean }): GhReview[] {
+  const rank = (r: GhReview): number => (CLOSE.has(r.association) ? 0 : 1);
   return [...rs].sort((a, b) => rank(a) - rank(b) || (o.newestFirst ? byOrder(b, a) : byOrder(a, b)));
 }
 

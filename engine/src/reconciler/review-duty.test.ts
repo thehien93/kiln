@@ -488,6 +488,8 @@ describe("a list of reviews that a stranger made as long as they like", () => {
     r.github.roles.set("maint", "write");
     fill(r, "after");
     let said = 0;
+    r.github.reviews.length = 0;
+    for (let i = 0; i < 2100; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
     for (let i = 0; i < 8; i++) said += (await reconcileTick(r.deps)).findings.filter((f) => f.code === "truncated").length;
     assert.equal(said, 1);
   });
@@ -535,8 +537,9 @@ describe("a list of reviews that a stranger made as long as they like", () => {
     const r = waiting();
     r.github.roles.set("maint", "write");
     review(r, "maint", "CHANGES_REQUESTED", { submittedAt: "2026-12-05T10:00:00Z" });
-    for (let i = 0; i < 2100; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
+    for (let i = 0; i < 450; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
     review(r, "maint", "APPROVED", { submittedAt: "2026-12-06T10:00:00Z" });
+    for (let i = 0; i < 1700; i++) review(r, "spammer", "COMMENTED", { submittedAt: "2026-12-04T10:00:00Z" });
     for (let i = 0; i < 12; i++) await reconcileTick(r.deps);
     quiet(r);
   });

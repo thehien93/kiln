@@ -18,10 +18,10 @@ export const DENIED_MEMORY_MS = 6 * 3_600_000;
 export const MAX_MEMORY = 2000;
 const MAX_REFRESH = 8;
 
-type Memory = { denied: Map<number, number>; asked: Map<string, number>; ticks: number };
+type Memory = { denied: Map<number, number>; ticks: number };
 const memories = new WeakMap<PrClient, Memory>();
 const memoryOf = (prs: PrClient): Memory => {
-  const m = memories.get(prs) ?? { denied: new Map(), asked: new Map(), ticks: 0 };
+  const m = memories.get(prs) ?? { denied: new Map(), ticks: 0 };
   memories.set(prs, m);
   return m;
 };
@@ -78,18 +78,16 @@ export async function writersOf(d: ReconcilerDeps, cands: readonly GhReview[], b
   const memory = memoryOf(d.prs);
   const now = d.clock().getTime();
   const open = cands.filter((r) => { const no = memory.denied.get(r.id); return no === undefined || now - no >= DENIED_MEMORY_MS; });
-  const asked = new Set(memory.asked.keys());
   const writers: GhReview[] = [];
   let used = 0;
   let failed = false;
-  for (const r of askOrder(open, { asked, newestFirst: budget.newestFirst })) {
+  for (const r of askOrder(open, { newestFirst: budget.newestFirst })) {
     if (used >= budget.share || budget.left <= 0) break;
     used++;
     budget.left--;
     try {
       if (await d.prs.canWrite(r.login ?? "")) writers.push(r);
       else remember(memory.denied, r.id, now);
-      remember(memory.asked, (r.login ?? "").toLowerCase(), now);
     } catch { failed = true; }
   }
   return { writers: writers.sort((a, b) => a.id - b.id), failed };
