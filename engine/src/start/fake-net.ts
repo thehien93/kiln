@@ -3,8 +3,8 @@
 import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type FakeIssue = { number: number; title: string; body: string; labels: string[]; state: "open" | "closed"; author: string; comments: { id: number; user: string; body: string; at: string }[]; events: { event: string; label?: string; at: string; actor?: string; commit_id?: string }[]; stateReason?: string | null; closedAt?: string; closedBy?: string };
-export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string; closed?: boolean; merged?: { sha: string; by: string; at: string } };
+export type FakeIssue = { number: number; title: string; body: string; labels: string[]; state: "open" | "closed"; author: string; comments: { id: number; user: string; body: string; at: string }[]; events: { event: string; label?: string; at: string; actor?: string; commit_id?: string }[]; stateReason?: string | null; closedAt?: string; closedBy?: string; /** A person edited the body: set by a test between two runs. */ editedAt?: string; editor?: string };
+export type FakePull = { number: number; branch: string; sha: string; title: string; draft: boolean; author: string; closed?: boolean; merged?: { sha: string; by: string; at: string }; comments?: { id: number; user: string; body: string; at: string }[] };
 /** What a person does on GitHub while the engine runs: a test writes a list of these to `person.json`; the fake applies them at the start of the next request, so only one process writes `net.json`. */
 export type PersonAct =
   | { do: "close"; issue: number; reason: "completed" | "not_planned"; by?: string; commit?: boolean }
@@ -27,7 +27,7 @@ export type NetOptions = {
   verdict?: () => string;
 };
 const T0 = "2026-12-01T10:00:00Z";
-const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", date: new Date().toUTCString(), ...headers } });
 const issueBody = (i: FakeIssue): Record<string, unknown> => ({ number: i.number, html_url: `https://github.com/acme/site/issues/${i.number}`, title: i.title, body: i.body, state: i.state, state_reason: i.stateReason ?? null, closed_at: i.closedAt ?? null, ...(i.closedBy === undefined ? {} : { closed_by: { login: i.closedBy, type: i.closedBy.endsWith("[bot]") ? "Bot" : "User" } }), updated_at: T0, labels: i.labels.map((name) => ({ name })) });
 
 export function readNet(dir: string): NetState {
@@ -77,13 +77,22 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
     const n = Number((body?.["variables"] as { number?: number } | undefined)?.number);
     const i = issueAt(String(n));
     if (i === undefined) return json(200, { data: { repository: { issue: null } } });
-    return json(200, { data: { repository: { issue: { createdAt: T0, lastEditedAt: null, author: { login: i.author, __typename: "User" }, editor: null } } } });
+    return json(200, { data: { repository: { issue: { createdAt: T0, lastEditedAt: i.editedAt ?? null, author: { login: i.author, __typename: "User" }, editor: i.editor === undefined ? null : { login: i.editor, __typename: "User" } } } } });
   }
   if (method === "GET" && p === `${base}/issues`) {
     const want = (url.searchParams.get("labels") ?? "").split(",").filter(Boolean);
     return json(200, st.issues.filter((i) => i.state === "open" && want.every((l) => i.labels.includes(l))).map(issueBody));
   }
   const m = new RegExp(`^${base}/issues/(\\d+)(/[a-z/%:.A-Z0-9_-]*)?$`).exec(p);
+  const onPull = m === null ? undefined : (st.pulls ?? []).find((q) => String(q.number) === m[1]);
+  if (m !== null && onPull !== undefined && issueAt(m[1]!) === undefined && m[2] === "/comments") {
+    if (method === "POST" && existsSync(join(o.dir, "refuse-pr-comments"))) return json(403, { message: "Resource not accessible by integration" });
+    const list = (onPull.comments ??= []);
+    if (method === "GET") return json(200, list.map((c) => ({ id: c.id, body: c.body, user: { login: c.user }, created_at: c.at })));
+    const c = { id: st.nextId++, user: "kiln-app[bot]", body: String(body?.["body"] ?? ""), at: new Date().toISOString() };
+    list.push(c);
+    return json(201, { id: c.id, created_at: c.at, body: c.body, user: { login: c.user } });
+  }
   if (m !== null) return issueRoute(st, issueAt(m[1]!), method, m[2] ?? "", body);
   if (method === "GET" && /\/collaborators\/[^/]+\/permission$/.test(p)) return json(200, { permission: decodeURIComponent(p.split("/").at(-2) ?? "") === "maint" ? "write" : "read" });
   const pulls = (st.pulls ??= []);
@@ -106,6 +115,12 @@ function route(o: NetOptions, st: NetState, method: string, url: URL, body: Reco
   if (method === "GET" && one !== null) {
     const x = pulls.find((q) => String(q.number) === one[1]);
     return x === undefined ? json(404, { message: "Not Found" }) : json(200, pullJson(x));
+  }
+  if (method === "PATCH" && one !== null) {
+    const x = pulls.find((q) => String(q.number) === one[1]);
+    if (x === undefined) return json(404, { message: "Not Found" });
+    if (body?.["state"] === "closed") x.closed = true;
+    return json(200, pullJson(x));
   }
   if (method === "GET" && p.startsWith(`${base}/git/ref/heads/`)) {
     const branchName = decodeURIComponent(p.slice(`${base}/git/ref/heads/`.length));
