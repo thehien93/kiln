@@ -121,9 +121,9 @@ test("an empty window gives no data, never 0 or 100 percent", () => {
   assert.deepEqual(empty.map((m) => m.status), ["no_data", "no_data", "no_data", "no_data", "no_data", "no_data", "no_data", "no_data"]);
 });
 
-test("a real zero stays a value: merged tasks that all needed a person give 0 percent", () => {
+test("a real zero stays a value: once the engine has merged (on another day), merged tasks that all needed a person give 0 percent", () => {
   seq = 0;
-  const raw: RawRows = { tasks: [task("H", "2026-12-06T01:00:00Z")], runs: [], truncated: [], events: [merged("H", "2026-12-06T02:00:00Z", "human")] };
+  const raw: RawRows = { tasks: [task("E", "2026-12-05T01:00:00Z"), task("H", "2026-12-06T01:00:00Z")], runs: [], truncated: [], events: [merged("E", "2026-12-05T02:00:00Z"), merged("H", "2026-12-06T02:00:00Z", "human")] };
   const ms = computeMetrics(buildInput(raw), dayWindow("2026-12-06", "UTC"));
   assert.deepEqual(value(ms, "autonomous_completion_rate"), { value: 0, numerator: 0, denominator: 1 });
   assert.deepEqual(value(ms, "revert_rate"), { value: 0, numerator: 0, denominator: 1 });
@@ -221,4 +221,12 @@ test("cost per merged task is a lower bound, and says how many runs have no run.
   assert.deepEqual(m.status === "value" ? m.lowerBound : null, { unpricedRuns: 2, runs: 3 });
   const full = computeMetrics(buildInput({ ...raw, runs: [run(1, "A")] }), dayWindow("2026-12-06", "UTC")).find((x) => x.name === "cost_per_merged_task")!;
   assert.equal(full.status === "value" ? full.lowerBound : "x", undefined);
+});
+
+test("while no merge by the engine was ever recorded the rate has no value and says why, not a 0 percent", () => {
+  seq = 0;
+  const raw: RawRows = { tasks: [task("H", "2026-12-06T01:00:00Z")], runs: [], truncated: [], events: [merged("H", "2026-12-06T02:00:00Z", "human")] };
+  const m = computeMetrics(buildInput(raw), dayWindow("2026-12-06", "UTC")).find((x) => x.name === "autonomous_completion_rate");
+  assert.equal(m?.status, "no_source");
+  assert.match(m?.note ?? "", /does not merge by itself/);
 });

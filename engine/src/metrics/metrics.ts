@@ -35,6 +35,12 @@ function mergedIn(input: MetricInput, w: Window): Of<"task.merged">[] {
   return [...firstPerTask(ofType(input, "task.merged")).values()].filter((e) => inWindow(e.at, w));
 }
 
+/**
+ * An intervention counts when it came before the merge. A merge by a person is itself the act: its event is written in the
+ * transition that follows the `task.merged` record (same transaction as the state change), so it is counted whatever its stamp.
+ */
+const counts = (h: Of<"human.intervention">, m: Of<"task.merged">): boolean => h.taskId === m.taskId && (h.seq < m.seq || h.kind === "merged_by_person");
+
 const NO_MERGE = "no task was merged in the window (no task.merged event)";
 
 /**
@@ -43,7 +49,13 @@ const NO_MERGE = "no task was merged in the window (no task.merged event)";
  */
 export function autonomousCompletionRate(input: MetricInput, w: Window): Metric {
   const merged = mergedIn(input, w);
-  const clean = merged.filter((m) => m.by === "engine" && !ofType(input, "human.intervention").some((h) => h.taskId === m.taskId && h.seq < m.seq));
+  // Spec 9 asks for the share of tasks that reached MERGED without a person. While no merge by the engine was ever recorded
+  // (it does not merge by itself yet), every merge is a person's and the share would read 0 % for a reason that says nothing
+  // about the work: no value, and the reason.
+  if (merged.length > 0 && !ofType(input, "task.merged").some((m) => m.by === "engine")) {
+    return { name: "autonomous_completion_rate", status: "no_source", note: "no merge by the engine was ever recorded (the engine does not merge by itself yet): every merge is a person's, so 0 % would say nothing" };
+  }
+  const clean = merged.filter((m) => m.by === "engine" && !ofType(input, "human.intervention").some((h) => counts(h, m)));
   return ratio("autonomous_completion_rate", clean.length, merged.length, "merged by the engine with no human.intervention before the merge", NO_MERGE);
 }
 
@@ -55,7 +67,7 @@ export function autonomousCompletionRate(input: MetricInput, w: Window): Metric 
 export function humanInterventionsPerTask(input: MetricInput, w: Window): Metric {
   const merged = mergedIn(input, w);
   if (merged.length === 0) return { name: "human_interventions_per_task", status: "no_data", note: NO_MERGE };
-  const n = ofType(input, "human.intervention").filter((h) => merged.some((m) => m.taskId === h.taskId && h.seq < m.seq)).length;
+  const n = ofType(input, "human.intervention").filter((h) => merged.some((m) => counts(h, m))).length;
   return { name: "human_interventions_per_task", status: "value", value: n / merged.length, numerator: n, denominator: merged.length, unit: "count", note: "human.intervention events before the merge, per merged task" };
 }
 
